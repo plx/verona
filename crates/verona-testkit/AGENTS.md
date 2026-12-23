@@ -5,7 +5,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Ownership
 
 - Owns shared test tooling: cassettes and replay, golden snapshots and
-  `Fixtures`, the scripted provider, simulation and `write_executable`.
+  `Fixtures`, the scripted provider, simulation, `write_executable` and
+  the check that a client follows no redirect.
   A test helper that several crates need lives here, or behind a
   `test-support` feature in a lower crate this one cannot reach, never in
   a copy per crate (#756).

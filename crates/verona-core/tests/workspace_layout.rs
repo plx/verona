@@ -83,9 +83,11 @@ const TYPES_CRATE: &str = "verona-types";
 
 /// Dependencies of any kind that `verona-types` may use. None of them does
 /// I/O, and none is in the workspace. `secrecy` zeroes credential storage
-/// on drop. `serde_json` and `toml` are dev-dependencies for round-trip tests.
+/// on drop. `proptest`, `serde_json` and `toml` are dev-dependencies, for the
+/// property tests and the round-trip tests.
 const TYPES_ALLOWED: &[&str] = &[
     "blake3",
+    "proptest",
     "secrecy",
     "serde",
     "serde_json",

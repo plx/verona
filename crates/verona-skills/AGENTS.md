@@ -6,9 +6,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns `SKILL.md` parsing, discovery within a root's boundary, the frozen
   catalog `Snapshot`, `load_skill`, `ScopedSkill` and skill grants.
-- Front matter splitting has one home, shared with `verona-commands`. Today
-  `Skill::parse` (`crates/verona-skills/src/skill.rs`) copies `frontmatter`
-  (`crates/verona-commands/src/command.rs`) (#757).
+- Front matter splitting is `verona_types::FrontMatter::split`'s, shared
+  with `verona-commands`. Look for no `---` line or byte-order mark here.
 - Keep root planning in `crates/verona-cli/src/skills.rs` using
   `SearchPlan::harness_layouts` from `crates/verona-instructions/src/layouts.rs`.
   Preserve the host's root order. The first valid skill of each name wins.

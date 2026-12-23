@@ -251,7 +251,7 @@ When a provider rejects a model request, Verona looks first for an error code it
 | 501, 505 | Invalid request | No |
 | 400, 404, 413 and any other status | Invalid request | No |
 
-An `x-should-retry` response header replaces the Retried column. With `false`, Verona does not retry the request but still reports the error as the table shows. With `true`, it retries a status that it otherwise would not, and reports an overload. The header does not change a 401 or 403 and never causes a retry of a 402. Verona does not read it from Bedrock.
+An `x-should-retry` response header replaces the Retried column. With `false`, Verona does not retry the request but still reports the error as the table shows. With `true`, it retries a status that it otherwise would not, and reports an overload. The header does not change a 401 or 403 and never causes a retry of a 402 or of a redirect. Verona [follows no redirect](configuration.md#provider-endpoints) from a provider. Verona does not read it from Bedrock.
 
 A failed connection, a timeout or a response stream that breaks its protocol is also retried. Verona makes at most three attempts for one request. If a rate limit or an overload names a delay, Verona waits that long, or gives up when the delay is over 60 seconds. It does not retry once part of the answer has arrived.
 

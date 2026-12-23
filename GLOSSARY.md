@@ -383,10 +383,15 @@ Given and resolved paths are `PathBuf` or `&Path`.
 
 - **Given path**: the path as a tool argument or a user wrote it, relative
   or absolute.
+- **Normalized path**: a path whose `.` and `..` components were removed
+  from its spelling, without touching the file system. Building a
+  `NormalizedPath` (`crates/verona-types/src/path.rs`) does it, for `Roots`
+  and the permission matcher alike. The path may be relative, and it says
+  nothing about where symbolic links lead.
 - **Resolved path**: `Roots::resolve` or `Environment::resolve`
   (`crates/verona-exec/src/env.rs`). A relative path is joined onto the
-  primary root, `.` and `..` are removed lexically, and the result must lie
-  inside one of the roots. Nothing touches the file system.
+  primary root and normalized, and the result must lie inside one of the
+  roots. Nothing touches the file system.
 - **Physical or canonical path**: where the path leads with symlinks resolved.
   `Environment::physical_path` returns it before a mutation, and
   `PathPolicy::check` returns it as `CheckedPath::canonical`
@@ -421,6 +426,14 @@ Given and resolved paths are `PathBuf` or `&Path`.
   `crates/verona-cli/src/settings.rs`). Project configuration and commands are
   found from the config root, not the working directory; PR #487 fixed a
   lookup that used the working directory. #770 adds `ConfigRoot`.
+
+### Front matter
+
+YAML between two `---` lines at the top of a Markdown file. It holds the
+settings of a command, an agent or a skill, and the text below it is the
+body. `FrontMatter::split` (`crates/verona-types/src/front_matter.rs`)
+separates them. The crate that reads the file parses the YAML and decides
+whether it may be missing, as it may in an imported Claude command.
 
 ### Digests
 
@@ -1061,6 +1074,8 @@ by line, so every row keeps this format:
 | Filter for the paths the model may see | `PathVisibility` | `crates/verona-tools-fs/src/visibility.rs` |  |  |  |
 | Walk over the symbolic links in a path | `LinkWalk` | `crates/verona-types/src/links.rs` |  |  |  |
 | One path that resolving a path passes through | `Hop` | `crates/verona-types/src/links.rs` |  |  |  |
+| Lexically normalized path | `NormalizedPath` | `crates/verona-types/src/path.rs` |  |  |  |
+| Markdown file split into YAML front matter and body | `FrontMatter` | `crates/verona-types/src/front_matter.rs` |  |  |  |
 | BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |
 | Private login capture for a session and working directory | `LoginCaptureDigest` | `crates/verona-exec/src/login.rs` |  | 64 lowercase hex digits |  |
 | Checkpoint key for one offline decision experiment | `JobId` | `crates/verona-decision/src/eval/run.rs` |  | 64 lowercase hex digits |  |

@@ -12,7 +12,7 @@ use verona_prompt::{
     template::{TemplateDigest, TemplateError, TemplateId, TemplateOrigin, TemplateRef},
 };
 use verona_tools::{schema::SchemaError, validate::CompiledSchema};
-use verona_types::RoleId;
+use verona_types::{FrontMatter, RoleId, UnclosedFrontMatter};
 
 /// YAML metadata for a native command. Its filename supplies the command name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -152,6 +152,12 @@ pub enum CommandError {
     Template(#[from] TemplateError),
 }
 
+impl From<UnclosedFrontMatter> for CommandError {
+    fn from(UnclosedFrontMatter: UnclosedFrontMatter) -> Self {
+        Self::Delimiter("closing")
+    }
+}
+
 /// Parses a definition file's stem as a name: a [`CommandName`] for a
 /// command, an [`AgentName`](crate::agent::AgentName) for an agent.
 pub(crate) fn definition_name<N: FromStr>(path: &Path) -> Result<N, CommandError> {
@@ -171,21 +177,11 @@ pub(crate) fn definition_ref(id: String, source: &str) -> Result<TemplateRef, Co
     })
 }
 
+/// The YAML and body of a definition that must have front matter.
 pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), CommandError> {
-    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let mut lines = text.split_inclusive('\n');
-    let first = lines.next().ok_or(CommandError::Delimiter("opening"))?;
-    if first.trim_end() != "---" {
-        return Err(CommandError::Delimiter("opening"));
-    }
-    let mut offset = first.len();
-    for line in lines {
-        if line.trim_end() == "---" {
-            return Ok((&text[first.len()..offset], &text[offset + line.len()..]));
-        }
-        offset += line.len();
-    }
-    Err(CommandError::Delimiter("closing"))
+    let file = FrontMatter::split(source)?;
+    let yaml = file.yaml().ok_or(CommandError::Delimiter("opening"))?;
+    Ok((yaml, file.body()))
 }
 
 impl Command {

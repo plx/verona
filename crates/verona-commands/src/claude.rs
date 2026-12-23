@@ -8,7 +8,7 @@ pub use discovery::{Report, Warning, discover_agents, discover_commands};
 
 use crate::{
     agent::{self, Agent, AgentName, ModelPin},
-    command::{self, Command, CommandName, definition_name, frontmatter},
+    command::{self, Command, CommandName, definition_name},
 };
 use serde_json::Value;
 use std::{
@@ -16,6 +16,7 @@ use std::{
     path::{Component, Path},
 };
 use thiserror::Error;
+use verona_types::FrontMatter;
 
 /// Host information for resolving tool complements, MCP server selections and model aliases.
 /// Populate this with the host's available tools and locally configured model choices.
@@ -65,16 +66,10 @@ pub enum ClaudeImportError {
 type Header = BTreeMap<String, Value>;
 
 fn header(source: &str) -> Result<(Header, &str), ClaudeImportError> {
-    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let (yaml, body) = if source
-        .lines()
-        .next()
-        .is_some_and(|line| line.trim_end() == "---")
-    {
-        frontmatter(source)?
-    } else {
-        ("", source)
-    };
+    let file = FrontMatter::split(source).map_err(command::CommandError::from)?;
+    // Claude Code does not require front matter.
+    let yaml = file.yaml().unwrap_or_default();
+    let body = file.body();
     if body.trim().is_empty() {
         return Err(command::CommandError::Empty("body").into());
     }

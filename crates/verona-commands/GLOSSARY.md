@@ -21,8 +21,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   (`AgentName`, `crates/verona-commands/src/agent.rs`).
 - **Native command**: `Command`, a Markdown file in `.verona/commands/` or
   `<config>/commands/` (`Origin`: `project` or `user`,
-  `crates/verona-commands/src/discover.rs`), with YAML `Metadata` and a
-  MiniJinja goal body that sees `args`. It renders to a `RenderedCommand`,
+  `crates/verona-commands/src/discover.rs`), with `Metadata` as its
+  [front matter](../../GLOSSARY.md#front-matter) and a MiniJinja goal body
+  that sees `args`. It renders to a `RenderedCommand`,
   the values for entering a scope: goal, capabilities, tool grants, role
   and result contract.
 - **Tool grants**: `Metadata.tool_grants`, the tools a command asks to use

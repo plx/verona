@@ -7,8 +7,10 @@
 //! [`HttpClient`] wraps one [`reqwest::Client`] built from an [`HttpConfig`]:
 //! rustls for TLS, a connect timeout, the proxy choice, and a
 //! `verona/<version>` user agent. Verona builds its HTTP clients through this
-//! policy. A caller may choose its redirect policy
-//! ([`HttpClient::with_redirect_policy`]), and code that must block uses
+//! policy. A client follows no redirect (#1300), because the next host could
+//! get the request's body and headers, a key in `x-api-key` included. A
+//! caller that needs redirects chooses a policy with
+//! [`HttpClient::with_redirect_policy`], and code that must block uses
 //! `BlockingHttpClient` (the `blocking` feature), but neither can drop the
 //! policy's settings. `clippy.toml` bans reqwest's client constructors
 //! everywhere else; a client that cannot take this policy, such as the
@@ -44,7 +46,7 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use http::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderValue, RETRY_AFTER};
+use http::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderValue, LOCATION, RETRY_AFTER};
 use http::{Method, StatusCode};
 
 use crate::adapter::Credentials;
@@ -178,7 +180,8 @@ impl Default for HttpConfig {
 pub struct HttpStatusError {
     /// The response status.
     pub status: StatusCode,
-    /// The response headers, for adapters that read rate-limit headers.
+    /// The response headers, for adapters that read rate-limit headers. A
+    /// redirect's `location` is marked sensitive, so `Debug` hides it.
     pub headers: HeaderMap,
     /// The provider's request id, if the response carried one.
     pub request_id: Option<ProviderRequestId>,
@@ -187,7 +190,8 @@ pub struct HttpStatusError {
     /// The `x-should-retry` header, when the server sent `true` or `false`.
     pub should_retry: Option<bool>,
     /// The response body, cut to [`HttpConfig::max_error_body_bytes`] and
-    /// decoded lossily as UTF-8.
+    /// decoded lossily as UTF-8. Empty for a redirect, whose body can quote
+    /// the target and any secret in its query.
     pub body: String,
 }
 
@@ -331,6 +335,9 @@ impl Retryable for HttpError {
             | Self::FirstByteTimeout { .. }
             | Self::IdleTimeout { .. }
             | Self::Transport { .. } => true,
+            // Sent again, the request gets the same redirect, whatever
+            // `x-should-retry` says.
+            Self::Status(status) if status.status.is_redirection() => false,
             Self::Status(status) => status
                 .should_retry
                 .unwrap_or_else(|| is_retryable_status(status.status)),
@@ -379,22 +386,24 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    /// Builds a client from `config`.
+    /// Builds a client from `config` that follows no redirect: a 3xx
+    /// response is an [`HttpError::Status`], which is not retried.
     ///
     /// # Errors
     ///
     /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
     /// for example an unparsable proxy URL or user agent.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
-    )]
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
-        Self::build(config, reqwest::Client::builder())
+        Self::with_redirect_policy(config, reqwest::redirect::Policy::none())
     }
 
     /// Builds a client from `config` that follows redirects as `redirects`
-    /// decides, instead of reqwest's default of up to ten hops.
+    /// decides. Say at the call why the request needs them.
+    ///
+    /// On a redirect to another host reqwest removes `Authorization` but
+    /// keeps other headers, such as `x-api-key`. A 307 or 308 also sends the
+    /// body on. So use this only for requests that carry nothing secret, or
+    /// with a policy that checks each target.
     ///
     /// The redirect policy is the only reqwest setting a caller chooses here.
     /// The TLS backend, connect timeout, user agent and proxy still come from
@@ -774,8 +783,18 @@ impl HttpResponse {
 
     async fn into_status_error(mut self, max_body: usize, clock: &dyn Clock) -> HttpError {
         let status = self.inner.status();
-        let headers = self.inner.headers().clone();
+        let mut headers = self.inner.headers().clone();
         let mut body = Vec::new();
+        // The target's query can hold a secret, and a redirect's body usually
+        // quotes the target.
+        let max_body = if status.is_redirection() {
+            if let Some(target) = headers.get_mut(LOCATION) {
+                target.set_sensitive(true);
+            }
+            0
+        } else {
+            max_body
+        };
         // A body that fails or stalls part way still leaves the status, which
         // is what matters for classification, so read errors end the body.
         while body.len() < max_body {

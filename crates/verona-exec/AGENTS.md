@@ -12,10 +12,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   is `verona-process`'s (`verona_process::wrap`), and crates below this
   one call `verona_process::run`. MCP stdio and language servers take
   their commands from `process::long_lived_command`.
-- The `FileType` to `FileKind` mapping is this crate's `From` impl, and
-  lexical normalization has the one home #757 picks. Today `normalize`
-  (`crates/verona-permissions/src/matcher.rs`) copies
-  `normalize_lexically` (#757).
+- The `FileType` to `FileKind` mapping is this crate's `From` impl.
+  Lexical normalization is `verona_types::NormalizedPath`'s, shared with
+  `verona-permissions`.
 - Takes the user's environment from its caller: the host passes the
   user's shell to `LocalEnvironment::with_user_shell`. Copying named parent
   variables into a cleared child (`crates/verona-exec/src/login.rs`) is

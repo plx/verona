@@ -187,7 +187,7 @@ impl TextSize {
     #[must_use]
     pub fn measure(text: &str, estimator: &(impl TokenEstimator + ?Sized)) -> Self {
         Self {
-            bytes: len_u64(text),
+            bytes: ByteSize::from_len(text.len()).get(),
             tokens: estimator.count_text(text).tokens,
             lines: line_count(text),
         }
@@ -493,7 +493,7 @@ impl Spiller {
         Ok(SpillPage {
             handle: *handle,
             text: text.to_owned(),
-            offset: len_u64(&full[..start]),
+            offset: ByteSize::from_len(start).get(),
             first_line,
             last_line,
             total,
@@ -596,8 +596,8 @@ impl Spiller {
             kept,
             elided,
             output: TextSize::measure(&output, estimator),
-            head_bytes: len_u64(head),
-            tail_bytes: len_u64(tail),
+            head_bytes: ByteSize::from_len(head.len()).get(),
+            tail_bytes: ByteSize::from_len(tail.len()).get(),
             first_elided_line,
             last_elided_line,
         };
@@ -663,20 +663,11 @@ fn percent_of(value: u64, percent: u8) -> u64 {
 }
 
 fn newlines(text: &str) -> u64 {
-    len_u64_count(text.bytes().filter(|&b| b == b'\n').count())
+    text.bytes().map(|b| u64::from(b == b'\n')).sum()
 }
 
 fn line_count(text: &str) -> u64 {
     newlines(text) + u64::from(!text.is_empty() && !text.ends_with('\n'))
-}
-
-fn len_u64(text: &str) -> u64 {
-    len_u64_count(text.len())
-}
-
-fn len_u64_count(count: usize) -> u64 {
-    // `usize` is at most 64 bits on every supported target.
-    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 fn to_usize(value: u64) -> usize {
@@ -976,7 +967,7 @@ mod tests {
         let record = out.record.expect("truncated");
         let full = format!("{first}\n{second}");
         assert_eq!(spiller.resolve(&record.handle).expect("resolves"), full);
-        assert_eq!(record.original.bytes, len_u64(&full));
+        assert_eq!(record.original.bytes, ByteSize::from_len(full.len()).get());
 
         let content = &out.result.content;
         assert_eq!(content.len(), 3);
@@ -986,7 +977,7 @@ mod tests {
             ToolContent::image(MediaType::IMAGE_JPEG, "BB==")
         );
         let text = content[1].as_text().expect("text block");
-        assert_eq!(len_u64(text), record.output.bytes);
+        assert_eq!(ByteSize::from_len(text.len()).get(), record.output.bytes);
         assert!(text.starts_with("line 0001\n"));
         assert!(text.ends_with("line 0005\n"));
         assert_eq!(out.result.structured, Some(json!({"exit": 0})));

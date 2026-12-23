@@ -37,9 +37,9 @@ fn endpoints_are_checked_before_building_a_client() {
     }
 }
 
-fn backend(server: &MockServer) -> LocalBackend {
+fn backend(base: &str) -> LocalBackend {
     let config: LocalConfig = serde_json::from_value(json!({
-        "endpoint": format!("{}/private/v1/chat/completions", server.uri()), "model":"fixture-classifier",
+        "endpoint": format!("{base}/private/v1/chat/completions"), "model":"fixture-classifier",
         "user_template":"{{ question }}\n{{ options }}\n{{ state }}", "system_prompt":"Pick one letter.",
         "chat_template_kwargs":{"enable_thinking":false}
     })).expect("fixture configuration");
@@ -68,7 +68,7 @@ async fn chat_requests_score_each_question_and_normalize_only_the_offered_option
         .expect(2)
         .mount(&server)
         .await;
-    let model = backend(&server);
+    let model = backend(&server.uri());
     let questions = [
         DecisionQuestion::yes_no("Is the file present?").unwrap(),
         DecisionQuestion::choice(
@@ -113,7 +113,7 @@ async fn chat_requests_score_each_question_and_normalize_only_the_offered_option
 #[tokio::test]
 async fn missing_scores_and_invalid_responses_escalate_without_a_partial_batch() {
     let server = MockServer::start().await;
-    let model = backend(&server);
+    let model = backend(&server.uri());
     let q = DecisionQuestion::yes_no("Continue?").unwrap();
     for body in [
         response(&json!({"token":"A","logprob":-0.3,"top_logprobs":[token("A",0.8)]})),
@@ -149,7 +149,7 @@ async fn missing_scores_and_invalid_responses_escalate_without_a_partial_batch()
 #[tokio::test]
 async fn empty_batches_and_too_many_options_do_not_send_a_request() {
     let server = MockServer::start().await;
-    let model = backend(&server);
+    let model = backend(&server.uri());
     let state = DecisionState::builder().build();
     assert_eq!(model.answer(&state, &[]).await.unwrap().answers, []);
     let q = DecisionQuestion::choice(
@@ -162,4 +162,19 @@ async fn empty_batches_and_too_many_options_do_not_send_a_request() {
         Err(DecisionError::Unsupported { .. })
     ));
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_decision_state() {
+    let question = [DecisionQuestion::yes_no("Continue?").unwrap()];
+    let errors = verona_testkit::redirect::refused(async |base: String| {
+        backend(&base)
+            .answer(&DecisionState::builder().build(), &question)
+            .await
+    })
+    .await;
+    for (status, error) in errors {
+        assert!(matches!(error, DecisionError::Unavailable { .. }));
+        assert!(error.to_string().contains(status.as_str()), "{error}");
+    }
 }

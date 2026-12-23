@@ -6,6 +6,7 @@ use std::{borrow::Borrow, collections::BTreeMap, fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
+use verona_types::{FrontMatter, UnclosedFrontMatter};
 
 /// The most characters a skill name may have.
 const MAX_NAME_CHARS: usize = 64;
@@ -189,26 +190,16 @@ impl Skill {
     /// # Errors
     /// Reports missing delimiters, malformed YAML, invalid fields or a directory mismatch.
     pub fn parse(directory_name: &str, text: &str) -> Result<Self, Error> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let mut lines = text.split_inclusive('\n');
-        let first = lines.next().ok_or(Error::Delimiter("opening"))?;
-        if first.trim_end() != "---" {
-            return Err(Error::Delimiter("opening"));
-        }
-        let mut offset = first.len();
-        for line in lines {
-            if line.trim_end() == "---" {
-                let metadata: Metadata = serde_saphyr::from_str(&text[first.len()..offset])
-                    .map_err(|err| Error::Yaml(Box::new(err)))?;
-                metadata.validate(directory_name)?;
-                return Ok(Self {
-                    metadata,
-                    body: text[offset + line.len()..].to_owned(),
-                });
-            }
-            offset += line.len();
-        }
-        Err(Error::Delimiter("closing"))
+        let file =
+            FrontMatter::split(text).map_err(|UnclosedFrontMatter| Error::Delimiter("closing"))?;
+        let yaml = file.yaml().ok_or(Error::Delimiter("opening"))?;
+        let metadata: Metadata =
+            serde_saphyr::from_str(yaml).map_err(|err| Error::Yaml(Box::new(err)))?;
+        metadata.validate(directory_name)?;
+        Ok(Self {
+            metadata,
+            body: file.body().to_owned(),
+        })
     }
 }
 
