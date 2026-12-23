@@ -11,8 +11,8 @@
 //!   parameters and further aliases. The rule finds the alias in the file, in
 //!   the crate, or in the workspace crate that a `use` or a path names.
 //! - `type Err = String;` or `type Error = &'static str;` in the
-//!   implementation of a trait for a `pub` type is a finding too, because the
-//!   trait's public methods, such as `from_str`, return it.
+//!   implementation of a trait for a `pub` type of the crate is a finding too,
+//!   because the trait's public methods, such as `from_str`, return it.
 //!
 //! The subject is the file, and the key is the function's or associated
 //! type's item-scoped name, such as `trait PromptClient::fn get`.
@@ -22,11 +22,12 @@
 //! The rule does not look at `verona-cli`, which is not a library, or at an
 //! error that is another type without a cause, such as `Vec<String>`.
 //! `deny.toml` keeps `anyhow` out of the library crates. The rule does not
-//! see a function or an alias that a macro generates, an alias that another
-//! crate re-exports under a new name or that a glob `use` brings in from
-//! another crate, or an associated type with another name. It matches names,
-//! so two aliases of one name in one crate are both tried unless one of them
-//! is in the file.
+//! see a function or an alias that a macro generates, an alias that a glob
+//! `use` brings in from another crate, or an associated type with another
+//! name. It does not follow a `pub use`, so it does not see an alias that is
+//! re-exported from another crate or under a new name. It matches names, so
+//! two aliases of one name in one crate are both tried unless one of them is
+//! in the file.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -362,6 +363,7 @@ mod tests {
             "Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>",
             "impl Iterator<Item = Result<u8, String>> + '_",
             "Box<dyn Fn(u8) -> Result<u8, String>>",
+            "fn(u8) -> Result<u8, String>",
             "Result<Result<u8, String>, ReadError>",
         ] {
             assert_eq!(keys(&returning("", ty)), [("fn read", 2)], "{ty}");
@@ -373,6 +375,7 @@ mod tests {
             "BTreeMap<u8, String>",
             "Result<(), Vec<String>>",
             "Box<dyn Fn(Result<u8, String>)>",
+            "fn(Result<u8, String>)",
         ] {
             assert_none(&returning("", ty));
         }

@@ -214,6 +214,7 @@ fn written(ty: &Type) -> Written {
         Type::Tuple(t) => Written::new("()", t.elems.iter().map(written).collect()),
         Type::Paren(p) => written(&p.elem),
         Type::Group(g) => written(&g.elem),
+        Type::FnPtr(f) => Written::new("fn", output(&f.output)),
         Type::ImplTrait(i) => Written::new("impl", bounds(&i.bounds)),
         Type::TraitObject(o) => Written::new("dyn", bounds(&o.bounds)),
         _ => Written::new("_", Vec::new()),
@@ -230,6 +231,14 @@ fn bounds(bounds: &Punctuated<TypeParamBound, Token![+]>) -> Vec<Written> {
         .collect()
 }
 
+/// What a function pointer or a `Fn() -> ..` returns.
+fn output(output: &ReturnType) -> Vec<Written> {
+    match output {
+        ReturnType::Type(_, ty) => vec![written(ty)],
+        ReturnType::Default => Vec::new(),
+    }
+}
+
 fn path(path: &syn::Path) -> Written {
     let names: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
     let args = match path.segments.last().map(|s| &s.arguments) {
@@ -242,10 +251,7 @@ fn path(path: &syn::Path) -> Written {
                 _ => None,
             })
             .collect(),
-        Some(PathArguments::Parenthesized(args)) => match &args.output {
-            ReturnType::Type(_, ty) => vec![written(ty)],
-            ReturnType::Default => Vec::new(),
-        },
+        Some(PathArguments::Parenthesized(args)) => output(&args.output),
         Some(PathArguments::None) | None => Vec::new(),
     };
     Written::new(&names.join("::"), args)
