@@ -1,13 +1,14 @@
 //! What a compaction shows again of the goals of the open scopes (#1352).
 
-use super::handles::{call, compact, open};
+use super::handles::{call, compact, open, roles};
 use super::openings::{
     called, command_to, finish_top, fixture, look, retry_top, titled, transitions, uncounted,
 };
 use super::*;
+use crate::checks::{Check, CheckStatus};
 use verona_content::block::ContentBlock;
 use verona_model::entry::Retention;
-use verona_model::id::ObjectRef;
+use verona_model::id::{ObjectRef, OperationId};
 use verona_model::proposal::{Decision, Proposal, ProposalKind, ProposalSurface, Verdict};
 use verona_model::refs::SourceRef;
 use verona_model::scope::{Declaration, Scope, ScopeDraft};
@@ -269,16 +270,78 @@ fn host_scope(agent: &mut AgentLoop, goal_ref: ObjectRef) {
 
 #[tokio::test]
 async fn a_goal_that_a_host_stored_as_plain_text_is_shown_as_it_is() {
+    let quoted = "\"Sort the inbox.\"";
+    for (media_type, stored, text) in [
+        (
+            MediaType::TEXT_UTF8,
+            "Sort the \"inbox\".",
+            "Sort the \"inbox\".",
+        ),
+        // This one also reads as a JSON string, which the last one is.
+        (MediaType::TEXT_UTF8, quoted, quoted),
+        (MediaType::JSON, quoted, "Sort the inbox."),
+    ] {
+        let (mut agent, p, _) = fixture([0, 0]);
+        let stored = agent.session().put(&media_type, stored.as_bytes());
+        host_scope(&mut agent, stored.unwrap());
+        let handle = newest(&agent);
+        compact(&mut agent, &p).await;
+        assert_eq!(stated(&mut agent, &p).await, [goal(&handle, text)]);
+        let (accepted, opened) = call(&mut agent, &p, "scope_retry", json!({})).await;
+        assert!(accepted);
+        assert_eq!(opened, format!("Opened {}. {text}", newest(&agent)));
+    }
+}
+
+#[tokio::test]
+async fn a_goal_whose_bytes_were_stored_before_as_plain_text_is_still_decoded() {
     let (mut agent, p, _) = fixture([0, 0]);
     let text = "Sort the \"inbox\".";
-    let stored = agent.session().put(&MediaType::TEXT_UTF8, text.as_bytes());
-    host_scope(&mut agent, stored.unwrap());
-    let handle = newest(&agent);
+    let bytes = serde_json::to_vec(text).unwrap();
+    agent.session().put(&MediaType::TEXT_UTF8, &bytes).unwrap();
+    let handle = enter_scope(&mut agent, &p, json!({"goal":text})).await;
     compact(&mut agent, &p).await;
     assert_eq!(stated(&mut agent, &p).await, [goal(&handle, text)]);
-    let (accepted, opened) = call(&mut agent, &p, "scope_retry", json!({})).await;
-    assert!(accepted);
-    assert_eq!(opened, format!("Opened {}. {text}", newest(&agent)));
+}
+
+#[tokio::test]
+async fn a_repair_scope_shows_its_brief_and_names_the_check_that_failed() {
+    let (mut agent, p, _) = fixture([0, 0]);
+    let outer = enter_scope(&mut agent, &p, json!({"goal":"Read every input."})).await;
+    let config = roles().flags(["checks.after_edit=test -f marker"]).load();
+    agent.session_mut().apply_config(&config.unwrap()).unwrap();
+    let s = agent.session();
+    let check = Check::after_round(s, true, None).unwrap().unwrap();
+    let operation: OperationId = s.next_id();
+    let events = check.after_result(
+        s,
+        s.state(),
+        operation,
+        s.event_ref(s.next_id()),
+        &ToolResult::error("no marker"),
+        CheckStatus::Known { exit: Some(1) },
+    );
+    let events = events.unwrap();
+    agent.session_mut().commit(events).unwrap();
+    let repair = newest(&agent);
+    let expected = [
+        goal(&outer, "Read every input."),
+        format!(
+            "Attempt {repair} is still open. Its goal in brief:\nRepair the failed check: test -f marker"
+        ),
+    ];
+    for _ in 0..2 {
+        compact(&mut agent, &p).await;
+        let load = transitions(&agent).pop().unwrap();
+        let EntryBody::Content { source_refs, .. } = &load.entries[1].body else {
+            panic!("a message states the goal");
+        };
+        let failed = SourceRef::Operation {
+            operation_id: operation,
+        };
+        assert_eq!(source_refs[1..], [failed]);
+        assert_eq!(stated(&mut agent, &p).await, expected);
+    }
 }
 
 #[tokio::test]

@@ -4,6 +4,20 @@ use super::*;
 use verona_catalog::snapshot::from_models_dev_value;
 use verona_model::id::AttemptId;
 
+/// The settings that give the compaction role a model of its own.
+pub(super) fn roles() -> verona_config::load::Loader {
+    verona_config::load::Loader::new().defaults(toml::toml! {
+        [roles.main]
+        [roles.compaction]
+        [providers.priority]
+        global = ["scripted"]
+        [providers.scripted.roles.main]
+        model = "normal"
+        [providers.scripted.roles.compaction]
+        model = "compact"
+    })
+}
+
 /// An agent whose main model accepts far less input than its compaction model.
 pub(super) fn compacting() -> (AgentLoop, Arc<ScriptedProvider>) {
     let limits =
@@ -13,19 +27,7 @@ pub(super) fn compacting() -> (AgentLoop, Arc<ScriptedProvider>) {
         None,
     )
     .unwrap();
-    let settings = verona_config::load::Loader::new()
-        .defaults(toml::toml! {
-            [roles.main]
-            [roles.compaction]
-            [providers.priority]
-            global = ["scripted"]
-            [providers.scripted.roles.main]
-            model = "normal"
-            [providers.scripted.roles.compaction]
-            model = "compact"
-        })
-        .load()
-        .unwrap();
+    let settings = roles().load().unwrap();
     let (mut agent, provider) =
         pressure::configured_agent(Script::new(), ApprovalMode::AcceptAll, catalog, &settings);
     for name in ["scope_raise", "scope_retry"] {

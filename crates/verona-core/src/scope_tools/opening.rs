@@ -35,7 +35,7 @@ use verona_model::state::SessionState;
 use verona_model::transition::{Append, ContextTransition, NewEntry, TransitionError, append};
 use verona_model::tree::Path;
 use verona_tokens::estimator::TokenEstimator;
-use verona_types::BaselineTokens;
+use verona_types::{BaselineTokens, MediaType};
 
 /// How the model is told of a result contract. `opened` names what it closes.
 pub(crate) fn contract_text(opened: &str, contract: &Value) -> String {
@@ -77,18 +77,24 @@ fn opened_with<'s>(
 
 /// The goal as the working context shows it: the brief, or the full statement
 /// when there is none (spec 6.1). The engine stores a goal as a JSON string. A
-/// host that commits a scope of its own can have stored plain text (#683).
+/// host that commits a scope of its own can have stored plain text, which is
+/// shown as it is, also when it reads as a JSON string (#683).
 pub(super) fn shown_goal(s: &Session, scope: &Scope) -> Result<String, LoopError> {
     let object = scope.shown_goal_ref();
-    let decoded = read_object(s, object);
-    if matches!(decoded, Err(SettingsError::Decode { .. })) {
-        let stored = s.store().get(object.as_digest());
-        let stored = stored.map_err(SettingsError::from)?;
-        if let Ok(text) = String::from_utf8(stored.bytes) {
-            return Ok(text);
-        }
+    let stored = s.store().get(object.as_digest());
+    let stored = stored.map_err(SettingsError::from)?;
+    // The store keeps the media type of the first writer, so the engine's JSON
+    // can be marked as plain text.
+    let encoded = stored.meta.media_type == MediaType::JSON
+        || matches!(
+            scope.goal_authority(),
+            ActorRef::Model { .. } | ActorRef::Harness | ActorRef::Command { .. }
+        );
+    if encoded && let Ok(text) = serde_json::from_slice(&stored.bytes) {
+        return Ok(text);
     }
-    Ok(decoded?)
+    // Bytes that are not text at all give the decoding error.
+    String::from_utf8(stored.bytes).or_else(|_| Ok(read_object(s, object)?))
 }
 
 /// States the goal of an open attempt with its handle, which the content that
