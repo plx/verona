@@ -1,4 +1,4 @@
-//! Import Claude Code command files and subagent profiles into Verona definitions (#238).
+//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1328).
 
 mod arguments;
 mod discovery;
@@ -19,11 +19,16 @@ use thiserror::Error;
 use verona_types::FrontMatter;
 
 /// Host information for resolving tool complements, MCP server selections and model aliases.
-/// Populate this with the host's available tools and locally configured model choices.
+/// Populate this with every tool that a child session can have and the locally
+/// configured model choices.
 #[derive(Debug, Default)]
 pub struct Sources {
-    /// Available Verona tool names used when importing a deny-list without an allow-list.
+    /// The Verona tools that the host registers. A deny-list without an
+    /// allow-list allows these and [`Self::engine_tools`], except the denied ones.
     pub tools: BTreeSet<String>,
+    /// The tools that the engine adds itself. Claude Code has no name of its
+    /// own for most of them, so a deny-list can also use their Verona names (#1328).
+    pub engine_tools: BTreeSet<String>,
     /// Claude model aliases that this host can resolve to concrete models.
     pub models: BTreeMap<String, ModelPin>,
 }
@@ -297,7 +302,7 @@ pub fn agent(
     if let Some(deny) = deny {
         let denied = tools::names("disallowedTools", &deny, sources, &mut warnings)?;
         allowed
-            .get_or_insert_with(|| sources.tools.clone())
+            .get_or_insert_with(|| &sources.tools | &sources.engine_tools)
             .retain(|t| !denied.contains(t));
     }
     Ok(Imported {

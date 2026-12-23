@@ -24,7 +24,7 @@ mod web_summary;
 mod patch;
 
 pub(crate) use skills::install_skill_tool;
-pub(crate) use spill_reader::install_spill_reader;
+pub(crate) use spill_reader::{NAME as READ_SPILL, install_spill_reader};
 pub(crate) use web_search::{Offer, Sent, ToolChange};
 
 use std::path::{Path, PathBuf};

@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1329).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1328, #1329).
 
 pub(crate) mod blocking;
 mod child_tools;
@@ -35,6 +35,7 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 use verona_config::{load::Config, lock::FileLock};
+use verona_context::archive::ArchiveTools;
 use verona_exec::env::Environment;
 use verona_model::{
     apply::Payload,
@@ -48,6 +49,7 @@ use verona_protocol::{
     command::{ClientCommand, Command, CommandId},
     event::{ErrorInfo, ErrorKind, Rejection},
 };
+use verona_provider::request::ToolLoad;
 use verona_store::{
     journal::{Journal, SqliteJournal},
     layout::ProjectStore,
@@ -312,6 +314,24 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The names of the tools that an engine can add to a session, beyond the
+    /// tools that the host registers in its [`LoopSetup`]. A host that turns a
+    /// deny-list into a list of allowed tools needs both, or it also denies
+    /// these (#1328).
+    ///
+    /// Debug builds check this list each time a session starts.
+    pub const TOOLS: [&'static str; 9] = [
+        child_tools::SPAWN,
+        child_tools::SEND,
+        child_tools::WAIT,
+        ArchiveTools::NAMES[0],
+        ArchiveTools::NAMES[1],
+        crate::scheduler::READ_SPILL,
+        verona_skills::load::NAME,
+        ToolLoad::SEARCH,
+        verona_context::tool_search::DISPATCH,
+    ];
+
     /// Creates or resumes a session, returning a handle to its single writer.
     /// A repeated start command returns its original session, even after the
     /// engine is restarted. Use `SessionHandle::submit` for other commands.
@@ -623,7 +643,7 @@ impl Engine {
         new_child: Option<&children::InitialTask>,
     ) -> Result<AgentLoop, ErrorInfo> {
         if self.builder.archive {
-            session.archive = Some(verona_context::archive::ArchiveTools::new(
+            session.archive = Some(ArchiveTools::new(
                 self.builder.store.clone(),
                 self.builder.project.project_id.clone(),
                 session.id(),
@@ -654,10 +674,17 @@ impl Engine {
         if let Some(client) = client {
             client.declare(&mut setup.preamble);
         }
+        let host = setup.tools.clone();
         if self.builder.child_profiles.is_some() {
             child_tools::install(self, &starting.session, &mut setup)?;
         }
         let mut agent = starting.start(setup).map_err(run_error)?;
+        for tool in agent.setup.tools.names() {
+            debug_assert!(
+                host.contains(tool) || Self::TOOLS.contains(&tool),
+                "the engine added {tool}, so list it in Engine::TOOLS"
+            );
+        }
         if !self.builder.hooks.is_empty() {
             agent
                 .stage_hooks(self.builder.hooks.clone())

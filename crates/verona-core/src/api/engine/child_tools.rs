@@ -24,6 +24,10 @@ use verona_tools::{
 };
 use verona_types::RoleId;
 
+pub(super) const SPAWN: &str = "child_spawn";
+pub(super) const SEND: &str = "child_send";
+pub(super) const WAIT: &str = "child_wait";
+
 #[derive(Debug, Clone, Copy)]
 enum Action {
     Spawn,
@@ -34,9 +38,9 @@ enum Action {
 impl Action {
     const fn name(self) -> &'static str {
         match self {
-            Self::Spawn => "child_spawn",
-            Self::Send => "child_send",
-            Self::Wait => "child_wait",
+            Self::Spawn => SPAWN,
+            Self::Send => SEND,
+            Self::Wait => WAIT,
         }
     }
 }

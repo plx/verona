@@ -1,4 +1,4 @@
-//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1328).
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
@@ -11,6 +11,7 @@ use verona_commands::{
     discover::{self, Cause, Origin},
 };
 use verona_config::paths::StorageLayout;
+use verona_core::api::Engine;
 use verona_tools::registry::ToolRegistry;
 
 #[derive(verona_log::Loggable)]
@@ -163,18 +164,8 @@ pub(super) fn load(
     if claude {
         let homes = crate::settings::harness_homes();
         let sources = Sources {
-            tools: tools
-                .names()
-                .chain([
-                    "child_spawn",
-                    "child_send",
-                    "child_wait",
-                    "read_spill",
-                    "archive_search",
-                    "archive_load",
-                ])
-                .map(str::to_owned)
-                .collect(),
+            tools: tools.names().map(str::to_owned).collect(),
+            engine_tools: Engine::TOOLS.map(str::to_owned).into(),
             models,
         };
         let imported = claude::discover_agents(project, homes.claude.as_deref(), &sources);

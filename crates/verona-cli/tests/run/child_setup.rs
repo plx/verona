@@ -1,7 +1,8 @@
 //! A new child of a resumed session starts like a child of a new session, and
 //! a session that already has a preamble replays it (#1282). The preamble of a
 //! child is for the model that the child starts on (#1294), and so is the
-//! preamble of a session that a client starts on a server (#1329).
+//! preamble of a session that a client starts on a server (#1329). A Claude agent with
+//! `disallowedTools` loses only those (#1328).
 
 use super::catalog_resume::resume_and_send;
 use super::search_epoch::{check, later_epochs};
@@ -12,6 +13,7 @@ use crate::{response_with, responses_reply, thinking_first};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 use tokio::process::Command;
+use verona_core::api::Engine;
 
 /// The prompt that has a parent start a child and wait for it.
 const DELEGATE: &str = "Delegate the task.";
@@ -420,13 +422,8 @@ const ON_ANTHROPIC: &str = "
     providers.anthropic.roles.main.model = 'claude-sonnet-5-5'
 ";
 
-/// Writes the files that a session which starts today reads. The server and
-/// the hook need a trusted checkout.
-fn upgrade(project: &Project) {
-    configure(&project.fixture, CURRENT);
-    project.write("AGENTS.md", "Follow the current instructions.");
-    let skill = "---\nname: guide\ndescription: Current guide.\n---\nGuide.";
-    project.write(".verona/skills/guide/SKILL.md", skill);
+/// Adds an MCP server to the checkout, which has to be trusted.
+fn add_mcp_server(project: &Project) {
     let server =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
     let server = json!({"command":"python3","args":[server,"legacy"]});
@@ -434,6 +431,16 @@ fn upgrade(project: &Project) {
         ".mcp.json",
         json!({"mcpServers":{"local":server}}).to_string(),
     );
+}
+
+/// Writes the files that a session which starts today reads. The server and
+/// the hook need a trusted checkout.
+fn upgrade(project: &Project) {
+    configure(&project.fixture, CURRENT);
+    project.write("AGENTS.md", "Follow the current instructions.");
+    let skill = "---\nname: guide\ndescription: Current guide.\n---\nGuide.";
+    project.write(".verona/skills/guide/SKILL.md", skill);
+    add_mcp_server(project);
     let hook = json!({"type":"command","command":"echo hooked >&2; exit 2"});
     project.write(
         ".claude/settings.json",
@@ -845,5 +852,80 @@ async fn an_agent_gets_only_the_tools_that_its_profile_lists_on_any_model() {
             assert_eq!(refused, deferred, "{case}: {result}");
             assert_eq!(result.contains("notes"), !deferred, "{case}: {result}");
         }
+    }
+}
+
+/// A Claude agent with `disallowedTools` starts with the same tools as one
+/// without it, except those. On this window Verona holds back every MCP tool,
+/// and the agent can still load one (#1328).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
+    let steps = vec![
+        ("tool_search", json!({"query":"mcp__local__echo"})),
+        (
+            "call_tool",
+            json!({"name":"mcp__local__echo","arguments":{"value":1}}),
+        ),
+        ("load_skill", json!({"name":"guide"})),
+    ];
+    let project = Project::new(json!({"task":TASK,"agent":"worker"}), steps).await;
+    project.git(&["init", "--quiet"]);
+    add_mcp_server(&project);
+    let trust = project.command("trust").arg("--yes").output().await;
+    assert!(trust.expect("trust").status.success());
+    let start = Start::With(&["-c", "permissions.allow=['mcp__local__echo']"]);
+
+    let mut unlimited: Vec<String> = Vec::new();
+    for (denial, denied) in [
+        ("", &[][..]),
+        ("disallowedTools: Edit", &["edit", "multi_edit"]),
+        ("disallowedTools: archive_load", &["archive_load"]),
+        ("disallowedTools: load_skill", &["load_skill"]),
+        ("disallowedTools: call_tool", &["call_tool"]),
+        ("disallowedTools: tool_search", &["tool_search"]),
+        (
+            "disallowedTools: [tool_search, call_tool]",
+            &["tool_search", "call_tool"],
+        ),
+    ] {
+        project.split("anthropic", LOCAL);
+        project.restore();
+        let agent = format!("---\nname: worker\ndescription: Work\n{denial}\n---\nWork.");
+        project.write(".claude/agents/worker.md", agent);
+        let (_, sent) = project.send(start, DELEGATE).await;
+        let sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
+        let [first, .., last] = &sent[..] else {
+            panic!("{} requests, {denial}", sent.len());
+        };
+        if denial.is_empty() {
+            unlimited = first.tools().into_iter().map(str::to_owned).collect();
+            for tool in Engine::TOOLS {
+                assert!(unlimited.iter().any(|name| name == tool), "{tool}");
+            }
+        }
+        let tools = first.tools();
+        assert!(denied.iter().all(|tool| !tools.contains(tool)), "{denial}");
+        let searches = !["tool_search", "call_tool"]
+            .iter()
+            .any(|tool| denied.contains(tool));
+        if searches {
+            let expected = unlimited.iter().map(String::as_str);
+            let expected: Vec<_> = expected.filter(|name| !denied.contains(name)).collect();
+            assert_eq!(tools, expected, "{denial}");
+        } else {
+            // Verona holds nothing back from an agent that can't load it.
+            assert!(tools.contains(&"mcp__local__echo"), "{denial}");
+        }
+        let results = last.results();
+        let [_, (called, _), (skill, _)] = &results[..] else {
+            panic!("{results:?}, {denial}");
+        };
+        assert_eq!(
+            called.contains("from fixture"),
+            searches,
+            "{denial}: {called}"
+        );
+        let refused = skill.contains("unknown tool");
+        assert_eq!(refused, denied.contains(&"load_skill"), "{denial}: {skill}");
     }
 }

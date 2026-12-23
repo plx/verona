@@ -1,4 +1,4 @@
-//! Translate common Claude tool declarations to Verona's exact tool names (#238, #744),
+//! Translate common Claude tool declarations to Verona's exact tool names (#238, #744, #1328),
 //! and spot a misspelled tool limit (#1234).
 
 use super::{ClaudeImportError, Sources};
@@ -78,6 +78,8 @@ pub(super) fn names(
                 result.extend(["child_spawn", "child_send", "child_wait"].map(str::to_owned));
             } else if let Some(tools) = group(name) {
                 result.extend(tools.iter().map(|tool| (*tool).to_owned()));
+            } else if denied && sources.engine_tools.contains(name) {
+                result.insert(name.to_owned());
             } else if denied {
                 return Err(ClaudeImportError::Unsupported(format!("{field}: {name}")));
             } else {

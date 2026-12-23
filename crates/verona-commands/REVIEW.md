@@ -18,6 +18,11 @@ to `verona-commands`.
   `Edit` on an agent removes `edit`, `multi_edit` and `apply_patch`.
   `Write` is separate. An `Edit` permission in a command's `allowed-tools`
   also requests `write` (`src/claude/tools.rs`).
+- A deny-list without an allow-list keeps every other tool of the host and of
+  the engine (`Sources::tools`, `Sources::engine_tools`). A host passes
+  `verona_core::api::Engine::TOOLS` for the second. A denial can use a Verona
+  name only for an engine tool. A denied `edit` is refused, because it would
+  leave `multi_edit` and `apply_patch`.
 - Requested tools stay requests. `tool_grants` reach a scope only when the
   user grants them, and only for a command with a result contract
   (`CommandGrant`, `crates/verona-core/src/commands.rs`). An agent's
