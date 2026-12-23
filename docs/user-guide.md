@@ -521,7 +521,7 @@ printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest 
 
 A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session whose model was chosen with `--model`, or later by a client, can use only the provider recorded with that choice. Any other session can use each provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
-The resumed session keeps the system prompt, instructions and tool definitions that it recorded when it started. A new [child session](#delegate-to-a-child-session) that it starts gets them from your current files and configuration instead, as a child of a new session does. The child's permission mode is never wider than that of the resumed session.
+The resumed session keeps the system prompt, instructions and tool definitions that it recorded. A change to your settings can still [turn off its web search](configuration.md#web-search). A new [child session](#delegate-to-a-child-session) that it starts gets its prompt, instructions and tools from your current files and configuration instead, as a child of a new session does. The child's permission mode is never wider than that of the resumed session.
 
 ## Confine the local shell
 

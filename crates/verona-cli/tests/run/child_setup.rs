@@ -75,20 +75,27 @@ impl Sent {
         tools.filter_map(|tool| tool["name"].as_str()).collect()
     }
 
-    /// The bytes of the system prompt and of the tools.
-    fn preamble(&self) -> [&str; 2] {
+    /// The bytes of the tools and of each part of the system prompt.
+    fn preamble(&self) -> Vec<String> {
         let system = if self.openai() {
             "instructions"
         } else {
             "system"
         };
-        [system, "tools"].map(|field| {
+        let mut parts = Vec::from([system, "tools"].map(|field| {
             let name = format!("\"{field}\":");
             let (_, rest) = self.text.split_once(&name).expect("a preamble field");
             let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
             values.next().expect("a value").expect("JSON");
-            &rest[..values.byte_offset()]
-        })
+            rest[..values.byte_offset()].to_owned()
+        }));
+        if self.openai() {
+            // `instructions` holds only the first block of the prompt.
+            let items = self.conversation().iter();
+            let blocks = items.take_while(|item| item["role"] == "system");
+            parts.extend(blocks.map(Value::to_string));
+        }
+        parts
     }
 
     /// The body without the time at which the preamble was assembled.
@@ -340,8 +347,10 @@ async fn a_child_starts_the_same_under_run_resume_and_serve() {
                 // A new session has `edit` instead.
                 assert!(original[0].tools().contains(&"apply_patch"), "{case}");
                 assert_eq!(search_tools(&original[0].body).len(), 1, "{case}");
+                let preamble = original[0].preamble();
+                assert!(preamble.concat().contains("fixture greeting"), "{case}");
                 for request in &parent {
-                    assert_eq!(request.preamble(), original[0].preamble(), "{case}");
+                    assert_eq!(request.preamble(), preamble, "{case}");
                 }
                 assert_eq!(later_epochs(&project.fixture, &session), [], "{case}");
             }

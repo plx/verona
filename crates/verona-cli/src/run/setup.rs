@@ -446,6 +446,7 @@ fn startup_model(
         None => providers.resume(&recorded.settings),
     }?;
     // The session can still run when the current settings have no usable model.
+    // A child reports the problem to its parent if it cannot start or run.
     Ok(new.unwrap_or(resumed))
 }
 
