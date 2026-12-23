@@ -511,6 +511,8 @@ Engine clients reopen a session with `resume_session`. The engine acquires its w
 
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
 
+A process that is killed while it creates a session can leave a file in the project's `sessions` directory that holds no session yet. `verona run`, `verona usage`, `verona sessions list` and `verona inspect` pass over it, unless you select it with `--session`. The session had accepted nothing, so nothing is lost. Verona leaves the file in place, because another process may be creating a session there at that moment. If one of these commands looks through the sessions and cannot read a file for another reason, such as damage, it stops and names the session.
+
 ## Find and resume a session
 
 `verona sessions` lists sessions in the current project, most recently used first. Use `-C DIR` to choose a project. Listing and showing a session work offline with read-only storage access.
