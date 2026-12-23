@@ -1,15 +1,16 @@
 //! A new child of a resumed session starts like a child of a new session, and
 //! a session that already has a preamble replays it (#1282). The preamble of a
-//! child is for the model that the child starts on (#1294).
+//! child is for the model that the child starts on (#1294), and so is the
+//! preamble of a session that a client starts on a server (#1329).
 
 use super::catalog_resume::resume_and_send;
 use super::search_epoch::{check, later_epochs};
-use super::{Fixture, Mock, MockServer, ResponseTemplate, method};
+use super::{DEADLINE, Fixture, Mock, MockServer, ResponseTemplate, method, start_client, timeout};
 use crate::chat::frame;
 use crate::web_search::{completed, configure, search_tools};
 use crate::{response_with, responses_reply, thinking_first};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use tokio::process::Command;
 
 /// The prompt that has a parent start a child and wait for it.
@@ -338,6 +339,39 @@ impl Project {
             }
         };
         (session, self.sent().await.split_off(earlier))
+    }
+
+    /// Has one server start a session with each of these `controls`. Returns the
+    /// request that each session sends for its first message.
+    async fn serve_new(&self, controls: &[&Value]) -> Vec<Sent> {
+        let earlier = self.sent().await.len();
+        let (mut server, mut client) = start_client(&mut self.command("serve"));
+        client.initialize().await;
+        for (index, controls) in controls.iter().enumerate() {
+            // A repeated id would open the session of an earlier server.
+            let id = format!("start-{}", earlier + index);
+            let start = json!({"command_id":id,"controls":controls});
+            client.send(2, "session/start_session", start).await;
+            let session = client.until(|n| n["id"] == 2).await["result"]["session"].clone();
+            let subscribe = json!({"session":session});
+            client.send(3, "session/subscribe", subscribe).await;
+            client.until(|n| n["id"] == 3).await;
+            let content = json!([{"kind":"text","text":"Hello."}]);
+            let ask = json!({"command_id":"ask","session":session,"content":content});
+            client.send(4, "session/send_message", ask).await;
+            client
+                .until(|n| {
+                    n["params"]["session"] == session
+                        && n["params"]["event"]["type"] == "invocation_finished"
+                })
+                .await;
+        }
+        drop(client);
+        let status = timeout(DEADLINE, server.wait()).await.expect("exits");
+        assert!(status.expect("wait for the server").success());
+        let sent = self.sent().await.split_off(earlier);
+        assert_eq!(sent.len(), controls.len());
+        sent
     }
 
     async fn sent(&self) -> Vec<Sent> {
@@ -718,6 +752,55 @@ async fn a_child_on_a_model_chosen_for_its_parent_gets_the_prompt_for_that_model
         assert_eq!(child[0].body["model"], "gpt-6.2-astra", "{start:?}");
         let prompt = child[0].undated_preamble();
         assert_eq!(prompt, parent[0].undated_preamble(), "{start:?}");
+    }
+}
+
+/// The client of a server can choose the model of a session that it starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_served_session_gets_the_prompt_for_the_model_that_its_client_chose() {
+    let project = Project::new(json!({}), vec![]).await;
+    project.git(&["init", "--quiet"]);
+    project.write(".gitignore", "/home/");
+    // What `verona run` sends on the model of each provider.
+    let mut prompts = BTreeMap::new();
+    for provider in ["anthropic", "openai", LOCAL] {
+        project.split(provider, provider);
+        project.restore();
+        let (_, sent) = project.send(Start::Run, "Hello.").await;
+        prompts.insert(provider, sent[0].undated_preamble());
+    }
+
+    let none = json!([]);
+    let role = json!([{"kind":"role","role":"child"}]);
+    let pin = |provider, model| json!([{"kind":"model_override","role":"main","provider":provider,"model":model}]);
+    let claude = pin("anthropic", "claude-opus-5-6");
+    let gpt = pin("openai", "gpt-6.2-astra");
+    let local = pin(LOCAL, "demo");
+    for (main, child) in [("anthropic", LOCAL), (LOCAL, "openai")] {
+        project.split(main, child);
+        project.restore();
+        let starts = [
+            (&none, main),
+            (&role, child),
+            (&claude, "anthropic"),
+            (&gpt, "openai"),
+            (&local, LOCAL),
+            (&none, main),
+        ];
+        let sent = project
+            .serve_new(&starts.map(|(controls, _)| controls))
+            .await;
+        let mut sent_by = BTreeMap::new();
+        for ((controls, provider), sent) in starts.into_iter().zip(sent) {
+            let case = format!("{main}, {controls}");
+            assert_eq!(sent.undated_preamble(), prompts[provider], "{case}");
+            let tools = sent.tools();
+            assert_eq!(tools.contains(&"grep"), provider != LOCAL, "{case}");
+            assert_eq!(tools.contains(&"tool_search"), provider == LOCAL, "{case}");
+            // The provider's cache needs the same date too.
+            let first = sent_by.entry(provider).or_insert_with(|| sent.preamble());
+            assert_eq!(sent.preamble(), *first, "{case}");
+        }
     }
 }
 
