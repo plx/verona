@@ -321,9 +321,9 @@ fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) 
             }
         }
         Err(err) => {
-            // The hook loader keeps settings values out of its errors. The
-            // switch for Claude imports comes from an ordinary section, whose
-            // error can quote one.
+            // The hook loader's errors show a handler's name and no other
+            // settings value. The switch for Claude imports comes from an
+            // ordinary section, whose error can quote one.
             let message = match err.downcast_ref::<ConfigError>() {
                 Some(ConfigError::Invalid { key, at, .. }) => invalid_setting(key, at.clone()),
                 _ => format!("{err:#}"),

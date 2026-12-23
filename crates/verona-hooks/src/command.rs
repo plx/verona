@@ -15,7 +15,7 @@ use verona_exec::{
     process::{self, CommandSpec, ProcessExit},
 };
 
-use crate::{FailurePolicy, Handler, Outcome, Request};
+use crate::{FailurePolicy, Handler, HandlerError, HandlerKind, Outcome, Request, SetupError};
 
 pub use input::CommandEvent;
 
@@ -47,15 +47,17 @@ impl CommandHook {
     /// # Errors
     /// Rejects a missing, zero or unrepresentable timeout, or a working
     /// directory that cannot be represented as an absolute UTF-8 path.
-    pub fn new(command: CommandSpec) -> Result<Self, &'static str> {
-        let timeout = command.timeout.ok_or("command hook needs a timeout")?;
+    pub fn new(command: CommandSpec) -> Result<Self, SetupError> {
+        let timeout = command
+            .timeout
+            .ok_or(SetupError::NoTimeout(HandlerKind::Command))?;
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
-            return Err("invalid command hook timeout");
+            return Err(SetupError::Timeout(HandlerKind::Command));
         }
         let cwd = std::path::absolute(command.cwd.as_deref().unwrap_or_else(|| Path::new(".")))
-            .map_err(|_| "cannot resolve command hook working directory")?;
+            .map_err(SetupError::Directory)?;
         if cwd.to_str().is_none() {
-            return Err("command hook working directory is not UTF-8");
+            return Err(SetupError::DirectoryNotUtf8);
         }
         Ok(Self {
             policy: None,
@@ -83,28 +85,29 @@ impl Handler for CommandHook {
         self.policy.unwrap_or_default()
     }
 
-    async fn run(&self, request: &Request) -> Result<Outcome, String> {
+    async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
+        const KIND: HandlerKind = HandlerKind::Command;
         let (event, bytes) = input::encode(request, self.command.cwd.as_deref())?;
         let command = self.command.clone().stdin(bytes);
         let result = process::run(&command, future::pending())
             .await
-            .map_err(|_| "could not run command hook")?;
+            .map_err(|error| HandlerError::process(KIND, error))?;
         match result.outcome {
-            process::Outcome::TimedOut => return Err("command hook timed out".into()),
-            process::Outcome::Cancelled => return Err("command hook cancelled".into()),
+            process::Outcome::TimedOut => return Err(HandlerError::TimedOut(KIND)),
+            process::Outcome::Cancelled => return Err(HandlerError::Cancelled(KIND)),
             process::Outcome::Completed => {}
         }
         let ProcessExit::Code(code) = result.exit else {
-            return Err("command hook terminated without an exit code".into());
+            return Err(HandlerError::NoExitCode(KIND));
         };
         let CapturedStreams::Separate { stdout, stderr } = result.output else {
-            return Err("command hook output streams were combined".into());
+            return Err(HandlerError::CombinedOutput);
         };
         if stdout.is_truncated() || stderr.is_truncated() {
-            return Err("command hook output exceeded the byte limit".into());
+            return Err(HandlerError::OutputTooLarge);
         }
-        let stdout =
-            String::from_utf8(stdout.to_bytes()).map_err(|_| "command hook stdout is not UTF-8")?;
+        let stdout = String::from_utf8(stdout.to_bytes())
+            .map_err(|error| HandlerError::Stdout(error.utf8_error()))?;
         let stdout = stdout.trim();
         let outcome = output::decode(event, code, stdout, &stderr.to_lossy_string())?;
         if event == CommandEvent::PreToolUse
@@ -114,7 +117,7 @@ impl Handler for CommandHook {
                 || !(stdout.starts_with('{') && stdout.ends_with('}')))
             && !matches!(outcome, Outcome::Block { .. })
         {
-            return Err("pre-tool command hook exited unsuccessfully".into());
+            return Err(HandlerError::ExitCode);
         }
         outcome.validate(request.event.point())?;
         Ok(outcome)

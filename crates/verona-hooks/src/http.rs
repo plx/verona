@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::time::Instant;
-use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
+use verona_provider::http::{BodyError, HttpClient, HttpConfig, HttpError, ProxyConfig};
 use verona_types::{
     HttpEndpoint,
     endpoint::{HookUrl, IntoEndpoint},
 };
 
-use crate::{FailurePolicy, Handler, Outcome, Request};
+use crate::{FailurePolicy, Handler, HandlerError, HandlerKind, Outcome, Request, SetupError};
 
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 
@@ -40,13 +40,11 @@ impl HttpHook {
         endpoint: impl IntoEndpoint<HookUrl>,
         timeout: Duration,
         policy: FailurePolicy,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, SetupError> {
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
-            return Err("invalid HTTP hook timeout");
+            return Err(SetupError::Timeout(HandlerKind::Http));
         }
-        let endpoint = endpoint
-            .into_endpoint()
-            .map_err(|_| "invalid HTTP hook URL")?;
+        let endpoint = endpoint.into_endpoint().map_err(SetupError::Url)?;
         let client = HttpClient::single_request(HttpConfig {
             connect_timeout: timeout,
             first_byte_timeout: None,
@@ -55,7 +53,7 @@ impl HttpHook {
             max_error_body_bytes: 0,
             ..HttpConfig::default()
         })
-        .map_err(|_| "cannot configure HTTP hook client")?;
+        .map_err(SetupError::Client)?;
         Ok(Self {
             client,
             endpoint,
@@ -64,7 +62,7 @@ impl HttpHook {
         })
     }
 
-    async fn exchange(&self, request: &Request) -> Result<Outcome, String> {
+    async fn exchange(&self, request: &Request) -> Result<Outcome, HandlerError> {
         let post = self
             .client
             .post(self.endpoint.as_url().clone())
@@ -74,20 +72,37 @@ impl HttpHook {
             .send(post)
             .await
             .map_err(|error| match error.status() {
-                Some(status) => format!("HTTP hook returned status {}", status.as_u16()),
-                None => "HTTP hook request failed".to_owned(),
+                Some(status) => HandlerError::Status(status.as_u16()),
+                None => HandlerError::Request(without_url(error)),
             })?;
         let body = response
             .bytes_limited(MAX_REPLY_BYTES)
             .await
             .map_err(|error| match error {
-                BodyError::TooLarge { .. } => "HTTP hook reply exceeded the byte limit",
-                BodyError::Read(_) => "could not read HTTP hook reply",
+                BodyError::TooLarge { .. } => HandlerError::ReplyTooLarge,
+                BodyError::Read(error) => HandlerError::ReadReply(without_url(error)),
             })?;
-        let outcome: Outcome =
-            serde_json::from_slice(&body).map_err(|_| "invalid HTTP hook reply")?;
+        let outcome: Outcome = serde_json::from_slice(&body)
+            .map_err(|error| HandlerError::HttpReply((&error).into()))?;
         outcome.validate(request.event.point())?;
         Ok(outcome)
+    }
+}
+
+/// `error` without the endpoint's URL, whose path or query can hold a token.
+fn without_url(error: HttpError) -> HttpError {
+    match error {
+        HttpError::Config(error) => HttpError::Config(error.without_url()),
+        HttpError::Request(error) => HttpError::Request(error.without_url()),
+        HttpError::Connect(error) => HttpError::Connect(error.without_url()),
+        HttpError::Transport { source, request_id } => HttpError::Transport {
+            source: source.without_url(),
+            request_id,
+        },
+        error @ (HttpError::Admission(_)
+        | HttpError::FirstByteTimeout { .. }
+        | HttpError::IdleTimeout { .. }
+        | HttpError::Status(_)) => error,
     }
 }
 
@@ -97,10 +112,10 @@ impl Handler for HttpHook {
         self.policy
     }
 
-    async fn run(&self, request: &Request) -> Result<Outcome, String> {
+    async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
         tokio::time::timeout(self.timeout, self.exchange(request))
             .await
-            .map_err(|_| "HTTP hook timed out")?
+            .map_err(|_elapsed| HandlerError::TimedOut(HandlerKind::Http))?
     }
 }
 
