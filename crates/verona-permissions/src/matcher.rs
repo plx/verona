@@ -279,6 +279,24 @@ pub enum MatcherError {
     },
 }
 
+impl MatcherError {
+    /// The layer of the rule at fault and its index within that layer, or
+    /// `None` when the fault is in the [`PathBases`].
+    #[must_use]
+    pub fn rule(&self) -> Option<(Layer, usize)> {
+        match self {
+            Self::InvalidMcpDescription { layer, index }
+            | Self::UntrustedAllow { layer, index }
+            | Self::InvalidGlob { layer, index, .. }
+            | Self::InvalidDomain { layer, index }
+            | Self::MissingBase { layer, index, .. }
+            | Self::NotAbsolute { layer, index, .. }
+            | Self::FailedExample { layer, index, .. } => Some((*layer, *index)),
+            Self::RelativeBase { .. } => None,
+        }
+    }
+}
+
 /// The rule that settled a decision, and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchedRule {
@@ -2154,10 +2172,12 @@ mod tests {
                 Layer::User,
                 Rule::allow(named("Read")).with_arg(ArgPattern::workspace_path("src/[")),
             );
-        match Matcher::new(&bad_glob, PathBases::new(WORKSPACE)) {
-            Err(MatcherError::InvalidGlob {
+        let err = Matcher::new(&bad_glob, PathBases::new(WORKSPACE)).unwrap_err();
+        assert_eq!(err.rule(), Some((Layer::User, 1)));
+        match err {
+            MatcherError::InvalidGlob {
                 layer, index, glob, ..
-            }) => {
+            } => {
                 assert_eq!(
                     (layer, index, glob.as_str()),
                     (Layer::User, 1, "/work/repo/src/[")
@@ -2225,6 +2245,7 @@ mod tests {
         }
 
         let err = Matcher::new(&RuleSet::new(), PathBases::new("work/repo")).unwrap_err();
+        assert_eq!(err.rule(), None);
         assert!(matches!(
             err,
             MatcherError::RelativeBase {

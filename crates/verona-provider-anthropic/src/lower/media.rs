@@ -139,9 +139,11 @@ impl MediaInput {
                 };
                 self.add_inline(data.len())?;
                 if !image {
-                    let bytes = BASE64_STANDARD
-                        .decode(data)
-                        .map_err(|_| MediaError::Invalid("invalid PDF base64"))?;
+                    let bytes = decode(data, "invalid PDF base64")?;
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "lopdf's error can quote the document, which a MediaError never does"
+                    )]
                     let metadata = lopdf::Document::load_metadata_mem(&bytes)
                         .map_err(|_| MediaError::Invalid("invalid PDF metadata"))?;
                     if metadata.encrypted || metadata.page_count == 0 {
@@ -271,10 +273,22 @@ fn record(
     });
 }
 
-fn image_size(media_type: &str, data: &str, max_side: usize) -> Result<(), MediaError> {
-    let bytes = BASE64_STANDARD
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the decoder's error quotes a byte of the input, which a MediaError never does"
+)]
+fn decode(data: &str, problem: &'static str) -> Result<Vec<u8>, MediaError> {
+    BASE64_STANDARD
         .decode(data)
-        .map_err(|_| MediaError::Invalid("invalid image base64"))?;
+        .map_err(|_| MediaError::Invalid(problem))
+}
+
+#[expect(
+    clippy::map_err_ignore,
+    reason = "imagesize's errors say only that the header is unknown or damaged, as the messages do"
+)]
+fn image_size(media_type: &str, data: &str, max_side: usize) -> Result<(), MediaError> {
+    let bytes = decode(data, "invalid image base64")?;
     let kind =
         imagesize::image_type(&bytes).map_err(|_| MediaError::Invalid("invalid image header"))?;
     let accepted = MediaType::new(media_type)

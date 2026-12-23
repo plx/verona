@@ -209,7 +209,15 @@ async fn custom_bearer_uses_its_own_credential_and_validation_rejects_reserved_h
         .await
         .unwrap();
     assert!(!error.status.success());
-    assert!(!String::from_utf8_lossy(&error.stderr).contains("host-application"));
+    let shown = String::from_utf8_lossy(&error.stderr);
+    assert!(
+        shown.contains(
+            " (user layer): key `chat_completions.lab.headers`: \
+             invalid or reserved Chat Completions header"
+        ),
+        "{shown}"
+    );
+    assert!(!shown.contains("host-application"), "{shown}");
 }
 
 #[tokio::test]

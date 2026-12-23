@@ -36,6 +36,12 @@ capture, with `operation` set to `capture`. Check the `failure` field.
 The warning omits paths and error text even with private logging enabled.
 Replaying the journal does not repeat it.
 
+A rewind notice lists the changed paths and the skipped ones. If the host
+cannot read a list, the notice leaves those paths out and does not say why.
+The host logs one warning, with `operation` set to `compare` and the same
+`failure` values. `ObjectStore` then means the host could not read the
+workspace evidence.
+
 The host reuses an observation until a journaled operation could have
 changed files. Call `host.files_may_have_changed()` after edits outside
 the journal, including interrupted writes. Capture with writers idle to
@@ -89,7 +95,8 @@ ID and event together. When the store skips large files, record their
 paths in the immutable object named by `skipped_ref`. A capture failure
 leaves the reference absent. The journal omits the cause.
 `verona_checkpoint::journal::Evidence::capture_error()` exposes the full
-error to the host. Log only a failure category.
+error to the host. `Evidence::paths_error()` does the same for the first
+path comparison or skipped-file list that failed. Log only a failure category.
 
 ## Preparing a rewind
 

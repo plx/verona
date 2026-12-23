@@ -13,8 +13,9 @@ use verona_provider::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
         WireDialect,
     },
-    error::{LowerError, ProtocolError},
+    error::{ErrorDetail, LowerError, ProtocolError, ProviderError},
     event::{StopReason, Usage},
+    ratelimit::RateLimitError,
     request::{CanonicalRequest, ToolChoice},
 };
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
@@ -578,4 +579,88 @@ async fn a_language_request_that_cannot_be_prepared_records_why() {
     let result = consult(&mut fixture(), &registry, question()).await;
     assert_eq!(result.observation.status, Status::Invalid);
     assert_eq!(model.requests().len(), 0);
+}
+
+/// A failed answer keeps the kind of the failure, and never the provider's
+/// text (#791).
+#[tokio::test]
+async fn a_language_answer_that_fails_records_what_kind_of_failure_it_was() {
+    let detail = || ErrorDetail::new("private");
+    let limited = || ProviderError::RateLimited {
+        detail: detail(),
+        retry_after: None,
+        should_retry: None,
+    };
+    let server = |code: Option<&str>| ProviderError::Server {
+        detail: ErrorDetail {
+            code: code.map(str::to_owned),
+            ..detail()
+        },
+        should_retry: None,
+    };
+    let interrupted = |error| Turn::new().text("[0.9,0.1]").interrupt_after(2, error);
+    for (turn, status) in [
+        (Turn::error(limited()), Status::RateLimited),
+        (
+            Turn::error(RateLimitError::WaitExpired(Duration::ZERO).into()),
+            Status::RateLimited,
+        ),
+        (
+            Turn::error(ProviderError::Overloaded {
+                detail: detail(),
+                retry_after: None,
+                should_retry: None,
+            }),
+            Status::Overloaded,
+        ),
+        (Turn::error(ProviderError::Auth(detail())), Status::Account),
+        (
+            Turn::error(server(Some("insufficient_quota"))),
+            Status::Account,
+        ),
+        (
+            Turn::error(ProviderError::InvalidRequest(ErrorDetail {
+                status: Some(400),
+                ..detail()
+            })),
+            Status::Unsupported,
+        ),
+        (
+            Turn::error(ProviderError::InvalidRequest(detail())),
+            Status::Invalid,
+        ),
+        (
+            Turn::error(ProviderError::ContextTooLong(detail())),
+            Status::Unsupported,
+        ),
+        (
+            Turn::error(ProviderError::malformed_stream("private", None)),
+            Status::Invalid,
+        ),
+        (
+            Turn::error(ProviderError::Network {
+                detail: detail(),
+                should_retry: None,
+            }),
+            Status::Unavailable,
+        ),
+        (Turn::error(server(None)), Status::Unavailable),
+        (Turn::error(ProviderError::Cancelled), Status::Cancelled),
+        // The status comes from what interrupted the answer.
+        (interrupted(limited()), Status::RateLimited),
+        (
+            interrupted(ProviderError::malformed_stream("private", None)),
+            Status::Invalid,
+        ),
+    ] {
+        let (providers, model) = language(turn);
+        let registry = Registry::from_config_with_roles(&host(SETTINGS), [], providers).unwrap();
+        let mut session = fixture();
+        let result = consult(&mut session, &registry, question()).await;
+        assert_eq!(result.observation.status, status);
+        assert!(result.answer().is_none());
+        assert_eq!(model.requests().len(), 1);
+        assert!(!format!("{result:?}").contains("private"), "{result:?}");
+        assert_eq!(records(&session).unwrap().len(), 2);
+    }
 }
