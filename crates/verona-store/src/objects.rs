@@ -107,11 +107,12 @@ pub enum ObjectError {
     #[error("object {0} not found")]
     NotFound(Blake3Digest),
     /// The stored object no longer matches its digest.
-    #[error("object {digest} is corrupt: {corruption}")]
+    #[error("object {digest} is corrupt")]
     Corrupt {
         /// The address that was read.
         digest: Blake3Digest,
         /// What was wrong with it.
+        #[source]
         corruption: Corruption,
     },
     /// The backend failed to read or write.
@@ -535,6 +536,8 @@ impl ObjectStore for FsObjectStore {
 
 #[cfg(test)]
 mod tests {
+    use verona_types::error::ErrorChain;
+
     use super::*;
 
     /// Deterministic pseudo-random bytes (xorshift), so large-blob tests do
@@ -892,13 +895,20 @@ mod tests {
             let entry = objects.get_mut(&digest).unwrap();
             entry.1 = Arc::from(&b"PAYLOAD"[..]);
         }
-        match store.get(&digest) {
-            Err(ObjectError::Corrupt {
+        let error = store.get(&digest).unwrap_err();
+        let found = Blake3Digest::of(b"PAYLOAD");
+        assert_eq!(error.to_string(), format!("object {digest} is corrupt"));
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            format!("object {digest} is corrupt: bytes hash to {found}")
+        );
+        match error {
+            ObjectError::Corrupt {
                 digest: d,
                 corruption: Corruption::DigestMismatch { actual },
-            }) => {
+            } => {
                 assert_eq!(d, digest);
-                assert_eq!(actual, Blake3Digest::of(b"PAYLOAD"));
+                assert_eq!(actual, found);
             }
             other => panic!("expected corruption, got {other:?}"),
         }

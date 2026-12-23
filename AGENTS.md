@@ -30,10 +30,11 @@ tracks the build, and each task issue names the crate and files it owns.
   span update directly on its `record` call, including in observer tests.
 - A `compile_fail` doctest names its error code, as in `compile_fail,E0308`,
   and has a compiling twin that differs only in the failing line.
-- An error's message describes only its own layer and never interpolates
-  the value that `source()` returns. A wrapper that adds nothing uses
-  `#[error(transparent)]`. Show an error with its causes through anyhow's
-  `{:#}` or `verona_types::error::ErrorChain`.
+- An error's message describes only its own layer. When a field holds
+  another error, return it from `source()` and leave it out of the message.
+  A wrapper that adds nothing uses `#[error(transparent)]`. Show an error
+  with its causes through anyhow's `{:#}` or
+  `verona_types::error::ErrorChain`.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.

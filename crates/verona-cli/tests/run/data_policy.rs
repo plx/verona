@@ -241,11 +241,12 @@ async fn a_project_file_can_only_make_the_policy_stricter() {
 
 #[tokio::test]
 async fn the_retention_error_of_the_api_names_the_setting_and_other_errors_do_not() {
-    let hint = "invalid request: In order to access this model, your organization or workspace \
-                must have data retention enabled. (HTTP 400). A new session avoids such models \
-                when your user configuration sets \
+    let hint = "the provider must keep data to serve this model; a new session avoids such \
+                models when your user configuration sets \
                 providers.anthropic.data_policy.retention = \"zero\", unless \
-                providers.anthropic.data_policy.zero_retention_models lists them";
+                providers.anthropic.data_policy.zero_retention_models lists them: invalid \
+                request: In order to access this model, your organization or workspace must \
+                have data retention enabled. (HTTP 400)";
     let server = refusing(NO_RETENTION).await;
     let out = Fixture::new().run(&server.uri(), "json").await;
     assert_eq!(out.status.code(), Some(1));

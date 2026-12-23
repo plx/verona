@@ -13,8 +13,9 @@
 //!   the shape of its type and the traits that a field's type derives, which
 //!   R1, R2 and R6 look at (#727);
 //! - the message of each struct and enum variant whose type derives
-//!   `Error`, with the field that thiserror's `source()` returns, which R8
-//!   looks at (#739).
+//!   `Error`, with its fields and the one that thiserror's `source()`
+//!   returns, and every type that implements `Error` by hand, which R8 looks
+//!   at (#739, #1185).
 //!
 //! [`ledger`] records migrations before the definition checks skip deprecated
 //! items. Literals in attributes, such as doc comments, serde
@@ -187,7 +188,9 @@ pub(crate) enum Ty {
     Slice(Box<Ty>),
     /// `impl A + B`: each trait bound, as a path.
     Impl(Vec<Ty>),
-    /// Anything else, such as a tuple, a trait object or a function pointer.
+    /// `dyn A + B`: each trait bound, as a path.
+    Dyn(Vec<Ty>),
+    /// Anything else, such as a tuple or a function pointer.
     Other,
 }
 
@@ -279,6 +282,17 @@ pub(crate) struct ErrorMessage {
     /// field marked `#[source]` or `#[from]`, otherwise a field named
     /// `source`. A tuple field is named by its index, such as `0`.
     pub(crate) source: Option<String>,
+    /// Every field, named as `source` is, with the shape of its type.
+    pub(crate) fields: Vec<(String, Ty)>,
+}
+
+/// A type that implements `Error` by hand, which R8 counts as an error like
+/// one that derives it.
+#[derive(Debug, Clone)]
+pub(crate) struct ErrorImpl {
+    /// The last segment of the type's path.
+    pub(crate) name: String,
+    pub(crate) test: bool,
 }
 
 /// What the scanned files contribute to the rules.
@@ -297,6 +311,7 @@ pub(crate) struct Facts {
     pub(crate) separate_literals: Vec<Literal>,
     pub(crate) bindings: Vec<Binding>,
     pub(crate) error_messages: Vec<ErrorMessage>,
+    pub(crate) error_impls: Vec<ErrorImpl>,
     /// Each crate's workspace dependencies, from its manifest rather than
     /// its files: normal and build dependencies, target-specific ones
     /// included. Cargo allows a dev-dependency cycle, so dev-dependencies
@@ -339,6 +354,11 @@ impl Facts {
             .extend(other.error_messages.into_iter().map(|mut m| {
                 m.test |= file_is_test;
                 m
+            }));
+        self.error_impls
+            .extend(other.error_impls.into_iter().map(|mut e| {
+                e.test |= file_is_test;
+                e
             }));
     }
 
@@ -501,12 +521,15 @@ fn source_field(fields: &syn::Fields) -> Option<String> {
         .position(marked)
         .or_else(|| fields.iter().position(named_source))?;
     let field = fields.iter().nth(index)?;
-    Some(
-        field
-            .ident
-            .as_ref()
-            .map_or_else(|| index.to_string(), ToString::to_string),
-    )
+    Some(field_name(index, field))
+}
+
+/// A field's name, or a tuple field's index.
+fn field_name(index: usize, field: &syn::Field) -> String {
+    field
+        .ident
+        .as_ref()
+        .map_or_else(|| index.to_string(), ToString::to_string)
 }
 
 fn value(expr: &Expr) -> Value {
@@ -709,6 +732,11 @@ impl FileScan<'_> {
             format: format.value(),
             named_args,
             source: source_field(fields),
+            fields: fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| (field_name(index, field), shape(&field.ty)))
+                .collect(),
         });
     }
 
@@ -865,7 +893,18 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
                 .map_or_else(String::new, |s| s.ident.to_string()),
             other => other.to_token_stream().to_string(),
         };
+        let implements_error = i
+            .trait_
+            .as_ref()
+            .and_then(|(path, _)| path.segments.last())
+            .is_some_and(|s| s.ident == "Error");
         let test = self.enter(&i.attrs, format!("impl {name}"));
+        if implements_error {
+            self.facts.error_impls.push(ErrorImpl {
+                name,
+                test: self.in_test(),
+            });
+        }
         visit::visit_item_impl(self, i);
         self.leave(test);
     }
@@ -1091,17 +1130,21 @@ fn shape(ty: &Type) -> Ty {
         Type::Array(a) => Ty::Slice(Box::new(shape(&a.elem))),
         Type::Paren(p) => shape(&p.elem),
         Type::Group(g) => shape(&g.elem),
-        Type::ImplTrait(i) => Ty::Impl(
-            i.bounds
-                .iter()
-                .filter_map(|bound| match bound {
-                    TypeParamBound::Trait(t) => Some(path_shape(&t.path)),
-                    _ => None,
-                })
-                .collect(),
-        ),
+        Type::ImplTrait(i) => Ty::Impl(bounds_shape(&i.bounds)),
+        Type::TraitObject(o) => Ty::Dyn(bounds_shape(&o.bounds)),
         _ => Ty::Other,
     }
+}
+
+/// Each trait bound, as a path.
+fn bounds_shape(bounds: &Punctuated<TypeParamBound, Token![+]>) -> Vec<Ty> {
+    bounds
+        .iter()
+        .filter_map(|bound| match bound {
+            TypeParamBound::Trait(t) => Some(path_shape(&t.path)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn path_shape(path: &syn::Path) -> Ty {
