@@ -76,7 +76,8 @@ Shared terms and the Types table are in the
 - **Child session**: a session another session starts (`ChildSession`,
   `crates/verona-core/src/api/engine/children.rs`), with its own journal and
   writer, run as `ChildRole.role` (default `child`) within `ChildLimits`.
-  Messages between the two are journaled on both sides under one
+  `EngineBuilder::child_preambles` builds its preamble for the model that it
+  starts on. Messages between the two are journaled on both sides under one
   `MessageId`.
 - **Transcript**: `SessionReader::transcript`
   (`crates/verona-core/src/api/transcript.rs`), the client's durable events

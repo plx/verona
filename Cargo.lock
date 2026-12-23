@@ -8153,17 +8153,21 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "verona-catalog",
  "verona-log",
  "verona-model",
  "verona-provider",
+ "verona-testkit",
  "verona-types",
+ "wiremock",
 ]
 
 [[package]]

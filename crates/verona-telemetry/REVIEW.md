@@ -49,6 +49,11 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
 - The CLI parses the traces flag into `OtlpEndpoint` before initializing an
   engine. The `Otlp` policy refuses credentials, queries and fragments.
   Errors name the flag and the rule without repeating the URL.
+- `Exporter::otlp` gives the SDK a client that follows no redirect and has a
+  time limit, so the headers from the environment and the spans reach only
+  the checked endpoint. The client is made on its own thread, because a host
+  can build the exporter on an async runtime. The tests in
+  `src/export/otlp_tests.rs` run the exporter against real servers.
 - `init` installs the process-wide subscriber, which a process can do once.
   A test that calls it gets its own integration-test binary, as
   `tests/global_init.rs` does; other tests build a scoped `Dispatch` with

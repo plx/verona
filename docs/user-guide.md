@@ -487,7 +487,9 @@ In headless runs the model can call `child_spawn` with a task, an optional role 
 
 Headless runs discover named Markdown profiles in four locations. In precedence order, they are the project's `.verona/agents/`, its `.claude/agents/`, the Verona user config's `agents/`, and the personal Claude `agents/` directory (normally `~/.claude/agents/`, or `$CLAUDE_CONFIG_DIR/agents/`). The first profile with a given name wins. Use `-c instructions.sources.claude=false` to disable Claude profile discovery. The selected profile's prompt, model pin and tool ceiling are frozen for that child. An explicit spawn role overrides the profile's role. Nested delegates inherit the tool ceiling, and host permission checks apply when tools run. [Agent profile format](../crates/verona-commands/README.md#named-child-agent-profiles)
 
-To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children.
+A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. Its agent profile must then list `tool_search` and `call_tool`, or have no tool list. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
+
+To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children. Each new child gets a copy of the engine's preamble. If children can run on another model than the parent, pass a function that builds the preamble for a model to `EngineBuilder::child_preambles`.
 
 An engine client can start a child with `Engine::spawn_child(&parent, task_id, task_text)`. Use a fresh `MessageId` for each task and reuse it when retrying the same request. The child starts in the same project with its own journal. It receives the supplied task, the project's preamble and the more restrictive of the parent's permission mode and its own starting mode. Its model cannot read the parent's transcript through the delegation.
 
@@ -523,7 +525,7 @@ printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest 
 
 A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session whose model was chosen with `--model`, or later by a client, can use only the provider recorded with that choice. Any other session can use each provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
-The resumed session keeps the system prompt, instructions and tool definitions that it recorded. A change to your settings can still [turn off its web search](configuration.md#web-search). A new [child session](#delegate-to-a-child-session) that it starts gets its prompt, instructions and tools from your current files and configuration instead, as a child of a new session does. The child's permission mode is never wider than that of the resumed session.
+The resumed session keeps the system prompt, instructions and tool definitions that it recorded. A change to your settings can still [turn off its web search](configuration.md#web-search). A new [child session](#delegate-to-a-child-session) that it starts gets its prompt, instructions and tools from your current files and configuration instead, for the model that the child starts on, as a child of a new session does. The child's permission mode is never wider than that of the resumed session.
 
 ## Confine the local shell
 
@@ -875,7 +877,7 @@ Verona uses the stored media type. Mixed content and unrecognized fields
 stay visible in their stored form. Add `--json` to retain the original scope
 strings, including serialized content items.
 
-These views default to the most recently used session in the project. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
+These views default to the most recently used session in the project, the one that `verona sessions list` shows first. If Verona cannot read one of the project's sessions, it cannot tell which is the newest. The command then names that session and stops. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
 
 Inspect a specific model request by the invocation ID from the session. This reads the frozen input and its source map from the store. A later change to a file, prompt or model setting cannot change those bytes.
 
@@ -1403,6 +1405,13 @@ status 2 if the URL is
 invalid. The error names the flag and the rule but not the URL. The
 OpenTelemetry SDK supports collector headers through
 `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
+
+Use the collector's final address. Verona follows no redirect from it,
+because the next host could get the headers, which often hold a key, and
+the trace data. A URL that redirects, for example from `http://` to
+`https://`, fails every export. Verona does not report a failed export,
+so check the URL if traces are missing.
+
 The flag also applies to a session writer started by `sessions resume` or
 `serve`. Offline inspection never exports. Restarting a writer begins a
 new trace for the same conversation ID. Already recorded calls stay in
