@@ -1,15 +1,16 @@
-//! Generated instructions for the journal state machine (#107).
+//! Generated instructions for the journal state machine (#107, #534).
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::harness::{Rules, Session, obj, ses};
+use super::coverage::{Combination, Coverage};
+use super::harness::{Rules, Session, obj, reference, ses};
 use proptest::prelude::*;
 use verona_model::{
-    apply::{self, Payload},
-    control, cut,
-    entry::{EntryBody, Retention},
+    apply::{self, ApplyError, Payload},
+    capability, control, cut,
+    entry::{Anchor, CapabilityAction, ContextEntry, EntryBody, Retention},
     event::JournalEvent,
     fold,
-    id::{self, AttemptId, IdGen},
+    id::{self, AttemptId, EntryId, IdGen, MessageId, ObjectRef},
     invocation, message,
     operation::{
         OperationAnchor, OperationDisposition, OperationDispositionKind, OperationOwner,
@@ -17,7 +18,8 @@ use verona_model::{
     },
     outcome,
     proposal::{self, ProposalKind},
-    refs::{self, ActorRef, EntryRef, SourceRef},
+    rebuild::{self, Disposition, Dropped, Rebuild},
+    refs::{self, ActorRef, SourceRef},
     retry, revision,
     scope::{ClosureDisposition, Declaration, Scope},
     transition, unwind,
@@ -34,9 +36,22 @@ pub(super) enum Action {
     Signal,
     RetryAtHead, // illegal when the earlier attempt is still open
     Rewind,
-    Fold { select_even: bool, invent: bool },
+    RewindOut, // of the top attempt
+    Fold {
+        select_even: bool,
+        invent: bool,
+    },
+    Rebuild(RebuildKind),
+    Manual {
+        second: bool,
+        add: bool,
+        life: RetentionChoice,
+    },
+    Invoke, // the one command template
     BadHead,
+    Redeliver,
     Receive,
+    Deliver,
     Prepare(bool),
     Handle,
     Respond(u8),
@@ -45,6 +60,7 @@ pub(super) enum Action {
     Configure(u8),
     Spend(u8),
     Grant,
+    GrantAttempt,
     Revoke,
     RecordNote,
     RecordExport,
@@ -57,39 +73,102 @@ pub(super) enum RetentionChoice {
     Parent,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum RebuildKind {
+    Copy,
+    Trim,
+    Handoff,
+}
+
 pub(super) fn action() -> impl Strategy<Value = Action> {
     use Action::{
-        Append, BadHead, Configure, Enter, Finish, Fold, Grant, Handle, Pair, Prepare, Receive,
-        RequestOperation, Respond, Retry, RetryAtHead, Revoke, Rewind, Settle, Signal, Spend,
-        Succeed,
+        Append, BadHead, Configure, Deliver, Enter, Finish, Fold, Grant, GrantAttempt, Handle,
+        Invoke, Manual, Pair, Prepare, Receive, Redeliver, RequestOperation, Respond, Retry,
+        RetryAtHead, Revoke, Rewind, RewindOut, Settle, Signal, Spend, Succeed,
     };
+    let life = prop_oneof![
+        3 => Just(RetentionChoice::Region),
+        1 => Just(RetentionChoice::Session),
+        1 => Just(RetentionChoice::Parent),
+    ];
+    let kind = prop_oneof![
+        1 => Just(RebuildKind::Copy),
+        2 => Just(RebuildKind::Trim),
+        2 => Just(RebuildKind::Handoff),
+    ];
     prop_oneof![
         3 => Just(Append(RetentionChoice::Region)),
         2 => Just(Append(RetentionChoice::Session)),
         2 => Just(Append(RetentionChoice::Parent)),
-        1 => Just(Pair),
+        2 => Just(Pair),
         4 => Just(Enter),
         3 => (0u8..4).prop_map(Finish),
         2 => Just(Succeed),
         2 => Just(Retry),
         1 => Just(RetryAtHead),
-        2 => Just(Rewind),
+        4 => Just(Rewind),
         2 => (any::<bool>(), any::<bool>()).prop_map(|(select_even, invent)| Fold {select_even, invent}),
+        2 => Just(RewindOut),
+        6 => kind.prop_map(Action::Rebuild),
+        8 => (any::<bool>(), any::<bool>(), life)
+            .prop_map(|(second, add, life)| Manual {second, add, life}),
+        5 => Just(Invoke),
         1 => Just(BadHead),
-        2 => Just(Receive),
-        2 => any::<bool>().prop_map(Prepare),
-        1 => Just(Handle),
-        2 => any::<u8>().prop_map(Respond),
-        2 => any::<bool>().prop_map(RequestOperation),
+        1 => Just(Redeliver),
+        3 => Just(Receive),
+        4 => Just(Deliver),
+        3 => any::<bool>().prop_map(Prepare),
+        3 => Just(Handle),
+        3 => any::<u8>().prop_map(Respond),
+        4 => prop::bool::weighted(0.25).prop_map(RequestOperation),
         2 => any::<u8>().prop_map(Settle),
         1 => any::<u8>().prop_map(Configure),
         1 => any::<u8>().prop_map(Spend),
         1 => Just(Grant),
+        3 => Just(GrantAttempt),
         1 => Just(Revoke),
         3 => Just(Signal),
         1 => Just(Action::RecordNote),
         1 => Just(Action::RecordExport),
     ]
+}
+
+/// The recorded events, all of which this harness wrote.
+pub(super) fn events(s: &Session) -> impl DoubleEndedIterator<Item = &apply::Event> {
+    s.events.iter().map(|event| match event {
+        JournalEvent::Known(event) => event,
+        JournalEvent::Raw(_) => unreachable!("the harness writes only known events"),
+    })
+}
+
+/// The one template that every generated command uses.
+pub(super) fn command_template() -> ObjectRef {
+    obj("command template")
+}
+
+/// The message an entry puts in front of the model, if it is one.
+pub(super) fn delivered(entry: &ContextEntry) -> Option<MessageId> {
+    let EntryBody::Content { source_refs, .. } = &entry.body else {
+        return None;
+    };
+    source_refs.iter().find_map(|source| match source {
+        SourceRef::Message { message_id } => Some(*message_id),
+        _ => None,
+    })
+}
+
+fn retention(s: &Session, choice: RetentionChoice) -> Retention {
+    match choice {
+        RetentionChoice::Region => Retention::Region,
+        RetentionChoice::Session => Retention::SESSION,
+        RetentionChoice::Parent => s
+            .stack()
+            .iter()
+            .rev()
+            .nth(1)
+            .copied()
+            .map_or(Retention::SESSION, Retention::anchored_to),
+    }
 }
 
 fn dispositions(s: &Session, attempt: AttemptId) -> Vec<OperationDisposition> {
@@ -112,10 +191,7 @@ fn finish(s: &mut Session, depth: u8) {
     let (mut outcome, projection_id) = s.outcome(through);
     // A result may export material recorded earlier. Preserve the links
     // when a later transition collapses this result's ancestors.
-    for event in &s.events {
-        let JournalEvent::Known(event) = event else {
-            continue;
-        };
+    for event in events(s) {
         match &event.data {
             Payload::NoteRecorded(note) => outcome.notes.push(refs::NoteRef {
                 session_id: ses(),
@@ -290,20 +366,8 @@ fn retry(s: &mut Session, at_head: bool) {
     }
 }
 
-fn rewind(s: &mut Session) {
-    let live = s.live_entries();
-    let Some(last) = live.last() else { return };
-    // Prune the last unit of ordinary work. If it is a protocol pair,
-    // first challenge the builder with a cut between the call and answer.
-    if !matches!(last.body, EntryBody::Content { .. }) {
-        return;
-    }
-    let tail = if cut::protocol_group(last).is_some() {
-        2
-    } else {
-        1
-    };
-    let command = |after| verona_model::rewind::Rewind {
+fn rewind_after(s: &Session, after: Option<EntryId>) -> verona_model::rewind::Rewind {
+    verona_model::rewind::Rewind {
         expected_head: s.head(),
         revision_id: s.ids.next_id(),
         after,
@@ -314,9 +378,28 @@ fn rewind(s: &mut Session) {
         trigger: s.trigger(revision::TriggerKind::Manual),
         cost: None,
         defined_by: s.next_at(),
+    }
+}
+
+fn rewind(s: &mut Session) {
+    let live = s.live_entries();
+    let Some(last) = live.last() else { return };
+    // Prune the last unit of ordinary work, which can be a manual's change.
+    // If it is a protocol pair, first challenge the builder with a cut
+    // between the call and answer.
+    if !matches!(
+        last.body,
+        EntryBody::Content { .. } | EntryBody::Capability { .. }
+    ) {
+        return;
+    }
+    let tail = if cut::protocol_group(last).is_some() {
+        2
+    } else {
+        1
     };
     if tail == 2 {
-        let inside = command(Some(live[live.len() - 2].id()));
+        let inside = rewind_after(s, Some(live[live.len() - 2].id()));
         assert!(matches!(
             verona_model::rewind::rewind(&s.state, inside, &Rules, &s.ids),
             Err(transition::TransitionError::Cut(
@@ -325,19 +408,219 @@ fn rewind(s: &mut Session) {
         ));
     }
     let before_tail = live.len().checked_sub(tail + 1).map(|i| live[i].id());
-    let good =
-        verona_model::rewind::rewind(&s.state, command(before_tail), &Rules, &s.ids).unwrap();
-    s.commit_transition(good);
+    let command = rewind_after(s, before_tail);
+    s.commit_transition(verona_model::rewind::rewind(&s.state, command, &Rules, &s.ids).unwrap());
+}
+
+// Abandon the top attempt: cut to where it opened, in its parent.
+fn rewind_out(s: &mut Session) {
+    let Some(top) = s.state.context.stack().unwrap().top().copied() else {
+        return;
+    };
+    let mut command = rewind_after(s, top.resume_point);
+    command
+        .operations
+        .insert(top.attempt_id, dispositions(s, top.attempt_id));
+    s.commit_transition(verona_model::rewind::rewind(&s.state, command, &Rules, &s.ids).unwrap());
+}
+
+fn invoke(s: &mut Session) {
+    let mut draft = s.scope_draft("command goal", Declaration::Upfront);
+    draft.goal_authority = ActorRef::Command {
+        template_ref: command_template(),
+    };
+    draft.template_ref = Some(command_template());
+    let goal = s.content("command goal");
+    let load = manual(s, false, true, Retention::Region);
+    s.enter_with(Scope::new(draft), vec![goal, load]);
+}
+
+fn manual(s: &Session, second: bool, add: bool, life: Retention) -> transition::NewEntry {
+    let name = if second {
+        "second manual"
+    } else {
+        "first manual"
+    };
+    let action = if add {
+        CapabilityAction::Add
+    } else {
+        CapabilityAction::Remove
+    };
+    capability::entry(s.ids.next_id(), obj(name), action, life)
+}
+
+// Show the model the first pending message that its context does not hold.
+fn deliver(s: &mut Session) {
+    let shown: BTreeSet<_> = s.live_entries().iter().filter_map(delivered).collect();
+    let Some(message) = s
+        .state
+        .inbox
+        .pending()
+        .map(|m| &m.received)
+        .find(|m| !shown.contains(&m.message_id))
+    else {
+        return;
+    };
+    let entry = transition::NewEntry::new(
+        s.ids.next_id(),
+        EntryBody::Content {
+            content_ref: message.content_ref,
+            source_refs: vec![
+                SourceRef::Message {
+                    message_id: message.message_id,
+                },
+                SourceRef::Object {
+                    object: message.content_ref,
+                },
+            ],
+            origin_attempt_id: None,
+            protocol_group_id: None,
+        },
+    );
+    s.append(vec![entry.with_retention(Retention::SESSION)]);
+}
+
+fn rebuild(s: &mut Session, kind: RebuildKind) {
+    if s.live().is_empty() {
+        return;
+    }
+    let mut command = match kind {
+        RebuildKind::Copy => s.copying_rebuild(),
+        RebuildKind::Trim => trim(s),
+        RebuildKind::Handoff => s.handoff_rebuild(),
+    };
+    // A preamble of its own shows which epoch an input was prepared in.
+    command.preamble_ref = obj(&format!("preamble of {}", command.to_epoch));
+    for closure in &mut command.closed {
+        closure.operations = dispositions(s, closure.attempt_id);
+    }
+    s.commit_transition(rebuild::rebuild(&s.state, command, &Rules).unwrap());
+}
+
+/// A rebuild without the working detail that may leave: region content
+/// outside a protocol group, and each message that was handled.
+fn trim(s: &Session) -> Rebuild {
+    let live = s.live_entries();
+    let (leaves, stays): (Vec<_>, Vec<_>) =
+        live.iter()
+            .partition(|entry| match entry.base.retention.anchor() {
+                None => {
+                    matches!(entry.body, EntryBody::Content { .. })
+                        && cut::protocol_group(entry).is_none()
+                }
+                Some(_) => delivered(entry)
+                    .and_then(|id| s.state.inbox.get(id))
+                    .is_some_and(|message| message.handled.is_some()),
+            });
+    let mut leaves: Vec<_> = leaves.into_iter().map(ContextEntry::id).collect();
+    let trimmed = without(s.copying_rebuild(), &leaves);
+    // An entry whose anchor is open is no working detail, so a rebuild that
+    // drops one as well must be refused.
+    let stack = s.stack();
+    let anchored = stays
+        .iter()
+        .find(|entry| match entry.base.retention.anchor() {
+            Some(Anchor::Session) => true,
+            Some(Anchor::Attempt(attempt)) => stack.contains(&attempt),
+            None => false,
+        });
+    if let Some(entry) = anchored {
+        leaves.push(entry.id());
+        let lost = without(s.copying_rebuild(), &leaves);
+        assert!(matches!(
+            rebuild::rebuild(&s.state, lost, &Rules),
+            Err(transition::TransitionError::Malformed { reason, .. })
+                if reason.starts_with("an open anchor requires")
+        ));
+    }
+    trimmed
+}
+
+/// The rebuild with these live entries dropped and not copied.
+fn without(mut command: Rebuild, entries: &[EntryId]) -> Rebuild {
+    for &entry in entries {
+        command
+            .layout
+            .retain(|(copy, _)| copy.derived_from != [reference(entry)]);
+        command.dropped.push(Dropped {
+            entry: reference(entry),
+            disposition: Disposition::Archived,
+        });
+    }
+    command
+}
+
+/// Commits earlier payloads again as new events, as a writer that has lost
+/// track of what it wrote would. Each names an identity already in use, so
+/// each is refused. A second output for one input is not among them, because
+/// the reducer accepts it: see `the_reducer_accepts_what_older_journals_may_hold`.
+fn redeliver(s: &mut Session, coverage: &mut Coverage) {
+    let mut oldest = Vec::<apply::Event>::new();
+    let mut latest = None;
+    let mut last_rebuild = None;
+    for event in events(s) {
+        match &event.data {
+            Payload::MessageReceived(_)
+            | Payload::GrantGiven(_)
+            | Payload::InvocationPrepared(_)
+            | Payload::OperationRequested(_)
+            | Payload::MessageDispositionRecorded(_) => {
+                if oldest.iter().all(|e| e.kind != event.kind) {
+                    oldest.push(event.clone());
+                }
+            }
+            Payload::ContextTransitionCommitted(t) => {
+                latest = Some(t.clone());
+                if t.rebuild.is_some() {
+                    last_rebuild = Some(event.seq);
+                }
+            }
+            _ => {}
+        }
+    }
+    for event in oldest {
+        let expected = match &event.data {
+            Payload::MessageReceived(message) => ApplyError::DuplicateMessage(message.message_id),
+            Payload::GrantGiven(grant) => ApplyError::DuplicateGrant(grant.id),
+            Payload::InvocationPrepared(input) => {
+                ApplyError::DuplicateInvocation(input.invocation_id)
+            }
+            Payload::OperationRequested(operation) => ApplyError::DuplicateOperation(operation.id),
+            Payload::MessageDispositionRecorded(handled) => {
+                ApplyError::MessageAlreadyHandled(handled.message_id)
+            }
+            _ => unreachable!("not selected above"),
+        };
+        let received = matches!(event.data, Payload::MessageReceived(_));
+        assert_eq!(s.refuse_event(event.data), expected);
+        if received && last_rebuild.is_some_and(|rebuild| event.seq < rebuild) {
+            coverage.saw(Combination::DuplicateAfterRebuild);
+        }
+    }
+    // An older transition also names a stale head or epoch. The latest one
+    // is refused for its identity alone.
+    if let Some(mut repeated) = latest {
+        let at = s.next_at();
+        repeated.revision.defined_by = at;
+        for entry in &mut repeated.entries {
+            entry.base.defined_by = at;
+        }
+        let expected = transition::TransitionError::DuplicateRevision(repeated.revision.id);
+        assert_eq!(s.refuse(*repeated), ApplyError::Transition(expected));
+    }
 }
 
 fn fold(s: &mut Session, select_even: bool, invent: bool) {
     let live = s.live_entries();
     // Keep the prefix through the last structural or grouped entry. Work
-    // after it is a legal range; it can contain anchored entries.
+    // after it is a legal range; it can contain anchored entries and manuals.
     let prefix_len = live
         .iter()
         .rposition(|entry| {
-            !matches!(entry.body, EntryBody::Content { .. }) || cut::protocol_group(entry).is_some()
+            !matches!(
+                entry.body,
+                EntryBody::Content { .. } | EntryBody::Capability { .. }
+            ) || cut::protocol_group(entry).is_some()
         })
         .map_or(1, |i| i + 1);
     if prefix_len >= live.len() {
@@ -349,17 +632,11 @@ fn fold(s: &mut Session, select_even: bool, invent: bool) {
         .iter()
         .enumerate()
         .filter(|(i, _)| (i % 2 == 0) == select_even)
-        .map(|(_, e)| EntryRef {
-            session_id: ses(),
-            entry_id: e.id(),
-        })
+        .map(|(_, e)| reference(e.id()))
         .collect();
     trace.elided.entries = u64::try_from(range.len() - trace.selected_entries.len()).unwrap();
     if invent {
-        trace.selected_entries.push(EntryRef {
-            session_id: ses(),
-            entry_id: s.ids.next_id(),
-        });
+        trace.selected_entries.push(reference(s.ids.next_id()));
     }
     let attempt_id = s.ids.next_id();
     let command = fold::Fold {
@@ -401,11 +678,22 @@ fn prepare(s: &mut Session, present: bool) {
     } else {
         Vec::new()
     };
+    // The current epoch's preamble, which the state does not hold.
+    let preamble_ref = events(s)
+        .rev()
+        .find_map(|event| match &event.data {
+            Payload::EpochStarted(epoch) => Some(epoch.preamble_ref),
+            Payload::ContextTransitionCommitted(t) => {
+                t.rebuild.as_ref().map(|r| r.epoch.preamble_ref)
+            }
+            _ => None,
+        })
+        .unwrap();
     s.commit(Payload::InvocationPrepared(invocation::InvocationInput {
         invocation_id: s.ids.next_id(),
         context_revision_id: revision,
         epoch_id: s.state.epoch_id.unwrap(),
-        preamble_ref: obj("preamble"),
+        preamble_ref,
         observed_through_seq: s.state.applied_through_seq.unwrap(),
         included_source_refs: included,
         control_revision_ref: s.state.controls.revision.unwrap_or(s.events[0].event_ref()),
@@ -449,6 +737,16 @@ fn request_operation(s: &Session, session_anchor: bool) -> Payload {
         op.anchor = OperationAnchor::Session;
     }
     Payload::OperationRequested(op)
+}
+
+fn grant(s: &Session, scope: control::GrantScope) -> Payload {
+    Payload::GrantGiven(control::Grant {
+        id: s.ids.next_id(),
+        permits_ref: obj("read"),
+        scope,
+        granted_by: ActorRef::User,
+        defined_by: s.next_at(),
+    })
 }
 
 fn facts(s: &mut Session, action: Action) {
@@ -534,34 +832,36 @@ fn facts(s: &mut Session, action: Action) {
                 reason: control::GrantEndReason::Revoked { by: ActorRef::User },
             })
         }
-        Action::Grant => Payload::GrantGiven(control::Grant {
-            id: s.ids.next_id(),
-            permits_ref: obj("read"),
-            scope: control::GrantScope::Session,
-            granted_by: ActorRef::User,
-            defined_by: s.next_at(),
-        }),
+        Action::Grant => grant(s, control::GrantScope::Session),
+        Action::GrantAttempt => {
+            let Some(attempt_id) = top else { return };
+            grant(s, control::GrantScope::Attempt { attempt_id })
+        }
         _ => unreachable!("context instruction dispatched as a fact"),
     };
     s.commit(payload).unwrap();
 }
 
-pub(super) fn apply_action(s: &mut Session, action: Action) {
+pub(super) fn apply_action(s: &mut Session, action: Action, coverage: &mut Coverage) {
     match action {
         Action::Append(choice) => {
-            let retention = match choice {
-                RetentionChoice::Region => Retention::Region,
-                RetentionChoice::Session => Retention::SESSION,
-                RetentionChoice::Parent => s
-                    .stack()
-                    .iter()
-                    .rev()
-                    .nth(1)
-                    .copied()
-                    .map_or(Retention::SESSION, Retention::anchored_to),
-            };
-            s.append(vec![s.content("work").with_retention(retention)]);
+            let entry = s.content("work").with_retention(retention(s, choice));
+            s.append(vec![entry]);
         }
+        Action::Manual { second, add, life } => {
+            let command = transition::Append {
+                expected_head: s.head(),
+                revision_id: s.ids.next_id(),
+                added: vec![manual(s, second, add, retention(s, life))],
+                defined_by: s.next_at(),
+            };
+            s.commit_transition(transition::load_capability(&s.state, command).unwrap());
+        }
+        Action::Invoke => invoke(s),
+        Action::Deliver => deliver(s),
+        Action::RewindOut => rewind_out(s),
+        Action::Rebuild(kind) => rebuild(s, kind),
+        Action::Redeliver => redeliver(s, coverage),
         Action::Signal => advance_signal(s),
         Action::Pair => {
             let group = s.ids.next_id();
@@ -590,7 +890,7 @@ pub(super) fn apply_action(s: &mut Session, action: Action) {
             t.revision.previous_head = Some(s.ids.next_id());
             assert!(matches!(
                 s.refuse(t),
-                apply::ApplyError::Transition(transition::TransitionError::StaleHead { .. })
+                ApplyError::Transition(transition::TransitionError::StaleHead { .. })
             ));
         }
         fact => facts(s, fact),
