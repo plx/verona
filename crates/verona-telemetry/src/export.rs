@@ -61,8 +61,8 @@ pub enum ExporterError {
 /// invalid value fails with [`verona_types::InvalidEndpoint`], which never repeats it.
 pub type OtlpEndpoint = HttpEndpoint<Otlp>;
 
-/// The time limit of one request to the collector. The SDK also stops
-/// retrying an export once it has passed.
+/// The longest wait for the collector's answer, and then for each read of its
+/// body. The SDK also stops retrying an export once this time has passed.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Verona's blocking client policy for the SDK's worker thread. Redirects are
@@ -71,6 +71,8 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 fn http_client() -> Result<reqwest::blocking::Client, ExporterError> {
     // A host can build its exporter on an async runtime, where a debug build
     // of reqwest panics when it makes a blocking client.
+    // Failures drop their cause, as in `Exporter::otlp`: `ExporterError` shows
+    // nothing from the configuration or the environment.
     std::thread::Builder::new()
         .spawn(|| {
             BlockingHttpClient::new(
