@@ -28,7 +28,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   [docs/roles.md](../../docs/roles.md#built-in-roles); each model they name
   stays in the bundled catalog, current and fit for its role.
 - A configuration error names the key and its file and line, which
-  `RolesConfigError::location` returns.
+  `RolesConfigError::location` returns. Leave the text of a `-c` argument
+  and the value of a parameter out of errors, warnings and `Debug`.
 
 ## Types
 

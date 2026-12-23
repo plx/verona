@@ -81,3 +81,8 @@ settings, and what it runs and serves.
   ([tests](tests/run/interrupt.rs)). Work that can refresh a token uses
   `Interrupt::resolving`, which waits for it. A wait on the terminal comes
   before the runtime (#1181).
+- `assemble` (`src/run/setup.rs`) builds the preamble of a new session for
+  every command, also when the command resumes a session. That session
+  replays its own preamble, and the children that it starts begin with the
+  new one. `startup_model` selects the model of a new session for the same
+  reason. ([tests](tests/run/child_setup.rs))

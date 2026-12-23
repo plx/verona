@@ -232,7 +232,7 @@ azure_identity = { version = "=1.1.0-beta.2", default-features = false, features
 
 # Optional Bedrock transport and matching SDK event stream codec (#222).
 aws-config = "=1.14.0"
-aws-sdk-bedrockruntime = "=1.159.0"
+aws-sdk-bedrockruntime = "=1.160.0"
 aws-smithy-eventstream = "=0.61.6"
 aws-smithy-types = "=1.10.0"
 
@@ -240,7 +240,7 @@ aws-smithy-types = "=1.10.0"
 monty-pool = "=1.7.0"
 monty-proto = "=1.7.0"
 monty-types = "=1.7.0"
-rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "=3.13.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 # Application Default Credentials for Vertex AI (#223).
 google-cloud-auth = { version = "=1.19.0", default-features = false, features = ["default-rustls-provider"] }
 # Parsing and grammar bindings.
@@ -364,7 +364,7 @@ minijinja = { version = "3.1.0", features = ["serde"] }
 
 # Tool framework (#21).
 schemars = "1.2.3"
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 
 # File and search tools (#20, #22, #34).
 ignore = "0.4.35"
@@ -405,7 +405,7 @@ clap = { version = "4.6", features = ["derive"] }
 # Testing (#5, #44).
 stats_alloc = "0.1.10"
 proptest = "1.12.0"
-bolero = "0.12"
+bolero = "0.13.4"
 tempfile = "3.27.0"
 insta = { version = "1.49.0", features = ["json", "redactions"] }
 # Source convention checks and logging macros. span-locations gives

@@ -18,6 +18,16 @@ to `verona-config`.
   names the key, the file and the line. Use `ConfigError::redact_value` for
   sensitive input. Today some callers, including the credential check in
   `crates/verona-cli/src/doctor.rs`, still drop the location (#791).
+- An error about a section in `FREE_FORM` (`src/schema.rs`) names the key,
+  its source and what was expected, never the rejected value or the `-c`
+  argument. `Config::section` does this for every reader. A new section with a
+  table that takes any value is added there, or its owner keeps the values out
+  itself. A type read from one refuses a value with
+  `serde::de::Error::invalid_value`. Any other message of its own becomes
+  "invalid value", which does not say what was expected. (#1267)
+- An error that names a missing field gives the key of the table that lacks
+  it. `deserialize_at` (`src/load.rs`) finds the key by the error's span, so
+  it renders the section as an inline table, where each table has its own.
 - A message shows text from a file, a variable or an argument through
   `Escaped` (`crates/verona-types/src/escape.rs`), and TOML that a person
   reads goes through `escape_toml` (`src/escape.rs`), which keeps the

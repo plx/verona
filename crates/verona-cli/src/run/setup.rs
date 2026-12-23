@@ -314,21 +314,17 @@ fn assemble(
         Some(recorded) => recorded.store.clone(),
         None => Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?),
     };
-    let mut preamble = if recorded.as_ref().is_some_and(|r| r.frozen_epoch) {
-        // The engine loads the complete frozen preamble for this epoch.
-        RequestPreamble::default()
-    } else {
-        let mut preamble = preamble(
-            &cwd,
-            &layout,
-            &tools,
-            PromptModel::new(&selection, &chat),
-            instructions,
-            &store,
-        )?;
-        preamble.set_editing(Some(config.section(&EDITING)?.unwrap_or_default()));
-        preamble
-    };
+    // A session that already has a preamble replays that one. The children that
+    // it starts are new sessions, so they need this one (#1282).
+    let mut preamble = preamble(
+        &cwd,
+        &layout,
+        &tools,
+        PromptModel::new(&selection, &chat),
+        instructions,
+        &store,
+    )?;
+    preamble.set_editing(Some(config.section(&EDITING)?.unwrap_or_default()));
     preamble.set_web_search(registration);
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.clone()));
     loop_config.output_contract = output_contract;
@@ -429,25 +425,31 @@ fn permission_settings(
     })
 }
 
+/// Selects the model that a new session starts on, which is what the engine is
+/// set up for. A resumed session keeps the model that it recorded, and this
+/// only checks that a provider can serve that one. The children that it starts
+/// are new sessions (#1282).
 fn startup_model(
     providers: &settings::providers::HeadlessProviders,
     config: &verona_config::load::Config,
     args: &RunArgs,
     recorded: Option<&Recorded>,
 ) -> Result<verona_roles::resolve::Resolution> {
-    if let Some(recorded) = recorded
-        && recorded.settings.loop_config().is_ok()
-    {
-        return match &recorded.catalog {
-            Some(catalog) => providers
-                .with_recorded(catalog.clone())
-                .resume(&recorded.settings),
-            None => providers.resume(&recorded.settings),
-        };
-    }
     let main = RoleId::new("main");
     let role = args.role.as_ref().unwrap_or(&main);
-    providers.select(config, role, args.model.as_ref())
+    let new = providers.select(config, role, args.model.as_ref());
+    let Some(recorded) = recorded.filter(|r| r.settings.loop_config().is_ok()) else {
+        return new;
+    };
+    let resumed = match &recorded.catalog {
+        Some(catalog) => providers
+            .with_recorded(catalog.clone())
+            .resume(&recorded.settings),
+        None => providers.resume(&recorded.settings),
+    }?;
+    // The session can still run when the current settings have no usable model.
+    // A child reports the problem to its parent if it cannot start or run.
+    Ok(new.unwrap_or(resumed))
 }
 
 fn register_search(
@@ -665,7 +667,6 @@ struct Recorded {
     /// The model catalog that the session recorded. An older session can lack
     /// one.
     catalog: Option<Arc<Catalog>>,
-    frozen_epoch: bool,
 }
 
 impl Recorded {
@@ -703,7 +704,6 @@ impl Recorded {
             store,
             settings,
             catalog,
-            frozen_epoch: session.epoch().is_some(),
         })
     }
 }

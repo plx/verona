@@ -25,6 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (`crates/verona-decision/src/local.rs`), which denies unknown fields, or
   every backend fails to load. Add it, or a new SubQ or Jev key, to
   `DECISION` in `crates/verona-config/src/schema.rs` too.
+- Refuse a configured value with `serde::de::Error::invalid_value`. Any
+  other message loses what was expected (`FREE_FORM` in the same file).
 - Remote replies are bounded and untrusted: errors name the HTTP status,
   never the provider's text.
 - Keep `serde_json`'s `float_roundtrip` feature: stored probabilities must

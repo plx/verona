@@ -58,7 +58,7 @@ impl JevConfig {
     ///
     /// Reports an unknown key or a value of the wrong type.
     pub fn from_config(config: &Config) -> Result<Option<Self>, ConfigError> {
-        let section = host_section::<IgnoredAny, Self>(config, "jev")?;
+        let section = host_section::<IgnoredAny, Self>(config)?;
         Ok(section.and_then(|section| section.jev))
     }
 }
