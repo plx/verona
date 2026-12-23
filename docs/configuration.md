@@ -761,12 +761,12 @@ A slash command listing a manual as a capability
 grants no additional skill permissions. The allowance applies to subsequent
 calls from the agent while that exact activation remains in
 context. Closing its scope ends the grant. A top-level activation can last
-for the session. [Withdrawing hosted search](#web-search) also ends it: the
-manual stays in context as a copy, and loading the skill again does not renew
-the allowance. On resume, removing your approval disables the allowance.
-Ask and deny rules, plan mode and path protections still apply. So does
-managed policy when a host sets it through `SchedulerConfig::rules`. The
-`verona` CLI has no managed settings source
+for the session. Retrying the scope with `scope_retry` also ends it, and so
+does [withdrawing hosted search](#web-search): the manual stays in context as
+a copy, and loading the skill again does not renew the allowance. On resume,
+removing your approval disables the allowance. Ask and deny rules, plan mode
+and path protections still apply. So does managed policy when a host sets it
+through `SchedulerConfig::rules`. The `verona` CLI has no managed settings source
 ([#138](https://github.com/plx/verona/issues/138)). As with other shell
 allowances, command matching requires `bash -c`, `sh -c` or `dash -c`.
 

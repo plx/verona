@@ -330,15 +330,13 @@ fn assemble(
     )?;
     preamble.set_editing(Some(config.section(&EDITING)?.unwrap_or_default()));
     preamble.set_web_search(registration);
-    let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.clone()));
-    loop_config.output_contract = output_contract;
     let setup = LoopSetup {
         adapter: selected.adapter,
         credentials: selected.credentials,
         preamble,
         tools: Arc::new(tools),
         environment: Some(EnvironmentHandle::new(environment)),
-        config: loop_config,
+        config: LoopConfig::new(ModelConfig::new(selection.model.clone())),
     }
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
@@ -367,6 +365,7 @@ fn assemble(
             .with_archive_tools()
             .with_hooks(settings::hooks(&config, &host, &cwd)?)
             .with_child_tools(profiles)
+            .output_contract(output_contract)
             .roles(providers.registry)
             .config(config)
             .permissions(scheduler),

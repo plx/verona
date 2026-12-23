@@ -1,7 +1,7 @@
 //! Compare plain activation with a skill loaded by an enter proposal (#275).
 use super::{commands::approve_lifecycle, *};
 use verona_core::scheduler::SchedulerConfig;
-use verona_model::capability;
+use verona_model::{capability, control::GrantEndReason};
 use verona_permissions::rule::{Layer, Rule, ToolSelector};
 use verona_provider::request::{CanonicalRequest, ToolSpec};
 use verona_skills::discover::{Discovery, Root, discover};
@@ -30,12 +30,30 @@ fn install_skill(f: &Fixture, extra: usize, metadata: &str) -> Discovery {
 
 fn permissions() -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
-    for name in ["scope_enter", "scope_finish"] {
+    for name in [
+        "scope_enter",
+        "scope_finish",
+        "scope_retry",
+        "scope_succeed",
+    ] {
         config
             .rules
             .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
     }
     config
+}
+
+/// The host's approval of the `Read` rule that the installed skill asks for.
+fn preapproved(f: &Fixture, skills: &Discovery) -> verona_skills::grants::Policy {
+    let mut config = verona_config::load::Loader::new()
+        .flag(format!(
+            "permissions.skill_grants=[{{manifest={},allow='Read'}}]",
+            json!(skills.skills[0].path)
+        ))
+        .load()
+        .unwrap();
+    config.set_workspace_trusted(true);
+    verona_skills::grants::Policy::from_config(&config, &f.root).unwrap()
 }
 
 fn enter(name: &str) -> Turn {
@@ -123,6 +141,152 @@ async fn scoped_skill_body_leaves_context_with_its_attempt() {
     assert_eq!(plain - short, EXTRA.len() * 256);
     assert_eq!(small_scope, scoped);
     assert!(scoped < plain);
+}
+
+#[tokio::test]
+async fn a_retried_scope_loads_its_skill_again() {
+    let retry = |args| Turn::new().tool_call("again", "scope_retry", args);
+    let revise = || Turn::new().tool_call("revise", "scope_succeed", json!({"goal":"Revised."}));
+    // The scope opened as `a3`.
+    let closed = |placement| retry(json!({"attempt":"a3", "placement":placement}));
+    for (calls, turns, shown) in [
+        (
+            &["scope_retry"][..],
+            vec![retry(json!({}))],
+            &[false, true, true, false][..],
+        ),
+        // The revised goal keeps the skill in view. The retry cuts it away.
+        (
+            &["scope_succeed", "scope_retry"],
+            vec![revise(), retry(json!({}))],
+            &[false, true, true, true, false],
+        ),
+        (
+            &["scope_finish", "scope_retry"],
+            vec![finish(), closed("result")],
+            &[false, true, false, true, false],
+        ),
+        (
+            &["scope_finish", "scope_retry"],
+            vec![finish(), closed("head")],
+            &[false, true, false, true, false],
+        ),
+    ] {
+        let f = Fixture::new();
+        let skills = install(&f, 0);
+        let script = turns
+            .into_iter()
+            .fold(Script::new().turn(enter("guide")), Script::turn);
+        let provider = ScriptedProvider::new(script.turn(finish()).turn(Turn::new().text("Done.")));
+        let engine = f
+            .builder_with_catalog(provider.clone(), true, &[], Some(&skills))
+            .permissions(permissions())
+            .interactive_approvals()
+            .build();
+        let handle = engine.open(start()).await.unwrap();
+        handle.submit(message(&handle)).await.unwrap();
+        let calls = [&["scope_enter"], calls, &["scope_finish"]].concat();
+        approve_lifecycle(&handle, &calls).await;
+        handle.wait_idle().await.unwrap();
+        provider.assert_finished();
+        let has_body = Matcher::contains_text(MARKER);
+        let sent: Vec<_> = provider
+            .canonical_requests()
+            .iter()
+            .map(|request| has_body.matches(request))
+            .collect();
+        assert_eq!(sent, shown, "{calls:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_at_the_head_does_not_repeat_a_skill_already_in_view() {
+    let f = Fixture::new();
+    let skills = install(&f, 0);
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(enter("guide"))
+            .turn(finish())
+            .turn(Turn::new().tool_call("load", "load_skill", json!({"name":"guide"})))
+            .turn(Turn::new().tool_call(
+                "again",
+                "scope_retry",
+                json!({"attempt":"a3", "placement":"head"}),
+            ))
+            .turn(Turn::new().text("Done.")),
+    );
+    let engine = f
+        .builder_with_catalog(provider.clone(), true, &[], Some(&skills))
+        .permissions(permissions())
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    approve_lifecycle(&handle, &["scope_enter", "scope_finish", "scope_retry"]).await;
+    handle.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let requests = provider.canonical_requests();
+    let shown = requests.iter().map(|request| {
+        let items = serde_json::to_string(&request.items).unwrap();
+        items.matches(MARKER).count()
+    });
+    // The parent loads the skill between the finish and the retry.
+    assert_eq!(shown.collect::<Vec<_>>(), [0, 1, 0, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_retried_scope_shows_its_skill_without_the_allowance() {
+    let f = Fixture::new();
+    let skills = install_skill(&f, 0, "allowed-tools: Read\n");
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(enter("guide"))
+            .turn(Turn::new().text("Pause."))
+            .turn(Turn::new().tool_call("again", "scope_retry", json!({})))
+            // The skill is active, so this neither loads it nor renews the grant.
+            .turn(Turn::new().tool_call("reload", "load_skill", json!({"name":"guide"})))
+            .turn(Turn::new().text("Pause.")),
+    );
+    let mut policy = permissions();
+    policy.skill_grants = preapproved(&f, &skills);
+    let engine = f
+        .builder_with_catalog(provider.clone(), true, &[], Some(&skills))
+        .permissions(policy)
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    approve_lifecycle(&handle, &["scope_enter"]).await;
+    handle.wait_idle().await.unwrap();
+    let state = replayed(&handle).await;
+    let [attempt_id] = state.context.stack().unwrap().attempt_ids()[..] else {
+        panic!("the scope is the one open attempt");
+    };
+    let grant = state.grants.active().next().unwrap().id;
+
+    let again = Command::SendMessage {
+        session: handle.id(),
+        content: vec![InputPart::text("Start over.")],
+    };
+    handle
+        .submit(ClientCommand::new("msg/2", again))
+        .await
+        .unwrap();
+    approve_lifecycle(&handle, &["scope_retry"]).await;
+    handle.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let requests = provider.canonical_requests();
+    let last = requests.last().unwrap();
+    assert_eq!(results(last, "reload"), [false]);
+    let items = serde_json::to_string(&last.items).unwrap();
+    assert_eq!(items.matches(MARKER).count(), 1);
+    let state = replayed(&handle).await;
+    assert_eq!(state.context.stack().unwrap().len(), 1);
+    assert_eq!(
+        state.grants.ended(grant).unwrap().ended.reason,
+        GrantEndReason::AttemptClosed { attempt_id }
+    );
+    assert_eq!(state.grants.active().count(), 0);
 }
 
 #[tokio::test]
@@ -292,15 +456,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
     let mut policy = permissions();
     let id = {
         let skills = install_skill(&f, 1, "allowed-tools: Read\n");
-        let mut config = verona_config::load::Loader::new()
-            .flag(format!(
-                "permissions.skill_grants=[{{manifest={},allow='Read'}}]",
-                json!(skills.skills[0].path)
-            ))
-            .load()
-            .unwrap();
-        config.set_workspace_trusted(true);
-        policy.skill_grants = verona_skills::grants::Policy::from_config(&config, &f.root).unwrap();
+        policy.skill_grants = preapproved(&f, &skills);
         let provider = ScriptedProvider::new(
             Script::new()
                 .turn(enter("guide"))

@@ -29,6 +29,10 @@ impl Directory {
         Self::open(path)?.ok_or_else(|| io::Error::other("credential directory disappeared"))
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "every credential store operation can block, so async callers run it in spawn_blocking"
+    )]
     pub(super) fn open(path: &Path) -> io::Result<Option<Self>> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = match fs::open(path, flags, Mode::empty()) {

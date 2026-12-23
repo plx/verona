@@ -3,7 +3,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the crash test reruns this binary as a writer child"
+    reason = "the crash test reruns this binary as a writer child, and hold_start_lock takes the start lock on its own thread"
 )]
 
 use std::{path::PathBuf, sync::Arc, time::Duration};

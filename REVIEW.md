@@ -136,8 +136,9 @@ before they ask for review.
   blocking pool. It polls each writer turn there with `off_workers` and
   uses `run` for individual operations such as opening a session
   ([engine blocking helpers](crates/verona-core/src/api/engine/blocking.rs)).
-  Check other callers separately
-  ([#793](https://github.com/plx/verona/issues/793)).
+  Check other callers separately. [clippy.toml](clippy.toml) bans `File::lock`
+  and `File::lock_shared`, so each `#[expect]` for them says what keeps the
+  wait off a worker.
 
 ## Paths
 
