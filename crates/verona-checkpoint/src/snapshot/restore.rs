@@ -7,13 +7,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
 use verona_types::layout::GIT_MARKER;
 
-use super::{CheckpointPath, GitCheckpoints, Snapshot, metadata, select::Selection, tree};
+use super::{
+    CheckpointError, CheckpointPath, GitCheckpoints, Snapshot, metadata, select::Selection, tree,
+};
 
 impl GitCheckpoints {
-    pub(super) fn restore_files(&self, target: &Snapshot) -> Result<()> {
+    pub(super) fn restore_files(&self, target: &Snapshot) -> Result<(), CheckpointError> {
         let files = self.read_tree(target)?;
         let mut excluded = self.read_exclusions(target)?;
         excluded.extend(target.skipped.iter().cloned());
@@ -47,19 +48,18 @@ impl GitCheckpoints {
         }
         for (relative, entry) in write {
             let path = self.root.join(relative);
-            let parent = path.parent().context("file outside checkpoint root")?;
+            let parent = path.parent().ok_or(CheckpointError::UnexpectedParent)?;
             fs::create_dir_all(parent)?;
-            ensure!(
-                self.plain_parents(relative)?,
-                "unexpected checkpoint parent"
-            );
+            if !self.plain_parents(relative)? {
+                return Err(CheckpointError::UnexpectedParent);
+            }
             let data = repo.find_blob(entry.id)?;
             if entry.mode == tree::SYMLINK {
                 replace_link(parent, &path, &data.data)?;
             } else {
                 let mut temp = replacement(parent, &path, entry.mode)?;
                 temp.write_all(&data.data)?;
-                temp.persist(&path)?;
+                temp.persist(&path).map_err(|error| error.error)?;
             }
         }
         Ok(())
@@ -71,26 +71,23 @@ impl GitCheckpoints {
         current: &Selection,
         remove: &BTreeSet<CheckpointPath>,
         directories: &mut BTreeSet<PathBuf>,
-    ) -> Result<()> {
+    ) -> Result<(), CheckpointError> {
         let mut prefix = PathBuf::new();
         for name in path {
             prefix.push(name);
             let full = self.root.join(&prefix);
             let Some(meta) = metadata(&full)? else { break };
             if !meta.is_dir() {
-                ensure!(
-                    (prefix == path && current.files.contains_key(path))
-                        || remove.contains(prefix.as_path()),
-                    "excluded file obstructs restore: {}",
-                    prefix.display()
-                );
+                let replaceable = (prefix == path && current.files.contains_key(path))
+                    || remove.contains(prefix.as_path());
+                if !replaceable {
+                    return Err(CheckpointError::Obstructed { path: prefix });
+                }
                 break;
             }
-            ensure!(
-                metadata(&full.join(GIT_MARKER))?.is_none(),
-                "nested checkout at {}",
-                prefix.display()
-            );
+            if metadata(&full.join(GIT_MARKER))?.is_some() {
+                return Err(CheckpointError::NestedCheckout { path: prefix });
+            }
             if prefix == path {
                 self.check_directory(path, remove, directories)?;
             }
@@ -103,24 +100,20 @@ impl GitCheckpoints {
         dir: &Path,
         remove: &BTreeSet<CheckpointPath>,
         directories: &mut BTreeSet<PathBuf>,
-    ) -> Result<()> {
+    ) -> Result<(), CheckpointError> {
         let full = self.root.join(dir);
         for child in fs::read_dir(&full)? {
             let child = child?;
             let path = dir.join(child.file_name());
-            ensure!(
-                !child.file_name().eq_ignore_ascii_case(GIT_MARKER),
-                "nested checkout at {}",
-                dir.display()
-            );
+            if child.file_name().eq_ignore_ascii_case(GIT_MARKER) {
+                return Err(CheckpointError::NestedCheckout {
+                    path: dir.to_owned(),
+                });
+            }
             if child.file_type()?.is_dir() {
                 self.check_directory(&path, remove, directories)?;
-            } else {
-                ensure!(
-                    remove.contains(path.as_path()),
-                    "excluded file obstructs restore: {}",
-                    path.display()
-                );
+            } else if !remove.contains(path.as_path()) {
+                return Err(CheckpointError::Obstructed { path });
             }
         }
         directories.insert(full);
@@ -129,7 +122,11 @@ impl GitCheckpoints {
 }
 
 #[cfg(unix)]
-fn replacement(parent: &Path, path: &Path, saved: u32) -> Result<tempfile::NamedTempFile> {
+fn replacement(
+    parent: &Path,
+    path: &Path,
+    saved: u32,
+) -> Result<tempfile::NamedTempFile, CheckpointError> {
     use std::os::unix::fs::PermissionsExt;
     let executable = saved == tree::EXECUTABLE;
     if let Some(file) = metadata(path)?.filter(fs::Metadata::is_file) {
@@ -157,11 +154,15 @@ fn replacement(parent: &Path, path: &Path, saved: u32) -> Result<tempfile::Named
 }
 
 #[cfg(not(unix))]
-fn replacement(parent: &Path, _: &Path, _: u32) -> Result<tempfile::NamedTempFile> {
+fn replacement(
+    parent: &Path,
+    _: &Path,
+    _: u32,
+) -> Result<tempfile::NamedTempFile, CheckpointError> {
     Ok(tempfile::NamedTempFile::new_in(parent)?)
 }
 
-fn matches_file(path: &Path, mode: u32, data: &[u8]) -> Result<bool> {
+fn matches_file(path: &Path, mode: u32, data: &[u8]) -> Result<bool, CheckpointError> {
     if mode == tree::SYMLINK {
         return Ok(
             fs::read_link(path)?.as_os_str() == gix::path::from_byte_slice(data)?.as_os_str()
@@ -171,7 +172,7 @@ fn matches_file(path: &Path, mode: u32, data: &[u8]) -> Result<bool> {
 }
 
 #[cfg(unix)]
-fn replace_link(parent: &Path, path: &Path, data: &[u8]) -> Result<()> {
+fn replace_link(parent: &Path, path: &Path, data: &[u8]) -> Result<(), CheckpointError> {
     let scratch = tempfile::tempdir_in(parent)?;
     let link = scratch.path().join("link");
     std::os::unix::fs::symlink(gix::path::from_byte_slice(data)?, &link)?;
@@ -180,6 +181,6 @@ fn replace_link(parent: &Path, path: &Path, data: &[u8]) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn replace_link(_: &Path, _: &Path, _: &[u8]) -> Result<()> {
-    anyhow::bail!("link restoration requires a Unix workspace")
+fn replace_link(_: &Path, _: &Path, _: &[u8]) -> Result<(), CheckpointError> {
+    Err(CheckpointError::LinksUnsupported)
 }

@@ -119,11 +119,13 @@ before they ask for review.
   adds nothing is `#[error(transparent)]`. Code that shows an error to a
   person, a client or the model shows its causes too.
   ([Error messages and chains](GLOSSARY.md#error-messages-and-chains))
-- A library crate's public functions return a `thiserror` type, not
-  `anyhow::Error`, `String` or `&'static str`. `anyhow` is for `verona-cli`
-  only. Today `verona-checkpoint` and `verona-mcp` use `anyhow`, and
-  `verona-hooks` returns strings.
-  ([#790](https://github.com/plx/verona/issues/790))
+- A library crate's public functions and public trait methods return a
+  `thiserror` type, not `anyhow::Error`, `String` or `&'static str`. `anyhow`
+  is for `verona-cli` only, which the `[bans]` list in [deny.toml](deny.toml)
+  enforces. Today `verona-hooks`, `verona-skills` and `PromptClient::get` in
+  `verona-commands` return strings.
+  ([AGENTS.md](AGENTS.md#working-agreement),
+  [#790](https://github.com/plx/verona/issues/790))
 
 ## Async code
 
@@ -170,7 +172,8 @@ before they ask for review.
   ([GLOSSARY.md](GLOSSARY.md#secrets))
 - A parser's error message (serde, TOML) can quote the value it rejected.
   For sensitive values, keep the key and location and omit both the message
-  and the original `-c` argument.
+  and the original `-c` argument. For a section with free-form values,
+  `Config::section` does this and keeps only what was expected.
   ([#791](https://github.com/plx/verona/issues/791))
 
 ## Logging

@@ -35,6 +35,9 @@ tracks the build, and each task issue names the crate and files it owns.
   A wrapper that adds nothing uses `#[error(transparent)]`. Show an error
   with its causes through anyhow's `{:#}` or
   `verona_types::error::ErrorChain`.
+- A library crate's public functions and public trait methods return a
+  `thiserror` type, never `Result<_, String>` or `Result<_, &'static str>`.
+  Only `verona-cli` uses `anyhow`, and `deny.toml` rejects it elsewhere.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.
