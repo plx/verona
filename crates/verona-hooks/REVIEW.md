@@ -31,12 +31,16 @@ to `verona-hooks`.
   environment proxies, and a 64 KiB reply cap. A failed `before_tool` run
   blocks the call by default; imported `PreToolUse` defaults to
   `continue`.
-- Registration and dispatch use [typed errors](../../REVIEW.md#errors).
-  Today `Handler::run` and `Registry::register` return `String` and
-  `&'static str` (#790). Errors never include a command, its arguments
-  or a settings file's contents. An error in the `[hooks]` section names the
-  key, the file and line, and what was expected. A handler that cannot be
-  registered still has no location (#790).
+- Errors never include a command, its arguments, a URL's path or query, a
+  reply or a settings file's contents, in a message, a cause or `Debug`. A
+  parser's error becomes a `JsonError` or a fixed message. An error in the
+  `[hooks]` section names the key, the file and line, and what was expected. A
+  handler that cannot be registered is named with the place that sets the
+  list. An error in a Claude settings file names the event and the indices of
+  the group and hook.
+- The journal stores the message of a `HandlerError` and not its causes
+  (`invoke_handler` in `crates/verona-core/src/hooks/runner.rs`). The tests in
+  `src/error/tests.rs` fix each text.
 - Each documented hook point and stop reason has a production caller.
   Check the [delivery table](README.md#delivery) against
   [the engine](../verona-core/src/hooks.rs). Only a library host that

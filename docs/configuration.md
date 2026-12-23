@@ -201,6 +201,16 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
+On macOS and Windows, the patterns in the files that `visibility.ignore_files`
+names ignore letter case, as
+[protected paths](platforms.md#platform-dependent-behavior) do. `secrets/` then
+hides `SECRETS/key.txt`, and `!Public.pem` shows `public.pem`. A letter such as
+`é` is the same whether it is one character or an `e` with an accent after it.
+Elsewhere case counts, unless the ignore file is in a directory that ignores
+case, such as one on a mounted Windows drive. Where a name on the disk can be
+reached by yet another spelling, the name on the disk counts too. For
+`checkpoints.ignore_files`, case counts on every system.
+
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then
 [refuse the paths it could hide](user-guide.md#keep-the-agent-away-from-files),
@@ -445,7 +455,11 @@ the checkout. Review the files and the programs they call before granting
 trust. Restart a running host to pick up a changed decision. A fresh CLI
 resume uses current settings and never replays prior hooks.
 `verona doctor` and `verona config validate` check the same enabled hook
-settings without launching a handler.
+settings without launching a handler. An error in Verona's settings names the
+key and where it is set. It also names the handler, if the settings read well
+but the handler cannot be registered. An error in a Claude settings file gives
+the line and column of invalid JSON, or the event and the indices of the group
+and the hook, counted from 0.
 
 By default Verona also imports foreground command hooks from
 [`~/.claude/settings.json` and trusted project settings](https://code.claude.com/docs/en/hooks).

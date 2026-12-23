@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use verona_catalog::family::ModelFamily;
-use verona_hooks::{Handler, Outcome, Point, Registry, Request};
+use verona_hooks::{Handler, HandlerError, Outcome, Point, Registry, Request};
 use verona_tools::tool::ToolVariant;
 
 use super::*;
@@ -218,7 +218,7 @@ struct Rewrite;
 
 #[async_trait]
 impl Handler for Rewrite {
-    async fn run(&self, request: &Request) -> Result<Outcome, String> {
+    async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
         let verona_hooks::Event::BeforeTool { call, .. } = &request.event else {
             return Ok(Outcome::Continue {});
         };

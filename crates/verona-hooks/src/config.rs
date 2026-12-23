@@ -4,6 +4,7 @@
 //! registry on each cold open, including when resuming a recorded session.
 
 mod claude;
+mod error;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -11,10 +12,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{Error as _, Unexpected},
 };
-use verona_config::{
-    load::{Config, ConfigError},
-    schema::HOOKS,
-};
+use verona_config::{layer::Source, load::Config, schema::HOOKS};
 use verona_exec::process::CommandSpec;
 use verona_types::{HttpEndpoint, Secs, endpoint::HookUrl};
 
@@ -24,27 +22,7 @@ use crate::{
 };
 
 pub(crate) use claude::Selector;
-
-/// A configuration error. Diagnostics never include a command or its arguments.
-#[derive(Debug, thiserror::Error)]
-#[expect(clippy::error_impl_error, reason = "renamed by #790")]
-pub enum Error {
-    /// The configuration layers or the `[hooks]` section are invalid. The
-    /// error names the key, where it is set and what was expected there.
-    #[error(transparent)]
-    Config(Box<ConfigError>),
-    /// A handler that the `[hooks]` section declares cannot be registered.
-    #[error("invalid hook settings: {0}")]
-    Settings(&'static str),
-    /// A Claude settings file could not be loaded or interpreted safely.
-    #[error("cannot import {layer} Claude hooks: {reason}")]
-    Claude {
-        /// Which settings layer supplied the hook.
-        layer: &'static str,
-        /// A diagnostic without the contents of the file.
-        reason: &'static str,
-    },
-}
+pub use error::{ClaudeSettingsError, HookEntryError, HookSettingsError};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -110,7 +88,15 @@ enum Definition {
 }
 
 impl Definition {
-    fn register(self, registry: &mut Registry, cwd: &Path) -> Result<(), &'static str> {
+    fn name(&self) -> &HandlerName {
+        match self {
+            Self::Command { name, .. }
+            | Self::Http { name, .. }
+            | Self::VerifyUntilGreen { name, .. } => name,
+        }
+    }
+
+    fn register(self, registry: &mut Registry, cwd: &Path) -> Result<(), HookEntryError> {
         match self {
             Self::Command {
                 name,
@@ -121,12 +107,12 @@ impl Definition {
                 failure_policy,
             } => {
                 if matches!(point, Point::ScopeEnter | Point::ScopeClose) {
-                    return Err("scope events have no command protocol");
+                    return Err(HookEntryError::ScopeEvent);
                 }
                 let spec = spec(command, args, cwd, timeout_secs.duration())?;
                 let command =
                     CommandHook::new(spec)?.with_failure_policy(policy(point, failure_policy)?);
-                registry.register_when(point, name, Arc::new(command), None)
+                registry.register_when(point, name, Arc::new(command), None)?;
             }
             Self::Http {
                 name,
@@ -137,7 +123,7 @@ impl Definition {
             } => {
                 let hook =
                     HttpHook::new(url, timeout_secs.duration(), policy(point, failure_policy)?)?;
-                registry.register_when(point, name, Arc::new(hook), None)
+                registry.register_when(point, name, Arc::new(hook), None)?;
             }
             Self::VerifyUntilGreen {
                 name,
@@ -151,15 +137,19 @@ impl Definition {
                     name,
                     Arc::new(VerifyUntilGreen::new(spec)?),
                     None,
-                )
+                )?;
             }
         }
+        Ok(())
     }
 }
 
-fn policy(point: Point, configured: Option<FailurePolicy>) -> Result<FailurePolicy, &'static str> {
+fn policy(
+    point: Point,
+    configured: Option<FailurePolicy>,
+) -> Result<FailurePolicy, HookEntryError> {
     if point != Point::BeforeTool && configured.is_some() {
-        return Err("failure_policy only applies to before_tool");
+        return Err(HookEntryError::FailurePolicy);
     }
     Ok(configured.unwrap_or_default())
 }
@@ -169,12 +159,12 @@ fn spec(
     args: Option<Vec<String>>,
     cwd: &Path,
     timeout: Duration,
-) -> Result<CommandSpec, &'static str> {
+) -> Result<CommandSpec, HookEntryError> {
     if command.trim().is_empty()
         || command.contains('\0')
         || args.iter().flatten().any(|arg| arg.contains('\0'))
     {
-        return Err("invalid hook command or arguments");
+        return Err(HookEntryError::Command);
     }
     let spec = match args {
         Some(args) => CommandSpec::program(command, args),
@@ -191,27 +181,31 @@ fn spec(
 /// # Errors
 /// Rejects invalid enabled settings. Untrusted project layers are excluded
 /// before interpreting any hook, even if they would disable a host handler.
+/// The error says which handler or Claude entry is invalid.
 pub fn load(
     config: &Config,
     cwd: &Path,
     root: &Path,
     claude: bool,
     claude_home: Option<&Path>,
-) -> Result<Registry, Error> {
-    let settings = config
-        .execution_settings()
-        .map_err(|error| Error::Config(Box::new(error)))?
-        .section::<Settings>(&HOOKS)
-        .map_err(|error| Error::Config(Box::new(error)))?
-        .unwrap_or_default();
+) -> Result<Registry, HookSettingsError> {
+    let execution = config.execution_settings()?;
+    let settings: Settings = execution.section(&HOOKS)?.unwrap_or_default();
     let mut registry = Registry::default();
     if let Some(maximum) = settings.max_continuations {
         registry = registry.with_max_continuations(maximum);
     }
     for definition in settings.handlers {
+        let name = definition.name().clone();
         definition
             .register(&mut registry, cwd)
-            .map_err(Error::Settings)?;
+            .map_err(|source| HookSettingsError::Handler {
+                name,
+                at: execution
+                    .locate(&HOOKS.key(["handlers"]))
+                    .map(Source::without_override_value),
+                source,
+            })?;
     }
     if claude {
         claude::import(

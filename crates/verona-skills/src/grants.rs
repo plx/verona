@@ -42,8 +42,7 @@ struct Approval {
 
 /// A malformed host approval. No part of an invalid policy takes effect.
 #[derive(Debug, Error)]
-#[expect(clippy::error_impl_error, reason = "renamed by #790")]
-pub enum Error {
+pub enum SkillGrantsError {
     /// The configuration or the approval table could not be decoded.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -87,7 +86,7 @@ impl Policy {
     ///
     /// # Errors
     /// Rejects malformed rules and relative or duplicate manifest paths.
-    pub fn from_config(config: &Config, workspace: &Path) -> Result<Self, Error> {
+    pub fn from_config(config: &Config, workspace: &Path) -> Result<Self, SkillGrantsError> {
         let permissions: Permissions = config
             .host_settings()?
             .section(&PERMISSIONS)?
@@ -102,7 +101,7 @@ impl Policy {
                     .insert(manifest, skill_allowances(&allow)?)
                     .is_some()
             {
-                return Err(Error::Path);
+                return Err(SkillGrantsError::Path);
             }
         }
         Ok(Self {

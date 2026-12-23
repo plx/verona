@@ -1,5 +1,6 @@
 //! Normal engine-entry scenarios for the scope tools (#113).
 mod costs;
+mod handles;
 mod pressure;
 mod request_cut;
 mod succeed;

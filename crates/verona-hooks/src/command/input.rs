@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use verona_content::block::ContentBlock;
 use verona_model::operation::OperationState;
 
-use crate::{Event, Point, Request};
+use crate::{Event, HandlerError, Point, Request};
 
 /// The subset of Claude Code hook names with corresponding engine events.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,13 +66,12 @@ impl CommandEvent {
 pub(super) fn encode(
     request: &Request,
     cwd: Option<&Path>,
-) -> Result<(CommandEvent, Vec<u8>), &'static str> {
-    let event =
-        CommandEvent::from_event(&request.event).ok_or("no command event for this scope")?;
+) -> Result<(CommandEvent, Vec<u8>), HandlerError> {
+    let event = CommandEvent::from_event(&request.event).ok_or(HandlerError::ScopeEvent)?;
     let mut input = json!({
         "hook_event_name": event,
         "session_id": request.session_id,
-        "cwd": cwd.and_then(Path::to_str).ok_or("missing command hook working directory")?,
+        "cwd": cwd.and_then(Path::to_str).ok_or(HandlerError::NoDirectory)?,
     });
     match &request.event {
         Event::SessionStart => input["source"] = json!("startup"),
@@ -114,10 +113,10 @@ pub(super) fn encode(
         }
         Event::Stop { continuations, .. } => input["stop_hook_active"] = json!(*continuations > 0),
         Event::ScopeEnter { .. } | Event::ScopeClose { .. } => {
-            return Err("no command event for this scope");
+            return Err(HandlerError::ScopeEvent);
         }
     }
-    let mut bytes = serde_json::to_vec(&input).map_err(|_| "cannot encode command hook input")?;
+    let mut bytes = serde_json::to_vec(&input).map_err(HandlerError::Input)?;
     bytes.push(b'\n');
     Ok((event, bytes))
 }
