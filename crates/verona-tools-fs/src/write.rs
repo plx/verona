@@ -688,6 +688,9 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
     use verona_tools::context::test_operation_id;
@@ -782,6 +785,32 @@ mod tests {
                 "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+2\n"
             );
         });
+    }
+
+    #[test]
+    fn a_diff_that_a_stopped_runtime_drops_says_the_file_was_written() {
+        let target = Target {
+            path: "/work/a.txt".into(),
+            display: "a.txt".into(),
+        };
+        // The runtime stops at the end of this statement. After that it drops
+        // blocking work at once, so one poll is enough.
+        let stopped = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .handle()
+            .clone();
+        let _entered = stopped.enter();
+        let diff = pin!(diff_of_write(&target, None, "one\n".into()));
+        let ended = diff.poll(&mut Context::from_waker(Waker::noop()));
+        let Poll::Ready(Err(error)) = ended else {
+            panic!("{ended:?}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "a.txt was written, but Verona stopped before it could show the change."
+        );
+        assert!(std::error::Error::source(&error).is_some());
     }
 
     #[tokio::test]

@@ -433,7 +433,11 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
-    use std::sync::Mutex;
+    use std::{
+        pin::pin,
+        sync::Mutex,
+        task::{Context, Poll, Waker},
+    };
     use tokio::sync::mpsc;
     use verona_types::error::ErrorChain;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -733,6 +737,29 @@ mod tests {
             assert_eq!(refresh.await.unwrap().source, Source::Fetched);
             assert_eq!(cache.load().unwrap().source, Source::Cached);
         });
+    }
+
+    #[test]
+    fn a_refresh_on_a_stopped_runtime_fails_without_touching_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = CatalogCache::new(tmp.path());
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        // The runtime stops at the end of this statement. After that it drops
+        // blocking work at once, so one poll is enough.
+        let stopped = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .handle()
+            .clone();
+        let _entered = stopped.enter();
+        let refresh = pin!(cache.refresh(&http, "http://127.0.0.1:9", None));
+        let ended = refresh.poll(&mut Context::from_waker(Waker::noop()));
+        let Poll::Ready(Err(error @ RefreshError::Unfinished(_))) = ended else {
+            panic!("{ended:?}");
+        };
+        assert_eq!(error.to_string(), "the catalog refresh did not finish");
+        assert!(std::error::Error::source(&error).is_some());
+        assert!(!cache.dir.exists());
     }
 
     #[tokio::test]
