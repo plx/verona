@@ -55,7 +55,7 @@ pub(super) fn handles(s: &Session) -> BTreeMap<String, AttemptId> {
 
 /// The attempt that a handle names. The refusal of an unknown one lists the
 /// open handles, because a compaction takes the text that showed them out of
-/// the model's view.
+/// the model's view, and a command's scope opens without showing its own.
 pub(super) fn named(s: &Session, handle: &str) -> Result<AttemptId, DraftError> {
     let handles = handles(s);
     if let Some(id) = handles.get(handle) {
@@ -66,7 +66,8 @@ pub(super) fn named(s: &Session, handle: &str) -> Result<AttemptId, DraftError> 
         .frames()
         .iter()
         .filter_map(|frame| {
-            // Of two handles, the one with the lower number was shown.
+            // Of two handles, the lower number is the one the scope opened
+            // with. The other is a compaction's own.
             handles
                 .iter()
                 .filter(|(_, id)| **id == frame.attempt_id)

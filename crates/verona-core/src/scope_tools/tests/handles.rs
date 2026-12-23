@@ -222,3 +222,43 @@ async fn the_refusal_of_an_unknown_handle_lists_the_open_ones() {
     assert!(!accepted);
     assert_eq!(text, expected);
 }
+
+#[tokio::test]
+async fn a_command_scope_that_showed_no_handle_is_listed_and_takes_a_signal() {
+    let (mut agent, p) = compacting();
+    let path = std::path::Path::new("check.md");
+    let command = verona_commands::command::Command::parse(
+        path,
+        "---\ndescription: Check\nresult_contract: {type: boolean}\n---\nCheck it.",
+    )
+    .unwrap();
+    crate::commands::Prepared::new(&command, &[], None, Vec::new())
+        .unwrap()
+        .enter(
+            &mut agent.session,
+            &agent.setup.preamble,
+            &agent.setup.tools,
+        )
+        .unwrap();
+    let opened = format!("a{}", agent.session().state().context.revisions().count());
+    let (_, text) = call(&mut agent, &p, "scope_enter", json!({"goal":"read"})).await;
+    let requests = p.canonical_requests();
+    let items = serde_json::to_string(&requests.last().unwrap().items).unwrap();
+    assert!(items.contains("Check it."));
+    assert!(!items.contains("Opened a"));
+    let nested = text.strip_prefix("Opened ").unwrap();
+    let nested = nested.split_once('.').unwrap().0;
+    compact(&mut agent, &p).await;
+
+    let receiver = open(&agent)[0];
+    let signal = |handle: &str| json!({"kind":"premise_invalid","finding":"stale","requested_receiver":handle});
+    let (accepted, text) = call(&mut agent, &p, "scope_raise", signal("a99")).await;
+    assert!(!accepted);
+    assert_eq!(
+        text,
+        format!("Unknown attempt handle a99. Open attempts, outermost first: {opened}, {nested}.")
+    );
+    let (accepted, text) = call(&mut agent, &p, "scope_raise", signal(&opened)).await;
+    assert!(accepted, "{text}");
+    assert_eq!(open(&agent), [receiver]);
+}
