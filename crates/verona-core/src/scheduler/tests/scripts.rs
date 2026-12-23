@@ -536,12 +536,12 @@ async fn reopen_cannot_expand_the_frozen_script_catalogue() {
 
 #[tokio::test]
 async fn child_hooks_cannot_turn_a_read_into_a_provider_invocation() {
-    use verona_hooks::{Event, Handler, Outcome, Point, Registry, Request};
+    use verona_hooks::{Event, Handler, HandlerError, Outcome, Point, Registry, Request};
 
     struct Prompt;
     #[async_trait]
     impl Handler for Prompt {
-        async fn run(&self, request: &Request) -> Result<Outcome, String> {
+        async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
             if let Event::BeforeTool { call, .. } = &request.event
                 && call.name == "web_fetch"
             {

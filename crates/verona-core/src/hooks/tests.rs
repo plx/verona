@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use verona_content::item::{Item, Role};
-use verona_hooks::{Handler, Outcome, Request};
+use verona_hooks::{Handler, HandlerError, Outcome, Request};
 use verona_model::{
     control::{ApprovalMode, ControlChange, DecisionKind},
     id::ObjectRef,
@@ -63,9 +63,16 @@ impl Trace {
     }
 }
 
+/// A host's own error. The journal records its message and not its cause.
+#[derive(Debug, thiserror::Error)]
+#[error("local handler unavailable")]
+struct Unavailable {
+    source: std::io::Error,
+}
+
 #[async_trait]
 impl Handler for Trace {
-    async fn run(&self, request: &Request) -> Result<Outcome, String> {
+    async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
         self.seen
             .lock()
             .expect("observations")
@@ -91,12 +98,15 @@ impl Handler for Trace {
             "context" => Ok(Outcome::AddContext {
                 text: "Fixture note from the hook.".into(),
             }),
-            "failure" => Err("local handler unavailable".into()),
+            "failure" => Err(HandlerError::Host(Box::new(Unavailable {
+                source: std::io::ErrorKind::ConnectionRefused.into(),
+            }))),
             "timeout" => {
                 self.waiting.notify_one();
                 std::future::pending().await
             }
             "panic" => panic!("fixture handler failed"),
+            "bad_reply" => Ok(Outcome::Block { reason: " ".into() }),
             _ => Ok(Outcome::Continue {}),
         }
     }
@@ -714,6 +724,10 @@ async fn interruption_settles_the_in_flight_handler_and_never_dispatches_the_too
     assert_eq!(run.unwrap().stop, LoopStop::Interrupted);
     assert_eq!(trace.points(), [Point::BeforeTool, Point::Stop]);
     assert!(trace.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        recorded_results(&agent)[0],
+        json!({"error": "handler interrupted"})
+    );
     assert!(
         agent.session().state().operations.records().any(|op| {
             op.origin_invocation_id.is_none() && op.state == OperationState::Cancelled
@@ -730,9 +744,27 @@ async fn interruption_settles_the_in_flight_handler_and_never_dispatches_the_too
     );
 }
 
+/// What the journal holds for each hook run, in order. Unlike a tool call, a
+/// hook run has no originating invocation.
+fn recorded_results(agent: &AgentLoop) -> Vec<Value> {
+    agent
+        .session()
+        .state()
+        .operations
+        .records()
+        .filter(|record| record.origin_invocation_id.is_none())
+        .map(|record| read_object(agent.session(), record.result_ref.unwrap()).unwrap())
+        .collect()
+}
+
 #[tokio::test]
 async fn failures_do_not_dispatch_the_proposal_or_change_the_final_stop() {
-    for handler in ["failure", "timeout", "panic"] {
+    for (handler, recorded) in [
+        ("failure", "local handler unavailable"),
+        ("timeout", "handler timed out"),
+        ("panic", "handler panicked"),
+        ("bad_reply", "empty hook block reason"),
+    ] {
         let trace = Arc::new(Trace::default());
         let script = Script::new().turn(call()).turn(
             Turn::new()
@@ -756,6 +788,13 @@ async fn failures_do_not_dispatch_the_proposal_or_change_the_final_stop() {
                 .operations
                 .records()
                 .all(|r| r.state == OperationState::Failed)
+        );
+        assert_eq!(
+            recorded_results(&agent),
+            [
+                json!({"error": recorded}),
+                json!({"error": "only a proposed tool can be blocked or edited"}),
+            ]
         );
     }
 }

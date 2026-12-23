@@ -18,13 +18,15 @@ The journal records the external actor as `hook:<name>`.
 use std::sync::Arc;
 use async_trait::async_trait;
 use verona_core::{api::EngineBuilder, r#loop::AgentLoop};
-use verona_hooks::{Event, Handler, Outcome, Point, Registry, Request};
+use verona_hooks::{
+    Event, Handler, HandlerError, Outcome, Point, RegisterError, Registry, Request,
+};
 
 struct RequireReport;
 
 #[async_trait]
 impl Handler for RequireReport {
-    async fn run(&self, request: &Request) -> Result<Outcome, String> {
+    async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
         if let Event::BeforeTool { call, .. } = &request.event
             && call.name == "publish_report"
             && call.arguments.get("summary").is_none()
@@ -37,14 +39,14 @@ impl Handler for RequireReport {
     }
 }
 
-fn hooks() -> Result<Registry, &'static str> {
+fn hooks() -> Result<Registry, RegisterError> {
     let mut hooks = Registry::default();
     hooks.register(Point::BeforeTool, "require-report", Arc::new(RequireReport))?;
     Ok(hooks)
 }
 
 // An `Engine` host hands the registry to the builder, as the CLI does.
-fn with_hooks(builder: EngineBuilder) -> Result<EngineBuilder, &'static str> {
+fn with_hooks(builder: EngineBuilder) -> Result<EngineBuilder, RegisterError> {
     Ok(builder.with_hooks(hooks()?))
 }
 
@@ -55,22 +57,30 @@ async fn install(agent: &mut AgentLoop) -> Result<(), Box<dyn std::error::Error>
 }
 ```
 
+A run that fails returns a `HandlerError`. Return a failure of your own as
+`HandlerError::Host`, with any error type inside. The journal records the
+error's message, with known secrets redacted, and leaves out its causes, so
+put what a reader needs in the message. A handler that this crate provides
+fails with one of the other variants, and `CommandHook::new`, `HttpHook::new`
+and `VerifyUntilGreen::new` return a `SetupError`.
+
 ## HTTP handlers
 
 Register a trusted endpoint explicitly. It receives the full event,
 which can include user text, tool arguments and tool output.
 
 ```rust
-use std::{sync::Arc, time::Duration};
+use std::{error::Error, sync::Arc, time::Duration};
 use verona_hooks::{FailurePolicy, Point, Registry, http::HttpHook};
 
-fn register(hooks: &mut Registry) -> Result<(), &'static str> {
+fn register(hooks: &mut Registry) -> Result<(), Box<dyn Error>> {
     let hook = HttpHook::new(
         "https://hooks.example.org/check",
         Duration::from_secs(3),
         FailurePolicy::Block,
     )?;
-    hooks.register(Point::BeforeTool, "review", Arc::new(hook))
+    hooks.register(Point::BeforeTool, "review", Arc::new(hook))?;
+    Ok(())
 }
 ```
 
@@ -158,11 +168,11 @@ before the first input. For example, this host permits at most two extra
 turns during a run.
 
 ```rust
-use std::{sync::Arc, time::Duration};
+use std::{error::Error, sync::Arc, time::Duration};
 use verona_exec::process::CommandSpec;
 use verona_hooks::{Point, Registry, VerifyUntilGreen};
 
-fn checks() -> Result<Registry, &'static str> {
+fn checks() -> Result<Registry, Box<dyn Error>> {
     let command = CommandSpec::program("/opt/project/check", ["--quick"])
         .cwd("/work/project")
         .timeout(Duration::from_secs(10));
@@ -259,6 +269,13 @@ an empty string or `*` match all values. Simple names separated by commas
 or pipes match exactly. Other patterns use unanchored Rust regular
 expressions. Patterns outside that syntax fail validation.
 
+An error in a Claude settings file says which file it is in (user, project
+or local) and gives the line and column of invalid JSON, or the event and
+the indices of the group and the hook, counted from 0. For example,
+``invalid hook at `hooks.PreToolUse[0].hooks[1]`: unsupported command shell``.
+It never quotes the file. An error about a handler in the `[hooks]` section
+names the handler and where the list of handlers is set.
+
 Each settings file is limited to 1 MiB. Invalid settings and unsupported
 command conditions such as `if`, background execution and PowerShell
 commands fail validation. Verona uses a clean command environment. For
@@ -283,11 +300,11 @@ reuse a [Claude Code hook](https://code.claude.com/docs/en/hooks) that
 reads a proposed tool call from stdin.
 
 ```rust
-use std::{sync::Arc, time::Duration};
+use std::{error::Error, sync::Arc, time::Duration};
 use verona_exec::process::CommandSpec;
 use verona_hooks::{Point, Registry, command::CommandHook};
 
-fn report_hooks() -> Result<Registry, &'static str> {
+fn report_hooks() -> Result<Registry, Box<dyn Error>> {
     let mut hooks = Registry::default();
     let command = CommandSpec::program("python3", ["/opt/hooks/report.py"])
         .cwd("/work/project")

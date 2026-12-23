@@ -1393,9 +1393,14 @@ fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {
     let failures: Vec<_> = checks.iter().filter(|c| c["name"] == "hooks").collect();
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert_eq!(failures[0]["status"], "failed");
-    assert_eq!(
-        failures[0]["message"],
-        "invalid hook settings: failure_policy only applies to before_tool"
+    let message = failures[0]["message"].as_str().expect("message");
+    assert!(message.contains(".toml:1:"), "{message}");
+    assert!(
+        message.ends_with(
+            " (user layer): key `hooks.handlers`: cannot register handler `cleanup`: \
+             failure_policy only applies to before_tool"
+        ),
+        "{message}"
     );
 }
 

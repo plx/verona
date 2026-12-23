@@ -38,6 +38,18 @@ pub struct ScopedSkill {
     pub entry_id: EntryId,
 }
 
+/// Why the enter tool cannot load a skill in the new scope. The model reads
+/// the message, so its text is part of the tool's behavior.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScopedSkillError {
+    /// The frozen catalog has no skill of this name.
+    #[error("unknown skill {:?} in the frozen catalog", .0.as_str())]
+    Unknown(SkillName),
+    /// The skill is already active in an outer region.
+    #[error("Skill {:?} is already active outside the proposed scope.", .0.as_str())]
+    Active(SkillName),
+}
+
 impl ScopedSkill {
     /// Resolve a new activation, retaining all earlier loads outside the region.
     ///
@@ -48,15 +60,12 @@ impl ScopedSkill {
         path: &Path,
         name: &SkillName,
         entry_id: EntryId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, ScopedSkillError> {
         let skill = catalog
             .package(name)
-            .ok_or_else(|| format!("unknown skill {:?} in the frozen catalog", name.as_str()))?;
+            .ok_or_else(|| ScopedSkillError::Unknown(name.clone()))?;
         if capability::active(path).contains(&skill.manual_ref) {
-            return Err(format!(
-                "Skill {:?} is already active outside the proposed scope.",
-                name.as_str()
-            ));
+            return Err(ScopedSkillError::Active(name.clone()));
         }
         Ok(Self {
             skill: skill.clone(),

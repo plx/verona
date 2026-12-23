@@ -5,10 +5,12 @@
 
 pub mod command;
 pub mod config;
+mod error;
 mod handler;
 pub mod http;
 mod verification;
 
+pub use error::{HandlerError, HandlerKind, JsonError, OutcomeError, RegisterError, SetupError};
 pub use handler::{
     Event, FailurePolicy, Handler, HandlerName, HandlerNameError, Outcome, Point,
     RecordedHookRequest, Registry, Request, Stop,

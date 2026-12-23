@@ -174,6 +174,8 @@ impl AgentLoop {
         Ok(result.ok())
     }
 
+    /// Runs `handler` within the engine's own limits. The error is the text
+    /// that the journal records, so it leaves out a handler error's causes.
     async fn invoke_handler(
         &mut self,
         request: &Request,
@@ -197,8 +199,11 @@ impl AgentLoop {
         };
         let mut outcome = result
             .map_err(|_| "handler timed out")?
-            .map_err(|_| "handler panicked")??;
-        outcome.validate(request.event.point())?;
+            .map_err(|_| "handler panicked")?
+            .map_err(|error| error.to_string())?;
+        outcome
+            .validate(request.event.point())
+            .map_err(|error| error.to_string())?;
         if let Some(text) = outcome.message_mut() {
             *text = self.scheduler.secrets.redact(text).into_owned();
         }

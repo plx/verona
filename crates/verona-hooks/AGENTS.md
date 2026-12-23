@@ -27,9 +27,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   settings only in a trusted workspace (`config::load`).
 - An error never shows a command, its arguments or a settings file's text.
   `Config::section` keeps rejected `[hooks]` values out. A field with its own
-  check refuses a value with `Error::invalid_value` and names itself, as
-  `handler_url` does. Today `Handler::run` returns `String` and
-  `Definition::register` `&'static str` (#790).
+  check refuses a value with `serde::de::Error::invalid_value` and names
+  itself, as `handler_url` does. Never keep a parse error of `serde_json` or
+  `regex`, a `ProcessError::Spawn` or the `HttpError` of a request as it is:
+  each can quote one of these (`crates/verona-hooks/src/error.rs`).
+- The journal stores a failed run's `HandlerError` as its message alone. Keep
+  the text of each variant.
 - Every point and stop reason in `README.md` comes from a production path.
   Today only a library host fires `session_end`, as `README.md` says: the
   CLI cannot end a session (#399).
