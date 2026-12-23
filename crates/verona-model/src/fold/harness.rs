@@ -1,5 +1,5 @@
-//! A session for the retry, rewind, and fold tests, built and applied one
-//! event at a time, as the transition tests build theirs.
+//! A session for the retry, rewind, fold and rebuild tests, built and applied
+//! one event at a time, as the transition tests build theirs.
 
 use serde_json::Map;
 use uuid::Uuid;
@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::apply::{AnyEvent, ApplyError, Payload, SCHEMA_VERSION};
 use crate::control::ApprovalMode;
 use crate::cut::ProtocolRules;
-use crate::entry::{ContextEntry, EntryBody};
+use crate::entry::{Anchor, ContextEntry, EntryBody, Retention};
 use crate::epoch::{Epoch, EpochReason};
 use crate::event::{JournalEvent, SessionEvent};
 use crate::id::{
@@ -15,10 +15,15 @@ use crate::id::{
     Seq, SequentialIdGen, SessionId,
 };
 use crate::outcome::{Elided, Outcome, Projection, Rung};
+use crate::policy::TransitionCost;
 use crate::proposal::{Decision, Proposal, ProposalKind, ProposalSurface, Verdict};
-use crate::refs::{ActorRef, EventRef, SourceRef, Timestamp};
+use crate::rebuild::{Disposition, Dropped, Method, Rebuild, Style};
+use crate::refs::{ActorRef, EntryRef, EventRef, SourceRef, Timestamp};
 use crate::revision::{Trigger, TriggerKind};
-use crate::scope::{ClosureDisposition, Declaration, Scope, ScopeDraft};
+use crate::rewind::copy_of;
+use crate::scope::{
+    AttemptClosure, ClosureDisposition, Declaration, Execution, Scope, ScopeAttempt, ScopeDraft,
+};
 use crate::state::SessionState;
 use crate::transition::{
     Append, ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, append, enter, finish,
@@ -34,6 +39,13 @@ pub(crate) fn ses() -> SessionId {
 
 pub(crate) fn obj(name: &str) -> ObjectRef {
     ObjectRef::of(name.as_bytes())
+}
+
+pub(crate) fn reference(entry_id: EntryId) -> EntryRef {
+    EntryRef {
+        session_id: ses(),
+        entry_id,
+    }
 }
 
 pub(crate) fn model() -> ActorRef {
@@ -143,11 +155,14 @@ impl Session {
     /// Commits a transition the builder did not validate, and returns the
     /// reducer's refusal.
     pub(crate) fn refuse(&mut self, transition: ContextTransition) -> ApplyError {
+        self.refuse_event(Payload::ContextTransitionCommitted(Box::new(transition)))
+    }
+
+    /// Commits an event the reducer must refuse, and returns the refusal.
+    pub(crate) fn refuse_event(&mut self, data: Payload) -> ApplyError {
         let before = self.state.clone();
-        let err = self
-            .commit(Payload::ContextTransitionCommitted(Box::new(transition)))
-            .unwrap_err();
-        assert_eq!(self.state, before, "a refused transition changes nothing");
+        let err = self.commit(data).unwrap_err();
+        assert_eq!(self.state, before, "a refused event changes nothing");
         err
     }
 
@@ -315,13 +330,20 @@ impl Session {
     }
 
     pub(crate) fn enter(&mut self, goal: &str) -> AttemptId {
+        let scope = Scope::new(self.scope_draft(goal, Declaration::Upfront));
+        let brief = self.content("goal brief");
+        self.enter_with(scope, vec![brief])
+    }
+
+    /// Enters `scope` with `initial` as the first entries of its region.
+    pub(crate) fn enter_with(&mut self, scope: Scope, initial: Vec<NewEntry>) -> AttemptId {
         let command = Enter {
             expected_head: self.head(),
             revision_id: self.ids.next_id(),
-            scope: Scope::new(self.scope_draft(goal, Declaration::Upfront)),
+            scope,
             attempt_id: self.ids.next_id(),
             marker_id: self.ids.next_id(),
-            initial: vec![self.content("goal brief")],
+            initial,
             decision: self.accept(ProposalKind::Enter, None),
             trigger: None,
             defined_by: self.next_at(),
@@ -350,6 +372,118 @@ impl Session {
         };
         let t = finish(&self.state, command, &Rules, &self.ids).unwrap();
         self.commit_transition(t)
+    }
+
+    /// A selective rebuild that copies the whole live path. Each open attempt
+    /// gets one marker, where its chain of successions opened, and the older
+    /// markers of the chain are dropped (spec 10.3).
+    pub(crate) fn copying_rebuild(&self) -> Rebuild {
+        let stack = self.state.context.stack().unwrap();
+        let mut levels = stack.frames().iter();
+        let mut layout = Vec::new();
+        let mut dropped = Vec::new();
+        for entry in self.live_entries() {
+            if entry.body.is_scope_marker()
+                && stack
+                    .frames()
+                    .iter()
+                    .all(|level| level.marker != entry.id())
+            {
+                dropped.push(Dropped {
+                    entry: reference(entry.id()),
+                    disposition: Disposition::Superseded,
+                });
+            }
+            let copy = match entry.body {
+                EntryBody::ScopeSuccession { .. } => continue,
+                EntryBody::ScopeOpen { .. } => {
+                    let level = levels.next().unwrap();
+                    NewEntry {
+                        id: self.ids.next_id(),
+                        body: EntryBody::ScopeOpen {
+                            attempt_id: level.attempt_id,
+                        },
+                        derived_from: vec![reference(level.marker)],
+                        retention: Retention::Region,
+                    }
+                }
+                _ => copy_of(ses(), &entry, self.ids.next_id()),
+            };
+            layout.push((copy, Method::Copy));
+        }
+        Rebuild {
+            from_revision: self.head().unwrap(),
+            to_epoch: self.ids.next_id(),
+            revision_id: self.ids.next_id(),
+            preamble_ref: obj("revised preamble"),
+            reason: EpochReason::Rebuild,
+            style: Style::Selective,
+            layout,
+            dropped,
+            opened: Vec::new(),
+            closed: Vec::new(),
+            decision: None,
+            trigger: self.trigger(TriggerKind::Pressure),
+            focus_ref: Some(obj("finish the original task")),
+            cost: TransitionCost {
+                tokens_billed_again: 1024,
+                bound_content_dropped: Vec::new(),
+            },
+            defined_by: self.next_at(),
+        }
+    }
+
+    /// A handoff rebuild (spec 10.3): the entries anchored to the session, a
+    /// successor for each open attempt, and one authored entry that derives
+    /// from the whole live path. The caller adds a disposition for each
+    /// outstanding operation to the closures.
+    pub(crate) fn handoff_rebuild(&self) -> Rebuild {
+        let mut rebuild = self.copying_rebuild();
+        rebuild.style = Style::Handoff;
+        rebuild.dropped.clear();
+        rebuild.layout.retain(|(entry, _)| {
+            entry.body.is_scope_marker() || entry.retention.anchor() == Some(Anchor::Session)
+        });
+        let mut parent = None;
+        for (marker, _) in &mut rebuild.layout {
+            let EntryBody::ScopeOpen { attempt_id } = &mut marker.body else {
+                continue;
+            };
+            let predecessor = std::mem::replace(attempt_id, self.ids.next_id());
+            rebuild.opened.push(ScopeAttempt {
+                id: *attempt_id,
+                scope_id: self.state.attempts.get(predecessor).unwrap().scope_id,
+                parent_attempt_id: parent,
+                retry_of: None,
+                continues: Some(predecessor),
+                execution: Execution::Inline,
+                opened_by: Some(reference(marker.id)),
+                covers: None,
+                child_session_id: None,
+                started_revision_id: rebuild.revision_id,
+                defined_by: rebuild.defined_by,
+            });
+            rebuild.closed.insert(
+                0,
+                AttemptClosure {
+                    attempt_id: predecessor,
+                    disposition: ClosureDisposition::Continued,
+                    reason_ref: None,
+                    outcome_id: None,
+                    operations: Vec::new(),
+                    defined_by: rebuild.defined_by,
+                },
+            );
+            parent = Some(*attempt_id);
+        }
+        let mut authored = self.content("authored handoff");
+        authored.derived_from = self.live().into_iter().map(reference).collect();
+        rebuild.layout.push((authored, Method::Authored));
+        rebuild.decision = self
+            .stack()
+            .last()
+            .map(|top| self.accept(ProposalKind::Finish, Some(*top)));
+        rebuild
     }
 
     pub(crate) fn replay(&self) -> SessionState {
