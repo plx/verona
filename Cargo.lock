@@ -7468,13 +7468,13 @@ dependencies = [
 name = "verona-checkpoint"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "gix",
  "ignore",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "verona-model",
  "verona-process",
  "verona-store",
@@ -7834,7 +7834,6 @@ dependencies = [
 name = "verona-mcp"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "futures",
  "http",
@@ -7846,6 +7845,7 @@ dependencies = [
  "serde_json",
  "sse-stream",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "url",
