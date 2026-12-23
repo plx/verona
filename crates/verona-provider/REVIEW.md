@@ -43,8 +43,8 @@ every adapter builds on.
   redirect, and a redirect's error hides the target, whose query can hold a
   secret. A caller that needs redirects uses `with_redirect_policy` and says
   why, and its request carries no secret or its policy checks each target.
-  Each adapter has a test with `refused_by_adapter`
-  (`crates/verona-testkit/src/redirect.rs`). A whole-body read has a byte
+  Each adapter that uses `HttpClient::new` has a test with
+  `refused_by_adapter` (`crates/verona-testkit/src/redirect.rs`). A whole-body read has a byte
   limit. `HttpResponse::bytes_limited` and `text_limited` (`src/http.rs`)
   check the declared length and count incoming bytes before decoding.
   Check both paths, including a response with no declared length.
