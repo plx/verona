@@ -13,8 +13,8 @@ to `verona-skills`.
   ([spec 12.1](../../docs/spec/data-model.md#121-current-controls-and-grants))
 - Every file that discovery or `resolve_resource` returns is canonical, a
   regular file, and inside its root's boundary (for a resource, inside the
-  package too). `crates/verona-commands/src/discover.rs` copies this check,
-  so a fix to one is made in both.
+  package too). The check is `PathBoundary`
+  (`crates/verona-config/src/boundary.rs`), shared with `verona-commands`.
 - `Permit` (tagged `verona_skill_activation`), `Activation` and the
   catalog `Snapshot` are stored, and their JSON stays byte-identical. The
   tag matters: `verona-core` picks a grant's type by trying each shape in

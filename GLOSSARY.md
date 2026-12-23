@@ -928,7 +928,7 @@ defined once, in its module docs.
   files, workspace evidence, session worktree, Git summary.
 - [`verona-config`](crates/verona-config/GLOSSARY.md): layer, provenance,
   key path, section, ignore file list, profile, workspace trust, storage
-  roots, project identity, project source, project root.
+  roots, project identity, project source, path boundary, project root.
 - [`verona-mcp`](crates/verona-mcp/GLOSSARY.md): server name, declaration
   and discovery, tool filter, endpoint, source, health and lifecycle,
   catalogue snapshot, description cap and id, deferred tools, resource
@@ -1065,6 +1065,7 @@ by line, so every row keeps this format:
 | Why a Git inspection failed, by step | `InspectError` | `crates/verona-checkpoint/src/git.rs` |  | in memory only |  |
 | A project's data paths | `ProjectDataPaths` | `crates/verona-config/src/paths.rs` |  |  |  |
 | Advisory lock held on an open file | `FileLock` | `crates/verona-config/src/lock.rs` |  |  |  |
+| Directory that a discovered file must stay inside | `PathBoundary` | `crates/verona-config/src/boundary.rs` |  | in memory only |  |
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
 | Name of an ignore file that the settings list | `IgnoreFileName` | `crates/verona-types/src/ignore_file.rs` |  | 1 to 64 ASCII letters, digits, `.`, `_` and `-`, except `.` and `..`, such as `.veronaignore` |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |

@@ -9,9 +9,11 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    io,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
+use verona_config::boundary::{Located, PathBoundary};
 use verona_model::id::ObjectRef;
 use verona_tools::{
     context::ToolContext,
@@ -164,20 +166,19 @@ pub fn resolve_resource(skill: &Available, relative: &Path) -> Result<PathBuf, S
     {
         return Err("skill resources require a relative filename without parent components".into());
     }
-    let root = skill
-        .package_root
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    let boundary = skill.boundary.canonicalize().map_err(|e| e.to_string())?;
-    if root != skill.package_root || !root.starts_with(&boundary) {
+    let text = |err: io::Error| err.to_string();
+    let package = PathBoundary::resolve(&skill.package_root).map_err(text)?;
+    let boundary = PathBoundary::resolve(&skill.boundary).map_err(text)?;
+    let location = boundary.locate(package.path()).map_err(text)?;
+    if package.path() != skill.package_root || !matches!(location, Located::Inside(_)) {
         return Err("the skill package moved outside its frozen location".into());
     }
-    let file = root
-        .join(relative)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if !file.starts_with(&root) || !file.is_file() {
-        return Err("the skill resource must be a regular file inside its package".into());
+    let file = package.path().join(relative);
+    match package.locate(&file).map_err(text)? {
+        Located::Inside(file) if file.is_file() => Ok(file),
+        Located::Inside(_) | Located::Outside(_) => {
+            Err("the skill resource must be a regular file inside its package".into())
+        }
+        Located::Missing(err) => Err(err.to_string()),
     }
-    Ok(file)
 }

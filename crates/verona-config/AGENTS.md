@@ -5,14 +5,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Ownership
 
 - Owns layered configuration, section schemas, ignore file lists, storage
-  roots, project identity, the home directory and the snapshot of the
-  process environment that Verona interprets. Other readers: `verona-credentials`
-  (secrets), `verona-telemetry` (log variables), and code that copies named
-  variables into a child whose environment it cleared.
-  `verona-instructions` takes its values from its caller. The snapshot
-  is `EnvSnapshot` (`src/env_snapshot.rs`).
-- Owns `FileLock` (`crates/verona-config/src/lock.rs`), which releases an
-  advisory file lock. Wrap a `File` in it as soon as you lock it.
+  roots, project identity, the home directory and `EnvSnapshot`
+  (`src/env_snapshot.rs`), the variables Verona interprets. Other readers:
+  `verona-credentials` (secrets), `verona-telemetry` (log variables), and
+  code that passes named variables to a child with a cleared environment.
+  `verona-instructions` takes its values from its caller.
+- Wrap a locked `File` in `FileLock` (`crates/verona-config/src/lock.rs`) at
+  once.
+- Keep discovered files inside a directory with `PathBoundary`
+  (`crates/verona-config/src/boundary.rs`).
 - `verona-store` owns the names inside a project directory
   (`crates/verona-store/src/layout.rs`); name none of them here.
 
