@@ -1,4 +1,5 @@
 //! Complete scripted sessions driven by client commands alone (#116, #693).
+//! `anthropic_faults` (#537) and `store_crash` (#536) work below that API.
 
 #![cfg(test)]
 #![expect(
@@ -1326,6 +1327,8 @@ mod child_tools;
 #[path = "engine_api/children.rs"]
 mod children;
 
+#[path = "engine_api/anthropic_faults.rs"]
+mod anthropic_faults;
 #[path = "engine_api/archive.rs"]
 mod archive;
 
