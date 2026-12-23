@@ -271,11 +271,11 @@ server. Supply an HTTP or HTTPS URL without a user name or password.
 Queries and fragments are allowed. A rejected URL reports the setting
 and the failed rule without printing the value.
 
-If Verona cannot reach an HTTP server, the error names the server, the
-scheme, host and port of its URL, and the cause, such as a refused
-connection. It leaves out the path, the query and the fragment, because some
-services put a token there. For the same reason it gives the status of a
-failed HTTP response but not its text. A server can still repeat its URL in
+If Verona cannot reach an HTTP server, the error gives the scheme, host and
+port of its URL and the cause, such as a refused connection. A failed start
+also names the server. The error leaves out the path, the query and the
+fragment, because some services put a token there. For the same reason it
+gives the status of a failed HTTP response but not its text. A server can still repeat its URL in
 its own results and error messages, so avoid a token in the URL:
 
 - A `url` declaration has no setting for a header or a token.

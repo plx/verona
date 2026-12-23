@@ -137,10 +137,10 @@ fn concrete(error: DynamicTransportError) -> DynamicTransportError {
 }
 
 /// Render `error` and then `cause`, what went wrong below the HTTP client.
-fn transport_failed(cause: Option<String>, error: impl std::fmt::Display) -> ToolError {
+fn with_cause(cause: Option<String>, error: impl std::fmt::Display) -> String {
     match cause {
-        Some(cause) => failed(format_args!("{error}: {cause}")),
-        None => failed(error),
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
     }
 }
 
@@ -156,15 +156,26 @@ fn request_cause(error: &DynamicTransportError) -> Option<String> {
 }
 
 pub(super) fn startup_failed(error: ClientInitializeError) -> ToolError {
+    failed(startup_text(error))
+}
+
+fn startup_text(error: ClientInitializeError) -> String {
+    let message = error.to_string();
     match error {
         ClientInitializeError::TransportError { error, context } => {
             let error = concrete(error);
-            transport_failed(
+            with_cause(
                 request_cause(&error),
                 ClientInitializeError::TransportError { error, context },
             )
         }
-        other => failed(other),
+        // The message names neither cause. Discovery failed only because the
+        // server refused it, as a 2025-era server does, so the cause is what
+        // stopped the handshake after it.
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
+            format!("{message}: {}", startup_text(*fallback))
+        }
+        _ => message,
     }
 }
 
@@ -172,7 +183,10 @@ pub(crate) fn request_failed(error: ServiceError) -> ToolError {
     match error {
         ServiceError::TransportSend(error) => {
             let error = concrete(error);
-            transport_failed(request_cause(&error), ServiceError::TransportSend(error))
+            failed(with_cause(
+                request_cause(&error),
+                ServiceError::TransportSend(error),
+            ))
         }
         other => failed(other),
     }

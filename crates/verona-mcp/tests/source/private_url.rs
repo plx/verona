@@ -113,12 +113,12 @@ async fn a_server_that_refuses_the_connection_is_named_by_scheme_host_and_port()
 async fn a_failed_start_says_what_went_wrong_and_not_where() {
     for (failure, expected) in FAILURES {
         let address = server(failure, false).await;
-        for mode in [Lifecycle::Discover, Lifecycle::Initialize] {
+        for mode in [Lifecycle::Auto, Lifecycle::Discover, Lifecycle::Initialize] {
             let error = McpSource::connect(endpoint(address), mode, LIMIT)
                 .await
                 .unwrap_err();
             let text = format!("{error} {error:?}");
-            assert!(text.contains(expected), "{failure:?}: {text}");
+            assert!(text.contains(expected), "{failure:?} {mode:?}: {text}");
             assert_private(&text);
         }
     }
