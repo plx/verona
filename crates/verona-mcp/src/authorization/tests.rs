@@ -245,6 +245,23 @@ async fn noninteractive_host_can_decline_presentation_without_dispatching_a_bear
 }
 
 #[tokio::test]
+async fn an_unreachable_authorized_server_is_named_without_its_path_or_query() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let mut host = Host::new("https://identity.example", &origin);
+    host.url = Url::parse(&format!("{origin}/PATH-SENTINEL?token=QUERY-SENTINEL")).unwrap();
+    let endpoint = host.endpoint(|_| Err(OAuthError::Presentation));
+    let error = McpSource::connect(endpoint, Lifecycle::Discover, LIMIT)
+        .await
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains(&format!("({origin}/)")), "{text}");
+    assert!(text.contains("Connection refused"), "{text}");
+    assert!(!format!("{text} {error:?}").contains("SENTINEL"), "{text}");
+}
+
+#[tokio::test]
 async fn published_resource_metadata_must_resolve_to_the_host_approved_issuer() {
     let web = MockServer::start().await;
     let name = web.uri();

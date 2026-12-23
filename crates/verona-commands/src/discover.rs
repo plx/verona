@@ -7,7 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 use thiserror::Error;
-use verona_config::{load::PROJECT_DIR, paths::StorageLayout};
+use verona_config::{
+    boundary::{Located, PathBoundary},
+    load::PROJECT_DIR,
+    paths::StorageLayout,
+};
 
 /// Configured source of a command file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -165,14 +169,19 @@ pub(crate) fn scan(
     recursive: bool,
     mut load: impl FnMut(&Path, &str) -> Result<(), Cause>,
 ) -> Result<(), Cause> {
-    let resolved = match directory.canonicalize() {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        other => other?,
-    };
-    let boundary = boundary.canonicalize()?;
-    if !resolved.starts_with(&boundary) {
-        return Err(Cause::Outside);
+    // Look before resolving the boundary: when there is nothing to scan, the
+    // boundary need not exist either. A dangling link is no directory.
+    if !directory.try_exists()? {
+        return Ok(());
     }
+    let boundary = PathBoundary::resolve(boundary)?;
+    match boundary.locate(directory)? {
+        Located::Inside(_) => {}
+        Located::Outside(_) => return Err(Cause::Outside),
+        Located::Missing(_) => return Ok(()),
+    }
+    // List the directory by the name it was given, because problems report
+    // paths under that name. `read` checks every file found there.
     let mut paths = Vec::new();
     let mut directories = vec![directory.to_owned()];
     while let Some(current) = directories.pop() {
@@ -212,11 +221,12 @@ pub(crate) fn scan(
     Ok(())
 }
 
-fn read(path: &Path, boundary: &Path) -> Result<String, Cause> {
-    let file = path.canonicalize()?;
-    if !file.starts_with(boundary) {
-        return Err(Cause::Outside);
-    }
+fn read(path: &Path, boundary: &PathBoundary) -> Result<String, Cause> {
+    let file = match boundary.locate(path)? {
+        Located::Inside(file) => file,
+        Located::Outside(_) => return Err(Cause::Outside),
+        Located::Missing(err) => return Err(err.into()),
+    };
     if !file.metadata()?.is_file() {
         return Err(Cause::NotFile);
     }

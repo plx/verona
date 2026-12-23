@@ -18,13 +18,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Commit journal changes only through `Session::commit`. Return
   `SessionError::HeadMoved`; never retry it. Journal a frozen request
   before sending it.
+- Take a command's `Place` (`crates/verona-core/src/api/engine/order.rs`)
+  before any await. Let answers and interrupts pass waiting commands.
 - Choose a request's edit tools and search only in `select_tools`.
 - Keep store calls, file locks, replays and process work off runtime
   workers and outside `std::sync::Mutex` guards. From async code, read a
   session through `SessionReader::offload`.
 - Take the times and ids the journal records from `SessionEnv`. Today
   `SessionHandle::notify` and `send_interruptible_prompt` mint client
-  command ids from `SystemIdGen`, and no issue changes that.
+  command ids from `SystemIdGen` (no issue yet).
 - Choose adapter behavior from what the adapter declares, such as
   `ProviderAdapter::dialect`, never from its id. Take a recorded
   invocation's dialect from `recorded_dialect`.
@@ -33,10 +35,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `AgentLoop::observe_local_file` match name literals (#765, #766).
 - Pass every `ToolResult` through `redact::result` before the journal or
   the spill store sees it.
-- Convert a wire mirror in one function whose match names every variant.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
-- Log edit, capture and symbol-query failure kinds. Keep paths private and
-  omit causes.
+- Log edit, capture and symbol-query failure kinds, without paths or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
 - Keep a failure's cause. Today `edit_denial` reports a failed object read
   as "was not offered" (#791).

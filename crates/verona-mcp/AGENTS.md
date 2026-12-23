@@ -16,14 +16,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   connect timeout and no total timeout, since SSE responses stay open.
 - Use `HttpEndpoint<McpServerUrl>` for `Endpoint::Http` in
   `crates/verona-mcp/src/lib.rs`. Check active URLs after enablement and
-  preserve queries and fragments without printing them.
+  preserve queries and fragments.
 
 ## Rules
 
 - Start a server only from a host-approved declaration: `.mcp.json` only in
   a trusted workspace, and `validate_namespace` before any launch.
 - An error names the file and the server, never a value: `env` can hold
-  secrets.
+  secrets. A transport error may add a URL's scheme, host and port. Send
+  every HTTP request through `Client`
+  (`crates/verona-mcp/src/connection/client.rs`), which hides the rest
+  before `rmcp` logs it.
 - Apply a declaration's `env` before `SecretEnvironment::scrub`. Today `env`
   keys are unchecked, so `ANTHROPIC_API_KEY=x` passes the scrub (#769).
 - Check a declared `command` and `args` with `validate_command_line`

@@ -1,6 +1,6 @@
 # Agent notes: verona-protocol
 
-The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
@@ -31,7 +31,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `event::model_schema`, and a new id type an `id_schema!` marker.
 - Never wait inside `Connection::frame`, and never block inside the futures
   of `WireEngine::open` and `subscribe`: `serve` polls them in its `select!`
-  loop. It reads no new frame until a subscribe is done. Keep that order.
+  loop. It polls each `submit` before the next request, and reads no new
+  frame until a subscribe is done. Keep that order.
 
 ## Types
 
@@ -55,6 +56,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   in `crates/verona-protocol/tests/wire.rs`.
 - `cargo test -p verona-protocol`
 - `cargo clippy -p verona-protocol --all-targets -- -D warnings`
-- `just protocol-bindings` after any change to a type on the wire.
+- `just protocol-bindings` after a wire type changes.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

@@ -40,6 +40,10 @@ bindings that clients outside the workspace build against.
   work that blocks goes to a blocking thread. A later frame waits for a
   subscribe, so a command sent after one finds its session attached
   (`a_subscribe_holds_back_later_requests_and_not_other_feeds`).
+  `dispatch` polls each `WireSession::submit` once before the next request, so
+  commands reach the session in the order sent, also when the rest of their
+  batch waits
+  (`a_command_is_submitted_in_order_even_if_its_batch_waits_for_an_open`).
   Answers and interrupts take `steering` permits, apart from `submissions`, so
   queued commands cannot block them
   (`a_batch_of_pending_requests_leaves_capacity_for_an_interrupt`).

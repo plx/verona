@@ -181,6 +181,12 @@ const ALLOWED: &[Exception] = &[
     rmcp_session_id("impl Client::fn delete_session.session_id"),
     rmcp_session_id("impl Client::fn get_stream.session_id"),
     rmcp_session_id("impl Client::fn get_stream_with_max_sse_event_size.session_id"),
+    rmcp_wrapper_session_id("impl Client::fn post_message.session_id"),
+    rmcp_wrapper_session_id("impl Client::fn post_message_with_max_sse_event_size.session_id"),
+    rmcp_wrapper_session_id("impl Client::fn post_message_with_response_limits.session_id"),
+    rmcp_wrapper_session_id("impl Client::fn delete_session.session_id"),
+    rmcp_wrapper_session_id("impl Client::fn get_stream.session_id"),
+    rmcp_wrapper_session_id("impl Client::fn get_stream_with_max_sse_event_size.session_id"),
     Exception {
         identity: (
             "R1.id",
@@ -245,12 +251,16 @@ fn allowed() -> Vec<Exception> {
 }
 
 const fn rmcp_session_id(key: &'static str) -> Exception {
+    rmcp_client_session_id("crates/verona-mcp/src/authorization/transport.rs", key)
+}
+
+const fn rmcp_wrapper_session_id(key: &'static str) -> Exception {
+    rmcp_client_session_id("crates/verona-mcp/src/connection/client.rs", key)
+}
+
+const fn rmcp_client_session_id(file: &'static str, key: &'static str) -> Exception {
     Exception {
-        identity: (
-            "R1.id",
-            "crates/verona-mcp/src/authorization/transport.rs",
-            key,
-        ),
+        identity: ("R1.id", file, key),
         count: 1,
         reason: "rmcp's StreamableHttpClient takes the MCP server's session id as Arc<str> \
                  or Option<Arc<str>>",

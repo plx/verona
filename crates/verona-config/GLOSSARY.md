@@ -66,6 +66,10 @@ Shared terms and the Types table are in the
   `WorkingDirectory`. For a repository with no `.git/config`,
   `ProjectSource::infer` uses the repository root. If the file exists
   but cannot be read, it returns `PathsError::Io`.
+- **Path boundary**: `PathBoundary` (`crates/verona-config/src/boundary.rs`),
+  a directory that a discovered file must stay inside once every link is
+  followed. `verona-commands` and `verona-skills` check what they load with
+  it. `Located` says where a path leads: inside, outside or nowhere.
 - **Project root**: the directory whose `.verona/` holds the project and
   local files (`Loader::project_root`, `crates/verona-config/src/load.rs`).
   The CLI passes the [config root](../../GLOSSARY.md#paths).

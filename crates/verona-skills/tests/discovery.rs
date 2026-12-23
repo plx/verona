@@ -5,6 +5,7 @@
 use std::{
     error::Error,
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -167,4 +168,107 @@ fn link_aliases_are_deduplicated_and_links_outside_the_project_are_rejected() {
     assert_eq!(result.skills[0].path, valid);
     assert_eq!(result.problems.len(), 1);
     assert!(matches!(result.problems[0].cause, Cause::Outside));
+}
+
+#[test]
+fn a_missing_root_is_no_problem_but_a_missing_boundary_is() {
+    let temp = tempdir().expect("directory");
+    let directory = temp.path().join("skills");
+    let root = Root {
+        directory: directory.clone(),
+        boundary: temp.path().join("absent"),
+    };
+    let result = discover(std::slice::from_ref(&root));
+    assert!(result.problems.is_empty(), "{:?}", result.problems);
+
+    install(&directory, "sample", &file("sample", "Valid", ""));
+    let result = discover(&[root]);
+    assert!(result.skills.is_empty());
+    assert_eq!(result.problems.len(), 1);
+    assert_eq!(result.problems[0].path, directory);
+    assert!(is_not_found(&result.problems[0].cause));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_is_an_absent_root_but_a_broken_package_or_manifest() {
+    use std::os::unix::fs::symlink;
+    let temp = tempdir().expect("directory");
+    let directory = temp.path().join("skills");
+    let absent = temp.path().join("absent");
+    symlink("nowhere", &absent).expect("dangling root");
+    let manifest = directory.join("manifest");
+    fs::create_dir_all(&manifest).expect("package");
+    symlink("nowhere", manifest.join("SKILL.md")).expect("dangling manifest");
+    // The other spelling is not a fallback for a broken link. Where the two
+    // names are one file, it is the link itself.
+    if !manifest.join("skill.md").is_symlink() {
+        let text = file("manifest", "Valid", "");
+        fs::write(manifest.join("skill.md"), text).expect("other spelling");
+    }
+    symlink("nowhere", directory.join("package")).expect("dangling package");
+
+    let result = discover(&[absent, directory.clone()].map(|directory| Root {
+        directory,
+        boundary: temp.path().to_owned(),
+    }));
+    assert!(result.skills.is_empty());
+    let paths: Vec<_> = result.problems.iter().map(|p| p.path.clone()).collect();
+    assert_eq!(
+        paths,
+        [manifest.join("SKILL.md"), directory.join("package")]
+    );
+    assert!(result.problems.iter().all(|p| is_not_found(&p.cause)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_outside_is_a_problem_only_as_a_manifest() {
+    use std::os::unix::fs::symlink;
+    let temp = tempdir().expect("directory");
+    let directory = temp.path().join("project/skills");
+    let outside = temp.path().join("notes.md");
+    fs::write(&outside, file("sample", "Valid", "")).expect("outside file");
+    let package = directory.join("sample");
+    fs::create_dir_all(&package).expect("package");
+    symlink(&outside, directory.join("README.md")).expect("ordinary link");
+    symlink(&outside, package.join("SKILL.md")).expect("manifest link");
+
+    let result = discover(&[Root {
+        boundary: directory.clone(),
+        directory,
+    }]);
+    assert!(result.skills.is_empty());
+    assert_eq!(result.problems.len(), 1);
+    assert_eq!(result.problems[0].path, package.join("SKILL.md"));
+    assert!(matches!(result.problems[0].cause, Cause::Outside));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_outside_is_refused_as_a_whole() {
+    use std::os::unix::fs::symlink;
+    let temp = tempdir().expect("directory");
+    let project = temp.path().join("project");
+    let packages = project.join("packages");
+    fs::create_dir_all(&packages).expect("root");
+    let outside = temp.path().join("outside");
+    install(&outside, "sample", &file("sample", "Valid", ""));
+    symlink(&outside, project.join("linked")).expect("linked root");
+    // This directory holds no manifest that could be refused instead.
+    symlink(&outside, packages.join("linked")).expect("linked package");
+
+    let result = discover(&["linked", "packages"].map(|name| Root {
+        directory: project.join(name),
+        boundary: project.clone(),
+    }));
+    assert!(result.skills.is_empty());
+    let paths: Vec<_> = result.problems.iter().map(|p| p.path.clone()).collect();
+    assert_eq!(paths, [project.join("linked"), packages.join("linked")]);
+    let mut causes = result.problems.iter().map(|p| &p.cause);
+    assert!(causes.all(|cause| matches!(cause, Cause::Outside)));
+}
+
+fn is_not_found(cause: &Cause) -> bool {
+    matches!(cause, Cause::Io(err) if err.kind() == ErrorKind::NotFound)
 }

@@ -359,8 +359,8 @@ back here. A crate with no specific risks says so in one line.
   inspection, stored descriptors, worktree removal.
 - [`verona-config`](crates/verona-config/REVIEW.md): registered sections,
   section errors, host and trusted settings, stable project ids, identity
-  errors, config root, personal file and owner-only storage, environment
-  variables.
+  errors, config root, path boundary, personal file and owner-only storage,
+  environment variables.
 - [`verona-mcp`](crates/verona-mcp/REVIEW.md): approved declarations,
   value-free errors, child environment and process tree, HTTP client and
   bearer scope, no replayed calls, untrusted server text, description ids
@@ -373,7 +373,7 @@ back here. A crate with no specific risks says so in one line.
   bounded handlers, command-free errors, production hook points.
 - [`verona-commands`](crates/verona-commands/REVIEW.md): fail-closed Claude
   import, Claude tool groups, requested grants, template identity, MCP
-  prompt names, precedence, copies shared with skills.
+  prompt names, precedence, discovery boundary.
 - [`verona-script`](crates/verona-script/REVIEW.md): host-owned calls,
   limits that only shrink, snapshot format version, snapshot key, stub
   fingerprint, worker process, CI-only worker check.
