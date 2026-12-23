@@ -215,6 +215,11 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
     assert_eq!(replayed(&handle).await, state);
 }
 
+/// A catalog model that accepts this much input.
+pub(super) fn input_limit(tokens: u64) -> Value {
+    json!({"tool_call":true,"limit":{"context":240_000,"input":tokens,"output":4096}})
+}
+
 fn scoped_engine(
     fixture: &Fixture,
     outer: &ScriptedProvider,
@@ -452,7 +457,7 @@ async fn a_retried_command_starts_with_its_manual_and_contract() {
 }
 
 #[tokio::test]
-async fn a_command_retried_after_a_compaction_starts_with_its_manual_and_contract() {
+async fn a_command_keeps_its_manual_and_contract_through_a_compaction_and_a_retry() {
     let fixture = Fixture::new();
     let outer = ScriptedProvider::new(
         Script::new()
@@ -469,12 +474,10 @@ async fn a_command_retried_after_a_compaction_starts_with_its_manual_and_contrac
             )
             .turn(finish("reviewed", &json!({"passed":true}))),
     );
-    let limits =
-        |input| json!({"tool_call":true,"limit":{"context":240_000,"input":input,"output":4096}});
     let catalog = verona_catalog::snapshot::from_models_dev_value(
         json!({
-            "outer":{"models":{"outer-model":limits(200_000)}},
-            "reviewer":{"models":{"review-model":limits(20_000)}},
+            "outer":{"models":{"outer-model":input_limit(200_000)}},
+            "reviewer":{"models":{"review-model":input_limit(20_000)}},
         }),
         None,
     )
@@ -491,9 +494,7 @@ async fn a_command_retried_after_a_compaction_starts_with_its_manual_and_contrac
     handle.wait_idle().await.unwrap();
     reviewer.assert_finished();
     outer.assert_finished();
-    // The summary replaces what the command opened with, and the retry
-    // brings it back.
-    assert_eq!(opened_with(&reviewer), [[1, 1], [0, 0], [1, 1]]);
+    assert_eq!(opened_with(&reviewer), [[1, 1]; 3]);
 }
 
 #[tokio::test]

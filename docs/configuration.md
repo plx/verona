@@ -776,9 +776,12 @@ A slash command listing a manual as a capability
 grants no additional skill permissions. The allowance applies to subsequent
 calls from the agent while that exact activation remains in
 context. Closing its scope ends the grant. A top-level activation can last
-for the session. Retrying the scope with `scope_retry` also ends it, and so
-does [withdrawing hosted search](#web-search): the manual stays in context as
-a copy, and loading the skill again does not renew the allowance. On resume,
+for the session. Retrying the scope with `scope_retry` also ends it, and so do
+[withdrawing hosted search](#web-search) and
+[compaction](user-guide.md#continue-under-hard-context-pressure) while a scope
+that opened with the skill is open. In each case the manual stays in context as
+a copy, unless it is too large to show again after the compaction. While the
+copy is there, loading the skill again does not renew the allowance. On resume,
 removing your approval disables the allowance. Ask and deny rules, plan mode
 and path protections still apply. So does managed policy when a host sets it
 through `SchedulerConfig::rules`. The `verona` CLI has no managed settings source
