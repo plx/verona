@@ -50,7 +50,7 @@ async fn live_readers_see_the_same_order_and_replay_only_sees_durable_boundaries
         .add_credential(&Secret::new("test-token"));
     let after = agent.session.head();
     let mut quick = agent.subscribe();
-    let mut live = agent.session.reader().subscribe(after).unwrap();
+    let mut live = agent.session.reader().subscribe(after).await.unwrap();
     let run = agent.run().await.unwrap();
     for context in reporter.0.lock().unwrap().iter() {
         context.report_progress(Progress::new(10.0));
@@ -69,6 +69,7 @@ async fn live_readers_see_the_same_order_and_replay_only_sees_durable_boundaries
     let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
         .unwrap()
         .subscribe(after)
+        .await
         .unwrap();
     for (is_live, reader) in [(true, &mut live), (false, &mut replay)] {
         let mut active = Vec::new();
@@ -190,6 +191,7 @@ async fn a_deadline_without_cleanup_confirmation_is_unknown() {
     let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
         .unwrap()
         .subscribe(Seq::ZERO)
+        .await
         .unwrap();
     while let Some(record) = replay.next().await {
         if let ClientEvent::Durable(row) = record.unwrap()

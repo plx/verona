@@ -36,12 +36,13 @@ bindings that clients outside the workspace build against.
   A new mirror is built on a production path ([GLOSSARY.md](GLOSSARY.md)).
 - `serve` (`src/wire/connection.rs`) calls `Connection::frame`,
   `WireEngine::open` and `WireEngine::subscribe` inside its `select!` loop, so
-  work that waits goes into the returned future, never into those calls.
+  work that waits goes into the returned future, never into those calls, and
+  work that blocks goes to a blocking thread. A later frame waits for a
+  subscribe, so a command sent after one finds its session attached
+  (`a_subscribe_holds_back_later_requests_and_not_other_feeds`).
   Answers and interrupts take `steering` permits, apart from `submissions`, so
   queued commands cannot block them
-  (`a_batch_of_pending_requests_leaves_capacity_for_an_interrupt`). Today
-  the engine's `subscribe` reads the journal's head inline, and first opens the
-  journal if the session has no writer (#793).
+  (`a_batch_of_pending_requests_leaves_capacity_for_an_interrupt`).
 - `LocalListener::accept` (`src/wire/local.rs`) drops a peer whose
   effective user id differs before reading a byte. Only Linux also binds
   the socket with mode `0o600`, so elsewhere that check is the only guard.

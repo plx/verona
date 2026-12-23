@@ -5,7 +5,7 @@ use super::{
     method, object,
 };
 use verona_core::{
-    api::{ChildStatus, EngineBuilder},
+    api::{ChildStatus, EngineBuilder, SessionReader},
     r#loop::{LoopConfig, LoopSetup},
     prepare::{ModelConfig, RequestPreamble},
     roles::RoleProviders,
@@ -125,7 +125,7 @@ async fn only_a_child_answer_can_enter_the_parent_inbox() {
         assert_eq!(page.received_requests().await.unwrap().len(), 1);
         assert_eq!(result.status, status);
         assert_eq!(result.text, answer);
-        let state = parent.reader().state().unwrap();
+        let state = parent.reader().offload(SessionReader::state).await.unwrap();
         let received = &state.inbox.get(result.message).unwrap().received;
         let reply: Value = object(&store, received.content_ref);
         assert!(!reply.to_string().contains("private summary"));

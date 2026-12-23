@@ -1140,11 +1140,12 @@ pub enum PrepareError {
     #[error("the path's attempt stack is invalid")]
     Stack(#[from] StackError),
     /// An entry could not be materialized.
-    #[error("entry {entry} could not be materialized: {error}")]
+    #[error("entry {entry} could not be materialized")]
     Materialize {
         /// The entry.
         entry: EntryId,
         /// Why.
+        #[source]
         error: MaterializeError,
     },
     /// The request does not fit.
@@ -2823,6 +2824,32 @@ mod tests {
             .prepare_with(&Hooks { max_items: 2 }, &scripted())
             .expect_err("does not fit");
         assert!(matches!(error, PrepareError::Fit(_)));
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_materialized_keeps_its_cause() {
+        let (mut fixture, _, _) = open_scope();
+        fixture.store = MemoryObjectStore::new();
+        let error = fixture
+            .prepare_with(&NoHooks, &scripted())
+            .expect_err("no content object");
+        let PrepareError::Materialize {
+            entry,
+            error: cause,
+        } = &error
+        else {
+            panic!("expected a materialization failure, got {error:?}");
+        };
+        let own = format!("entry {entry} could not be materialized");
+        assert_eq!(error.to_string(), own);
+        assert_eq!(
+            std::error::Error::source(&error).map(ToString::to_string),
+            Some(cause.to_string())
+        );
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            format!("{own}: {cause}")
+        );
     }
 
     #[test]

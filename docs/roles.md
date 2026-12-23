@@ -133,7 +133,7 @@ If your organization has zero data retention and you set no policy, Anthropic
 refuses each request to Opus 5.6. The run fails with this error:
 
 ```text
-invalid request: In order to access this model, your organization or workspace must have data retention enabled. (HTTP 400). A new session avoids such models when your user configuration sets providers.anthropic.data_policy.retention = "zero", unless providers.anthropic.data_policy.zero_retention_models lists them
+the provider must keep data to serve this model; a new session avoids such models when your user configuration sets providers.anthropic.data_policy.retention = "zero", unless providers.anthropic.data_policy.zero_retention_models lists them: invalid request: In order to access this model, your organization or workspace must have data retention enabled. (HTTP 400)
 ```
 
 Verona does not try another model or provider after it. Set the policy, or
@@ -475,7 +475,7 @@ Engine embedders can share a `RateLimits` registry using `HttpClient::with_rate_
 
 ## Reported token costs
 
-Engine clients can call `SessionReader::usage()` to read the provider’s recorded token counts, including a partial response saved on failure. Each invocation keeps its requested role, selected provider, and responding model. The frozen request supplies the model when the response omits it.
+Engine clients can call `SessionReader::usage()` to read the provider’s recorded token counts, including a partial response saved on failure. Each invocation keeps its requested role, selected provider, and responding model. The frozen request supplies the model when the response omits it. In async code, call it as `reader.offload(SessionReader::usage).await`, because it replays the session.
 
 Use `InvocationUsage::cost_usd`, `SessionUsage::total`, or `SessionUsage::by_role` with the catalog snapshot and price overrides for the run. Pass `RunOutcome::invocations` to `SessionUsage::for_invocations` to price one run within a session. These estimates use the catalog’s USD base prices per million tokens for uncached input, cache reads, cache writes, and output. Output includes reasoning. The catalog covers token charges only.
 

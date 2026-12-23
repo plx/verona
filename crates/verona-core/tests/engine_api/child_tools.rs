@@ -138,7 +138,7 @@ async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result()
         );
     }
     assert!(!f.root.join("effects").exists());
-    let state = parent.reader().state().unwrap();
+    let state = replayed(&parent).await;
     let child = state.outbox.get(task).unwrap().sent.target_session_id;
     let returns = state
         .inbox
@@ -261,7 +261,7 @@ async fn model_tools_reject_unknown_or_malformed_profiles_and_another_parents_ta
     other.submit(message(&other)).await.unwrap();
     other.wait_idle().await.unwrap();
     provider.assert_finished();
-    let state = other.reader().state().unwrap();
+    let state = replayed(&other).await;
     assert!(state.session.children.is_empty());
     for req in provider.canonical_requests().iter().skip(1) {
         assert!(
@@ -302,7 +302,7 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
     );
     let engine = delegated_engine(&f, model.clone(), worker.clone(), child_profile());
     let parent = engine.open(start()).await.unwrap();
-    let mut events = parent.reader().subscribe(Seq::ZERO).unwrap();
+    let mut events = parent.reader().subscribe(Seq::ZERO).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let task = rx.await.unwrap();
     model.push(Turn::new().tool_call("first-wait", "child_wait", json!({"task_id":task})));
@@ -328,7 +328,7 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
     })
     .await
     .expect("the wait must not outlast the interruption");
-    let state = parent.reader().state().unwrap();
+    let state = replayed(&parent).await;
     assert_eq!(
         state.operations.get(interrupted).unwrap().state,
         verona_model::operation::OperationState::Cancelled
@@ -358,7 +358,7 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
     parent.wait_idle().await.unwrap();
     model.assert_finished();
     worker.assert_finished();
-    let state = parent.reader().state().unwrap();
+    let state = replayed(&parent).await;
     assert_eq!(
         state
             .inbox

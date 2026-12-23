@@ -305,7 +305,7 @@ async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_
     let (operation, parent) = received.try_recv().unwrap();
     assert_ne!(operation, previous);
     assert!(received.try_recv().is_err());
-    let state = next.reader().state().unwrap();
+    let state = replayed(&next).await;
     assert!(state.operations.get(previous).is_some());
     let invocation = state
         .operations
@@ -402,7 +402,7 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
     handle.submit(command.clone()).await.unwrap();
     handle.wait_idle().await.unwrap();
     provider.assert_finished();
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     let recorded = state.attempts.attempts().next().unwrap();
     drop((handle, engine));
 
@@ -521,7 +521,7 @@ async fn a_retry_then_a_rejected_tool_and_failed_dispatch_keep_separate_outcomes
     assert!(error.message.contains("private-error"));
     assert_eq!(error.request_id, Some("private-request".into()));
     provider.assert_finished();
-    let state = handle.reader().state().unwrap();
+    let state = replayed(&handle).await;
     let rejected = state.operations.records().next().unwrap();
     let retried = state
         .invocations

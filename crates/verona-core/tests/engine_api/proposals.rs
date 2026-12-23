@@ -1,7 +1,7 @@
 //! Read decisions at their original positions through the public engine (#675).
 
 use super::{commands::approve_lifecycle, *};
-use verona_core::{api::SessionReader, scheduler::SchedulerConfig, session::SessionEnv};
+use verona_core::{scheduler::SchedulerConfig, session::SessionEnv};
 use verona_model::{
     control::ApprovalMode,
     proposal::{Decision, ProposalKind, ResolutionVerdict},
@@ -150,7 +150,10 @@ async fn a_rejected_finish_is_still_discoverable_after_success_and_cold_replay()
     provider.assert_finished();
     let end = handle.reader().head().unwrap();
     let id = handle.id();
-    check_history(&handle.reader(), end);
+    let reader = handle.reader();
+    tokio::task::spawn_blocking(move || check_history(&reader, end))
+        .await
+        .unwrap();
     drop((handle, engine));
 
     let project = fixture.root.join("data");
@@ -159,5 +162,8 @@ async fn a_rejected_finish_is_still_discoverable_after_success_and_cold_replay()
         Arc::new(SqliteJournal::open_read_only(&db, &StoreOptions::default()).unwrap()),
         Arc::new(FsObjectStore::existing(project.join(OBJECTS_DIR))),
     );
-    check_history(&SessionReader::open(&env, id).unwrap(), end);
+    let reader = SessionReader::open(&env, id).unwrap();
+    tokio::task::spawn_blocking(move || check_history(&reader, end))
+        .await
+        .unwrap();
 }

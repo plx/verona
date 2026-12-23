@@ -43,5 +43,5 @@ to `verona-store`.
 - Store calls run on a blocking thread, including engine writer turns
   through [`off_workers`](../verona-core/src/api/engine/blocking.rs).
   A call can wait on fsync or up to `DEFAULT_BUSY_TIMEOUT` (5 s) for
-  a SQLite lock. Check [the remaining lock scope](../verona-core/REVIEW.md)
-  separately (#793).
+  a SQLite lock. A session's reads wait for its commit, because they share
+  one connection.

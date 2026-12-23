@@ -374,7 +374,7 @@ mod tests {
             Err(Rejection::new(command.id, None, error))
         }
 
-        fn subscribe(
+        async fn subscribe(
             &self,
             _: Subscribe,
             _: bool,
@@ -392,11 +392,11 @@ mod tests {
             std::future::pending().await
         }
 
-        fn history(
+        async fn history(
             &self,
             request: Subscribe,
         ) -> std::result::Result<Subscription<Session>, ErrorInfo> {
-            self.subscribe(request, false)
+            self.subscribe(request, false).await
         }
 
         async fn accept_prompt(

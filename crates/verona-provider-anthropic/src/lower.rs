@@ -93,6 +93,7 @@ use verona_provider::request::{
     CacheBreakpoint, CacheTtl, CanonicalRequest, Provenance, ReasoningControls, ReasoningSummary,
     RequestItem, RequestSourceRef, ToolChoice, ToolSpec,
 };
+use verona_types::error::ErrorChain;
 use verona_types::{
     ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, BilledTokens, ModelId, ReasoningEffort,
     ServerToolCallId, ToolCallId,
@@ -230,13 +231,14 @@ pub enum Violation {
         at: RequestSourceRef,
     },
     /// A media input cannot be included at this source.
-    #[error("block {block} of {at}: {reason}")]
+    #[error("block {block} of {at}")]
     Media {
         /// Canonical source of the input.
         at: RequestSourceRef,
         /// Canonical block position, including the containing tool result for nested media.
         block: usize,
         /// The media-specific problem.
+        #[source]
         reason: MediaError,
     },
     /// The complete encoded Messages request exceeds the HTTP payload limit.
@@ -352,16 +354,17 @@ impl From<Rejection> for LowerError {
 /// Formats a list of errors as one message.
 struct Listed<'a, T>(&'static str, &'a [T]);
 
-impl<T: fmt::Display> fmt::Display for Listed<'_, T> {
+impl<T: std::error::Error> fmt::Display for Listed<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(what, errors) = self;
         match errors {
             [] => write!(f, "the request breaks {what}"),
-            [only] => write!(f, "the request breaks {what}: {only}"),
+            [only] => write!(f, "the request breaks {what}: {}", ErrorChain::new(only)),
             [first, rest @ ..] => write!(
                 f,
-                "the request breaks {what} in {} ways, first: {first}",
-                rest.len() + 1
+                "the request breaks {what} in {} ways, first: {}",
+                rest.len() + 1,
+                ErrorChain::new(first)
             ),
         }
     }
@@ -3335,6 +3338,25 @@ mod tests {
             what,
             "the request breaks Messages API rules in 2 ways, first: \
              claude-opus-5-5 does not accept a forced tool choice"
+        );
+    }
+
+    #[test]
+    fn a_rejection_shows_the_cause_of_its_first_violation() {
+        let media = Violation::Media {
+            at: "e1".into(),
+            block: 2,
+            reason: MediaError::Invalid("unsupported image MIME type"),
+        };
+        assert_eq!(media.to_string(), "block 2 of e1");
+        assert_eq!(
+            Rejection::Violations(vec![media.clone()]).to_string(),
+            "the request breaks Messages API rules: block 2 of e1: unsupported image MIME type"
+        );
+        assert_eq!(
+            Rejection::Violations(vec![media.clone(), media]).to_string(),
+            "the request breaks Messages API rules in 2 ways, first: \
+             block 2 of e1: unsupported image MIME type"
         );
     }
 }

@@ -465,7 +465,8 @@ async fn user_interrupt_during_retry_after_leaves_one_observed_send() {
     let (run, ()) = tokio::time::timeout(Duration::from_secs(3), async {
         tokio::join!(h.agent.run(), async {
             while !reader
-                .state()
+                .offload(crate::api::SessionReader::state)
+                .await
                 .unwrap()
                 .invocations
                 .records()

@@ -199,7 +199,7 @@ impl SessionHandle {
             let (mut phase, next) = self
                 .idle(move |handle| {
                     let mut phase = phase;
-                    let mut writer = lock(&handle.inner.writer);
+                    let mut writer = handle.inner.writer.blocking_lock();
                     let next = if let Some(agent) = writer.as_mut() {
                         ControlFlow::Break(task(agent.session_mut()))
                     } else {
@@ -229,7 +229,7 @@ impl SessionHandle {
     }
 
     fn run_pending_child(&self, task: MessageId) {
-        let mut writer = lock(&self.inner.writer);
+        let mut writer = self.inner.writer.blocking_lock();
         if self
             .inner
             .stopping
