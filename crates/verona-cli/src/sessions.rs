@@ -198,12 +198,11 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
     let catalog = project.join(CATALOG_FILE);
     let mut cached = BTreeMap::new();
     if catalog.try_exists()? {
-        let conn = open_read_only(&catalog, &options)?;
-        cached.extend(
-            Catalog::read_sessions(&conn)?
-                .into_iter()
-                .map(|r| (r.session_id, r)),
-        );
+        let records = open_read_only(&catalog, &options)
+            .map_err(anyhow::Error::from)
+            .and_then(|conn| Ok(Catalog::read_sessions(&conn)?))
+            .with_context(|| format!("reading the catalog in {}", project.display()))?;
+        cached.extend(records.into_iter().map(|r| (r.session_id, r)));
     }
     for id in ProjectStore::session_ids_in(project)? {
         match read_current(project, id, cached.remove(&id), &options) {

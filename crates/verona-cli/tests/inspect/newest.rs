@@ -100,6 +100,25 @@ fn a_view_selects_a_listed_session_whose_last_use_the_catalog_missed() {
 }
 
 #[test]
+fn an_unreadable_catalog_is_named() {
+    let fixture = Fixture::new();
+    let clock = Arc::new(ManualClock::default());
+    let id = create(&open(&fixture, &clock, true), &clock);
+    fs::write(catalog_file(&fixture.project()), "not a database").expect("damage the catalog");
+
+    for refused in [
+        fixture.command("sessions", &["list"]),
+        fixture.run(&["transitions"]),
+    ] {
+        assert_eq!(refused.status.code(), Some(1));
+        let error = String::from_utf8(refused.stderr).expect("UTF-8 error");
+        assert!(error.contains("reading the catalog in"), "{error}");
+    }
+    let selected = fixture.json(&["transitions", "--session", &id.to_string()]);
+    assert_eq!(selected["session_id"], id.to_string());
+}
+
+#[test]
 fn an_unreadable_session_stops_the_choice_of_the_newest_but_not_a_search() {
     let fixture = Fixture::new();
     let clock = Arc::new(ManualClock::default());
