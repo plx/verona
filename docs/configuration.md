@@ -202,6 +202,11 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
+An excluded directory excludes everything in it, as in Git, and a later `!`
+pattern brings none of it back. With `secrets/` and `!*.md`, `secrets/notes.md`
+stays excluded. To bring some files back, exclude what is in the directory and
+not the directory: `secrets/*` and `!secrets/*.md`.
+
 On macOS and Windows, the patterns in the files that either list names ignore
 letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 `secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
@@ -209,9 +214,12 @@ letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 an `e` with an accent after it. Elsewhere case counts, unless the ignore file
 is in a directory that ignores case, such as one on a mounted Windows drive.
 For the paths that the model names, the name on the disk counts too, in case
-the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
-always counted, can hold files that are excluded now. A restore
-[leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
+the disk takes yet another spelling for it.
+
+A file checkpoint from an earlier version can hold files that are excluded now.
+For those versions, case always counted, or a `!` pattern could bring back a
+file in an excluded directory. A restore
+[leaves such files alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then

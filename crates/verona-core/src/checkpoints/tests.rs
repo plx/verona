@@ -1,5 +1,6 @@
 //! Journal, cold replay and failure paths using disposable project roots (#262).
 
+mod hidden;
 mod race;
 
 use std::{
