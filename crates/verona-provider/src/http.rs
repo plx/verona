@@ -571,6 +571,10 @@ impl HttpClient {
     ) -> Result<HttpResponse, HttpError> {
         let send = self.inner.execute(request);
         let response = match self.config.first_byte_timeout {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a timeout's error says only that it passed, which FirstByteTimeout says with its length"
+            )]
             Some(after) => tokio::time::timeout(after, send)
                 .await
                 .map_err(|_| HttpError::FirstByteTimeout { after })?,

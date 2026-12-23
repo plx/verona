@@ -38,7 +38,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `LoginSnapshot` is journaled and holds only names and a digest; values
   stay in the owner-only store keyed in
   `crates/verona-exec/src/login/private.rs`. Do not change that key. Today
-  a failure records no cause (#791 files the follow-up).
+  a failure records no cause (#1360).
 
 ## Types
 
