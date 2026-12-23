@@ -860,12 +860,13 @@ fn parse_patterns(dir: &Path, text: &[u8], ignores_case: bool) -> Result<FilePat
                 .add_line(Some(number.to_string().into()), line)
                 .is_ok()
         };
-        let mut is_valid = add(&mut written, line);
-        if let Some(folded) = &mut folded {
-            // Folding can turn a range in a class around: `[À-ſ]` ends in `s`
-            // then. Such a line counts as written.
-            is_valid |= add(folded, &spelling::fold(line)) || add(folded, line);
-        }
+        // Folding can turn a range in a class around: `[À-ſ]` ends in `s`
+        // then. Such a line counts as written. One that is wrong as written
+        // stays wrong.
+        let is_valid = add(&mut written, line)
+            && folded
+                .as_mut()
+                .is_none_or(|folded| add(folded, &spelling::fold(line)) || add(folded, line));
         if !is_valid {
             return Err(format!("line {number} is not a valid pattern"));
         }
@@ -1682,6 +1683,22 @@ pub(crate) mod tests {
         ] {
             let found = exclusion(&filter, &env, path, false).await;
             assert_eq!(found, expected, "{path}");
+        }
+    }
+
+    /// A range that is the wrong way round, and that folding would turn right.
+    #[tokio::test]
+    async fn folding_makes_no_invalid_pattern_valid() {
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "[\u{17f}-\u{c0}]*.txt\n");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        for ignores_case in [false, true] {
+            let filter = PathVisibility::default().case_insensitive(ignores_case);
+            let found = exclusion(&filter, &env, "notes.md", false).await;
+            let Some(AgentExclusion::UnreadableFile { problem, .. }) = found else {
+                panic!("ignores case: {ignores_case}, {found:?}");
+            };
+            assert_eq!(problem, "line 1 is not a valid pattern");
         }
     }
 
