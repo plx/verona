@@ -122,9 +122,10 @@ before they ask for review.
 - A library crate's public functions and public trait methods return a
   `thiserror` type, not `anyhow::Error`, `String` or `&'static str`. `anyhow`
   is for `verona-cli` only, which the `[bans]` list in [deny.toml](deny.toml)
-  enforces. Today `PromptClient::get` in `verona-commands` returns a string.
+  enforces. The conventions test finds a string, also behind a type alias. It
+  does not see a function that a macro generates.
   ([AGENTS.md](AGENTS.md#working-agreement),
-  [#790](https://github.com/plx/verona/issues/790))
+  [R10](crates/verona-core/tests/conventions/rules/r10.rs))
 
 ## Async code
 

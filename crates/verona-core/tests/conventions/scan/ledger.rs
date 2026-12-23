@@ -140,7 +140,7 @@ fn forwarded(expr: &Expr) -> Option<&syn::Path> {
 impl FileScan<'_> {
     // Give ordinary src/foo.rs, src/foo/mod.rs and inline modules the same
     // Rust path. The scanner does not resolve imports or crate renames.
-    fn module_path(&self) -> String {
+    pub(super) fn module_path(&self) -> String {
         let mut name = self.src.krate.replace('-', "_");
         let file = self
             .src

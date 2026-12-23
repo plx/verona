@@ -153,7 +153,11 @@ async fn a_failed_request_says_what_went_wrong_and_not_where() {
                 .await
                 .to_string(),
             source.list_prompts().await.unwrap_err().to_string(),
-            source.get("greet", BTreeMap::new()).await.unwrap_err(),
+            source
+                .get("greet", BTreeMap::new())
+                .await
+                .unwrap_err()
+                .to_string(),
         ] {
             assert_private(&text);
         }

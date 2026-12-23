@@ -11,10 +11,12 @@ use verona_commands::{
     command::Command,
     discover::{LocatedCommand, Origin},
     registry::{
-        Invocation, Registry, Source,
+        Invocation, Registry, RegistryError, Source,
         mcp::{self, Message, Prompt, PromptClient, Role},
     },
 };
+use verona_tools::result::ToolError;
+use verona_types::error::ErrorChain;
 
 fn local(name: &str, origin: Origin, body: &str) -> LocatedCommand {
     let path = Path::new("/test").join(format!("{name}.md"));
@@ -89,7 +91,7 @@ impl PromptClient for Server {
     fn get<'a>(&'a self, name: &'a str, arguments: BTreeMap<String, String>) -> mcp::Response<'a> {
         Box::pin(async move {
             if name == "error" {
-                return Err("server unavailable".into());
+                return Err(ToolError::failed("server unavailable"));
             }
             self.calls
                 .lock()
@@ -156,13 +158,18 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
             .is_err()
     );
     assert_eq!(server.calls.lock().unwrap().len(), 1);
+    let error = registry
+        .invoke("mcp__fixture__error", &good, "an issue")
+        .await
+        .unwrap_err();
     assert!(
-        registry
-            .invoke("mcp__fixture__error", &good, "an issue")
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("server unavailable")
+        matches!(&error, RegistryError::Mcp { source, .. }
+            if *source == ToolError::failed("server unavailable")),
+        "{error:?}"
+    );
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        "MCP prompt mcp__fixture__error: server unavailable"
     );
     assert!(
         registry

@@ -170,13 +170,16 @@ async fn prompts_have_named_arguments_and_keep_order_and_media_in_the_command_re
             .invoke(name, &["large".into()], "")
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("size limit"));
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            "MCP prompt mcp__docs__review: MCP server: resource or prompt exceeds the size limit"
+        );
         if matches!(lifecycle, Lifecycle::Discover) {
             let error = commands
                 .invoke(name, &["continue".into()], "")
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("continuation"));
+            assert!(ErrorChain::new(&error).to_string().contains("continuation"));
         }
         server.shutdown().await;
         assert!(commands.invoke(name, &args, "").await.is_err());

@@ -18,6 +18,7 @@ use verona_model::id::{EntryId, NoteId, OperationId, ProtocolGroupId, Seq};
 use verona_model::operation::OperationState;
 use verona_model::outcome::{Elided, Projection, Rung};
 use verona_model::refs::{ActorRef, EntryRef, EventRef, NoteRef, SourceRef};
+use verona_types::error::ErrorChain;
 
 impl ScopeCall<'_> {
     pub(super) fn trace(
@@ -42,7 +43,7 @@ impl ScopeCall<'_> {
                     ..
                 } if !groups.is_empty() => mat
                     .opening_answer(represented_attempt_id)
-                    .map_err(|e| DraftError::Refuse(e.to_string()))?
+                    .map_err(|e| DraftError::Refuse(ErrorChain::new(&e).to_string()))?
                     .map(|(_, group)| group),
                 _ => protocol_group(entry),
             };
@@ -75,7 +76,10 @@ impl ScopeCall<'_> {
             .collect();
         if let Some(first) = chosen.first() {
             let items = sequence::materialize(&chosen, first.base.epoch_id, &mat).map_err(
-                |(entry, error)| DraftError::Refuse(format!("trace entry {entry}: {error}")),
+                |(entry, error)| {
+                    let error = ErrorChain::new(&error);
+                    DraftError::Refuse(format!("trace entry {entry}: {error}"))
+                },
             )?;
             for item in items.into_iter().flatten() {
                 render_fallback(&item.request.item, &mut text);

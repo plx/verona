@@ -16,7 +16,7 @@ use verona_model::{
 };
 use verona_provider::request::{PreambleSource, RequestItem, SystemBlock, ToolLoad};
 use verona_store::objects::{ObjectError, ObjectStore};
-use verona_types::{MediaType, error::ErrorChain};
+use verona_types::MediaType;
 
 const INDEX_SOURCE: PreambleSource<'static> = PreambleSource::Block("capability-index");
 
@@ -211,9 +211,7 @@ pub(crate) fn materialize(
     action: CapabilityAction,
     reference: ObjectRef,
 ) -> Result<RequestItem, MaterializeError> {
-    let object = store
-        .get(reference.as_digest())
-        .map_err(|e| MaterializeError(ErrorChain::new(&e).to_string()))?;
+    let object = store.get(reference.as_digest())?;
     decode_document(&object.bytes, entry, action)
 }
 
@@ -229,11 +227,9 @@ pub fn decode_document(
     action: CapabilityAction,
 ) -> Result<RequestItem, MaterializeError> {
     let source = crate::prepare::entry_source(entry);
-    match serde_json::from_slice::<Document>(bytes).map_err(|e| MaterializeError(e.to_string()))? {
+    match serde_json::from_slice::<Document>(bytes)? {
         Document::Manual(manual) => {
-            manual
-                .validate()
-                .map_err(|e| MaterializeError(e.to_string()))?;
+            manual.validate()?;
             Ok(RequestItem::new(source, manual_item(&manual, action)))
         }
         Document::Tool(load) if action == CapabilityAction::Add => {

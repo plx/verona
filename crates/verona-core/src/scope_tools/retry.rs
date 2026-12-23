@@ -17,6 +17,7 @@ use verona_model::scope::{ClosureDisposition, ScopeAttempt};
 use verona_model::state::SessionState;
 use verona_model::transition::{ContextTransition, LifecycleDecision, NewEntry, TransitionError};
 use verona_tools::result::ToolResult;
+use verona_types::error::ErrorChain;
 
 /// Reconstruct the short opening handles from committed history, including
 /// attempts which have already closed. Branches never reuse a revision.
@@ -157,7 +158,7 @@ impl ScopeCall<'_> {
                 (
                     placement,
                     mat.opening_answer(target)
-                        .map_err(|e| DraftError::Refuse(e.to_string()))?,
+                        .map_err(|e| DraftError::Refuse(ErrorChain::new(&e).to_string()))?,
                 )
             }
             "head" => (
