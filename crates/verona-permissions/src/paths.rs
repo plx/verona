@@ -47,6 +47,7 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
+use verona_types::NormalizedPath;
 use verona_types::links::{Hop, HopKind, LinkWalk, TooManyLinks};
 
 /// The kind of access a tool wants.
@@ -398,9 +399,9 @@ impl PathPolicyBuilder {
         self
     }
 
-    /// Sets whether patterns ignore case. Defaults to `true` on macOS and
-    /// Windows, whose default file systems ignore case, and `false`
-    /// elsewhere.
+    /// Sets whether patterns ignore case. Defaults to
+    /// [`NormalizedPath::HOST_IGNORES_CASE`]: `true` on macOS and Windows,
+    /// whose default file systems ignore case, and `false` elsewhere.
     #[must_use]
     pub fn case_insensitive(mut self, yes: bool) -> Self {
         self.case_insensitive = yes;
@@ -506,7 +507,7 @@ impl PathPolicy {
             allowed: Vec::new(),
             protected: default_protected_paths(),
             exempt: default_exempt_paths(),
-            case_insensitive: cfg!(any(target_os = "macos", target_os = "windows")),
+            case_insensitive: NormalizedPath::HOST_IGNORES_CASE,
         }
     }
 

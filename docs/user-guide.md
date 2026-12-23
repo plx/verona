@@ -788,18 +788,22 @@ is a link to `pub` and `a` is a link to `vault`, then `a/private/key` is
 refused, and a listing of `a` or `vault` leaves `private` out. A listing still
 shows a link that leads to an excluded file, under the link's own name.
 
+Another spelling of an excluded path is refused as well. On a file system that
+ignores letter case, as macOS uses by default, `SECRETS/key` is refused when
+`secrets/` is excluded, whether or not the file exists.
+[Ignore files](configuration.md#ignore-files) says when case matters. Where it
+does not matter for `.veronaignore`, `glob`, `list` and `grep` also ignore the
+case of the patterns in `.gitignore` and `.ignore`.
+
 A path that goes through more than 40 links, such as a loop of links, is
 refused because it cannot be checked. The check happens before the tool opens
 the file, so it does not see a link that changes in the meantime.
 
 Verona refuses a call that names an excluded path before it asks for approval,
-so nobody has to answer a question that changes nothing. This check also looks
-at the name that the disk has for the path. So on a file system that ignores
-letter case, as macOS uses by default, `SECRETS/key` is refused when
-`secrets/` is excluded. The file tools and `lsp` check the path again when they
-run, because a file can become excluded while a call waits for an answer. A
-shell command that starts in an excluded directory is not refused. It goes
-through the usual approval.
+so nobody has to answer a question that changes nothing. The file tools and
+`lsp` check the path again when they run, because a file can become excluded
+while a call waits for an answer. A shell command that starts in an excluded
+directory is not refused. It goes through the usual approval.
 
 An ignore file that is there but cannot be read could hide anything in its
 directory and below. So the tools refuse every path there, and the error names
