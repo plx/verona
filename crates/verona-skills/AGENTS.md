@@ -18,8 +18,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A skill only requests tools; the host grants them. Ceilings come from host
   settings only, and a `Permit` intersects whole `Rule`s, never tool names.
 - Every file discovery or `resolve_resource` returns is canonical, a regular
-  file and inside its boundary. `crates/verona-commands/src/discover.rs`
-  copies this check: fix both.
+  file and inside its boundary. Check it with
+  `verona_config::boundary::PathBoundary`, which `verona-commands` shares.
 - `Permit`, `Activation` and `Snapshot` are stored: keep their JSON, and the
   `verona_skill_activation` tag that `verona-core` reads them by.
 - Look a skill up by a `SkillName` parsed from the caller's text, never by

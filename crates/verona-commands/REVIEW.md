@@ -35,6 +35,9 @@ to `verona-commands`.
   wins; the others stay in `shadowed`. Within a scope a native agent
   profile beats a Claude one, and project beats personal. A rejected file
   stays in the report's problems with its path, never dropped.
-- Discovery's boundary check and the front matter split are copies of
-  `verona-skills`' (`src/discover.rs`, `src/command.rs`), so a fix to one is
-  made in both. #757 keeps one front matter split.
+- Every file that discovery reads is a regular file whose canonical path
+  `PathBoundary` (`crates/verona-config/src/boundary.rs`) found inside the
+  project or the user's directory. A missing directory is no problem; a
+  dangling link to a file is one.
+- The front matter split (`src/command.rs`) is a copy of `verona-skills`',
+  so a fix to one is made in both. #757 keeps one.
