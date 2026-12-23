@@ -20,10 +20,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Register every section a crate reads in `BUILTIN_SECTIONS` with its
   owner, and read it through its `SectionSpec`.
-- Redact rejected credential values in `Config::section` for every reader.
-  Omit the original `-c` argument from every section shape error in
-  `Config::section_table` and from every warning or error about an unknown
-  key. For a wrong value, take the source through `Source::for_value_at`.
+- `Config::section` keeps rejected values of `CREDENTIALS` and `FREE_FORM`
+  sections out of errors for every reader. Omit the `-c` argument from an
+  error about the shape of a section or profile, and from a warning or error
+  about an unknown key. For another wrong value, use `Source::for_value_at`.
 - Only "not found" becomes absence. Propagate `ProjectSource::infer` errors,
   so an unreadable `.git/config` cannot move the project's storage.
 - Settings a repository must not control come from `Config::host_settings`,

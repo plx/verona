@@ -54,8 +54,12 @@ an operation ID. The journal records the request and start before edits,
 then the success or failure. Look up the result in
 `session.state().operations.get(operation_id)`. Restoring files leaves
 the selected context unchanged. A failed restore can leave some files
-changed. If the host reports `Error::Unsettled`, inspect the workspace
-and reconcile the outstanding operation before deciding whether to retry.
+changed. `CheckpointsError::Restore` has the reason as its `source()`,
+which can name private paths, so the journal records only a code.
+`CheckpointsError::CaptureUnavailable` means that the checkpoint has no
+workspace reference to restore. If the host reports
+`CheckpointsError::Unsettled`, inspect the workspace and reconcile the
+outstanding operation before deciding whether to retry.
 Recovery never reruns the restore.
 
 Session bundles retain references, descriptors, skipped paths and notice

@@ -19,6 +19,12 @@ to `verona-decision`.
   new `[decision]` key is added there too, or every backend fails to load.
   That key, or a new SubQ or Jev key, is also in `DECISION.known_keys`
   (`crates/verona-config/src/schema.rs`), or the loader warns about it.
+- `chat_template_kwargs` can hold a token, so `Config::section` keeps every
+  rejected `[decision]` value out of errors. It keeps what was expected only
+  from the messages of `serde::de::Error`, so a type with its own check
+  refuses a value with `Error::invalid_value`, as `Threshold` does
+  (`src/mode.rs`). `LocalConfig` leaves these settings and the prompts out of
+  `Debug`. (#1267)
 - Remote replies are bounded and untrusted. Bodies are capped
   (`RESPONSE_LIMIT`, `MAX_RESPONSE_BYTES`), an error names the HTTP status but
   never copies the provider's text, and the local backend escalates on a

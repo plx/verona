@@ -183,17 +183,17 @@ pub enum RolesConfigError {
     #[error(transparent)]
     Config(#[from] ConfigError),
     /// A role falls back to a role that is not defined. The key at fault is
-    /// `roles.<role>.fallback`.
+    /// `roles.<role>.fallback`. The error leaves out the name that is set
+    /// there: a `-c` argument or a variable that is not valid TOML is one
+    /// string, which can also hold the role's `params`.
     #[error(
-        "{}key `{}`: role `{role}` falls back to `{fallback}`, which is not a defined role",
+        "{}key `{}`: role `{role}` falls back to a role that is not defined",
         at_prefix(at.as_ref()),
         fallback_key(role)
     )]
     UnknownFallback {
         /// The role whose fallback is wrong.
         role: RoleId,
-        /// The undefined role it names.
-        fallback: RoleId,
         /// Where the fallback was set, when it is known.
         at: Option<Source>,
     },
@@ -339,6 +339,12 @@ fn cycle_key(cycle: &[RoleId]) -> KeyPath {
     cycle.last().map_or_else(|| ROLES.path(), fallback_key)
 }
 
+/// Where `key` was set, without the text of a `-c` argument, which can also
+/// hold a role's `params`.
+fn locate(config: &Config, key: &KeyPath) -> Option<Source> {
+    config.locate(key).map(Source::without_override_value)
+}
+
 /// Checks that every fallback names a defined role and that no chain of
 /// fallbacks loops. Roles are checked in name order, so the same
 /// configuration always reports the same error.
@@ -349,8 +355,7 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
         {
             return Err(RolesConfigError::UnknownFallback {
                 role: role.clone(),
-                fallback: fallback.clone(),
-                at: config.locate(&fallback_key(role)),
+                at: locate(config, &fallback_key(role)),
             });
         }
     }
@@ -376,7 +381,7 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
                     .map_or(0, |(i, _)| i);
                 cycle.rotate_left(smallest);
                 return Err(RolesConfigError::FallbackCycle {
-                    at: config.locate(&cycle_key(&cycle)),
+                    at: locate(config, &cycle_key(&cycle)),
                     cycle,
                 });
             }
@@ -418,7 +423,7 @@ fn check_data_policies(
         {
             let key = DataPolicy::key(id, name);
             return Err(RolesConfigError::LooserDataPolicy {
-                at: config.locate(&key),
+                at: locate(config, &key),
                 key,
             });
         }
@@ -436,7 +441,7 @@ fn check_references(
     let mut warn = |kind, key: KeyPath| {
         warnings.push(RolesWarning {
             kind,
-            at: config.locate(&key),
+            at: locate(config, &key),
             key,
         });
     };

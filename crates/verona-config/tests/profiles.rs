@@ -106,6 +106,42 @@ fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges(
     assert!(err.contains("profiles.broken") && err.contains("user.toml:2:"));
 }
 
+/// A profile holds whole sections, and a missing brace turns it into one string
+/// (#1267).
+#[test]
+fn an_invalid_profile_is_reported_without_the_override_value() {
+    let unclosed = "{lsp={servers={x={settings={token='sentinel'}}}}";
+    for (at, value, message) in [
+        ("profiles", unclosed, "expected a table of named profiles"),
+        ("profiles.p", unclosed, "expected a profile table"),
+        ("profiles.p", "['sentinel']", "expected a profile table"),
+        (
+            "profiles.p.profiles",
+            "sentinel",
+            "a profile cannot define nested profiles",
+        ),
+    ] {
+        let variable = format!("VERONA_{}", at.replace('.', "__").to_uppercase());
+        for (loader, source) in [
+            (
+                Loader::new().flag(format!("{at}={value}")),
+                "command-line overrides (flags layer)".to_owned(),
+            ),
+            (
+                Loader::new().env([(variable.as_str(), value)]),
+                format!("environment variable {variable} (env layer)"),
+            ),
+        ] {
+            let error = loader.load().unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("{source}: key `{at}`: {message}")
+            );
+            assert!(!format!("{error:?}").contains("sentinel"), "{error:?}");
+        }
+    }
+}
+
 #[test]
 fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));

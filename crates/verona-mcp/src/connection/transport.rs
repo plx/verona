@@ -26,7 +26,8 @@ type Http = StreamableHttpClientTransport<reqwest::Client>;
 type Authorized = StreamableHttpClientTransport<crate::authorization::Client>;
 
 pub(super) enum Kind {
-    Child(TokioChildProcess),
+    /// Boxed because it is several times the size of the others.
+    Child(Box<TokioChildProcess>),
     Http(Http),
     Authorized(Authorized),
 }
@@ -53,7 +54,7 @@ impl Transport<RoleClient> for ClientTransport {
         // Let the concrete transport register the request immediately,
         // before returning a future that can outlive this mutable borrow.
         match &mut self.kind {
-            Kind::Child(child) => Left(send(child, item)),
+            Kind::Child(child) => Left(send(child.as_mut(), item)),
             Kind::Http(http) => Right(Left(send(http, item))),
             Kind::Authorized(http) => Right(Right(send(http, item))),
         }
@@ -81,7 +82,7 @@ impl Transport<RoleClient> for ClientTransport {
 
     async fn close(&mut self) -> Result<(), Self::Error> {
         match &mut self.kind {
-            Kind::Child(child) => close(child).await,
+            Kind::Child(child) => close(child.as_mut()).await,
             Kind::Http(http) => close(http).await,
             Kind::Authorized(http) => close(http).await,
         }
