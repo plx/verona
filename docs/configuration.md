@@ -475,6 +475,46 @@ identical command entry once at its first matching position.
 Tool matchers use Verona tool names. For the supported events and limits,
 see the [settings guide](../crates/verona-hooks/README.md#settings-files).
 
+#### When a hook fails
+
+Verona logs the warning `a hook failed`, which the default log level shows. The
+`hook` field is the handler's name and `point` is where it ran. An imported
+Claude hook is named after its place in the settings file: `claude`, the layer
+(`user`, `project` or `local`), the event, and the indices of the group and the
+hook, as in `claude.user.PreToolUse.0.0`. The `failure` field gives the reason:
+
+| `failure` | Meaning |
+| --- | --- |
+| `program not found` | The program does not exist. The interpreter in a script's `#!` line or the working directory can be missing too. |
+| `not allowed to run the program` | The file is not executable, or the operating system refuses it for another reason. |
+| `could not start (OS error 20)`, or another number | The operating system could not start the program for another reason. |
+| `timed out` | The hook's own timeout passed. |
+| `stopped at the engine's time limit` | The engine's deadline for a handler came before the hook's timeout. |
+| `exited with status 127`, or another number | A `before_tool` command left with a status other than 0 or 2. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `ended by a signal` | The command ended without a status. |
+| `connection refused` | Nothing listens at the address of an HTTP hook. |
+| `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
+| `HTTP status 403`, or another number | The endpoint answered with this status. A 3xx is a redirect, which Verona does not follow. |
+| `request failed` | The request failed in another way, such as a connection that closed early. |
+| `could not read the reply`, `reply too long` or `invalid reply` | The hook ran, but Verona could not use its output or its HTTP reply. |
+| `reply does not apply to this event` | The reply is well formed but asks for something that this point does not allow. |
+
+A hook from a library host can also give `handler returned an error`, `handler
+panicked` or another fixed text.
+
+`failed_runs` counts the hook's failed runs at that point since Verona opened
+the session. If the hook keeps failing, the warning comes back at most once
+every ten minutes, even if the reason changes. Each failed run is in the
+journal, with a shorter text. An interrupted hook gives no warning.
+
+The warning leaves out the command, its arguments and environment, the URL,
+and the hook's output. It does show the name, which the journal also stores
+and the model can read, so keep secrets out of names.
+
+Outside `before_tool`, a command that leaves with a status other than 0 or 2
+has not failed. So a command without `args` gives no warning there when the
+shell cannot find the program.
+
 ## Editing tools by model
 
 By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. `apply_patch`, `edit` and `multi_edit` all keep the encoding and byte order mark of a file they change, refuse a binary file or one they cannot decode without loss, and write inserted lines in the file's most common line ending. A file that `apply_patch` adds is UTF-8. Each invocation records the interface sent to the selected model.
