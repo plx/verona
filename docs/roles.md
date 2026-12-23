@@ -133,7 +133,7 @@ If your organization has zero data retention and you set no policy, Anthropic
 refuses each request to Opus 5.6. The run fails with this error:
 
 ```text
-invalid request: In order to access this model, your organization or workspace must have data retention enabled. (HTTP 400). A new session avoids such models when your user configuration sets providers.anthropic.data_policy.retention = "zero", unless providers.anthropic.data_policy.zero_retention_models lists them
+the provider must keep data to serve this model; a new session avoids such models when your user configuration sets providers.anthropic.data_policy.retention = "zero", unless providers.anthropic.data_policy.zero_retention_models lists them: invalid request: In order to access this model, your organization or workspace must have data retention enabled. (HTTP 400)
 ```
 
 Verona does not try another model or provider after it. Set the policy, or

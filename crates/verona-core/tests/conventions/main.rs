@@ -37,9 +37,10 @@
 //!   is spelled as a string literal in one crate only. The configuration
 //!   loader reserves each `VERONA_*` variable that Verona reads directly or
 //!   sets for a child process (#1206).
-//! - R8 ([`rules::r8`], #739): an error's `#[error("..")]` message does not
-//!   interpolate the field that `source()` returns, which a printed error
-//!   chain shows anyway.
+//! - R8 ([`rules::r8`], #739, #1185): an error's `#[error("..")]` message
+//!   does not interpolate the field that `source()` returns, which a printed
+//!   error chain shows anyway, or another field that holds an error, which
+//!   should be the source.
 //! - R9 ([`rules::r9`], #1067) protects the checked logging facade. Check
 //!   written backend uses, including tests, and exact Cargo declarations.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types

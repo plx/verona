@@ -385,7 +385,9 @@ fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {
     let result = context["entries"].as_array().unwrap().last().unwrap();
     let error = context["preparation_error"].as_str().unwrap();
     let id = result["entry"]["id"].as_str().unwrap();
-    assert!(error.contains(id), "{error}");
+    let failed = format!("entry {id} could not be materialized: ");
+    let cause = error.split_once(&failed).map(|(_, cause)| cause);
+    assert!(cause.is_some_and(|cause| !cause.is_empty()), "{error}");
     let display = fixture.output(&["context"]);
     assert!(display.contains(&format!("No request can carry it: {error}")));
     assert_eq!(
