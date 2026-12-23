@@ -66,4 +66,5 @@ every adapter builds on.
   and its digest out of debug output.
 - A WebSocket failure keeps the text of its causes in its `ErrorDetail`, as
   the adapters keep an `HttpError`'s. `failed` in `src/ws.rs` writes it. The
-  text has no URL and nothing that the peer sent.
+  text has no URL and nothing from a message, a close frame or a header that
+  the peer sent. It can name the hosts in a certificate that was refused.

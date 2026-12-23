@@ -399,17 +399,24 @@ fn a_setting_that_stops_loading_is_named_with_its_location() {
     ] {
         let (key, column) = at_fault;
         let setup = Setup::new();
-        setup.user_file(&format!("# The user's settings\n{setting}\n"));
-        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
-        let file = setup.root.join("store/config/config.toml");
-        assert_eq!(
-            check(&checks, name)["message"],
-            format!(
-                "Invalid value for {key} at {}:2:{column} (user layer).",
-                file.display()
-            )
+        let fails = |command: &mut Command, source: &str| {
+            let checks = report(command.env("ANTHROPIC_API_KEY", "fixture"), 1);
+            assert_eq!(
+                check(&checks, name)["message"],
+                format!("Invalid value for {key} at {source}.")
+            );
+            assert!(!format!("{checks:?}").contains("private-sentinel"));
+        };
+        fails(
+            setup.doctor().args(["-c", setting]),
+            "command-line overrides (flags layer)",
         );
-        assert!(!format!("{checks:?}").contains("private-sentinel"));
+        setup.user_file(&format!("# The user's settings\n{setting}\n"));
+        let file = setup.root.join("store/config/config.toml");
+        fails(
+            &mut setup.doctor(),
+            &format!("{}:2:{column} (user layer)", file.display()),
+        );
     }
 }
 

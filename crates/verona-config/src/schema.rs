@@ -376,9 +376,10 @@ builtin_sections! {
 }
 
 /// The sections with a table that takes any key and value, such as a role's
-/// `params`, which can hold a token. [`crate::load::Config::section`] leaves
-/// every rejected value of these sections out of its errors, because a missing
-/// brace can turn the whole section into one string.
+/// `params`, which can hold a token, and [`HOOKS`], whose commands and URLs can
+/// hold one. [`crate::load::Config::section`] leaves every rejected value of
+/// these sections out of its errors, because a missing brace can turn the whole
+/// section into one string.
 ///
 /// [`MCP`] and [`CHAT_COMPLETIONS`] have such a table too, and their owners
 /// keep its values out of errors themselves.

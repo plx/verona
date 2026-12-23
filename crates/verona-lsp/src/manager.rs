@@ -121,6 +121,8 @@ impl Manager {
     }
 
     /// Whether a path belongs to a configured root and has a recognized language.
+    /// A path that cannot be resolved does not, because no server can be found
+    /// for it. [`Self::open`] returns why.
     #[must_use]
     pub fn handles(&self, path: &Path) -> bool {
         self.route(path).is_ok()
@@ -163,7 +165,8 @@ impl Manager {
     /// Open a document with its current in-memory text.
     ///
     /// # Errors
-    /// Reports unmanaged paths, duplicate opens and server failures.
+    /// Reports unmanaged paths, paths that cannot be resolved, duplicate opens
+    /// and server failures.
     pub async fn open(&mut self, path: &Path, text: String) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key.clone()).await?;
