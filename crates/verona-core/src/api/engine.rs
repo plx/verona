@@ -1,13 +1,15 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1329).
 
 pub(crate) mod blocking;
 mod child_tools;
 mod children;
 mod client_tools;
 mod order;
+mod preamble;
 mod wire;
-pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus, NewChild};
+pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
 pub(crate) use children::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
+pub use preamble::NewSession;
 
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
@@ -20,6 +22,7 @@ use crate::{
     session::{EventDraft, Session, SessionEnv},
     structured::OutputContract,
 };
+use client_tools::ClientTools;
 use futures::FutureExt;
 use order::Place;
 use std::{
@@ -86,7 +89,7 @@ pub struct EngineBuilder {
     child_limits: ChildLimits,
     child_profiles:
         Option<BTreeMap<verona_commands::agent::AgentName, verona_commands::agent::Agent>>,
-    child_preambles: Option<children::Preambles>,
+    preambles: Option<preamble::Preambles>,
     store: Arc<ProjectStore>,
     project: SessionProjectAssigned,
     setup: LoopSetup,
@@ -103,10 +106,10 @@ impl EngineBuilder {
     /// One project store and the recorded identity and working directory
     /// that its session commands use.
     ///
-    /// Each new child session starts with a copy of `setup`. Give it the full
-    /// preamble even if the engine only resumes a session, which replays the
-    /// one it recorded (#1282). [`Self::child_preambles`] gives a child a
-    /// preamble for its own model instead.
+    /// Each new session starts with a copy of `setup`, and so does each child.
+    /// Give it the full preamble even if the engine only resumes a session,
+    /// which replays the one it recorded (#1282). [`Self::preambles`] gives each
+    /// new session a preamble for its own model instead.
     #[must_use]
     pub fn new(
         store: Arc<ProjectStore>,
@@ -128,7 +131,7 @@ impl EngineBuilder {
             output_contract: None,
             child_limits: ChildLimits::default(),
             child_profiles: None,
-            child_preambles: None,
+            preambles: None,
         }
     }
 
@@ -172,24 +175,28 @@ impl EngineBuilder {
         self
     }
 
-    /// Builds the preamble of each new child for the model that it starts on.
-    /// Without this, a child gets the preamble of the setup, whatever its model
-    /// (#1294).
+    /// Builds the preamble of each new session, children included, for the model
+    /// that it starts on. The controls of its start command, or the role and
+    /// the pins of a child, can choose another model than the one of the setup.
+    /// Without this, the session gets the preamble of the setup, whatever its
+    /// model (#1294, #1329).
     ///
-    /// The engine calls `build` once for each child that it creates, and adds
-    /// what it adds to the setup's preamble. A child that no provider can serve
-    /// yet also gets the preamble of the setup. Return equal preambles for
-    /// children on one model, so that they share a cached prefix. If the setup
-    /// has scope tools, call [`RequestPreamble::declare_scope_tools`].
+    /// The engine calls `build` once for each session that has not recorded a
+    /// preamble, and adds what it adds to the setup's preamble. The session
+    /// keeps the result, also when a later control changes its model. A session
+    /// that no provider can serve yet gets the preamble of the setup. Return
+    /// equal preambles for sessions on one model, so that they share a cached
+    /// prefix. If the setup has scope tools, call
+    /// [`RequestPreamble::declare_scope_tools`].
     ///
     /// `build` runs on a blocking thread. Its error is the reason that the
-    /// child could not start.
+    /// session could not start.
     #[must_use]
-    pub fn child_preambles(
+    pub fn preambles(
         mut self,
-        build: impl Fn(NewChild<'_>) -> Result<RequestPreamble, ErrorInfo> + Send + Sync + 'static,
+        build: impl Fn(NewSession<'_>) -> Result<RequestPreamble, ErrorInfo> + Send + Sync + 'static,
     ) -> Self {
-        self.child_preambles = Some(children::Preambles(Arc::new(build)));
+        self.preambles = Some(preamble::Preambles(Arc::new(build)));
         self
     }
 
@@ -332,10 +339,10 @@ impl Engine {
     async fn open_with(
         &self,
         command: ClientCommand,
-        client: Option<LoopSetup>,
+        client: Option<ClientTools>,
     ) -> Result<SessionHandle, Rejection> {
         let (id, session) = (command.id.clone(), command.command.session());
-        self.offload(move |engine| engine.open_inner(&command, client))
+        self.offload(move |engine| engine.open_inner(&command, client.as_ref()))
             .await
             .map_err(|error| Rejection::new(id, session, error))
     }
@@ -405,7 +412,7 @@ impl Engine {
     fn open_inner(
         &self,
         command: &ClientCommand,
-        client: Option<LoopSetup>,
+        client: Option<&ClientTools>,
     ) -> Result<SessionHandle, ErrorInfo> {
         super::assert_blocking_allowed();
         self.ensure_running()?;
@@ -481,7 +488,7 @@ impl Engine {
         if session.state().session.is_sealed() {
             return Err(invalid("the session is sealed"));
         }
-        client_tools::validate_epoch(&session, client.as_ref())?;
+        client_tools::validate_epoch(&session, client)?;
         let resume = matches!(command.command, Command::ResumeSession { .. })
             && !Receipts::contains(&Mutex::default(), &session.reader(), &command.id)?;
         // Only the new owner of the on-disk lease may declare another
@@ -513,7 +520,7 @@ impl Engine {
         env: &SessionEnv,
         command: &ClientCommand,
         child: Option<&children::Reservation>,
-        client: Option<LoopSetup>,
+        client: Option<&ClientTools>,
     ) -> Result<(AgentLoop, SessionLease), ErrorInfo> {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
@@ -601,7 +608,7 @@ impl Engine {
     fn start(
         &self,
         mut session: Session,
-        client: Option<LoopSetup>,
+        client: Option<&ClientTools>,
         new_child: Option<&children::InitialTask>,
     ) -> Result<AgentLoop, ErrorInfo> {
         if self.builder.archive {
@@ -611,7 +618,10 @@ impl Engine {
                 session.id(),
             ));
         }
-        let mut setup = client.unwrap_or_else(|| self.builder.setup.clone());
+        let mut setup = self.builder.setup.clone();
+        if let Some(client) = client {
+            setup.tools = client.tools.clone();
+        }
         if let Some(contract) = &self.builder.output_contract
             && session.state().session.parent.is_none()
         {
@@ -624,11 +634,14 @@ impl Engine {
             Starting::configured(session, &setup, config)
         }
         .map_err(run_error)?;
-        if let Some(build) = &self.builder.child_preambles
-            && let Some(task) = new_child
-            && let Some(preamble) = build.for_child(&starting, task)?
+        if let Some(build) = &self.builder.preambles
+            && starting.session.epoch().is_none()
+            && let Some(preamble) = build.for_session(&starting, new_child)?
         {
             setup.preamble = preamble;
+        }
+        if let Some(client) = client {
+            client.declare(&mut setup.preamble);
         }
         if self.builder.child_profiles.is_some() {
             child_tools::install(self, &starting.session, &mut setup)?;

@@ -457,14 +457,16 @@ and MCP tools available through [tool search](user-guide.md#find-and-load-deferr
 The same permissions apply after a load. Resuming preserves the original
 tool selection. Even this smaller preamble needs room for project instructions
 and the active conversation. If the first request cannot fit, shorten the
-instructions or allocate a larger serving window.
+instructions or allocate a larger serving window. All this also holds for a
+session that a client starts [on such a model](protocol.md).
 
 For a new [child session](user-guide.md#delegate-to-a-child-session), the
 window of its own model counts, not the window of its parent's model. There is
 one exception. If the tool list of its agent profile leaves out `tool_search`
 or `call_tool`, the child cannot load a tool. Verona then keeps the tools on
 the list inline, as for a larger window, unless the model that a new session
-starts on has such a small window too. In that case the child does not get the
+starts on has such a small window too. For `verona serve`, that is the model of
+a session whose client chose none. In that case the child does not get the
 tools that Verona holds back. Add `tool_search` and `call_tool` to the list to
 let the child load them.
 
