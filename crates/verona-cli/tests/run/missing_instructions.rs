@@ -117,7 +117,7 @@ async fn serve_logs_a_skipped_file_outside_the_stdio_protocol() {
 }
 
 #[tokio::test]
-async fn a_resume_logs_a_skipped_file_only_when_the_session_has_no_recorded_instructions() {
+async fn a_resume_logs_a_skipped_file_even_when_the_session_recorded_its_instructions() {
     let fixture = Fixture::new();
     block(&fixture.root.join("AGENTS.md"));
     let store = Arc::new(project_store(&fixture));
@@ -126,12 +126,13 @@ async fn a_resume_logs_a_skipped_file_only_when_the_session_has_no_recorded_inst
         .id();
     drop(store);
     let model = model(2).await;
-    // The first resume records the instructions it assembles.
-    for expected in [vec![skipped("project")], vec![]] {
+    // The first resume records the instructions it assembles. The second loads
+    // the files again for the children that the session may start (#1282).
+    for _ in 0..2 {
         let mut resume = fixture.subcommand(&model.uri(), "sessions");
         resume.args(["resume", &session.to_string(), "--prompt", "Hello"]);
         let log = answered(resume.arg("--log-format=json")).await;
-        assert_eq!(setup_warnings(&log), expected, "{log}");
+        assert_eq!(setup_warnings(&log), [skipped("project")], "{log}");
     }
 }
 

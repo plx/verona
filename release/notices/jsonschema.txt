@@ -1,4 +1,4 @@
-https://github.com/Stranger6667/jsonschema/blob/37f9b146aef84fc790b8482a0d24fbeadfe12933/LICENSE
+https://github.com/Stranger6667/jsonschema/blob/0399b89fe0145d6be90492f513d6319b44d479bf/LICENSE
 
 MIT License
 

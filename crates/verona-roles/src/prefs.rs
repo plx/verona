@@ -30,7 +30,7 @@ use verona_types::{ModelId, ProviderId, ReasoningEffort, RoleId};
 ///
 /// Values are kept as data: the resolver merges them by key and the provider
 /// adapter interprets them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ParamValue {
     /// A boolean.
@@ -45,6 +45,14 @@ pub enum ParamValue {
     List(Vec<ParamValue>),
     /// A table of named values.
     Table(BTreeMap<String, ParamValue>),
+}
+
+/// Leaves out the value, which can be a token. Every type that holds [`Params`]
+/// shows only the parameters' names.
+impl fmt::Debug for ParamValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParamValue").finish_non_exhaustive()
+    }
 }
 
 /// Request parameters by name.

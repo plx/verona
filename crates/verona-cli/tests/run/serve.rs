@@ -5,6 +5,9 @@ mod approval_timeout;
 pub(super) mod catalog_resume;
 #[path = "child_catalog.rs"]
 mod child_catalog;
+#[cfg(unix)]
+#[path = "child_setup.rs"]
+mod child_setup;
 #[path = "edit_epoch.rs"]
 mod edit_epoch;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
