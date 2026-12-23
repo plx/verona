@@ -5,12 +5,13 @@ pub(crate) mod providers;
 
 use crate::args::ConfigOverride;
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use verona_config::{
     env_snapshot::EnvSnapshot,
     ignore_files,
-    layer::{Layer, Origin},
+    layer::{KeyPath, Layer, Origin},
     load::{Config, ConfigError, Loader},
     paths::StorageLayout,
     personal::ProjectIdentity,
@@ -269,21 +270,54 @@ fn harness_homes_in(env: &EnvSnapshot) -> HarnessHomes {
     homes
 }
 
-/// Check permissions offline for both doctor and config validate (#1011).
-/// Building the matcher compiles globs and runs each rule's examples.
+/// Check permissions offline and return the rules that a session uses. Startup,
+/// doctor and config validate share this check (#1011, #1353).
+///
+/// Building the matcher compiles globs and runs each rule's examples. The
+/// scheduler does the same before it judges a turn's calls, so pass the working
+/// directory and the home directory that the session gets.
 pub(crate) fn validate_permissions(
     config: &Config,
     host: &Config,
     cwd: &Path,
     home: Option<PathBuf>,
-) -> Result<()> {
+) -> Result<RuleSet> {
     default_mode(config)?;
     default_mode(host)?;
     ApprovalConfig::from_config(config)?;
     let mut bases = PathBases::new(cwd);
     bases.home = home;
-    Matcher::new(&rules(config)?, bases)?;
-    Ok(())
+    let LocatedRules { rules, entries } = rules(config)?;
+    Matcher::new(&rules, bases).map_err(|error| {
+        let entry = error
+            .rule()
+            .and_then(|(layer, index)| entries.get(&layer)?.get(index))
+            .map(|entry| format!("checking {entry}"));
+        let error = anyhow::Error::new(error);
+        match entry {
+            Some(entry) => error.context(entry),
+            None => error,
+        }
+    })?;
+    Ok(rules)
+}
+
+/// The configured rules, and where each one is written.
+#[derive(Default)]
+struct LocatedRules {
+    rules: RuleSet,
+    /// The list entry and the source of each rule, by the rule's index in its
+    /// layer. That index is not always the one in the list: a layer has up to
+    /// four lists, one Claude rule can become several, and an allow rule of an
+    /// untrusted checkout is left out.
+    entries: BTreeMap<RuleLayer, Vec<String>>,
+}
+
+impl LocatedRules {
+    fn push(&mut self, layer: RuleLayer, rule: Rule, entry: String) {
+        self.rules.push(layer, rule);
+        self.entries.entry(layer).or_default().push(entry);
+    }
 }
 
 /// Decode one layer's `permissions.rules`, naming a rule that does not decode
@@ -313,10 +347,10 @@ fn shown_rule_error(error: toml::de::Error) -> Escaped<toml::de::Error> {
     }
 }
 
-pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
+fn rules(config: &Config) -> Result<LocatedRules> {
     // An unknown key can be a misspelled `deny` or `ask` list (#1228).
     check_keys(config)?;
-    let mut rules = RuleSet::new();
+    let mut located = LocatedRules::default();
     for layer in config.layers() {
         let source = match layer.layer() {
             Layer::Default => RuleLayer::Builtin,
@@ -326,16 +360,19 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
             Layer::Local => RuleLayer::Local,
             Layer::Env | Layer::Flags => RuleLayer::Flags,
         };
+        let from = |key: &KeyPath| layer.source_of(key).without_override_value();
+        let entry = |key: &KeyPath, index: usize| format!("{key}[{index}] from {}", from(key));
         let key = PERMISSIONS.key(["rules"]);
-        let mut entries: Vec<Rule> = key
+        let mut entries: Vec<(Rule, String)> = key
             .lookup(layer.values())
             .map(|raw| read_rules(source, raw))
             .transpose()
-            .with_context(|| {
-                let source = layer.source_of(&key).without_override_value();
-                format!("reading {key} from {source}")
-            })?
-            .unwrap_or_default();
+            .with_context(|| format!("reading {key} from {}", from(&key)))?
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(index, rule)| (rule, entry(&key, index)))
+            .collect();
         let anchors = if layer.layer() == Layer::User {
             SettingsSource::User
         } else {
@@ -347,24 +384,29 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
                 let strings: Vec<String> = raw
                     .clone()
                     .try_into()
-                    .with_context(|| format!("reading {key} in the {} layer", layer.layer()))?;
-                let imported = import_rules(effect, anchors, strings.iter().map(String::as_str))
-                    .with_context(|| {
-                        format!("importing permissions in the {} layer", layer.layer())
-                    })?;
-                entries.extend(imported);
+                    .with_context(|| format!("reading {key} from {}", from(&key)))?;
+                let import = |strings: &[String]| {
+                    import_rules(effect, anchors, strings.iter().map(String::as_str))
+                        .with_context(|| format!("importing {key} from {}", from(&key)))
+                };
+                // Name every entry that has no translation at once.
+                import(&strings)?;
+                for (index, string) in strings.iter().enumerate() {
+                    let imported = import(std::slice::from_ref(string))?;
+                    entries.extend(imported.into_iter().map(|rule| (rule, entry(&key, index))));
+                }
             }
         }
-        for rule in entries {
+        for (rule, entry) in entries {
             if config.workspace_trusted()
                 || !matches!(source, RuleLayer::Project | RuleLayer::Local)
                 || rule.effect != Effect::Allow
             {
-                rules.push(source, rule);
+                located.push(source, rule, entry);
             }
         }
     }
-    Ok(rules)
+    Ok(located)
 }
 
 #[cfg(test)]
@@ -483,7 +525,7 @@ mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77
 "#;
 
     fn read(text: &str) -> Result<RuleSet> {
-        rules(&user_config(text))
+        Ok(rules(&user_config(text))?.rules)
     }
 
     /// What the rules that load from `text` say about one `shell` command.
@@ -627,7 +669,7 @@ mod trust_tests {
                 policy.get(&HOOKS.key(["command"])).unwrap().as_str(),
                 Some(if approved { "local" } else { "private" })
             );
-            let set = rules(&all).unwrap();
+            let set = rules(&all).unwrap().rules;
             for which in [RuleLayer::Project, RuleLayer::Local] {
                 assert_eq!(
                     set.layer(which).iter().any(|r| r.effect == Effect::Allow),
