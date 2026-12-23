@@ -1,6 +1,6 @@
 //! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1287).
 
-pub(super) mod blocking;
+pub(crate) mod blocking;
 mod child_tools;
 mod children;
 mod client_tools;
@@ -329,6 +329,10 @@ impl Engine {
     }
 
     /// The blocking part of an open. The caller holds the open gate.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Engine::open runs this on the blocking pool, and assert_blocking_allowed checks it"
+    )]
     fn open_inner(
         &self,
         command: &ClientCommand,

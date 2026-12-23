@@ -260,7 +260,7 @@ impl Tool for WriteTool {
                 plural(lines, "line")
             )
         };
-        let diff = unified_diff(&target.display, old_text.as_deref(), &new_text);
+        let diff = diff_of_write(&target, old_text, new_text.into_owned()).await?;
         Ok(ToolResult::text(summary)
             .with_structured(structured(true))
             .with_rendering(ClientRendering::Diff {
@@ -295,6 +295,33 @@ pub fn unified_diff(path: &str, old: Option<&str>, new: &str) -> String {
         .context_radius(DIFF_CONTEXT)
         .header(old.map_or("/dev/null", |_| path), path)
         .to_string()
+}
+
+/// Renders the change a tool has just written to `target` with
+/// [`unified_diff`], on the blocking pool, since it can take
+/// [`DIFF_TIMEOUT`].
+///
+/// The file has changed by now, so this does not stop when the call is
+/// cancelled: the call still has to report the change. A panic resumes in the
+/// caller.
+pub(crate) async fn diff_of_write(
+    target: &Target,
+    old: Option<String>,
+    new: String,
+) -> Result<String, ToolError> {
+    let path = target.display.clone();
+    tokio::task::spawn_blocking(move || unified_diff(&path, old.as_deref(), &new))
+        .await
+        .map_err(|error| match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(stopped) => ToolError::failed_with_cause(
+                format!(
+                    "{} was written, but Verona stopped before it could show the change.",
+                    target.display
+                ),
+                stopped,
+            ),
+        })
 }
 
 /// A tool description: `base`, then a bullet about the paths that
@@ -510,11 +537,25 @@ pub(crate) mod testing {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
+    use serde_json::Value;
+    use tokio_util::sync::CancellationToken;
     use verona_exec::env::Environment;
     use verona_exec::local::LocalEnvironment;
     use verona_tools::context::{EnvironmentHandle, ToolContext, test_operation_id};
+    use verona_tools::result::ToolResult;
+    use verona_tools::tool::Tool;
 
     use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
+
+    /// Runs `test` on a runtime with one thread for blocking work.
+    pub(crate) fn with_one_blocking_thread(test: impl Future<Output = ()>) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(test);
+    }
 
     /// A temporary workspace with a local environment, a tracker, and a
     /// context for calling tools. The directory is removed on drop.
@@ -577,6 +618,46 @@ pub(crate) mod testing {
             self.read_range(name, ReadRange::Full).await;
         }
 
+        /// Calls a tool that writes the file `name`, and cancels the call
+        /// while it waits for its diff, the only wait after it records the
+        /// write. Fails if the tool makes the diff on the calling thread.
+        ///
+        /// Call it under [`with_one_blocking_thread`]. It holds that thread
+        /// during each poll of the call, so a job that a poll starts there
+        /// cannot end before the call waits for it.
+        pub(crate) async fn cancel_during_diff(
+            &self,
+            tool: &dyn Tool,
+            name: &str,
+            args: Value,
+        ) -> ToolResult {
+            let path = self.env.resolve(Path::new(name)).unwrap();
+            let before = self.files.get(&path);
+            let token = CancellationToken::new();
+            let ctx = self.ctx.clone().with_cancellation(token.clone());
+            let mut call = tool.call(&ctx, args);
+            let mut hold = None;
+            let result = std::future::poll_fn(|cx| {
+                let poll = call.as_mut().poll(cx);
+                if poll.is_pending() {
+                    if self.files.get(&path) != before {
+                        token.cancel();
+                    }
+                    // The thread runs its jobs in order. Take it again behind
+                    // the job that the call waits for, then let that job run
+                    // by dropping the last hold.
+                    let (release, released) = std::sync::mpsc::channel::<()>();
+                    tokio::task::spawn_blocking(move || released.recv());
+                    hold = Some(release);
+                }
+                poll
+            })
+            .await;
+            drop(hold);
+            assert!(token.is_cancelled(), "the diff held the calling thread");
+            result.unwrap()
+        }
+
         /// Makes the workspace a Git checkout whose `.gitignore` excludes
         /// `debug.log` and whose agent ignore file excludes `secrets/`, with
         /// a file in each, both recorded as read. On Unix it also adds
@@ -612,7 +693,7 @@ mod tests {
     use verona_tools::context::test_operation_id;
     use verona_tools::meta::ConcurrencyClass;
 
-    use super::testing::Workspace;
+    use super::testing::{Workspace, with_one_blocking_thread};
     use super::*;
 
     fn tool(ws: &Workspace) -> WriteTool {
@@ -681,6 +762,26 @@ mod tests {
             diff_of(&result),
             "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-one\n+two\n"
         );
+    }
+
+    #[test]
+    fn a_write_cancelled_during_its_diff_still_reports_the_change() {
+        with_one_blocking_thread(async {
+            let ws = Workspace::new();
+            ws.put("a.txt", "one\ntwo\n");
+            ws.read("a.txt").await;
+            let args = json!({"path": "a.txt", "content": "one\n2\n"});
+            let result = ws.cancel_during_diff(&tool(&ws), "a.txt", args).await;
+            assert_eq!(
+                result.joined_text(),
+                "Replaced the contents of a.txt (2 lines)."
+            );
+            assert_eq!(ws.get("a.txt"), b"one\n2\n");
+            assert_eq!(
+                diff_of(&result),
+                "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+2\n"
+            );
+        });
     }
 
     #[tokio::test]

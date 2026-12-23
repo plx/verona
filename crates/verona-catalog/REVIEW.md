@@ -25,9 +25,10 @@ model catalog, its bundled snapshot and its cache.
 - `bedrock::claude` never infers an inference profile or replaces one with
   another, because a profile changes routing (`src/bedrock.rs`).
 - `CatalogCache::refresh` publishes only a validated document, atomically,
-  under the `refresh.lock` lease, and a failure leaves the old cache. Today it
-  does that file work inline in an `async fn`, because the crate has no runtime
-  to hand it to (#793).
+  under the `refresh.lock` lease, and a failure leaves the old cache. Only the
+  download runs on the calling task. `CatalogCache::begin` and
+  `Download::publish` do the lock and file work on the blocking pool, and the
+  lock is held from the first to the end of the second (`src/refresh.rs`).
 - A cost is `None` when a count or price it needs is missing, never zero
   (`Pricing::token_cost_usd`). Every rate is a `UsdPerMTok`, so a catalog
   with a negative or non-finite price fails to load, and money stays typed

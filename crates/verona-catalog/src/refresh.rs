@@ -153,10 +153,14 @@ pub enum RefreshError {
     /// A cache directory, lock or file could not be accessed.
     #[error("catalog cache I/O")]
     Io(#[from] io::Error),
+    /// The runtime shut down before the refresh could read or replace the
+    /// cache.
+    #[error("the catalog refresh did not finish")]
+    Unfinished(#[source] tokio::task::JoinError),
 }
 
 /// A cache directory containing the last validated models.dev document.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CatalogCache {
     dir: PathBuf,
     clock: Arc<dyn Clock>,
@@ -259,6 +263,15 @@ impl CatalogCache {
     /// scheduler can invoke this repeatedly. Concurrent refreshes have one
     /// writer, and readers always see an entire document.
     ///
+    /// Only the download runs on the calling task. The steps before and after
+    /// it, which use the lock and the files, run on the runtime's blocking
+    /// pool. If the caller drops the refresh during such a step, the step still
+    /// finishes, and holds the lock until it has.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime.
+    ///
     /// # Errors
     ///
     /// An invalid or failed fetch leaves the previous catalog in place.
@@ -268,25 +281,11 @@ impl CatalogCache {
         url: &str,
         max_age: Option<Duration>,
     ) -> Result<Loaded, RefreshError> {
-        let _lock = self.lock()?;
-        let destination = self.file();
-        let now = self.clock.now();
-        if let Some(max_age) = max_age
-            && fs::metadata(&destination)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(Timestamp::from)
-                .is_some_and(|modified| {
-                    modified <= now && now.saturating_duration_since(modified) < max_age
-                })
-            && let Ok(catalog) = self.read_cache()
-        {
-            return Ok(Loaded {
-                catalog,
-                source: Source::Cached,
-                passed_over: None,
-            });
-        }
+        let cache = self.clone();
+        let download = match blocking(move || cache.begin(max_age)).await? {
+            Begun::Fresh(loaded) => return Ok(loaded),
+            Begun::Needed(download) => download,
+        };
         let bytes = client
             .send(client.reqwest().get(url))
             .await?
@@ -296,25 +295,78 @@ impl CatalogCache {
                 BodyError::TooLarge { .. } => RefreshError::TooLarge,
                 BodyError::Read(error) => RefreshError::Http(error),
             })?;
-        let catalog = validate(&bytes)?;
-        let temporary = self
-            .dir
-            .join(format!("{}.tmp", SystemIdGen.next_id::<SessionId>()));
+        blocking(move || download.publish(&bytes)).await
+    }
+
+    /// Takes the lock, then decides whether the cached document is still
+    /// fresh. This blocks on the file system.
+    fn begin(self, max_age: Option<Duration>) -> Result<Begun, RefreshError> {
+        let lock = self.lock()?;
+        let now = self.clock.now();
+        if let Some(max_age) = max_age
+            && fs::metadata(self.file())
+                .and_then(|m| m.modified())
+                .ok()
+                .map(Timestamp::from)
+                .is_some_and(|modified| {
+                    modified <= now && now.saturating_duration_since(modified) < max_age
+                })
+            && let Ok(catalog) = self.read_cache()
+        {
+            return Ok(Begun::Fresh(Loaded {
+                catalog,
+                source: Source::Cached,
+                passed_over: None,
+            }));
+        }
+        Ok(Begun::Needed(Download {
+            cache: self,
+            began: now,
+            _lock: lock,
+        }))
+    }
+}
+
+/// What the first step of a refresh found.
+enum Begun {
+    /// The cached document is fresh, so there is nothing to download.
+    Fresh(Loaded),
+    /// The cache needs a new document.
+    Needed(Download),
+}
+
+/// A download that will replace the cached document. It holds the cache's
+/// lock, so no other refresh runs until it is published or dropped.
+struct Download {
+    cache: CatalogCache,
+    /// When the refresh began, by the cache's clock.
+    began: Timestamp,
+    _lock: FileLock,
+}
+
+impl Download {
+    /// Validates the downloaded document and atomically replaces the cached
+    /// one with it. This blocks on the file system, and parses up to
+    /// [`MAX_BYTES`].
+    fn publish(self, bytes: &[u8]) -> Result<Loaded, RefreshError> {
+        let catalog = validate(bytes)?;
+        let dir = &self.cache.dir;
+        let temporary = dir.join(format!("{}.tmp", SystemIdGen.next_id::<SessionId>()));
         let mut out = File::create_new(&temporary)?;
         let publish = || -> io::Result<()> {
-            out.write_all(&bytes)?;
+            out.write_all(bytes)?;
             // This binary holds the bundled snapshot, so it cannot be running
             // before the snapshot changed. A clock that says so is behind, and
             // its time would make `load` pass over this new download.
-            if now < SNAPSHOT_CHANGED {
+            if self.began < SNAPSHOT_CHANGED {
                 let changed = SNAPSHOT_CHANGED.saturating_duration_since(Timestamp::UNIX_EPOCH);
                 out.set_modified(UNIX_EPOCH + changed)?;
             }
             out.sync_all()?;
             drop(out);
-            fs::rename(&temporary, &destination)?;
+            fs::rename(&temporary, self.cache.file())?;
             #[cfg(unix)]
-            File::open(&self.dir)?.sync_all()?;
+            File::open(dir)?.sync_all()?;
             Ok(())
         };
         if let Err(error) = publish() {
@@ -327,6 +379,19 @@ impl CatalogCache {
             passed_over: None,
         })
     }
+}
+
+/// Runs one step of a refresh on the runtime's blocking pool. A panic in the
+/// step resumes in the caller.
+async fn blocking<T: Send + 'static>(
+    step: impl FnOnce() -> Result<T, RefreshError> + Send + 'static,
+) -> Result<T, RefreshError> {
+    tokio::task::spawn_blocking(step)
+        .await
+        .unwrap_or_else(|error| match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(stopped) => Err(RefreshError::Unfinished(stopped)),
+        })
 }
 
 fn validate(bytes: &[u8]) -> Result<Catalog, RefreshError> {
@@ -368,6 +433,8 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
+    use std::sync::Mutex;
+    use tokio::sync::mpsc;
     use verona_types::error::ErrorChain;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -566,24 +633,118 @@ mod tests {
         server.verify().await;
     }
 
+    /// Serves [`feed`] once. The receiver hears of the request before the
+    /// response is sent.
+    async fn serve_once(server: &MockServer, input: u32) -> mpsc::UnboundedReceiver<()> {
+        let (requested, request) = mpsc::unbounded_channel();
+        Mock::given(method("GET"))
+            .respond_with(move |_: &wiremock::Request| {
+                requested.send(()).unwrap();
+                ResponseTemplate::new(200).set_body_json(feed(input))
+            })
+            .expect(1)
+            .mount(server)
+            .await;
+        request
+    }
+
+    /// Drives `refresh` until its request arrives, and no further. It then
+    /// holds the lock.
+    async fn until_requested(
+        request: &mut mpsc::UnboundedReceiver<()>,
+        refresh: impl Future<Output = Result<Loaded, RefreshError>>,
+    ) {
+        tokio::select! {
+            biased;
+            arrived = request.recv() => arrived.unwrap(),
+            ended = refresh => panic!("the refresh ended before its download: {ended:?}"),
+        }
+    }
+
+    /// A clock whose reading waits for the test, as a slow disk would.
+    #[derive(Debug)]
+    struct HeldClock {
+        reading: mpsc::UnboundedSender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Clock for HeldClock {
+        fn now(&self) -> Timestamp {
+            self.reading.send(()).unwrap();
+            let release = self.release.lock().unwrap();
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+            SNAPSHOT_CHANGED
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_refresh_keeps_the_lock_until_its_file_work_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (reading, mut read) = mpsc::unbounded_channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let cache = CatalogCache::new(tmp.path()).with_clock(Arc::new(HeldClock {
+            reading,
+            release: Mutex::new(held),
+        }));
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        // The refresh reads the clock once it has the lock. This test's only
+        // thread stays free meanwhile.
+        tokio::select! {
+            ended = cache.refresh(&http, "http://127.0.0.1:9", None) => panic!("{ended:?}"),
+            clock = read.recv() => clock.unwrap(),
+        }
+        assert!(matches!(cache.lock(), Err(RefreshError::Busy)));
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while matches!(cache.lock(), Err(RefreshError::Busy)) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the abandoned refresh kept the lock");
+    }
+
+    #[test]
+    fn a_download_is_published_on_the_blocking_pool() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let cache = CatalogCache::new(tmp.path());
+            let server = MockServer::start().await;
+            let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+            let mut request = serve_once(&server, 2).await;
+            let uri = server.uri();
+            let mut refresh = Box::pin(cache.refresh(&http, &uri, None));
+            until_requested(&mut request, &mut refresh).await;
+            // Occupy the only blocking thread. The download arrives and waits
+            // for that thread to publish it.
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || held.recv().unwrap());
+            tokio::time::timeout(Duration::from_millis(300), &mut refresh)
+                .await
+                .expect_err("the refresh published on the async thread");
+            assert_eq!(cache.load().unwrap().source, Source::Bundled);
+            release.send(()).unwrap();
+            busy.await.unwrap();
+            assert_eq!(refresh.await.unwrap().source, Source::Fetched);
+            assert_eq!(cache.load().unwrap().source, Source::Cached);
+        });
+    }
+
     #[tokio::test]
     async fn an_active_refresh_excludes_other_writers_without_blocking_readers() {
         let tmp = tempfile::tempdir().unwrap();
         let cache = Arc::new(CatalogCache::new(&tmp.path().join("catalog")));
         let server = MockServer::start().await;
         let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(feed(1))
-                    .set_delay(Duration::from_millis(100)),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
+        let mut request = serve_once(&server, 1).await;
         let uri = server.uri();
         let mut first = Box::pin(cache.refresh(&http, &uri, None));
-        assert!(futures::future::poll_immediate(&mut first).await.is_none());
+        until_requested(&mut request, &mut first).await;
         assert!(matches!(
             cache.refresh(&http, &uri, None).await,
             Err(RefreshError::Busy)

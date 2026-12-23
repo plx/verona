@@ -34,7 +34,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   under `refresh.lock`, and measures the cache's age by its `Clock`
   (`CatalogCache::with_clock`). Pass `MAX_BYTES` to
   `HttpResponse::bytes_limited` (`crates/verona-catalog/src/refresh.rs`).
-  Today the file work runs inline in the `async fn` (#793).
+  Keep its lock and file work in the two steps that run on the blocking pool.
 - A cost is `None` when a count or price is missing, never zero.
 
 ## Types
