@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | [User guide](user-guide.md) | Build the CLI, inspect a session and read its frozen requests | [Headless CLI](https://github.com/plx/verona/issues/40) and [Inspector](https://github.com/plx/verona/issues/43) |
 | [Add a diagnostic](logging.md) | Write a checked event, test privacy and review what reaches each observer | [Logging and tracing](https://github.com/plx/verona/issues/1053) |
+| [Testing a change](testing.md) | Choose a kind of test, run more cases, replay a failure and see what the tests leave out | [Verification practices](https://github.com/plx/verona/issues/524) |
 | [Configuration](configuration.md) | Layer precedence, storage overrides and built-in sections | [Layered configuration](https://github.com/plx/verona/issues/38) |
 | [Protocol](protocol.md) | Command envelopes, event delivery and replay cursors | [Engine API and wire protocol](https://github.com/plx/verona/issues/39) |
 | [Model roles](roles.md) | Model selection, provider priority and fallback | [Roles and resolution](https://github.com/plx/verona/issues/14) |
