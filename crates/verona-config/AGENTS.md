@@ -4,9 +4,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns layered configuration, the section schema, the ignore file lists,
-  storage roots, project identity, the home directory and the snapshot of
-  the process environment that Verona interprets. Other readers: `verona-credentials`
+- Owns layered configuration, section schemas, ignore file lists, storage
+  roots, project identity, the home directory and the snapshot of the
+  process environment that Verona interprets. Other readers: `verona-credentials`
   (secrets), `verona-telemetry` (log variables), and code that copies named
   variables into a child whose environment it cleared.
   `verona-instructions` takes its values from its caller. The snapshot
