@@ -1,0 +1,443 @@
+//! A new child of a resumed session starts like a child of a new session, and
+//! a session that already has a preamble replays it (#1282).
+
+use super::catalog_resume::resume_and_send;
+use super::search_epoch::{check, later_epochs};
+use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response};
+use crate::web_search::{completed, configure, search_tools};
+use crate::{response_with, responses_reply, thinking_first};
+use serde_json::{Value, json};
+use std::path::Path;
+use tokio::process::Command;
+
+/// The prompt that has a parent start a child and wait for it.
+const DELEGATE: &str = "Delegate the task.";
+/// The task of a child that starts a child of its own.
+const NEST: &str = "Delegate the rest.";
+/// The task of the child that a test looks at.
+const TASK: &str = "Check the setup.";
+
+type Call = (&'static str, Value);
+
+/// A request that a session sent.
+struct Sent {
+    text: String,
+    body: Value,
+}
+
+impl Sent {
+    fn new(request: &wiremock::Request) -> Self {
+        let text = String::from_utf8(request.body.clone()).expect("UTF-8 request");
+        let body = serde_json::from_str(&text).expect("JSON request");
+        Self { text, body }
+    }
+
+    fn openai(&self) -> bool {
+        self.body["input"].is_array()
+    }
+
+    /// The messages, on either wire.
+    fn conversation(&self) -> &Vec<Value> {
+        let field = if self.openai() { "input" } else { "messages" };
+        self.body[field].as_array().expect("messages")
+    }
+
+    fn mentions(&self, prompt: &str) -> usize {
+        let conversation = Value::from(self.conversation().clone()).to_string();
+        conversation.matches(prompt).count()
+    }
+
+    /// Whether the child with [`TASK`] sent it.
+    fn is_child(&self) -> bool {
+        self.mentions(TASK) > 0 && self.mentions(DELEGATE) + self.mentions(NEST) == 0
+    }
+
+    /// The result of each tool call so far, and whether it is an error.
+    fn results(&self) -> Vec<(String, bool)> {
+        if self.openai() {
+            let outputs = self.conversation().iter();
+            return outputs
+                .filter(|item| item["type"] == "function_call_output")
+                .map(|item| (item["output"].to_string(), false))
+                .collect();
+        }
+        let blocks = self.conversation().iter();
+        blocks
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .filter(|block| block["type"] == "tool_result")
+            .map(|block| (block["content"].to_string(), block["is_error"] == true))
+            .collect()
+    }
+
+    fn tools(&self) -> Vec<&str> {
+        let tools = self.body["tools"].as_array().expect("tools").iter();
+        tools.filter_map(|tool| tool["name"].as_str()).collect()
+    }
+
+    /// The bytes of the system prompt and of the tools.
+    fn preamble(&self) -> [&str; 2] {
+        let system = if self.openai() {
+            "instructions"
+        } else {
+            "system"
+        };
+        [system, "tools"].map(|field| {
+            let name = format!("\"{field}\":");
+            let (_, rest) = self.text.split_once(&name).expect("a preamble field");
+            let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+            values.next().expect("a value").expect("JSON");
+            &rest[..values.byte_offset()]
+        })
+    }
+
+    /// The body without the time at which the preamble was assembled.
+    fn undated(&self) -> Value {
+        // Only the prompt for a Claude model has these tags.
+        let (before, rest) = self.text.split_once("<date>").expect("a Claude prompt");
+        let (_, after) = rest.split_once("</date>").expect("a Claude prompt");
+        serde_json::from_str(&format!("{before}{after}")).expect("JSON request")
+    }
+
+    /// The next step of a session that has a child do `spawn` for each
+    /// `prompt`.
+    fn delegate(&self, prompt: &str, spawn: &Value) -> Option<Call> {
+        let results = self.results();
+        match &results[2 * (self.mentions(prompt) - 1)..] {
+            [] => Some(("child_spawn", spawn.clone())),
+            [(started, _)] => Some(("child_wait", json!({"task_id":task_id(started)}))),
+            _ => None,
+        }
+    }
+
+    /// Answers with `call`, or ends the turn, on the wire of this request.
+    fn answer(&self, call: Option<Call>) -> ResponseTemplate {
+        let id = format!("call-{}", self.results().len());
+        if self.openai() {
+            return responses_reply(&match call {
+                Some((tool, arguments)) => json!({
+                    "type":"function_call","id":format!("fc_{id}"),"call_id":id,"name":tool,
+                    "arguments":arguments.to_string(),"status":"completed"
+                }),
+                None => json!({
+                    "type":"message","id":"msg_done","role":"assistant","status":"completed",
+                    "content":[{"type":"output_text","text":"Done.","annotations":[]}]
+                }),
+            });
+        }
+        let mut reply = match call {
+            Some((tool, arguments)) => response_with(
+                &json!({"type":"tool_use","id":id,"name":tool,"input":{}}),
+                &json!({"type":"input_json_delta","partial_json":arguments.to_string()}),
+                "tool_use",
+            ),
+            None => response(),
+        };
+        if !self.is_child() {
+            // Anthropic refuses thinking that follows another preamble.
+            let (valid, signature) = check(&self.body);
+            if !valid {
+                return ResponseTemplate::new(400);
+            }
+            reply = thinking_first(&reply, &signature);
+        }
+        ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream")
+    }
+}
+
+/// The task id in the result of `child_spawn`.
+fn task_id(started: &str) -> String {
+    let text = started.replace('\\', "");
+    let (_, id) = text.split_once(r#""task_id":""#).expect("task id");
+    let (id, _) = id.split_once('"').expect("end of the task id");
+    id.to_owned()
+}
+
+/// A provider for both wires. A session delegates when its prompt says so,
+/// with the arguments `spawn`. The child makes the calls in `steps`.
+async fn provider(spawn: Value, steps: Vec<Call>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let sent = Sent::new(request);
+            let call = if sent.mentions(DELEGATE) > 0 {
+                sent.delegate(DELEGATE, &spawn)
+            } else if sent.mentions(NEST) > 0 {
+                sent.delegate(NEST, &json!({"task":TASK}))
+            } else if sent.is_child() {
+                steps.get(sent.results().len()).cloned()
+            } else {
+                None
+            };
+            sent.answer(call)
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The three commands that can start a child.
+#[derive(Debug, Clone, Copy)]
+enum Start<'a> {
+    Run,
+    Resume(&'a str),
+    Serve(&'a str),
+}
+
+struct Project {
+    fixture: Fixture,
+    server: MockServer,
+}
+
+impl Project {
+    async fn new(spawn: Value, steps: Vec<Call>) -> Self {
+        Self {
+            fixture: Fixture::new(),
+            server: provider(spawn, steps).await,
+        }
+    }
+
+    fn write(&self, file: &str, text: impl AsRef<[u8]>) {
+        let file = self.fixture.root.join(file);
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("create directory");
+        std::fs::write(file, text).expect("write fixture");
+    }
+
+    fn command(&self, subcommand: &str) -> Command {
+        let url = self.server.uri();
+        let mut command = self.fixture.subcommand(&url, subcommand);
+        command
+            .env("SHELL", "/bin/sh")
+            .env("OPENAI_API_KEY", "fixture-only-key")
+            .env("OPENAI_BASE_URL", format!("{url}/v1"));
+        command
+    }
+
+    /// Has a session answer `prompt`. Returns its id and what it and its
+    /// children sent.
+    async fn send(&self, start: Start<'_>, prompt: &str) -> (String, Vec<Sent>) {
+        let earlier = self.sent().await.len();
+        let session = match start {
+            Start::Run => {
+                let mut run = self.command("run");
+                run.args([prompt, "-o", "json", "--permission-mode", "accept-edits"]);
+                let result = completed(&run.output().await.expect("run"));
+                result["session"].as_str().expect("session id").to_owned()
+            }
+            Start::Resume(session) => {
+                let mut resume = self.command("sessions");
+                resume.args(["resume", session, "--prompt", prompt, "--json"]);
+                completed(&resume.output().await.expect("resume"));
+                session.to_owned()
+            }
+            Start::Serve(session) => {
+                let content = json!([{"kind":"text","text":prompt}]);
+                resume_and_send(&self.fixture, self.command("serve"), session, content).await;
+                session.to_owned()
+            }
+        };
+        (session, self.sent().await.split_off(earlier))
+    }
+
+    async fn sent(&self) -> Vec<Sent> {
+        let requests = self.server.received_requests().await.expect("requests");
+        requests.iter().map(Sent::new).collect()
+    }
+
+    /// The child that `session` started last.
+    fn child(&self, session: &str) -> String {
+        let events = crate::session_events(&self.fixture, session);
+        let mut children = events
+            .iter()
+            .filter_map(|event| event.data["child_session_id"].as_str());
+        children.next_back().expect("a child session").to_owned()
+    }
+}
+
+/// The user settings of a session that starts today. The default permission
+/// mode is wider than the mode of each parent.
+const CURRENT: &str = "
+    web_search.hosted = true
+    [permissions]
+    default_mode = 'bypass'
+    approval_timeout_ms = 200
+    deny = ['Edit(private/**)']
+    allow = ['mcp__local__echo']
+    [[permissions.rules]]
+    effect = 'allow'
+    tool = { glob = 'child_*' }
+    [providers.anthropic.roles]
+    main.model = 'claude-opus-5-6'
+    child.model = 'claude-sonnet-5-6'
+";
+
+/// The settings when a session on OpenAI started.
+const ON_OPENAI: &str = "
+    web_search.hosted = true
+    providers.priority.global = ['openai']
+    providers.openai.roles.main.model = 'gpt-6.2-astra'
+";
+
+/// The settings when a session started that had other edit tools.
+const ON_ANTHROPIC: &str = "
+    web_search.hosted = true
+    editing.families.claude-sonnet = 'patch'
+    providers.anthropic.roles.main.model = 'claude-sonnet-5-5'
+";
+
+/// Writes the files that a session which starts today reads. The server and
+/// the hook need a trusted checkout.
+fn upgrade(project: &Project) {
+    configure(&project.fixture, CURRENT);
+    project.write("AGENTS.md", "Follow the current instructions.");
+    let skill = "---\nname: guide\ndescription: Current guide.\n---\nGuide.";
+    project.write(".verona/skills/guide/SKILL.md", skill);
+    let server =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
+    let server = json!({"command":"python3","args":[server,"legacy"]});
+    project.write(
+        ".mcp.json",
+        json!({"mcpServers":{"local":server}}).to_string(),
+    );
+    let hook = json!({"type":"command","command":"echo hooked >&2; exit 2"});
+    project.write(
+        ".claude/settings.json",
+        json!({"hooks":{"PreToolUse":[{"matcher":"^glob$","hooks":[hook]}]}}).to_string(),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_starts_the_same_under_run_resume_and_serve() {
+    for (older, trusted) in [(ON_OPENAI, true), (ON_ANTHROPIC, false)] {
+        let steps = vec![
+            ("write", json!({"path":"allowed","content":"text"})),
+            ("write", json!({"path":"private/denied","content":"text"})),
+            ("glob", json!({"pattern":"*.md"})),
+            ("mcp__local__echo", json!({"value":1})),
+            ("shell", json!({"command":"echo ran > shell-effect"})),
+        ];
+        let project = Project::new(json!({"task":TASK}), steps).await;
+        configure(&project.fixture, older);
+        let (resumed, first) = project.send(Start::Run, "Hello.").await;
+        let (served, second) = project.send(Start::Run, "Hello.").await;
+        upgrade(&project);
+        if trusted {
+            let trust = project.command("trust").arg("--yes").output().await;
+            assert!(trust.expect("trust").status.success());
+        }
+
+        let mut children = Vec::new();
+        for (start, original) in [
+            (Start::Run, None),
+            (Start::Resume(&resumed), Some(first)),
+            (Start::Serve(&served), Some(second)),
+        ] {
+            let case = format!("{start:?}, trusted: {trusted}");
+            let (session, sent) = project.send(start, DELEGATE).await;
+            let (child, parent): (Vec<_>, Vec<_>) = sent.into_iter().partition(Sent::is_child);
+            assert_eq!(parent.len(), 3, "{case}");
+            if let Some(original) = original {
+                // A new session has `edit` instead.
+                assert!(original[0].tools().contains(&"apply_patch"), "{case}");
+                assert_eq!(search_tools(&original[0].body).len(), 1, "{case}");
+                for request in &parent {
+                    assert_eq!(request.preamble(), original[0].preamble(), "{case}");
+                }
+                assert_eq!(later_epochs(&project.fixture, &session), [], "{case}");
+            }
+
+            // The child has the mode of its parent, not the wider default, so
+            // nobody approves the command.
+            let [.., last] = &child[..] else {
+                panic!("the child sent nothing, {case}");
+            };
+            let errors: Vec<_> = last.results().iter().map(|(_, error)| *error).collect();
+            assert_eq!(errors, [false, true, trusted, !trusted, true], "{case}");
+            assert!(!project.fixture.root.join("shell-effect").exists());
+            assert!(project.fixture.root.join("allowed").exists(), "{case}");
+            std::fs::remove_file(project.fixture.root.join("allowed")).expect("reset");
+            children.push((project.child(&session), child));
+        }
+
+        let [(_, run), (existing, resume), (_, serve)] = &children[..] else {
+            panic!("three children");
+        };
+        let system = run[0].body["system"].to_string();
+        for part in ["You are Verona", "current instructions", "Current guide"] {
+            assert!(system.contains(part), "{system}");
+        }
+        let tools = run[0].tools();
+        for tool in ["read", "edit", "write", "shell", "grep", "load_skill"] {
+            assert!(tools.contains(&tool), "{tools:?}");
+        }
+        assert_eq!(tools.contains(&"mcp__local__echo"), trusted, "{tools:?}");
+        assert_eq!(search_tools(&run[0].body).len(), 1);
+        // A server asks its client before it denies the last call, so only
+        // the requests before that are the same.
+        let undated = |child: &[Sent]| -> Vec<_> { child[..5].iter().map(Sent::undated).collect() };
+        assert_eq!(undated(resume), undated(run), "trusted: {trusted}");
+        assert_eq!(undated(serve), undated(run), "trusted: {trusted}");
+
+        project.write("AGENTS.md", "Follow the later instructions.");
+        let (_, again) = project.send(Start::Resume(existing), "Go on.").await;
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].preamble(), resume[0].preamble());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_resumes_when_no_provider_can_serve_a_new_one() {
+    let project = Project::new(json!({}), vec![]).await;
+    configure(&project.fixture, ON_OPENAI);
+    let (session, _) = project.send(Start::Run, "Hello.").await;
+    configure(
+        &project.fixture,
+        "providers.priority.global = ['anthropic']",
+    );
+    let command = |subcommand: &str| {
+        let mut command = project.command(subcommand);
+        command.env_remove("ANTHROPIC_API_KEY");
+        command
+    };
+    let new = command("run").arg("Hello.").output().await.expect("run");
+    assert!(!new.status.success(), "{new:?}");
+    let mut resume = command("sessions");
+    resume.args(["resume", &session, "--prompt", "Go on.", "--json"]);
+    completed(&resume.output().await.expect("resume"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_of_a_child_gets_the_tools_that_its_parent_may_pass_on() {
+    let project = Project::new(json!({"task":NEST,"agent":"nester"}), vec![]).await;
+    let agent =
+        "---\ndescription: Delegate\ntools: [read, child_spawn, child_wait]\n---\nDelegate.";
+    project.write(".verona/agents/nester.md", agent);
+    configure(&project.fixture, ON_ANTHROPIC);
+    let (resumed, _) = project.send(Start::Run, "Hello.").await;
+    let (served, _) = project.send(Start::Run, "Hello.").await;
+    upgrade(&project);
+
+    let (session, run) = project.send(Start::Run, DELEGATE).await;
+    let (_, resume) = project.send(Start::Resume(&resumed), DELEGATE).await;
+    let (_, serve) = project.send(Start::Serve(&served), DELEGATE).await;
+    // The first child of the new session is resumed on its own.
+    let child = project.child(&session);
+    let (_, resumed_child) = project.send(Start::Resume(&child), NEST).await;
+
+    let last = |sent: &[Sent]| {
+        let children: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
+        assert_eq!(children.len(), 1);
+        children[0].undated()
+    };
+    let new = last(&run);
+    let tools = new["tools"].as_array().expect("tools").iter();
+    let tools: Vec<_> = tools.map(|tool| &tool["name"]).collect();
+    assert_eq!(tools, ["read", "child_spawn", "child_wait"]);
+    for (case, sent) in [
+        ("resume", resume),
+        ("serve", serve),
+        ("child", resumed_child),
+    ] {
+        assert_eq!(last(&sent), new, "{case}");
+    }
+}
