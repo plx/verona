@@ -9,6 +9,7 @@ use std::{
 use thiserror::Error;
 
 use crate::skill::Skill;
+use verona_config::boundary::{Located, PathBoundary};
 
 /// One directory of skill packages and the filesystem boundary for its links.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,15 +94,17 @@ pub fn discover(roots: &[Root]) -> Discovery {
 }
 
 fn scan_root(root: &Root, seen: &mut HashSet<PathBuf>, found: &mut Discovery) -> Result<(), Cause> {
-    let dir = match root.directory.canonicalize() {
-        Ok(p) => p,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
-    let boundary = root.boundary.canonicalize()?;
-    if !dir.starts_with(&boundary) {
-        return Err(Cause::Outside);
+    // Look before resolving the boundary: when there is nothing to scan, the
+    // boundary need not exist either. A dangling link is no directory.
+    if !root.directory.try_exists()? {
+        return Ok(());
     }
+    let boundary = PathBoundary::resolve(&root.boundary)?;
+    let dir = match boundary.locate(&root.directory)? {
+        Located::Inside(dir) => dir,
+        Located::Outside(_) => return Err(Cause::Outside),
+        Located::Missing(_) => return Ok(()),
+    };
     let mut packages = Vec::new();
     for entry in fs::read_dir(&dir)? {
         match entry {
@@ -124,7 +127,7 @@ fn scan_root(root: &Root, seen: &mut HashSet<PathBuf>, found: &mut Discovery) ->
 fn scan_package(
     package: &Path,
     root: &Root,
-    boundary: &Path,
+    boundary: &PathBoundary,
     seen: &mut HashSet<PathBuf>,
     found: &mut Discovery,
 ) -> Result<(), Problem> {
@@ -132,29 +135,27 @@ fn scan_package(
         path: package.to_owned(),
         cause,
     };
-    let physical = package
-        .canonicalize()
-        .map_err(|e| at_package(Cause::Io(e)))?;
-    if !physical.is_dir() {
-        return Ok(());
-    }
-    if !physical.starts_with(boundary) {
-        return Err(at_package(Cause::Outside));
-    }
+    let physical = match boundary
+        .locate(package)
+        .map_err(|e| at_package(Cause::Io(e)))?
+    {
+        // Only a directory is a package, so a link to any file is ignored.
+        Located::Inside(path) | Located::Outside(path) if !path.is_dir() => return Ok(()),
+        Located::Inside(path) => path,
+        Located::Outside(_) => return Err(at_package(Cause::Outside)),
+        Located::Missing(e) => return Err(at_package(Cause::Io(e))),
+    };
     for name in ["SKILL.md", "skill.md"] {
         let path = package.join(name);
         let at_file = |cause| Problem {
             path: path.clone(),
             cause,
         };
-        let canonical = match path.canonicalize() {
-            Ok(p) => p,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => continue,
-            Err(e) => return Err(at_file(Cause::Io(e))),
+        let canonical = match boundary.locate(&path).map_err(|e| at_file(Cause::Io(e)))? {
+            Located::Inside(path) => path,
+            Located::Outside(_) => return Err(at_file(Cause::Outside)),
+            Located::Missing(_) => continue,
         };
-        if !canonical.starts_with(boundary) {
-            return Err(at_file(Cause::Outside));
-        }
         if seen.contains(&canonical) {
             return Ok(());
         }

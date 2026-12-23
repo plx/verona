@@ -1,5 +1,5 @@
 //! Parse, discover and render public command definitions (#180).
-use std::{error::Error, fs, path::Path};
+use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -208,6 +208,56 @@ fn discovery_keeps_both_directory_and_file_links_within_their_origin() {
             .iter()
             .all(|p| matches!(p.cause, Cause::Outside))
     );
+}
+
+#[test]
+fn a_command_directory_that_does_not_exist_is_no_problem() {
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    // A boundary that is missing too does not matter when nothing is in it.
+    let found = discover(&layout, &root.path().join("project"));
+    assert!(found.commands.is_empty());
+    assert!(found.problems.is_empty(), "{:?}", found.problems);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_reads_as_no_directory_but_as_a_broken_file() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    let project = root.path().join("project");
+    let commands = project.join(".verona/commands");
+    fs::create_dir_all(&commands).unwrap();
+    fs::create_dir_all(layout.config_dir()).unwrap();
+    symlink("nowhere", layout.config_dir().join("commands")).unwrap();
+    symlink("nowhere.md", commands.join("broken.md")).unwrap();
+    let found = discover(&layout, &project);
+    let [problem] = found.problems.as_slice() else {
+        panic!("{:?}", found.problems)
+    };
+    assert_eq!(problem.path, commands.join("broken.md"));
+    assert!(matches!(&problem.cause, Cause::Io(err) if err.kind() == ErrorKind::NotFound));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_directory_outside_its_origin_is_refused_as_a_whole() {
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    let commands = root.path().join("project/.verona/commands");
+    let outside = root.path().join("outside");
+    fs::create_dir_all(commands.parent().unwrap()).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("external.md"), SOURCE).unwrap();
+    std::os::unix::fs::symlink(&outside, &commands).unwrap();
+    let found = discover(&layout, &root.path().join("project"));
+    assert!(found.commands.is_empty());
+    let [problem] = found.problems.as_slice() else {
+        panic!("{:?}", found.problems)
+    };
+    assert_eq!(problem.path, commands);
+    assert!(matches!(problem.cause, Cause::Outside));
 }
 
 proptest! {
