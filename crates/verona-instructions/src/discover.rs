@@ -106,8 +106,6 @@ pub struct Discovery {
     /// Each directly discovered spelling retains its own import scope even
     /// when another discovery root already supplied the same physical bytes.
     pub(crate) roots: Vec<Candidate>,
-    /// Directory whose instruction layouts matched a closest-directory search.
-    pub(crate) matched_dir: Option<PathBuf>,
     /// Files to load, in load order.
     pub(crate) files: Vec<Candidate>,
     /// Instruction file names that exist but cannot be loaded.
@@ -115,6 +113,23 @@ pub struct Discovery {
 }
 
 impl Discovery {
+    /// Finds the instruction files of the project directories `dirs`, in load
+    /// order. Later names for one file are kept among the roots.
+    pub(crate) fn in_dirs(dirs: &[PathBuf], settings: &InstructionSettings) -> Self {
+        let mut seen = HashSet::new();
+        let mut discovery = Self::default();
+        for dir in dirs {
+            probe_project(
+                dir,
+                settings.precedence,
+                settings.sources,
+                &mut seen,
+                &mut discovery,
+            );
+        }
+        discovery
+    }
+
     /// Files to load, in load order.
     #[must_use]
     pub fn files(&self) -> &[Candidate] {
@@ -187,14 +202,21 @@ impl SearchPlan {
     /// outermost first.
     #[must_use]
     pub fn project_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs = vec![self.root.clone()];
-        if let Ok(rest) = self.cwd.strip_prefix(&self.root) {
-            let mut dir = self.root.clone();
-            for component in rest.components() {
-                if let Component::Normal(part) = component {
-                    dir.push(part);
-                    dirs.push(dir.clone());
-                }
+        self.dirs_down_to(&self.cwd)
+    }
+
+    /// The directories from the root down to `dir`, a resolved directory,
+    /// outermost first. There are none when `dir` is outside the root.
+    pub(crate) fn dirs_down_to(&self, dir: &Path) -> Vec<PathBuf> {
+        let Ok(rest) = dir.strip_prefix(&self.root) else {
+            return Vec::new();
+        };
+        let mut dir = self.root.clone();
+        let mut dirs = vec![dir.clone()];
+        for component in rest.components() {
+            if let Component::Normal(part) = component {
+                dir.push(part);
+                dirs.push(dir.clone());
             }
         }
         dirs
@@ -259,62 +281,29 @@ impl SearchPlan {
         discovery
     }
 
-    /// Finds the instruction files in the directory closest to `path`,
-    /// searching from `path` (or its parent, for a file) up to the root and
-    /// passing over the directories in `searched_dirs`.
+    /// The directories whose instruction files apply to `path`, a file or
+    /// directory: from the root down to it, outermost first.
     ///
     /// `path` may name a file that does not exist yet. Relative paths are
-    /// taken from the working directory. A path outside the root finds
-    /// nothing. Only the closest directory with at least one instruction
-    /// file is returned, and it is recorded as `matched_dir`. Files skipped
-    /// in the directories searched on the way are reported, so a broken
-    /// instruction file is not silently ignored.
+    /// taken from the working directory. A path outside the root has none.
     ///
     /// # Errors
     ///
     /// Returns [`DiscoverError::Resolve`] if no ancestor of `path` can be
     /// resolved.
-    pub(crate) fn closest_ordered(
-        &self,
-        path: &Path,
-        settings: &InstructionSettings,
-        searched_dirs: &HashSet<PathBuf>,
-    ) -> Result<Discovery, DiscoverError> {
+    pub(crate) fn dirs_for(&self, path: &Path) -> Result<Vec<PathBuf>, DiscoverError> {
         let absolute = if path.is_absolute() {
             path.to_path_buf()
         } else {
             self.cwd.join(path)
         };
         let resolved = resolve_lenient(&absolute)?;
-        if !resolved.starts_with(&self.root) {
-            return Ok(Discovery::default());
-        }
-        let start = if resolved.is_dir() {
+        let dir = if resolved.is_dir() {
             resolved.as_path()
         } else {
             resolved.parent().unwrap_or(&resolved)
         };
-        let mut seen = HashSet::new();
-        let mut found = Discovery::default();
-        for dir in start.ancestors() {
-            if !dir.starts_with(&self.root) {
-                break;
-            }
-            if searched_dirs.contains(dir) {
-                continue;
-            }
-            if probe_project(
-                dir,
-                settings.precedence,
-                settings.sources,
-                &mut seen,
-                &mut found,
-            ) {
-                found.matched_dir = Some(dir.to_owned());
-                break;
-            }
-        }
-        Ok(found)
+        Ok(self.dirs_down_to(dir))
     }
 }
 
@@ -417,7 +406,7 @@ fn probe_project(
     sources: HarnessSources,
     seen: &mut HashSet<PathBuf>,
     out: &mut Discovery,
-) -> bool {
+) {
     let mut names = Vec::new();
     for family in precedence.file_names() {
         if family == AGENTS_MD {
@@ -438,7 +427,7 @@ fn probe_project(
             );
         }
     }
-    probe_names(dir, InstructionScope::Project, names, seen, out)
+    probe_names(dir, InstructionScope::Project, names, seen, out);
 }
 
 /// Record every root traversal but keep one content candidate per canonical path.
@@ -448,8 +437,7 @@ fn probe_names(
     names: impl IntoIterator<Item = &'static str>,
     seen: &mut HashSet<PathBuf>,
     out: &mut Discovery,
-) -> bool {
-    let mut any = false;
+) {
     for name in names {
         let path = dir.join(name);
         match probe(&path) {
@@ -459,7 +447,6 @@ fn probe_names(
                 out.roots.push(root.clone());
                 if seen.insert(resolved) {
                     out.files.push(root);
-                    any = true;
                 }
             }
             Probe::Skip(reason) => out.skipped.push(SkippedFile {
@@ -469,5 +456,4 @@ fn probe_names(
             }),
         }
     }
-    any
 }

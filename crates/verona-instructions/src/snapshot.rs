@@ -30,7 +30,7 @@
 //! those values, so the same files at the same paths always give the same
 //! digest.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -38,7 +38,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use verona_types::{Blake3Digest, ByteSize};
 
-use crate::discover::{Candidate, DiscoverError, InstructionScope, SearchPlan, SkippedFile};
+use crate::discover::{
+    Candidate, DiscoverError, Discovery, InstructionScope, SearchPlan, SkippedFile,
+};
 
 /// The default cap on instruction content: 32 KiB.
 pub const DEFAULT_CAP_BYTES: u64 = 32 * 1024;
@@ -200,10 +202,98 @@ impl InstructionSnapshot {
 
     /// The resolved paths of every file the snapshot lists.
     fn resolved_paths(&self) -> HashSet<PathBuf> {
-        self.files
-            .iter()
-            .map(|file| std::fs::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone()))
-            .collect()
+        self.files.iter().map(|file| resolved(&file.path)).collect()
+    }
+}
+
+/// Where `path` leads now, or `path` itself when it cannot be resolved.
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// One load of a session: where it looked, and what it loaded.
+///
+/// A session keeps the load at its start and each later one whose text is
+/// still in its context, and gives them to [`InstructionLoader::load_reached`],
+/// which then loads nothing twice. The record can be stored and read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionLoad {
+    /// The project root at the time. A session that goes on in another
+    /// checkout has another one, and knows its files by their place below it.
+    pub root: PathBuf,
+    /// The working directory for the load at the start. For a later one, the
+    /// closest directory to the reached path that had something new.
+    pub directory: PathBuf,
+    /// The instruction file names that the load followed, in load order. One
+    /// of them can be another name for a file that was loaded before.
+    pub names: Vec<PathBuf>,
+    /// What the load produced.
+    pub snapshot: InstructionSnapshot,
+}
+
+/// Decides about each file that [`InstructionLoader::load_reached`] finds.
+///
+/// The files come from a directory that the session reached by itself, so the
+/// host has not looked at them. A closure that takes the file is a gate too.
+pub trait FileGate {
+    /// Whether to load `file`, which is an instruction file or an import. An
+    /// import has its path as the importing file spells it, joined to that
+    /// file's directory.
+    ///
+    /// The loader asks before it opens the file and acts on the answer
+    /// alone. It neither shows a skipped file nor follows its imports.
+    fn verdict(&self, file: &Candidate) -> Verdict;
+}
+
+impl<F: Fn(&Candidate) -> Verdict> FileGate for F {
+    fn verdict(&self, file: &Candidate) -> Verdict {
+        self(file)
+    }
+}
+
+/// The answer of a [`FileGate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Load the file.
+    Load,
+    /// Leave the file out, and report it as a [`SkippedFile`].
+    Skip {
+        /// Why, for a person to read.
+        reason: String,
+    },
+}
+
+/// What a session has from its earlier loads, with every path below the
+/// project root as it is spelled in this checkout.
+#[derive(Default)]
+struct Known {
+    names: HashSet<PathBuf>,
+    files: HashSet<PathBuf>,
+    skipped: Vec<SkippedFile>,
+}
+
+impl Known {
+    fn of(loads: &[InstructionLoad], root: &Path) -> Self {
+        let mut known = Self::default();
+        for load in loads {
+            let here = |path: &Path| {
+                path.strip_prefix(&load.root)
+                    .map_or_else(|_| path.to_path_buf(), |below| root.join(below))
+            };
+            let snapshot = &load.snapshot;
+            known.names.extend(load.names.iter().map(|name| here(name)));
+            let files = snapshot
+                .files
+                .iter()
+                .map(|file| resolved(&here(&file.path)));
+            known.files.extend(files);
+            let skipped = snapshot.skipped.iter().map(|file| SkippedFile {
+                path: here(&file.path),
+                ..file.clone()
+            });
+            known.skipped.extend(skipped);
+        }
+        known
     }
 }
 
@@ -324,79 +414,118 @@ impl InstructionLoader {
     ///
     /// Returns an error if the working directory cannot be resolved.
     pub fn load(&self) -> Result<InstructionSnapshot, LoadError> {
+        Ok(self.load_at_start()?.snapshot)
+    }
+
+    /// Loads what [`load`](Self::load) does, with the record that a session
+    /// keeps for its later loads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the working directory cannot be resolved.
+    pub fn load_at_start(&self) -> Result<InstructionLoad, LoadError> {
         let plan = self.plan()?;
         let discovery = plan.discover_ordered(&self.import_settings, &self.harness_homes);
-        Ok(crate::imports::read(
-            &plan,
+        let every_file = |_: &Candidate| Verdict::Load;
+        Ok(InstructionLoad {
+            directory: plan.cwd.clone(),
+            names: names(&discovery),
+            snapshot: self.read(&plan, discovery, HashSet::new(), &every_file),
+            root: plan.root,
+        })
+    }
+
+    fn read(
+        &self,
+        plan: &SearchPlan,
+        discovery: Discovery,
+        loaded: HashSet<PathBuf>,
+        gate: &dyn FileGate,
+    ) -> InstructionSnapshot {
+        crate::imports::read(
+            plan,
             discovery,
             &self.import_settings,
             self.harness_homes.home.as_deref(),
-            HashSet::new(),
+            loaded,
             self.cap_bytes,
-        ))
+            gate,
+        )
     }
 
-    /// Loads the closest instruction files for `path`, a file or directory
-    /// touched later in the session, leaving out files `loaded` already has.
+    /// The files outside the project that the host lets an import name, by
+    /// their resolved paths. One that is not there is left out.
+    #[must_use]
+    pub fn external_files(&self) -> BTreeSet<PathBuf> {
+        self.import_settings.external_files()
+    }
+
+    /// Loads the instruction files that apply to `path`, a file or directory
+    /// that a session reached after its start, and that it does not have yet.
     ///
-    /// Searches from `path` up to the project root and stops at the first
-    /// directory with an instruction file that is not yet loaded. Returns
-    /// `None` when there is nothing new, including for a path outside the
-    /// root. Instruction files that exist but cannot be loaded, in the
-    /// directories searched, are reported in a snapshot's `skipped` list
-    /// unless `loaded` already reports them, so a snapshot may list skipped
-    /// files and no loaded ones. The cap applies to the new snapshot on its
-    /// own.
+    /// Searches each directory from the project root down to `path`, so the
+    /// outermost new file comes first. `loads` are the session's earlier
+    /// loads. A file that one of them has is not loaded again, whatever has
+    /// become of it, and neither is a skipped file reported again. `gate`
+    /// decides about each new file before it is opened. The cap applies to
+    /// this load on its own and works as it does at the start.
+    ///
+    /// Returns `None` when there is nothing new, including for a path outside
+    /// the root. A load can hold skipped files and no loaded ones.
     ///
     /// # Errors
     ///
     /// Returns an error if the working directory or `path` cannot be
     /// resolved.
-    pub fn load_closest(
+    pub fn load_reached(
         &self,
         path: &Path,
-        loaded: &InstructionSnapshot,
-    ) -> Result<Option<InstructionSnapshot>, LoadError> {
-        let loaded_paths = loaded.resolved_paths();
+        loads: &[InstructionLoad],
+        gate: &dyn FileGate,
+    ) -> Result<Option<InstructionLoad>, LoadError> {
         let plan = self.plan()?;
-        // Discovery operates on directories and spellings. A new CLAUDE.md
-        // alias may expand previously presented AGENTS.md bytes for the first
-        // time. Canonical identities deduplicate content only in the reader.
-        let mut searched_dirs = HashSet::new();
-        loop {
-            let mut discovery =
-                plan.closest_ordered(path, &self.import_settings, &searched_dirs)?;
-            discovery.skipped.retain(|s| !loaded.skipped.contains(s));
-            let next_dir = discovery.matched_dir.take();
-            if loaded.skipped.is_empty() {
-                discovery.roots.retain(|candidate| {
-                    !loaded
-                        .files
-                        .iter()
-                        .any(|f| f.scope == candidate.scope && f.path == candidate.path)
-                });
-            }
-            let mut snapshot = crate::imports::read(
-                &plan,
-                discovery,
-                &self.import_settings,
-                self.harness_homes.home.as_deref(),
-                loaded_paths.clone(),
-                self.cap_bytes,
-            );
-            let previous = snapshot.skipped.len();
-            snapshot.skipped.retain(|s| !loaded.skipped.contains(s));
-            if snapshot.skipped.len() != previous {
-                snapshot.digest = snapshot.compute_digest();
-            }
-            if !snapshot.files.is_empty() || !snapshot.skipped.is_empty() {
-                return Ok(Some(snapshot));
-            }
-            if !next_dir.is_some_and(|dir| searched_dirs.insert(dir)) {
-                return Ok(None);
-            }
+        let dirs = plan.dirs_for(path)?;
+        let known = Known::of(loads, &plan.root);
+        let mut discovery = Discovery::in_dirs(&dirs, &self.import_settings);
+        // Go by the names and not by the files behind them. A new CLAUDE.md
+        // can be a link to an AGENTS.md that was loaded without its imports.
+        discovery
+            .roots
+            .retain(|file| !known.names.contains(&file.path));
+        let names = names(&discovery);
+        let mut snapshot = self.read(&plan, discovery, known.files, gate);
+        let found = snapshot.skipped.len();
+        snapshot
+            .skipped
+            .retain(|file| !known.skipped.contains(file));
+        if snapshot.skipped.len() != found {
+            snapshot.digest = snapshot.compute_digest();
         }
+        if snapshot.files.is_empty() && snapshot.skipped.is_empty() {
+            return Ok(None);
+        }
+        let new = || {
+            names
+                .iter()
+                .chain(snapshot.skipped.iter().map(|file| &file.path))
+        };
+        let directory = dirs
+            .into_iter()
+            .rfind(|dir| new().any(|path| path.starts_with(dir)))
+            .unwrap_or_else(|| plan.root.clone());
+        Ok(Some(InstructionLoad {
+            root: plan.root,
+            directory,
+            names,
+            snapshot,
+        }))
     }
+}
+
+/// The names that a load of `discovery` follows.
+fn names(discovery: &Discovery) -> Vec<PathBuf> {
+    let names = discovery.roots.iter().map(|file| file.path.clone());
+    names.collect()
 }
 
 /// The BLAKE3 digest of `bytes`, as an [`InstructionFile`] records it.
