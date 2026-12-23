@@ -1,8 +1,8 @@
 //! Which combinations of features a history has reached (#534).
 //!
-//! A combination counts from what was committed, never from the action that
-//! was asked for: most actions do nothing when the history does not allow
-//! them.
+//! A combination counts from what the reducer committed or refused, never
+//! from the action that was asked for: most actions do nothing when the
+//! history does not allow them.
 use std::collections::BTreeSet;
 
 use verona_model::{

@@ -4,15 +4,17 @@ use super::lifecycle::{DraftError, ScopeCall};
 use super::materialize::StoreMaterializer;
 use crate::controls::read_object;
 use crate::session::Session;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
+use verona_model::capability;
 use verona_model::entry::EntryBody;
 use verona_model::id::{AttemptId, ObjectRef, ProtocolGroupId};
 use verona_model::refs::{EventRef, SourceRef};
 use verona_model::retry::{EarlierClosure, Retry, RetryPlacement, retry};
 use verona_model::rewind::copy_of;
 use verona_model::scope::{ClosureDisposition, ScopeAttempt};
+use verona_model::state::SessionState;
 use verona_model::transition::{ContextTransition, LifecycleDecision, NewEntry, TransitionError};
 use verona_tools::result::ToolResult;
 
@@ -38,28 +40,48 @@ pub(super) fn handles(s: &Session) -> BTreeMap<String, AttemptId> {
     handles
 }
 
+/// The attempt whose place `attempt` took: by a retry, by a handoff, or by
+/// revising its goal, which only its opening marker records.
+fn predecessor<'s>(state: &'s SessionState, attempt: &ScopeAttempt) -> Option<&'s ScopeAttempt> {
+    let revised = || {
+        let marker = attempt.opened_by?.entry_id;
+        let marker = state.context.tree_containing(marker)?.get(marker)?;
+        let EntryBody::ScopeSuccession {
+            from_attempt_id, ..
+        } = marker.body
+        else {
+            return None;
+        };
+        Some(from_attempt_id)
+    };
+    let id = attempt.retry_of.or(attempt.continues).or_else(revised)?;
+    state.attempts.get(id)
+}
+
 /// Copies of what the scope opened with beside its goal: its manuals and, for
 /// a command, the message that states its result contract (spec 11.4). They
 /// lie in the first attempt's region, which has left the context or leaves
-/// with this retry, so the new attempt starts with its own.
+/// with this retry, so the new attempt starts with its own. At the head, the
+/// parent may have loaded a manual since, and that one is not repeated.
 fn opening_material(
     s: &Session,
     attempt: &ScopeAttempt,
+    placement: &RetryPlacement,
     contract: Option<ObjectRef>,
 ) -> Vec<NewEntry> {
     let state = s.state();
     let mut first = attempt;
-    while let Some(earlier) = first
-        .retry_of
-        .or(first.continues)
-        .and_then(|id| state.attempts.get(id))
-    {
+    while let Some(earlier) = predecessor(state, first) {
         first = earlier;
     }
     // A fold's attempt never opened, and what it adds belongs to the parent.
     if first.opened_by.is_none() {
         return Vec::new();
     }
+    let in_view = match placement {
+        RetryPlacement::AtHead => state.context.head().map_or_default(capability::active),
+        RetryPlacement::ResumePoint(_) | RetryPlacement::InPlaceOfResult => BTreeSet::new(),
+    };
     state
         .context
         .revision(first.started_revision_id)
@@ -67,7 +89,7 @@ fn opening_material(
         .flat_map(|opening| &opening.added)
         .filter_map(|id| state.context.tree_containing(*id)?.get(*id))
         .filter(|entry| match &entry.body {
-            EntryBody::Capability { .. } => true,
+            EntryBody::Capability { capability_ref, .. } => !in_view.contains(capability_ref),
             EntryBody::Content { source_refs, .. } => {
                 contract.is_some_and(|object| source_refs.contains(&SourceRef::Object { object }))
             }
@@ -172,6 +194,7 @@ impl ScopeCall<'_> {
             .transpose()?
             .into_iter()
             .collect();
+        let initial = opening_material(s, attempt, &placement, scope.outcome_contract_ref());
         let tx = retry(
             state,
             Retry {
@@ -183,7 +206,7 @@ impl ScopeCall<'_> {
                 marker_id: s.next_id(),
                 acknowledgment: Some(opening),
                 lessons,
-                initial: opening_material(s, attempt, scope.outcome_contract_ref()),
+                initial,
                 decision,
                 trigger: None,
                 cost: None,
