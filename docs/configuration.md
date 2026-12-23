@@ -532,10 +532,13 @@ a failed `permissions` check without printing rule values and continues its
 other checks. Neither command runs the example calls.
 
 `verona run` and `verona sessions resume` make the same check and stop with
-the same error before they send a model request. `verona serve` keeps running,
-but refuses to start or resume a session until you correct the rule. A rule
-in your user configuration therefore stops the sessions of every project, and
-one in a checkout stops only the sessions there.
+the same error before they send a model request. `verona serve` checks the
+rules when a client first opens a session. If one can't be used, the server
+keeps running but refuses to start or resume a session until you correct the
+rule. After a session has opened, the server keeps the rules that it loaded,
+so restart it to use a changed file. A rule in your user configuration stops
+the sessions of every project, and one in a checkout stops only the sessions
+there.
 
 ```text
 checking permissions.rules[1] from /home/me/.config/verona/config.toml:3:1 (user layer): rule 1 of the user rules has an invalid glob `{a`: error parsing glob '{a': unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)

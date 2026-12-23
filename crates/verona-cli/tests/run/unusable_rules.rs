@@ -220,3 +220,41 @@ async fn a_claude_rule_that_needs_a_missing_home_is_named_by_its_entry() {
         "{stderr}"
     );
 }
+
+/// A Claude list can fail before its rules reach the matcher.
+#[tokio::test]
+async fn a_claude_list_that_cannot_be_imported_is_named_with_its_source() {
+    let fixture = Fixture::new();
+    for (list, step, detail) in [
+        (
+            "['Bash(rm *)', 'Unknown(x)']",
+            "importing",
+            "permissions.deny[1] \"Unknown(x)\": ",
+        ),
+        ("[1]", "reading", "expected a string"),
+    ] {
+        write(
+            &fixture,
+            CONFIG,
+            &format!("[permissions]\n\ndeny = {list}\n"),
+        );
+        let mut reasons = Vec::new();
+        for (command, arguments) in [("run", ["Hello."]), ("config", ["validate"])] {
+            let mut run = fixture.subcommand("http://127.0.0.1:1", command);
+            let (code, _, stderr) = finish(run.args(arguments)).await;
+            assert_eq!(code, 1, "{stderr}");
+            let start = format!("verona {command}: ");
+            reasons.push(stderr.strip_prefix(&start).expect("an error").to_owned());
+        }
+        let [run, validate] = &reasons[..] else {
+            unreachable!("two commands ran");
+        };
+        assert_eq!(run, validate);
+        assert!(
+            run.starts_with(&format!("{step} permissions.deny from ")),
+            "{run}"
+        );
+        assert!(run.contains("config.toml:3:1 (user layer): "), "{run}");
+        assert!(run.contains(detail), "{run}");
+    }
+}

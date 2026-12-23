@@ -347,19 +347,14 @@ fn rules(config: &Config) -> Result<LocatedRules> {
             Layer::Local => RuleLayer::Local,
             Layer::Env | Layer::Flags => RuleLayer::Flags,
         };
-        let entry = |key: &KeyPath, index: usize| {
-            let from = layer.source_of(key).without_override_value();
-            format!("{key}[{index}] from {from}")
-        };
+        let from = |key: &KeyPath| layer.source_of(key).without_override_value();
+        let entry = |key: &KeyPath, index: usize| format!("{key}[{index}] from {}", from(key));
         let key = PERMISSIONS.key(["rules"]);
         let mut entries: Vec<(Rule, String)> = key
             .lookup(layer.values())
             .map(|raw| read_rules(source, raw))
             .transpose()
-            .with_context(|| {
-                let source = layer.source_of(&key).without_override_value();
-                format!("reading {key} from {source}")
-            })?
+            .with_context(|| format!("reading {key} from {}", from(&key)))?
             .unwrap_or_default()
             .into_iter()
             .enumerate()
@@ -376,11 +371,10 @@ fn rules(config: &Config) -> Result<LocatedRules> {
                 let strings: Vec<String> = raw
                     .clone()
                     .try_into()
-                    .with_context(|| format!("reading {key} in the {} layer", layer.layer()))?;
+                    .with_context(|| format!("reading {key} from {}", from(&key)))?;
                 let import = |strings: &[String]| {
-                    import_rules(effect, anchors, strings.iter().map(String::as_str)).with_context(
-                        || format!("importing permissions in the {} layer", layer.layer()),
-                    )
+                    import_rules(effect, anchors, strings.iter().map(String::as_str))
+                        .with_context(|| format!("importing {key} from {}", from(&key)))
                 };
                 // Name every entry that has no translation at once.
                 import(&strings)?;
