@@ -26,14 +26,16 @@ pub struct ModelPin {
 
 /// Text that is not an [`AgentName`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("use an agent name that is not empty and has no '/', '\\' or whitespace")]
+#[error(
+    "use an agent name that is not empty and has no '/', '\\', whitespace or control characters"
+)]
 pub struct AgentNameError;
 
 verona_types::validated_string! {
-    /// The name that selects an agent profile: not empty, and no `/`, `\` or
-    /// whitespace. A native profile is named by its file's stem, and a
-    /// Claude-compatible profile by its declared name, which also has to be
-    /// lowercase letters, digits and hyphens.
+    /// The name that selects an agent profile: not empty, and no `/`, `\`,
+    /// whitespace or control characters. A native profile is named by its
+    /// file's stem, and a Claude-compatible profile by its declared name, which
+    /// also has to be lowercase letters, digits and hyphens.
     ///
     /// ```
     /// use verona_commands::agent::AgentName;

@@ -12,6 +12,7 @@ use verona_model::{
     state::SessionState,
     transition::{LifecycleDecision, TransitionClass, TransitionOperation},
 };
+use verona_types::escape::Escaped;
 
 #[derive(Serialize)]
 struct History {
@@ -204,7 +205,7 @@ impl Change {
             }
         }
         if let Some(trigger) = &self.trigger {
-            writeln!(out, "  Trigger {}", trigger.kind.as_str().escape_debug())?;
+            writeln!(out, "  Trigger {}", Escaped::line(trigger.kind.as_str()))?;
         }
         if let Some(id) = self.checkpoint {
             writeln!(out, "  Checkpoint {id}")?;

@@ -40,13 +40,15 @@ settings, and what it runs and serves.
   them once with `{error:#}`. Nothing on the way flattens a cause into text
   with `anyhow!("{e}")`, `.to_string()` or `format!`, and a `.context(..)`
   message names only its own step.
-- An error, a configuration value or a diagnostic can quote an untrusted
-  checkout. `dispatch`, `render_result` (`src/run.rs`), `verona config` and
-  `verona doctor` print such text through `Escaped` or `escape_toml`. JSON
-  from `config` and `doctor` goes through `write_json` (`src/config.rs`),
-  whose escapes read back as the original characters. `config watch` needs
-  neither, because it prints only key paths and errors from
-  `verona-config`. The tests in `tests/config/escapes.rs` check both forms.
+- Text from a checkout, a provider or a recorded session is printed through
+  `Escaped` or `escape_toml`: a name, a path or a row with `Escaped::line`,
+  and text with a layout of its own with `Escaped::block`. JSON goes through
+  `write_json` or `write_json_pretty` (`src/output.rs`), whose escapes read
+  back as the original characters. Only the model's answer and the request in
+  `inspect invocation` keep their bytes in a file or a pipe
+  (`Output::write_original`). `config watch` needs none of these, because it
+  prints only key paths and errors from `verona-config`. A new view has a test
+  with `tests/fixtures/hostile.rs`, as text and as JSON.
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes

@@ -4,7 +4,7 @@ pub mod mcp;
 
 use crate::{
     claude,
-    command::{self, Command, CommandName, RenderedCommand, without_slash},
+    command::{self, Command, CommandName, RenderedCommand, is_name, without_slash},
     discover::{self, LocatedCommand, Origin},
 };
 use serde::{Deserialize, Serialize};
@@ -348,11 +348,10 @@ impl Registry {
     }
 }
 
+/// Whether `s` can be the server or the prompt in `mcp__{server}__{prompt}`:
+/// the rule for every command name, and no separator.
 fn valid_part(s: &str) -> bool {
-    !s.is_empty()
-        && !s.contains("__")
-        && !s.contains(['/', '\\'])
-        && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+    is_name(s) && !s.contains("__")
 }
 
 /// Discovers active local commands and returns per-file diagnostics. Within each

@@ -26,6 +26,9 @@ use verona_store::{
     schema::StoreOptions,
 };
 use verona_telemetry::usage::UsageReport;
+use verona_types::escape::Escaped;
+
+use crate::output::write_json;
 
 #[derive(Debug, Args)]
 pub(crate) struct UsageArgs {
@@ -84,8 +87,7 @@ pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
         )?;
     }
     if args.json {
-        serde_json::to_writer(&mut *out, &report)?;
-        writeln!(out)?;
+        write_json(out, &report)?;
     } else {
         write_text(out, &report)?;
     }
@@ -164,7 +166,8 @@ fn write_text(out: &mut impl Write, report: &UsageReport) -> io::Result<()> {
             .map_or_else(|| "unknown".to_owned(), |usd| format!("{usd:.6}"));
         writeln!(
             out,
-            "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{cost}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{cost}",
+            Escaped::line(name),
             t.invocations,
             t.input_tokens,
             t.output_tokens,

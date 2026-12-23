@@ -6,7 +6,7 @@ use serde_json::json;
 use tempfile::tempdir;
 use verona_commands::{
     command::{Command, CommandError},
-    discover::{Cause, Origin, discover},
+    discover::{Cause, Origin, Problem, discover},
 };
 use verona_config::paths::StorageLayout;
 use verona_prompt::template::TemplateDigest;
@@ -182,6 +182,15 @@ fn a_problem_names_its_file_and_returns_its_cause() {
         compatible.display()
     );
     assert!(second.starts_with(&imported), "{second}");
+}
+
+#[test]
+fn a_problem_shows_its_path_on_one_line() {
+    let problem = Problem {
+        path: "a\nb\u{1b}.md".into(),
+        cause: Cause::NotFile,
+    };
+    assert_eq!(problem.to_string(), r"a\nb\u001B.md");
 }
 
 #[cfg(unix)]

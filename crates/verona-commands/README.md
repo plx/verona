@@ -1,6 +1,6 @@
 # Slash command definitions
 
-Put a Markdown file in the project's `.verona/commands/` directory or the Verona user configuration's `commands/` directory. Its filename supplies the slash command name. For example, `review.md` defines `/review`. A command name is not empty and has no `/`, `\` or whitespace (`CommandName`), and a user may type it with or without one leading slash.
+Put a Markdown file in the project's `.verona/commands/` directory or the Verona user configuration's `commands/` directory. Its filename supplies the slash command name. For example, `review.md` defines `/review`. A command name is not empty and has no `/`, `\`, whitespace or control characters (`CommandName`), and a user may type it with or without one leading slash.
 
 ```markdown
 ---

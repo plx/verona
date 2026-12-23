@@ -2,6 +2,7 @@
 
 use crate::{
     args::{ConfigOverride, OverrideParser},
+    output::{write_json, write_json_pretty},
     settings,
 };
 use anyhow::Result;
@@ -16,6 +17,7 @@ use verona_commands::{
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::paths::StorageLayout;
+use verona_types::escape::Escaped;
 
 /// Options shared by slash-command operations.
 #[derive(Debug, Args)]
@@ -60,7 +62,10 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
         reason = "the commands subcommand presents discovery details separately from its answer"
     )]
     for diagnostic in diagnostics {
-        eprintln!("verona commands: {diagnostic}");
+        // A parser's excerpt has lines of its own. Indent them, so that a line
+        // break from the file can't start a line that looks like Verona's own.
+        let text = Escaped::block(diagnostic).to_string();
+        eprintln!("verona commands: {}", text.replace('\n', "\n  "));
     }
     match &args.action {
         Action::List => write_list(out, registry.list(), args.json)?,
@@ -71,16 +76,14 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
                 &arguments.join(" "),
             ))??;
             if args.json {
-                serde_json::to_writer(&mut *out, &result)?;
-                writeln!(out)?;
+                write_json(out, &result)?;
             } else {
                 match result {
                     Invocation::Help { commands } => write_list(out, commands.iter(), false)?,
-                    Invocation::Template(command) => writeln!(out, "{}", command.goal)?,
-                    Invocation::Mcp { messages } => {
-                        serde_json::to_writer_pretty(&mut *out, &messages)?;
-                        writeln!(out)?;
+                    Invocation::Template(command) => {
+                        writeln!(out, "{}", Escaped::block(command.goal))?;
                     }
+                    Invocation::Mcp { messages } => write_json_pretty(out, &messages)?,
                 }
             }
         }
@@ -108,8 +111,7 @@ fn write_list<'a>(
     json: bool,
 ) -> Result<()> {
     if json {
-        serde_json::to_writer(&mut *out, &commands.collect::<Vec<_>>())?;
-        writeln!(out)?;
+        write_json(out, &commands.collect::<Vec<_>>())?;
     } else {
         for command in commands {
             let source = match &command.source {
@@ -117,11 +119,13 @@ fn write_list<'a>(
                 Source::File { path, .. } => path.display().to_string(),
                 Source::Mcp { server, .. } => format!("MCP {server}"),
             };
-            write!(out, "/{}", command.name)?;
-            if let Some(hint) = &command.argument_hint {
-                write!(out, " {hint}")?;
-            }
-            writeln!(out, " — {} ({source})", command.description)?;
+            let hint = command.argument_hint.as_ref();
+            let hint = hint.map_or_default(|hint| format!(" {hint}"));
+            let row = format!(
+                "/{}{hint} — {} ({source})",
+                command.name, command.description
+            );
+            writeln!(out, "{}", Escaped::line(row))?;
         }
     }
     Ok(())

@@ -13,6 +13,8 @@ use std::{
     process::{Command, Output},
 };
 
+#[path = "fixtures/hostile.rs"]
+mod hostile;
 #[path = "fixtures/saved_catalog.rs"]
 mod saved_catalog;
 
@@ -481,4 +483,90 @@ fn a_role_whose_model_the_saved_catalog_lacks_comes_with_the_advice_to_refresh()
         "no provider can serve role `main` or its fallbacks; \
          `verona models refresh` may add a model that the catalog lacks"
     );
+}
+
+#[test]
+fn a_name_in_a_checkout_or_a_saved_catalog_cannot_control_the_terminal() {
+    use hostile::{NAME, SHOWN, printed};
+    use verona_types::escape::Escaped;
+
+    let project = Project::new();
+    let settings = "[roles.NAME]\ndescription = NAME\n[roles.other]\nfallback = NAME\n\
+                    [providers.anthropic.roles.NAME]\nmodel = NAME\nparams = { NAME = NAME }\n\
+                    [providers.priority]\nglobal = [NAME, 'anthropic']\n"
+        .replace("NAME", &serde_json::json!(NAME).to_string());
+    fs::write(project.root.join("project/.verona/config.toml"), settings).unwrap();
+    let mut feed = saved_catalog::feed_without("anthropic", "claude-fable-5-2");
+    feed["anthropic"]["models"]["claude-opus-5-5"]["name"] = NAME.into();
+    let save = |feed: &Value| {
+        saved_catalog::save(
+            &project.root.join("home"),
+            &feed.to_string(),
+            verona_catalog::snapshot::SNAPSHOT_CHANGED,
+        );
+    };
+    save(&feed);
+    let text = |args: &[&str], code| {
+        let out = output(
+            project.models(args).env("ANTHROPIC_API_KEY", "fixture"),
+            code,
+        );
+        printed(out.stderr);
+        printed(out.stdout)
+    };
+    let json = |args: &[&str], code| -> Value {
+        serde_json::from_str(&text(&[args, &["--json"]].concat(), code)).expect("one JSON result")
+    };
+
+    let list = text(&["list"], 0);
+    let row = format!("anthropic/claude-opus-5-5  {SHOWN}  (");
+    assert!(list.contains(&row), "{list}");
+    let list = json(&["list"], 0);
+    let mut models = list["models"].as_array().unwrap().iter();
+    assert!(models.any(|model| model["name"] == NAME));
+
+    let roles = text(&["roles"], 0);
+    let resolved = format!("\n{SHOWN}: anthropic/{SHOWN}\n  {SHOWN}\n");
+    let fallback = format!("\nother: anthropic/{SHOWN} (via {SHOWN})\n");
+    // The key is TOML and the value is JSON.
+    let value = Escaped::line(serde_json::json!(NAME));
+    let source = format!("\n  providers.anthropic.roles.\"{SHOWN}\".model = {value} [project]\n");
+    for row in [&resolved, &fallback, &source] {
+        assert!(roles.contains(row), "{row}{roles}");
+    }
+    let roles = json(&["roles"], 0);
+    let role = &roles["roles"][NAME];
+    assert_eq!(role["definition"]["description"], NAME);
+    assert_eq!(role["resolution"]["served_by"], NAME);
+    assert_eq!(role["resolution"]["model"], NAME);
+    assert_eq!(role["resolution"]["settings"]["params"][NAME], NAME);
+
+    let explained = text(&["resolve", NAME, "--explain"], 0);
+    for row in [
+        format!("{SHOWN}: anthropic/{SHOWN}\n"),
+        format!("\nrole {SHOWN} (llm, requires "),
+        format!("try [{SHOWN}, anthropic]"),
+        format!("\n  skip {SHOWN}: "),
+        format!("\n  select anthropic/{SHOWN} for {SHOWN} ("),
+        source,
+    ] {
+        assert!(explained.contains(&row), "{row}\n{explained}");
+    }
+    let explained = json(&["resolve", NAME, "--explain"], 0);
+    assert_eq!(explained["role"], NAME);
+    assert_eq!(explained["trace"][0]["providers"][0], NAME);
+
+    let unserved = ["resolve", NAME, "-c", "providers.priority.global=['none']"];
+    let error = format!("no provider can serve role `{SHOWN}` or its fallbacks");
+    assert!(text(&unserved, 1).starts_with(&format!("{SHOWN}: {error}")));
+    let report = json(&unserved, 1);
+    assert!(report["error"].as_str().unwrap().starts_with(&error));
+
+    // The reason for passing over a saved catalog can name one of its models.
+    feed["anthropic"]["models"][NAME] = 1.into();
+    save(&feed);
+    let out = output(&mut project.models(&["list"]), 0);
+    let reason = format!("model anthropic/{SHOWN} is invalid: ");
+    let shown = printed(out.stderr);
+    assert!(shown.contains(&reason), "{shown}");
 }

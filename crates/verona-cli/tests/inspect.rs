@@ -14,6 +14,10 @@ mod context;
 mod decisions;
 #[path = "inspect/diffs.rs"]
 mod diffs;
+#[path = "inspect/escapes.rs"]
+mod escapes;
+#[path = "fixtures/hostile.rs"]
+mod hostile;
 #[path = "inspect/newest.rs"]
 mod newest;
 #[path = "inspect/settings.rs"]

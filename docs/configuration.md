@@ -60,7 +60,8 @@ A file in a checkout can hold characters that control a terminal or change
 the direction of the text around them. These commands, `verona doctor` and
 configuration errors show such a character as an escape, for example
 `\u001B`. The output of `show` is still TOML with the same values, and
-`--json` output still holds the original values.
+`--json` output still holds the original values. [Other commands do the
+same](user-guide.md#text-that-could-control-your-terminal).
 
 ### Unknown keys
 

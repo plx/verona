@@ -4,7 +4,6 @@ use std::{io::Write, path::PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use serde::Serialize;
 use serde_json::{Value, json};
 use verona_config::{
     escape::escape_toml,
@@ -19,6 +18,7 @@ use verona_roles::config::load_roles;
 use crate::{
     Exit,
     args::{ConfigOverride, OverrideParser},
+    output::write_json_pretty,
     settings,
 };
 use verona_types::{error::ErrorChain, escape::Escaped};
@@ -62,7 +62,7 @@ pub(crate) fn run(args: &ConfigArgs, out: &mut impl Write) -> Result<Exit> {
             if matches!(args.view, View::Validate) {
                 report["valid"] = json!(false);
             }
-            write_json(out, &report)?;
+            write_json_pretty(out, &report)?;
             Ok(Exit::Failure)
         }
         Err(err) => Err(err),
@@ -80,7 +80,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
         View::Watch => unreachable!("watch runs against an ongoing loader"),
         View::Show => {
             if args.json {
-                write_json(
+                write_json_pretty(
                     out,
                     &config_json(&toml::Value::Table(config.values().clone())),
                 )
@@ -112,7 +112,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                 }
             }
             if args.json {
-                write_json(out, &json!({"key":key.to_string(), "values":leaves}))?;
+                write_json_pretty(out, &json!({"key":key.to_string(), "values":leaves}))?;
             }
             Ok(())
         }
@@ -152,7 +152,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             );
             warnings.extend(unreachable_end_hooks(&hooks));
             if args.json {
-                write_json(out, &json!({"valid":true, "warnings":warnings}))
+                write_json_pretty(out, &json!({"valid":true, "warnings":warnings}))
             } else {
                 for warning in warnings {
                     writeln!(out, "Warning: {}", Escaped::line(warning))?;
@@ -264,15 +264,6 @@ fn config_json(value: &toml::Value) -> Value {
         ),
         scalar => json!(scalar),
     }
-}
-
-/// Writes indented JSON for a person or a program. Apart from the layout, only
-/// a string can hold a control character, and a JSON parser reads its escape
-/// back as that character.
-pub(crate) fn write_json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
-    let text = serde_json::to_string_pretty(value)?;
-    writeln!(out, "{}", Escaped::block(text))?;
-    Ok(())
 }
 
 #[cfg(test)]
