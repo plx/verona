@@ -207,25 +207,37 @@ impl HandlerError {
     }
 }
 
-/// Where JSON text is invalid, and in what way.
+/// In what way JSON text is invalid, and where if the parser says so.
 ///
 /// It stands in for a [`serde_json::Error`], whose message can quote the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JsonError {
+    /// Where the fault is. The parser gives no position for some faults in a
+    /// reply that is an [`Outcome`](crate::Outcome), such as an unknown field.
+    pub position: Option<JsonPosition>,
+    /// The kind of fault.
+    pub category: Category,
+}
+
+/// A position in JSON text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JsonPosition {
     /// The line, starting at 1.
     pub line: usize,
     /// The column in bytes, starting at 1. A fault found before the line's
     /// first byte has column 0.
     pub column: usize,
-    /// The kind of fault.
-    pub category: Category,
 }
 
 impl From<&serde_json::Error> for JsonError {
     fn from(error: &serde_json::Error) -> Self {
-        Self {
+        // serde_json reports line 0 when it does not know the position.
+        let position = (error.line() != 0).then(|| JsonPosition {
             line: error.line(),
             column: error.column(),
+        });
+        Self {
+            position,
             category: error.classify(),
         }
     }
@@ -233,13 +245,16 @@ impl From<&serde_json::Error> for JsonError {
 
 impl fmt::Display for JsonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let fault = match self.category {
+        f.write_str(match self.category {
             Category::Io => "unreadable text",
             Category::Syntax => "invalid syntax",
             Category::Data => "unexpected value",
             Category::Eof => "unexpected end",
-        };
-        write!(f, "{fault} at line {} column {}", self.line, self.column)
+        })?;
+        match self.position {
+            Some(JsonPosition { line, column }) => write!(f, " at line {line} column {column}"),
+            None => Ok(()),
+        }
     }
 }
 

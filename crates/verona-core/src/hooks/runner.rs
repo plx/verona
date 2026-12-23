@@ -181,7 +181,12 @@ impl AgentLoop {
         request: &Request,
         handler: &dyn Handler,
     ) -> Result<Outcome, String> {
-        let future = AssertUnwindSafe(async { handler.run(request).await }).catch_unwind();
+        // A host's own error type writes its message, so that can panic too.
+        let future = AssertUnwindSafe(async {
+            let result = handler.run(request).await;
+            result.map_err(|error| error.to_string())
+        })
+        .catch_unwind();
         let bounded = tokio::time::timeout(self.scheduler.timeout, future);
         let result = match request.event {
             Event::SessionStart | Event::SessionEnd => bounded.await,
@@ -199,8 +204,7 @@ impl AgentLoop {
         };
         let mut outcome = result
             .map_err(|_| "handler timed out")?
-            .map_err(|_| "handler panicked")?
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| "handler panicked")??;
         outcome
             .validate(request.event.point())
             .map_err(|error| error.to_string())?;

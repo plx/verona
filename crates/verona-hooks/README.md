@@ -273,8 +273,9 @@ An error in a Claude settings file says which file it is in (user, project
 or local) and gives the line and column of invalid JSON, or the event and
 the indices of the group and the hook, counted from 0. For example,
 ``invalid hook at `hooks.PreToolUse[0].hooks[1]`: unsupported command shell``.
-It never quotes the file. An error about a handler in the `[hooks]` section
-names the handler and where the list of handlers is set.
+It never quotes the file. An error in the `[hooks]` section names the key and
+where it is set. It also names the handler, if the settings read well but the
+handler cannot be registered.
 
 Each settings file is limited to 1 MiB. Invalid settings and unsupported
 command conditions such as `if`, background execution and PowerShell

@@ -1,7 +1,8 @@
 //! Why the declared hooks could not be loaded (#790).
 //!
-//! No message or cause shows a command, its arguments or the text of a
-//! settings file. A parser's own message can quote them, so it is left out.
+//! No message or cause shows a command, its arguments or other text of a
+//! settings file, apart from the name of a `[hooks]` handler. A parser's own
+//! message can quote the file, so it is left out.
 
 use std::{io, time::TryFromFloatSecsError};
 

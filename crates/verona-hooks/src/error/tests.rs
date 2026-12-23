@@ -181,7 +181,7 @@ fn a_command_that_cannot_run_keeps_its_cause_without_the_program() {
 }
 
 #[test]
-fn a_json_error_has_the_fault_and_its_position_and_no_text() {
+fn a_json_error_has_the_fault_and_any_known_position_and_no_text() {
     for (text, expected) in [
         (
             "{\"a\":1,\n \"b\" private}",
@@ -193,6 +193,14 @@ fn a_json_error_has_the_fault_and_its_position_and_no_text() {
         assert_eq!(error.to_string(), expected);
         assert!(!format!("{error:?}").contains("private"));
     }
+    // The parser loses the position inside a tagged enum.
+    let error = serde_json::from_str::<crate::Outcome>(r#"{"outcome":"continue","private":1}"#)
+        .unwrap_err();
+    assert!(error.to_string().contains("private"), "{error}");
+    let error = JsonError::from(&error);
+    assert_eq!(error.position, None);
+    assert_eq!(error.to_string(), "unexpected value");
+
     let error = serde_json::from_str::<u8>("\n\"private\"").unwrap_err();
     assert!(error.to_string().contains("private"), "{error}");
     let error = JsonError::from(&error);

@@ -445,9 +445,11 @@ the checkout. Review the files and the programs they call before granting
 trust. Restart a running host to pick up a changed decision. A fresh CLI
 resume uses current settings and never replays prior hooks.
 `verona doctor` and `verona config validate` check the same enabled hook
-settings without launching a handler. An error names the handler and where
-the list of handlers is set. In a Claude settings file it names the event and the
-indices of the group and the hook, counted from 0.
+settings without launching a handler. An error in Verona's settings names the
+key and where it is set. It also names the handler, if the settings read well
+but the handler cannot be registered. An error in a Claude settings file gives
+the line and column of invalid JSON, or the event and the indices of the group
+and the hook, counted from 0.
 
 By default Verona also imports foreground command hooks from
 [`~/.claude/settings.json` and trusted project settings](https://code.claude.com/docs/en/hooks).

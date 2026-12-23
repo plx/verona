@@ -70,6 +70,18 @@ struct Unavailable {
     source: std::io::Error,
 }
 
+/// A host's own error that fails to write its message.
+#[derive(Debug)]
+struct Unprintable;
+
+impl std::fmt::Display for Unprintable {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        panic!("fixture error failed")
+    }
+}
+
+impl std::error::Error for Unprintable {}
+
 #[async_trait]
 impl Handler for Trace {
     async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
@@ -106,6 +118,7 @@ impl Handler for Trace {
                 std::future::pending().await
             }
             "panic" => panic!("fixture handler failed"),
+            "bad_error" => Err(HandlerError::Host(Box::new(Unprintable))),
             "bad_reply" => Ok(Outcome::Block { reason: " ".into() }),
             _ => Ok(Outcome::Continue {}),
         }
@@ -763,6 +776,7 @@ async fn failures_do_not_dispatch_the_proposal_or_change_the_final_stop() {
         ("failure", "local handler unavailable"),
         ("timeout", "handler timed out"),
         ("panic", "handler panicked"),
+        ("bad_error", "handler panicked"),
         ("bad_reply", "empty hook block reason"),
     ] {
         let trace = Arc::new(Trace::default());
