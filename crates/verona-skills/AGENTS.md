@@ -26,8 +26,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Write and read `skill://` paths only with `resource_uri` and
   `parse_resource_uri` (`crates/verona-skills/src/load.rs`).
 - Parsing follows the Agent Skills revision pinned in `README.md`.
-- Errors are typed. Today `resolve_resource` and `ScopedSkill::resolve`
-  return `String`, which the model sees verbatim (#790).
+- The model reads the message of a `ResourceError` and of a
+  `ScopedSkillError`. Change a text only to change what the model sees.
 
 ## Types
 

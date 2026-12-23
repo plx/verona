@@ -1,7 +1,7 @@
 //! A refused call reads by its cause, and `call_tool`'s own arguments are
 //! repaired before dispatch (#912).
 
-use verona_hooks::{Handler, Outcome, Point, Registry, Request};
+use verona_hooks::{Handler, HandlerError, Outcome, Point, Registry, Request};
 
 use super::*;
 
@@ -83,7 +83,7 @@ struct Veto;
 
 #[async_trait]
 impl Handler for Veto {
-    async fn run(&self, _: &Request) -> Result<Outcome, String> {
+    async fn run(&self, _: &Request) -> Result<Outcome, HandlerError> {
         Ok(Outcome::Block {
             reason: "Ask the reviewer before probing.".into(),
         })

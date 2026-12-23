@@ -8,7 +8,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::skill::Skill;
+use crate::skill::{Skill, SkillError};
 use verona_config::boundary::{Located, PathBoundary};
 
 /// One directory of skill packages and the filesystem boundary for its links.
@@ -54,7 +54,7 @@ pub enum Cause {
     Io(#[from] io::Error),
     /// The YAML or Agent Skills format is invalid.
     #[error(transparent)]
-    Format(#[from] crate::skill::Error),
+    Format(#[from] SkillError),
     /// A project-controlled link points outside the host-supplied boundary.
     #[error("skill source resolves outside its discovery boundary")]
     Outside,
