@@ -7,14 +7,19 @@
 //! in a load of its own after the rebuild. A handoff itself holds only authored
 //! context and what retention requires (spec 10.3).
 //!
+//! The same load states each scope's goal and the handle of its attempt
+//! (#1352). A retry says both in the message that opens the new attempt.
+//!
 //! Grants do not come back. They end with their attempt (spec 12.1).
 
 use super::materialize::StoreMaterializer;
-use crate::controls::read_object;
+use super::retry::{handles, opening_handle};
+use crate::controls::{SettingsError, read_object};
 use crate::r#loop::LoopError;
 use crate::prepare::{MaterializeError, PrepareError, RequestCosts, load_item};
 use crate::session::{EventDraft, Session};
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use verona_content::item::{Item, Role};
 use verona_context::compaction::is_carried;
@@ -70,6 +75,56 @@ fn opened_with<'s>(
         .filter_map(|id| state.context.tree_containing(*id)?.get(*id))
 }
 
+/// The goal as the working context shows it: the brief, or the full statement
+/// when there is none (spec 6.1). The engine stores a goal as a JSON string. A
+/// host that commits a scope of its own can have stored plain text (#683).
+pub(super) fn shown_goal(s: &Session, scope: &Scope) -> Result<String, LoopError> {
+    let object = scope.shown_goal_ref();
+    let decoded = read_object(s, object);
+    if matches!(decoded, Err(SettingsError::Decode { .. })) {
+        let stored = s.store().get(object.as_digest());
+        let stored = stored.map_err(SettingsError::from)?;
+        if let Ok(text) = String::from_utf8(stored.bytes) {
+            return Ok(text);
+        }
+    }
+    Ok(decoded?)
+}
+
+/// States the goal of an open attempt with its handle, which the content that
+/// opens an attempt shows (spec 4.4). Also returns the notice for a goal that
+/// is too large.
+fn goal(
+    s: &Session,
+    attempt: &ScopeAttempt,
+    handle: &str,
+) -> Result<(NewEntry, String), LoopError> {
+    let scope = scope_of(s.state(), attempt)?;
+    let form = match scope.goal_brief_ref() {
+        Some(_) => "Its goal in brief",
+        None => "Its goal",
+    };
+    let text = format!(
+        "Attempt {handle} is still open. {form}:\n{}",
+        shown_goal(s, scope)?
+    );
+    let notice = format!(
+        "Attempt {handle} is still open. Its goal is too large to show again in this context. The handoff may cover only part of it."
+    );
+    let entry = statement(s, attempt, scope.shown_goal_ref(), text)?;
+    Ok((entry, notice))
+}
+
+fn scope_of<'s>(
+    state: &'s SessionState,
+    attempt: &ScopeAttempt,
+) -> Result<&'s Scope, TransitionError> {
+    state
+        .scopes
+        .get(attempt.scope_id)
+        .ok_or(TransitionError::UnknownScope(attempt.scope_id))
+}
+
 /// What `attempt` has to show besides its goal: the contract that applies now
 /// and the manuals its scope opened with. `view` holds the entries that stay in
 /// view. A manual in `loaded` is not repeated, and each one added joins it.
@@ -91,10 +146,7 @@ fn material(
     if first.opened_by.is_none() {
         return Ok(Vec::new());
     }
-    let scope = state
-        .scopes
-        .get(attempt.scope_id)
-        .ok_or(TransitionError::UnknownScope(attempt.scope_id))?;
+    let scope = scope_of(state, attempt)?;
     let contract = scope.outcome_contract_ref();
     let mut entries: Vec<_> = opened_with(state, first)
         .filter(|entry| match &entry.body {
@@ -115,7 +167,8 @@ fn material(
     {
         let schema = read_object(s, object)?;
         if !call_states(s, first, &schema, view)? {
-            entries.insert(0, statement(s, attempt, scope, object, &schema)?);
+            let text = contract_text("scope", &schema);
+            entries.insert(0, statement(s, attempt, object, text)?);
         }
     }
     Ok(entries)
@@ -155,34 +208,37 @@ fn call_states(
     Ok(false)
 }
 
-/// States a contract that the model set. It names the call that set it, so a
-/// rule about untrusted evidence still applies.
+/// States the goal or the contract of a scope, which `object` holds. It also
+/// names what the message that opened the scope, or revised its goal, came
+/// from, such as the model's call. So a rule about untrusted evidence still
+/// applies.
 fn statement(
     s: &Session,
     attempt: &ScopeAttempt,
-    scope: &Scope,
     object: ObjectRef,
-    contract: &Value,
+    text: String,
 ) -> Result<NewEntry, LoopError> {
     let state = s.state();
     let mut opener = attempt;
-    while let Some(earlier) = predecessor(state, opener).filter(|a| a.scope_id == scope.id()) {
+    while let Some(earlier) = predecessor(state, opener)
+        .filter(|a| a.scope_id == attempt.scope_id && a.opened_by.is_some())
+    {
         opener = earlier;
     }
-    let call = opened_with(state, opener).find_map(|entry| match &entry.body {
-        EntryBody::Content { source_refs, .. } => source_refs
-            .iter()
-            .find(|source| matches!(source, SourceRef::Operation { .. }))
-            .cloned(),
-        EntryBody::Capability { .. }
-        | EntryBody::ScopeOpen { .. }
-        | EntryBody::ScopeSuccession { .. }
-        | EntryBody::ScopeResult { .. } => None,
-    });
     let mut source_refs = vec![SourceRef::Object { object }];
-    source_refs.extend(call);
-    let item = Item::text(Role::User, contract_text("scope", contract));
-    authored(s, &item, source_refs)
+    // The message comes first, right after the marker.
+    source_refs.extend(
+        opened_with(state, opener)
+            .find_map(|entry| match &entry.body {
+                EntryBody::Content { source_refs, .. } => Some(source_refs.clone()),
+                EntryBody::Capability { .. }
+                | EntryBody::ScopeOpen { .. }
+                | EntryBody::ScopeSuccession { .. }
+                | EntryBody::ScopeResult { .. } => None,
+            })
+            .unwrap_or_default(),
+    );
+    authored(s, &Item::text(Role::User, text), source_refs)
 }
 
 /// An item that the harness writes for an attempt. [`added_by`] names the
@@ -277,6 +333,41 @@ fn removed(state: &SessionState, attempt: &ScopeAttempt, manual: ObjectRef) -> b
     }
 }
 
+/// One thing that an open attempt has to show.
+struct Found {
+    /// The attempt, which the compaction closes.
+    attempt: AttemptId,
+    /// What gets room first. Within a kind, the innermost scope does.
+    order: (Kind, Reverse<usize>),
+    entry: NewEntry,
+    /// Says that the entry is too large to show again.
+    notice: Item,
+}
+
+impl Found {
+    /// The notice as an entry. It names the sources of what it stands for.
+    fn left_out(&self, s: &Session) -> Result<NewEntry, LoopError> {
+        let source_refs = match &self.entry.body {
+            EntryBody::Capability { capability_ref, .. } => vec![SourceRef::Object {
+                object: *capability_ref,
+            }],
+            EntryBody::Content { source_refs, .. } => source_refs.clone(),
+            EntryBody::ScopeOpen { .. }
+            | EntryBody::ScopeSuccession { .. }
+            | EntryBody::ScopeResult { .. } => unreachable!("markers are not shown"),
+        };
+        authored(s, &self.notice, source_refs)
+    }
+}
+
+/// In the order in which they get room.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Goal,
+    Contract,
+    Manual,
+}
+
 /// What the open attempts show again after a compaction, outermost first, and
 /// what it adds to the size of the rebuilt context.
 #[derive(Debug)]
@@ -287,11 +378,11 @@ pub(crate) struct Openings {
 }
 
 impl Openings {
-    /// Chooses what fits in `limit`: the contracts first, then the manuals from
-    /// the innermost scope outwards. An entry that is too large is left out
-    /// whole, because half of a manual can mislead, and a notice says so. An
-    /// entry also counts as too large when it leaves no room for the notices
-    /// of those that come after it.
+    /// Chooses what fits in `limit`: the goals first, then the contracts, then
+    /// the manuals, and each from the innermost scope outwards. An entry that is
+    /// too large is left out whole, because half of a manual can mislead, and a
+    /// notice says so. An entry also counts as too large when it leaves no room
+    /// for the notices of those that come after it.
     pub(crate) fn fitting(
         s: &Session,
         limit: BaselineTokens,
@@ -299,31 +390,24 @@ impl Openings {
     ) -> Result<Self, LoopError> {
         let found = Self::all(s)?;
         let mut order: Vec<_> = (0..found.len()).collect();
-        order.sort_by_key(|&i| {
-            let (depth, _, entry) = &found[i];
-            let manual = matches!(entry.body, EntryBody::Capability { .. });
-            (manual, std::cmp::Reverse(*depth))
-        });
+        order.sort_by_key(|&i| found[i].order);
         let cost = |item: &Item| RequestCosts::item_tokens(item, estimator);
         let mut sizes = Vec::with_capacity(found.len());
-        for (_, _, entry) in &found {
-            let (notice, _) = left_out(s, entry)?;
-            sizes.push((cost(&shown(s, entry)?), cost(&notice)));
+        for one in &found {
+            sizes.push((cost(&shown(s, &one.entry)?), cost(&one.notice)));
         }
         let mut later: BaselineTokens =
             sizes.iter().map(|(whole, notice)| *whole.min(notice)).sum();
         let mut tokens = BaselineTokens::ZERO;
         let mut chosen = vec![None; found.len()];
         for i in order {
-            let entry = &found[i].2;
             let (whole, notice) = sizes[i];
             later = later.saturating_sub(whole.min(notice));
             let room = limit.saturating_sub(tokens);
             let (size, added) = if whole.saturating_add(later) <= room {
-                (whole, entry.clone())
+                (whole, found[i].entry.clone())
             } else if notice <= room {
-                let (item, source_refs) = left_out(s, entry)?;
-                (notice, authored(s, &item, source_refs)?)
+                (notice, found[i].left_out(s)?)
             } else {
                 continue;
             };
@@ -333,26 +417,36 @@ impl Openings {
         let entries = found
             .iter()
             .zip(chosen)
-            .filter_map(|((_, attempt, _), entry)| Some((*attempt, entry?)))
+            .filter_map(|(one, entry)| Some((one.attempt, entry?)))
             .collect();
         Ok(Self { entries, tokens })
     }
 
-    /// Everything that the open attempts have to show, each with the depth of
-    /// its attempt.
-    fn all(s: &Session) -> Result<Vec<(usize, AttemptId, NewEntry)>, LoopError> {
+    /// Everything that the open attempts have to show.
+    fn all(s: &Session) -> Result<Vec<Found>, LoopError> {
         let state = s.state();
         let path = state.context.head().ok_or(LoopError::NoEpoch)?;
         let entries = path.entries();
         let active = capability::active(path);
         let carried: Vec<_> = entries.iter().copied().filter(|e| is_carried(e)).collect();
         let mut loaded = capability::active_among(carried.iter().copied());
+        let handles = handles(s);
         let mut found = Vec::new();
         for (depth, id) in state.context.stack()?.attempt_ids().into_iter().enumerate() {
             let attempt = state
                 .attempts
                 .get(id)
                 .ok_or(TransitionError::MalformedAttempt(id))?;
+            let handle =
+                opening_handle(&handles, id).ok_or(TransitionError::MalformedAttempt(id))?;
+            let mut add = |kind, entry, notice| {
+                found.push(Found {
+                    attempt: id,
+                    order: (kind, Reverse(depth)),
+                    entry,
+                    notice: Item::text(Role::User, notice),
+                });
+            };
             let mut own = material(s, attempt, &carried, &mut loaded)?;
             own.retain(|entry| {
                 !matches!(entry.body, EntryBody::Capability { capability_ref, .. }
@@ -371,7 +465,12 @@ impl Openings {
                     own.push(copy_of(s.id(), entry, s.next_id()));
                 }
             }
-            found.extend(own.into_iter().map(|entry| (depth, id, entry)));
+            let (entry, notice) = goal(s, attempt, handle)?;
+            add(Kind::Goal, entry, notice);
+            for entry in own {
+                let (kind, notice) = too_large(s, &entry)?;
+                add(kind, entry, notice);
+            }
         }
         Ok(found)
     }
@@ -431,7 +530,7 @@ fn shown(s: &Session, entry: &NewEntry) -> Result<Item, LoopError> {
         EntryBody::Content { content_ref, .. } => load_item(s.store(), content_ref),
         EntryBody::ScopeOpen { .. }
         | EntryBody::ScopeSuccession { .. }
-        | EntryBody::ScopeResult { .. } => unreachable!("an opening is a contract and manuals"),
+        | EntryBody::ScopeResult { .. } => unreachable!("markers are not shown"),
     };
     Ok(item.map_err(|error| PrepareError::Materialize {
         entry: entry.id,
@@ -439,29 +538,26 @@ fn shown(s: &Session, entry: &NewEntry) -> Result<Item, LoopError> {
     })?)
 }
 
-/// Says that a manual or a contract is too large to show again. Returns the
-/// message and its sources.
-fn left_out(s: &Session, entry: &NewEntry) -> Result<(Item, Vec<SourceRef>), LoopError> {
-    let (text, source_refs) = match &entry.body {
+/// Whether `entry` is a contract or a manual, and what tells the model that it
+/// is too large to show again. [`goal`] does this for a goal.
+fn too_large(s: &Session, entry: &NewEntry) -> Result<(Kind, String), LoopError> {
+    Ok(match &entry.body {
         EntryBody::Capability { capability_ref, .. } => {
             let manual: Manual = read_object(s, *capability_ref)?;
             (
+                Kind::Manual,
                 format!(
                     "Capability {} still applies to this work, but its instructions are too large to show again in this context. The handoff may cover only part of them.",
                     manual.name
                 ),
-                vec![SourceRef::Object {
-                    object: *capability_ref,
-                }],
             )
         }
-        EntryBody::Content { source_refs, .. } => (
+        EntryBody::Content { .. } => (
+            Kind::Contract,
             "The JSON Schema for the structured result of an open scope is too large to show again in this context. scope_finish still checks the result against it.".to_owned(),
-            source_refs.clone(),
         ),
         EntryBody::ScopeOpen { .. }
         | EntryBody::ScopeSuccession { .. }
-        | EntryBody::ScopeResult { .. } => unreachable!("an opening is a contract and manuals"),
-    };
-    Ok((Item::text(Role::User, text), source_refs))
+        | EntryBody::ScopeResult { .. } => unreachable!("markers are not shown"),
+    })
 }

@@ -136,9 +136,11 @@ async fn a_compaction_moves_only_the_handles_of_the_open_scopes() {
     assert_eq!(after[&shown[0]], outer);
     assert_eq!(after[&shown[1]], middle);
     // A scope that closed earlier keeps its handle. The compaction's own
-    // number named the innermost scope before #1302, and still does.
+    // number named the innermost scope before #1302, and still does. The load
+    // that states the goals comes after it and names nothing.
     assert_eq!(after[&shown[2]], before[&shown[2]]);
-    let own = format!("a{}", agent.session().state().context.revisions().count());
+    let revisions = agent.session().state().context.revisions().count();
+    let own = format!("a{}", revisions - 1);
     assert_eq!(after[&own], middle);
     assert_eq!(after.len(), before.len() + 1);
 
@@ -201,13 +203,18 @@ async fn the_refusal_of_an_unknown_handle_lists_the_open_ones() {
     let done = json!({"narrative":"checked"});
     assert!(call(&mut agent, &p, "scope_finish", done).await.0);
     compact(&mut agent, &p).await;
-    // The new context shows none of the handles.
+    // The messages that opened the scopes are gone. The new context states
+    // each handle once with its goal (#1352).
     p.push(Turn::new().text("Continuing."));
     agent.run().await.unwrap();
     let requests = p.canonical_requests();
     let items = serde_json::to_string(&requests.last().unwrap().items).unwrap();
     assert!(items.contains("Summary of the work so far."));
     assert!(!items.contains("Opened a"));
+    for handle in [&outer, &middle] {
+        let stated = format!("Attempt {handle} is still open.");
+        assert_eq!(items.matches(&stated).count(), 1);
+    }
 
     // The list gives the handles that were shown, and not the number of the
     // compaction, which also names the innermost scope.
