@@ -232,6 +232,36 @@ async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
 }
 
 #[tokio::test]
+async fn an_editor_loads_a_session_with_its_server_while_nothing_can_serve_a_new_one() {
+    let url = "http://127.0.0.1:1";
+    let fixture = Fixture::new();
+    settings(&fixture);
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, url);
+    editor.init().await;
+    let open = json!({"cwd":cwd,"mcpServers":[server()]});
+    let session = editor.request(2, "session/new", open.clone()).await["sessionId"].clone();
+    editor.close().await;
+
+    let main = "providers.anthropic.roles.main.model='no-such-model'";
+    let mut restored = Editor::start_with(&fixture, url, &["-c", main]);
+    restored.init().await;
+    let load = json!({"cwd":cwd,"sessionId":session,"mcpServers":[server()]});
+    restored.request(3, "session/load", load).await;
+    restored
+        .send(json!({"jsonrpc":"2.0","id":4,"method":"session/new","params":open}))
+        .await;
+    let refused = restored.until_or_error(|f| f["id"] == 4).await;
+    let message = refused["error"].to_string();
+    assert!(
+        message.contains("anthropic: no-such-model is not in the catalog"),
+        "{refused}"
+    );
+    restored.close().await;
+}
+
+#[tokio::test]
 async fn a_changed_deferred_tool_also_requires_a_new_editor_session() {
     let provider = MockServer::start().await;
     Mock::given(method("POST"))
