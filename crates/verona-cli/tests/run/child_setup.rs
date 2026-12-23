@@ -804,9 +804,28 @@ async fn a_served_session_gets_the_prompt_for_the_model_that_its_client_chose() 
     }
 }
 
+/// The steps of a child that calls `grep`, loads it and calls it again.
+fn use_grep() -> Vec<Call> {
+    let pattern = json!({"pattern":"needle"});
+    vec![
+        ("grep", pattern.clone()),
+        ("tool_search", json!({"query":"grep"})),
+        ("call_tool", json!({"name":"grep","arguments":pattern})),
+    ]
+}
+
+/// A profile that limits a child to `tools` limits what the prompt describes
+/// too. The model of the child decides which of these it loads first (#1330).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_gets_only_the_tools_that_its_profile_lists_on_any_model() {
-    let steps = vec![("grep", json!({"pattern":"needle"}))];
+    let mut steps = use_grep();
+    steps.extend([
+        ("tool_search", json!({"query":"web_fetch"})),
+        (
+            "call_tool",
+            json!({"name":"web_fetch","arguments":{"url":"https://example.com"}}),
+        ),
+    ]);
     for (agent, tools) in [
         ("reader", "read, grep"),
         ("searcher", "read, grep, tool_search, call_tool"),
@@ -814,8 +833,10 @@ async fn an_agent_gets_only_the_tools_that_its_profile_lists_on_any_model() {
         let spawn = json!({"task":TASK,"agent":agent});
         let project = Project::new(spawn, steps.clone()).await;
         project.git(&["init", "--quiet"]);
+        project.write(".gitignore", "/home/");
         project.write("notes", "needle");
         let profile = format!("---\ndescription: Search\ntools: [{tools}]\n---\nSearch.");
+        let mut prompts = BTreeMap::new();
         for (main, child) in [
             ("anthropic", "anthropic"),
             (LOCAL, "anthropic"),
@@ -826,24 +847,101 @@ async fn an_agent_gets_only_the_tools_that_its_profile_lists_on_any_model() {
             project.split(main, child);
             project.restore();
             project.write(&format!(".verona/agents/{agent}.md"), &profile);
-            let (_, sent) = project.send(Start::Run, DELEGATE).await;
-            let child_sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
-            let [first, last] = child_sent[..] else {
-                panic!("{} requests, {case}", child_sent.len());
+            let (session, sent) = project.send(Start::Run, DELEGATE).await;
+            let (children, parent): (Vec<_>, Vec<_>) = sent.into_iter().partition(Sent::is_child);
+            let [first, .., last] = &children[..] else {
+                panic!("{} requests, {case}", children.len());
             };
-            // A child that can't load `grep` keeps it, except where it did
-            // not get it before #1294 either.
-            let deferred = child == LOCAL && (agent == "searcher" || main == LOCAL);
-            let expected: &[&str] = match (deferred, agent) {
-                (false, _) => &["grep", "read"],
-                (true, "searcher") => &["read", "tool_search", "call_tool"],
-                (true, _) => &["read"],
+            let deferred = child == LOCAL;
+            let expected: &[&str] = if deferred {
+                &["read", "tool_search", "call_tool"]
+            } else {
+                &["grep", "read"]
             };
             assert_eq!(first.tools(), expected, "{case}");
-            let (result, _) = &last.results()[0];
-            let refused = result.contains("the tool is deferred and has not been loaded");
-            assert_eq!(refused, deferred, "{case}: {result}");
-            assert_eq!(result.contains("notes"), !deferred, "{case}: {result}");
+            let prompt = first.undated_preamble();
+            for tool in parent[0].tools() {
+                let named = tool.contains('_') && prompt.contains(tool);
+                let described = named || prompt.contains(&format!("## {tool}\\n"));
+                assert!(expected.contains(&tool) || !described, "{tool}, {case}");
+            }
+            assert_eq!(prompt.contains("tool_search"), deferred, "{case}");
+
+            let results = last.results();
+            let results: Vec<_> = results.iter().map(|(text, _)| text.as_str()).collect();
+            let [direct, search, loaded, other_search, other] = results[..] else {
+                panic!("{} results, {case}", results.len());
+            };
+            assert_eq!(direct.contains("notes"), !deferred, "{case}: {direct}");
+            assert_eq!(loaded.contains("notes"), deferred, "{case}: {loaded}");
+            if deferred {
+                assert!(direct.contains("has not been loaded"), "{case}: {direct}");
+                assert!(search.contains("Loaded tools: grep"), "{case}: {search}");
+                assert!(
+                    other_search.contains("No matching"),
+                    "{case}: {other_search}"
+                );
+                assert!(
+                    other.contains("requires a deferred tool"),
+                    "{case}: {other}"
+                );
+            }
+
+            // The model of the parent makes no difference.
+            let same = prompts.entry(child).or_insert_with(|| prompt.clone());
+            assert_eq!(prompt, *same, "{case}");
+            if deferred {
+                let child = project.child(&session);
+                let (_, again) = project.send(Start::Resume(&child), "Go on.").await;
+                assert_eq!(again[0].preamble(), first.preamble(), "{case}");
+            }
         }
+    }
+}
+
+/// The window in the example of `docs/roles.md` has no room for the definitions
+/// of all these tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_lists_most_tools_works_on_a_window_of_8192_tokens() {
+    let inline = [
+        "ask_user",
+        "edit",
+        "multi_edit",
+        "read",
+        "submit_plan",
+        "update_plan",
+        "read_spill",
+        "load_skill",
+    ];
+    let deferred = [
+        "glob",
+        "grep",
+        "list",
+        "shell",
+        "view_image",
+        "web_fetch",
+        "write",
+    ];
+    let tools = [&inline[..], &deferred].concat().join(", ");
+    let profile = format!("---\ndescription: Work\ntools: [{tools}]\n---\nWork.");
+    let project = Project::new(json!({"task":TASK,"agent":"worker"}), use_grep()).await;
+    project.git(&["init", "--quiet"]);
+    project.write("notes", "needle");
+    for main in ["anthropic", LOCAL] {
+        project.split(main, LOCAL);
+        project.restore();
+        project.write(".verona/agents/worker.md", &profile);
+        let window = "chat_completions.lab.models.demo.context_window=8192";
+        let (_, sent) = project.send(Start::With(&["-c", window]), DELEGATE).await;
+        let (children, parent): (Vec<_>, Vec<_>) = sent.into_iter().partition(Sent::is_child);
+        let [first, .., last] = &children[..] else {
+            panic!("{} requests, {main}", children.len());
+        };
+        let expected = [&inline[..], &["tool_search", "call_tool"]].concat();
+        assert_eq!(first.tools(), expected, "{main}");
+        let (found, _) = &last.results()[2];
+        assert!(found.contains("notes"), "{main}: {found}");
+        let (result, _) = &parent.last().expect("a request").results()[1];
+        assert!(result.contains(DONE), "{main}: {result}");
     }
 }
