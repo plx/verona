@@ -28,7 +28,8 @@ use verona_log::{
 const WARNING_INTERVAL: Duration = Duration::from_mins(10);
 
 /// Why an export failed. It holds no text from the collector, the
-/// configuration or an error message.
+/// configuration or an error message. Behind a proxy, the address and the
+/// answer can be the proxy's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExportFailure {
     /// Nothing listens at the collector's address.

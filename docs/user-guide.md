@@ -1424,6 +1424,11 @@ the OpenTelemetry collector`. Its `failure` field gives the reason:
 | `HTTP status 401`, or another number | The collector answered with this status. A 401 or 403 often means a wrong key, and a 3xx is a redirect. |
 | `request failed` | Any other failure, such as a connection that closed early. |
 
+If `HTTP_PROXY`, `HTTPS_PROXY` or another proxy setting applies to the
+collector, the failure can be the proxy's. For example, `connection refused`
+can mean that the proxy is down, and `HTTP status 502` that the proxy cannot
+reach the collector.
+
 `failed_exports` counts the failed exports since Verona started exporting.
 The spans in a failed export are lost. An export that a retry saves is not
 a failed one. The warning leaves out the URL, the headers and the
