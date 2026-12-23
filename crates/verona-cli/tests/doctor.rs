@@ -777,6 +777,12 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
         "---\nname: greeting\ndescription: Use this local fixture.\n---\nprivate skill body",
     )
     .unwrap();
+    fs::create_dir_all(setup.root.join("home/.agents/skills/broken")).unwrap();
+    fs::write(
+        setup.root.join("home/.agents/skills/broken/SKILL.md"),
+        "---\nname: broken\ndescription: [private skill field]\n---\nbody",
+    )
+    .unwrap();
     fs::write(
         setup.root.join("project/.claude/CLAUDE.md"),
         "private prompt text",
@@ -826,6 +832,13 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
                 .unwrap()
                 .contains("greeting/SKILL.md")
         );
+        assert!(
+            checks.iter().any(|check| check["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("broken/SKILL.md (invalid skill manifest)")),
+            "{checks:?}"
+        );
         let private = check(&checks, "layouts.claude.mcp")["message"]
             .as_str()
             .unwrap();
@@ -840,6 +853,7 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
             !serialized.contains("private prompt text")
                 && !serialized.contains("private-MCP-key")
                 && !serialized.contains("private skill body")
+                && !serialized.contains("private skill field")
         );
     }
 }
