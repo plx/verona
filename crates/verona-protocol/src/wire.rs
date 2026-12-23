@@ -48,6 +48,9 @@
 //! an earlier `session/start_session` or `session/resume_session` in the same
 //! batch opened. Other frames and event notifications continue while a session
 //! opens. A later frame can name the session once the open's reply arrives.
+//! Messages, local commands and controls for one session apply in the order
+//! sent, in one batch or in separate frames. Answers do not wait for them, and
+//! an interrupt waits for them only while no turn runs.
 //! Malformed JSON receives a parse error. An invalid UTF-8 frame or input
 //! longer than [`MAX_FRAME_LEN`] receives an error and closes the connection.
 //!
@@ -307,6 +310,11 @@ pub trait WireSession: Clone + Send + Sync + 'static {
     }
 
     /// Submits a command and waits for its acceptance by the writer.
+    ///
+    /// The connection polls each returned future once before it reads the next
+    /// request, in the order that the client sent them. An implementation takes
+    /// the command's place in the session's order on that first poll. It lets an
+    /// answer or an interrupt pass commands that wait for the running turn.
     ///
     /// # Errors
     ///

@@ -677,6 +677,97 @@ async fn an_opening_session_holds_back_its_batch_and_not_other_frames() {
     result.unwrap();
 }
 
+/// Records the commands it receives. An open waits until the test adds a permit.
+#[derive(Clone)]
+struct Recording {
+    gate: std::sync::Arc<tokio::sync::Semaphore>,
+    submitted: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl WireEngine for Recording {
+    type Session = Self;
+    fn interactive_approvals(&self) -> bool {
+        false
+    }
+    async fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
+        self.gate.acquire().await.expect("open gate").forget();
+        Ok(self.clone())
+    }
+    async fn subscribe(&self, _: Subscribe, _: bool) -> Result<Subscription<Self>, ErrorInfo> {
+        Ok(Subscription {
+            active: Some(self.clone()),
+            feed: stream::pending().boxed(),
+        })
+    }
+}
+
+#[async_trait]
+impl WireSession for Recording {
+    fn id(&self) -> SessionId {
+        Example.id()
+    }
+    async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {
+        let mut submitted = self.submitted.lock().expect("the record");
+        submitted.push(command.id.as_str().to_owned());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_command_is_submitted_in_order_even_if_its_batch_waits_for_an_open() {
+    use tokio::io::AsyncBufReadExt;
+    let engine = Recording {
+        gate: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+        submitted: std::sync::Arc::default(),
+    };
+    let session = engine.id();
+    let (client, server) = tokio::io::duplex(4096);
+    let (incoming, outgoing) = tokio::io::split(server);
+    let host = wire::serve(&engine, incoming, outgoing);
+    let talk = async {
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(read).lines();
+        let command = |id: &str| {
+            let params = json!({"command_id":id,"session":session,"content":[]});
+            request(id, "session/send_message", params)
+        };
+        let start = json!({"command_id":"open"});
+        let frames = [
+            request("init", "initialize", json!({"version":1})),
+            request("follow", "session/subscribe", json!({"session":session})),
+            json!([
+                command("first"),
+                request("open", "session/start_session", start),
+            ]),
+            command("second"),
+        ];
+        for frame in frames {
+            write
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        let mut next = async || -> Value {
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+        };
+        for id in ["init", "follow", "second"] {
+            assert_eq!(next().await["id"], id);
+        }
+        engine.gate.add_permits(1);
+        let replies = next().await;
+        assert_eq!(replies[0]["result"]["session"], json!(session));
+        assert_eq!(replies[1]["result"]["session"], json!(session));
+        assert_eq!(*engine.submitted.lock().unwrap(), ["first", "second"]);
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(host, talk)
+    })
+    .await
+    .expect("every frame is answered");
+    result.unwrap();
+}
+
 #[tokio::test]
 async fn closing_the_input_still_answers_a_session_that_is_opening() {
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));

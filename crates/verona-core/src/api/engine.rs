@@ -1,9 +1,10 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1287).
 
 pub(super) mod blocking;
 mod child_tools;
 mod children;
 mod client_tools;
+mod order;
 mod wire;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
 pub(crate) use children::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
@@ -18,6 +19,7 @@ use crate::{
     session::{EventDraft, Session, SessionEnv},
 };
 use futures::FutureExt;
+use order::Place;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -598,6 +600,7 @@ impl Engine {
             approvals,
             phase: watch::channel(RunState::Idle(Ok(None))).0,
             submissions: Arc::default(),
+            line: Arc::default(),
             received: Mutex::default(),
             _lease: lease,
         });
@@ -707,6 +710,8 @@ struct Active {
     questions: Arc<crate::questions::Broker>,
     phase: watch::Sender<RunState>,
     submissions: Arc<Submissions>,
+    // The order in which commands from every client apply.
+    line: Arc<order::Line>,
     received: Mutex<Receipts>,
     // Drop last so the writer stays exclusive through cleanup.
     _lease: SessionLease,
@@ -823,6 +828,11 @@ impl SessionHandle {
     /// answer. Returns once the writer has accepted the command. Identical
     /// command IDs are coalesced, also when callers submit concurrently.
     ///
+    /// The command takes its place in the session's order when the returned
+    /// future is first polled. Input and controls apply in that order. An
+    /// answer waits for no other command, and an interrupt waits only while
+    /// no turn runs. A rejected command does not stop the ones after it.
+    ///
     /// # Errors
     ///
     /// The submitting client receives a correlated rejection for invalid,
@@ -844,6 +854,9 @@ impl SessionHandle {
     }
 
     async fn submit_once(&self, command: ClientCommand) -> CommandResult {
+        // Drivers start in any order, so take the place here. Do it before the ID
+        // is registered, so that a command behind a repeat is behind the original.
+        let place = self.inner.line.join();
         let (reply, rx) = oneshot::channel();
         if self.inner.submissions.wait(&command.id, reply) {
             // The driver owns the dispatch once submitted. A disconnected
@@ -852,15 +865,17 @@ impl SessionHandle {
             let guard = SubmitGuard::new(self.inner.submissions.clone(), command.id.clone());
             let handle = self.clone();
             let driver = async move {
-                let result = handle.apply(command).await;
+                let result = handle.apply(command, &place).await;
                 guard.answer(&result);
             };
             tokio::spawn(verona_log::Span::current().instrument(driver));
+        } else {
+            drop(place);
         }
         rx.await.map_err(|_| invalid("command driver closed"))?
     }
 
-    async fn apply(&self, command: ClientCommand) -> CommandResult {
+    async fn apply(&self, command: ClientCommand, place: &Place) -> CommandResult {
         let id = command.id.clone();
         if self.idle(move |handle| handle.received(&id)).await?? {
             return Ok(());
@@ -924,16 +939,53 @@ impl SessionHandle {
                 Incoming::user(content, self.inner.environment.as_ref()).await?,
             )),
             Command::SetControl { control, .. } => Action::Control(control),
-            Command::Interrupt { .. } => Action::Interrupt,
+            Command::Interrupt { .. } => return self.interrupt(command.id, place).await,
             Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
             _ => return Err(invalid("unsupported session command")),
         };
+        place.wait().await;
         self.dispatch(&command.id, action).await
+    }
+
+    /// Interrupts the running turn at once. A command in front may be waiting
+    /// for that turn to end, so this does not wait for its place. While no
+    /// turn runs, it waits for the commands in front, and interrupts the turn
+    /// that one of them starts.
+    async fn interrupt(&self, id: CommandId, place: &Place) -> CommandResult {
+        let mut phase = self.inner.phase.subscribe();
+        loop {
+            let current = tokio::select! {
+                biased;
+                // The sender is in `self.inner`, so this ends only with a turn.
+                Ok(running) = phase.wait_for(|phase| matches!(phase, RunState::Running(_))) => {
+                    running.clone()
+                }
+                // A command that starts a turn changes the phase before it
+                // gives up its place, so this look at the phase sees the turn.
+                () = place.wait() => self.inner.phase.borrow().clone(),
+            };
+            let RunState::Running(steering) = current else {
+                return Err(invalid("the session is idle"));
+            };
+            match steering.interrupt(Some(id.clone())).await {
+                Ok(_) => return Ok(()),
+                // The turn ended first. Wait until the writer is idle again,
+                // because a command in front can start another turn.
+                Err(SteeringError::RunEnded) => phase
+                    .changed()
+                    .await
+                    .map_err(|_| invalid("writer closed"))?,
+                Err(error) => return Err(storage(error)),
+            }
+        }
     }
 
     /// Resolves a new user prompt while the caller may still cancel attachment
     /// preparation. Returns false if cancelled before submission. Once the
     /// message is accepted, interrupt it through the usual session command.
+    ///
+    /// The prompt takes its place among the session's commands as
+    /// [`Self::submit`] does. The caller may also cancel while it waits there.
     ///
     /// # Errors
     ///
@@ -943,10 +995,16 @@ impl SessionHandle {
         parts: Vec<verona_protocol::command::InputPart>,
         mut cancelled: watch::Receiver<bool>,
     ) -> Result<bool, ErrorInfo> {
+        let place = self.inner.line.join();
+        let ready = async {
+            let input = Incoming::user(parts, self.inner.environment.as_ref()).await?;
+            place.wait().await;
+            Ok::<_, ErrorInfo>(input)
+        };
         let input = tokio::select! {
             biased;
             _ = cancelled.wait_for(|cancel| *cancel) => return Ok(false),
-            input = Incoming::user(parts, self.inner.environment.as_ref()) => input?,
+            input = ready => input?,
         };
         let id = CommandId::from(
             SystemIdGen
@@ -960,6 +1018,7 @@ impl SessionHandle {
     /// Record a notice observed by the host. A notice arriving in flight is
     /// durably queued until the tool round settles. An idle session presents it
     /// with the next user turn. The host supplies the observation, never a client actor label.
+    /// A notice does not wait for the clients' commands.
     ///
     /// # Errors
     ///
@@ -999,10 +1058,9 @@ impl SessionHandle {
                 Action::Control(control) => {
                     steering.set_control(control.clone(), id).await.map(|_| ())
                 }
-                Action::Interrupt => steering.interrupt(id).await.map(|_| ()),
             };
             match result {
-                Err(SteeringError::RunEnded) if !matches!(*action, Action::Interrupt) => {
+                Err(SteeringError::RunEnded) => {
                     // Finishing the old run may race an accepted caller. Try
                     // the same untouched command against the next idle writer.
                     phase
@@ -1010,7 +1068,6 @@ impl SessionHandle {
                         .await
                         .map_err(|_| invalid("writer closed"))?;
                 }
-                Err(SteeringError::RunEnded) => return Err(invalid("the session is idle")),
                 Err(e) => return Err(storage(e)),
                 Ok(()) => return Ok(()),
             }
@@ -1133,7 +1190,6 @@ impl SessionHandle {
                     .with_command(id, |s| s.set_control(control.clone()))
                     .map_err(storage)?;
             }
-            Action::Interrupt => return Err(invalid("the session is idle")),
         }
         Ok(None)
     }
@@ -1214,7 +1270,6 @@ enum Action {
     Command(Box<crate::commands::Prepared>),
     Message(Arc<Incoming>),
     Control(verona_protocol::command::Control),
-    Interrupt,
 }
 
 #[cfg(test)]
