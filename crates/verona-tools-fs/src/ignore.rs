@@ -40,6 +40,9 @@ use crate::visibility::VisibleWalk;
 /// when [`IgnoreOptions::skip_vcs_dirs`] is set.
 pub const VCS_DIRS: &[&str] = &[GIT_MARKER, ".hg", ".jj", ".svn"];
 
+/// Git's own ignore file, in a repository's `.git` directory.
+pub(crate) const GIT_EXCLUDE: &str = "info/exclude";
+
 /// Which search rules the file tools honor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[expect(
@@ -184,11 +187,9 @@ impl IgnoreOptions {
 /// to it through another one, `commondir`. If that is not a regular file, it
 /// is the answer, since the crate opens it.
 fn exclude_file(dir: &Path) -> Option<PathBuf> {
-    const EXCLUDE: &str = "info/exclude";
-
     let git = dir.join(GIT_MARKER);
     if !fs::metadata(&git).ok()?.is_file() {
-        return Some(git.join(EXCLUDE));
+        return Some(git.join(GIT_EXCLUDE));
     }
     let admin = PathBuf::from(first_line(&git)?.strip_prefix("gitdir: ")?);
     let common = admin.join("commondir");
@@ -201,7 +202,7 @@ fn exclude_file(dir: &Path) -> Option<PathBuf> {
     } else {
         PathBuf::from(line)
     };
-    Some(common.join(EXCLUDE))
+    Some(common.join(GIT_EXCLUDE))
 }
 
 fn first_line(file: &Path) -> Option<String> {
@@ -769,6 +770,44 @@ mod irregular_files {
             let text = list.joined_text();
             assert!(text.starts_with("a.txt\nsub/\n\n[Left out"), "{text}");
             assert!(text.contains("it is not a regular file"), "{text}");
+        }
+    }
+
+    /// The notice names no file in a hidden directory, where the `.git` file
+    /// of a linked worktree can lead.
+    #[test]
+    fn a_notice_names_no_pipe_in_a_hidden_directory() {
+        let place = |admin: &str| {
+            let repo = Workspace::new();
+            repo.write(".veronaignore", "vault/\n");
+            repo.write("sub/b.txt", "x\n");
+            let real = repo.path().canonicalize().expect("real path");
+            let to_admin = real.join(admin);
+            repo.write("sub/.git", &format!("gitdir: {}\n", to_admin.display()));
+            // As Git writes it.
+            repo.write(&format!("{admin}/commondir"), "../..\n");
+            repo
+        };
+        for (admin, pipe, named) in [
+            (
+                "vault/key/worktrees/one",
+                "vault/key/info/exclude",
+                "sub/.git/info/exclude",
+            ),
+            (
+                "open/key/worktrees/one",
+                "open/key/info/exclude",
+                "open/key/info/exclude",
+            ),
+        ] {
+            let repo = place(admin);
+            mkfifo(&repo.path().join(pipe));
+            let notice = one_unread(named, "it is not a regular file");
+            for result in walked(repo.path(), ".") {
+                let text = result.joined_text();
+                assert!(text.contains(&notice), "{text}");
+                assert!(!text.contains("vault"), "{text}");
+            }
         }
     }
 

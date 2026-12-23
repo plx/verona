@@ -33,8 +33,8 @@ to `verona-tools-fs`.
   it. The `ignore` crate opens them without a look, so a new option or version
   of the crate that reads another file adds it to `IgnoreOptions::files_in`
   (`a_walk_opens_no_pipe_in_the_place_of_an_ignore_file`, `src/ignore.rs`).
-  A step that can block on the file system goes through `unless_cancelled`
-  (`src/glob.rs`), so an interrupt ends the call.
+  A walk and the check of its start go through `unless_cancelled`
+  (`src/glob.rs`), so an interrupt ends the call when one of them blocks.
 - No spelling that leads to a hidden file gets past the filter: another case,
   another Unicode composition or a link that spells the workspace in another
   case. `src/visibility/spelling.rs` is the one place that joins spellings,

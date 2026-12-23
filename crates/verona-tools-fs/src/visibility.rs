@@ -95,8 +95,11 @@ use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ::ignore::{DirEntry, Match, WalkBuilder};
 use verona_exec::env::{Environment, FileKind, Roots};
 use verona_tools::result::ToolError;
+use verona_types::layout::GIT_MARKER;
 use verona_types::links::{Hop, LinkWalk, MAX_LINK_HOPS, TooManyLinks};
 use verona_types::{IgnoreFileName, NormalizedPath};
+
+use crate::ignore::GIT_EXCLUDE;
 
 mod spelling;
 
@@ -921,8 +924,30 @@ impl VisibleWalk {
             .chain(search_files)
             .find_map(|path| {
                 let problem = irregularity(&fs::metadata(&path).ok()?)?.to_owned();
+                let path = self.name_to_show(dir, path);
                 Some(UnreadableFile { path, problem })
             })
+    }
+
+    /// The name to give for `path`, a file that the walk would open for the
+    /// directory `dir`. The walk may show `dir`, and so a file in it. Git's
+    /// exclude file is somewhere else, and in a linked worktree what leads to
+    /// it can be in a hidden directory. It then goes by its usual name.
+    fn name_to_show(&self, dir: &Path, path: PathBuf) -> PathBuf {
+        if path.parent() == Some(dir) {
+            return path;
+        }
+        // The way to it can have `..` in it, which would mislead the filter.
+        let real = path
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .zip(path.file_name())
+            .map(|(parent, name)| parent.join(name));
+        real.filter(|real| {
+            let hidden = self.filter.exclusion_of(&self.roots, [real.as_path()]);
+            hidden.is_none()
+        })
+        .unwrap_or_else(|| dir.join(GIT_MARKER).join(GIT_EXCLUDE))
     }
 
     /// Records that the walk shows the directory `dir` and does not go into
