@@ -84,6 +84,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+    env:
+      # Keep the build within the runner's disk. After a change to Cargo.lock,
+      # the restored cache holds the old dependencies beside the new ones.
+      # Backtraces still have file names and line numbers.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust from rust-toolchain.toml
