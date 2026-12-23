@@ -103,6 +103,7 @@ use verona_provider::request::CanonicalRequest;
 use verona_types::{
     ANTHROPIC_ADAPTER, AdapterId, HttpEndpoint, InvalidEndpoint, ModelId, ProviderId,
     endpoint::{ApiRoot, IntoEndpoint},
+    error::ErrorChain,
     secret::Secret,
 };
 
@@ -297,6 +298,10 @@ impl AnthropicClient {
         }
         let mut headers = HeaderMap::new();
         for (name, value) in request_headers {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that the name is invalid"
+            )]
             let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
                 invalid_request(format!(
                     "lowered header {name:?} is not a valid header name"
@@ -307,6 +312,10 @@ impl AnthropicClient {
                     "lowered header {name} would carry credentials; pass them as Credentials"
                 )));
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that the value is invalid"
+            )]
             let value = HeaderValue::from_str(value).map_err(|_| {
                 invalid_request(format!("lowered header {name} has an invalid value"))
             })?;
@@ -316,14 +325,20 @@ impl AnthropicClient {
         match credentials {
             Credentials::None => {}
             Credentials::ApiKey(key) => {
-                let value = CredentialHeader::Raw.build(key).map_err(|_| {
-                    invalid_request("the API key is not a valid header value".into())
+                let value = CredentialHeader::Raw.build(key).map_err(|error| {
+                    invalid_request(format!(
+                        "the API key is not a valid header value: {}",
+                        ErrorChain::new(&error)
+                    ))
                 })?;
                 headers.insert(API_KEY_HEADER, value);
             }
             Credentials::BearerToken(token) => {
-                let value = CredentialHeader::Bearer.build(token).map_err(|_| {
-                    invalid_request("the bearer token is not a valid header value".into())
+                let value = CredentialHeader::Bearer.build(token).map_err(|error| {
+                    invalid_request(format!(
+                        "the bearer token is not a valid header value: {}",
+                        ErrorChain::new(&error)
+                    ))
                 })?;
                 headers.insert(AUTHORIZATION, value);
             }

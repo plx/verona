@@ -204,6 +204,10 @@ impl ResponsesTransport {
             if self.adapter != lower::adapter_info() || !name.eq_ignore_ascii_case("openai-beta") {
                 return Err(invalid("unsupported frozen Responses header"));
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that the value is invalid"
+            )]
             headers.append(
                 "openai-beta",
                 HeaderValue::from_str(value).map_err(|_| invalid("invalid OpenAI-Beta header"))?,
@@ -274,6 +278,10 @@ fn identifier(value: &str, field: &'static str) -> Result<HeaderValue, ClientErr
     if value.trim().is_empty() {
         return Err(ClientError::InvalidIdentifier(field));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "http's error says only that the value is invalid"
+    )]
     let mut header =
         HeaderValue::from_str(value).map_err(|_| ClientError::InvalidIdentifier(field))?;
     header.set_sensitive(true);

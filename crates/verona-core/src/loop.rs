@@ -463,6 +463,10 @@ pub struct FailureRecord {
     pub partial: Option<DecodedResponse>,
 }
 
+/// Why an OAuth account gave no access token. No [`OAuthError`] holds a token,
+/// a URL or the keychain's own message, so the text can keep its causes (#791).
+///
+/// [`OAuthError`]: verona_credentials::oauth::OAuthError
 fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError {
     use verona_credentials::oauth::OAuthError;
     use verona_provider::error::ErrorDetail;
@@ -478,9 +482,18 @@ fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError
         OAuthError::Expired | OAuthError::Refresh | OAuthError::Denied => ProviderError::Auth(
             ErrorDetail::new("OAuth authorization expired or was rejected; sign in again"),
         ),
-        _ => ProviderError::InvalidRequest(ErrorDetail::new(
-            "could not use the configured OAuth account",
-        )),
+        OAuthError::Storage(_)
+        | OAuthError::Record
+        | OAuthError::Endpoint(_)
+        | OAuthError::Configuration
+        | OAuthError::Exchange
+        | OAuthError::Callback
+        | OAuthError::Presentation
+        | OAuthError::Timeout
+        | OAuthError::Cancelled => ProviderError::InvalidRequest(ErrorDetail::new(format!(
+            "could not use the configured OAuth account: {}",
+            verona_types::error::ErrorChain::new(error)
+        ))),
     }
 }
 
@@ -2450,6 +2463,37 @@ mod tests {
             let error = oauth_failure(&error);
             assert!(matches!(error, ProviderError::Auth(_)));
             assert!(!error.is_retryable());
+        }
+    }
+
+    /// The text that clients and the journal get says why the account could
+    /// not be used (#791).
+    #[test]
+    fn an_oauth_account_that_cannot_be_read_says_why() {
+        use verona_credentials::{
+            keychain::{KeychainFailure, StoreError},
+            oauth::OAuthError,
+        };
+        let locked = StoreError::Keychain(KeychainFailure::NoAccess);
+        let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        for (error, reason) in [
+            (locked.into(), "the OS keychain is locked or denied access"),
+            (
+                StoreError::Files(refused).into(),
+                "cannot access private credential storage: permission denied",
+            ),
+            (
+                OAuthError::Record,
+                "the stored OAuth credential is invalid; sign in again",
+            ),
+        ] {
+            let failure = InvocationFailure::Provider(oauth_failure(&error));
+            let info = stream::failure_info(&failure);
+            assert_eq!(info.kind, ErrorKind::InvalidRequest);
+            assert_eq!(
+                info.message,
+                format!("invalid request: could not use the configured OAuth account: {reason}")
+            );
         }
     }
 

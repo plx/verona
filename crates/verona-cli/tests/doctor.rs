@@ -386,16 +386,17 @@ fn a_malformed_setting_is_named_with_its_location_and_without_its_value() {
 }
 
 /// A section that is no table stops the configuration from loading, and the
-/// switch for Claude imports is read before the hooks (#791).
+/// switch for Claude imports is read before the hooks and the layouts (#791).
 #[test]
 fn a_setting_that_stops_loading_is_named_with_its_location() {
-    for (name, setting, at_fault) in [
-        ("config", "hooks='private-sentinel'", ("hooks", 1)),
-        (
-            "hooks",
-            "instructions.sources.claude='private-sentinel'",
-            ("instructions.sources.claude", 22),
-        ),
+    let claude = (
+        "instructions.sources.claude='private-sentinel'",
+        ("instructions.sources.claude", 22),
+    );
+    for (name, (setting, at_fault)) in [
+        ("config", ("hooks='private-sentinel'", ("hooks", 1))),
+        ("hooks", claude),
+        ("layouts", claude),
     ] {
         let (key, column) = at_fault;
         let setup = Setup::new();
