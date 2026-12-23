@@ -104,7 +104,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
         }
         _ => {}
     }
-    let mut rows = list_current(project.dir())?;
+    let mut rows = find_current(project.dir())?.newest_first()?;
     if let Some(Action::Resume { prompt, .. }) = &args.command {
         let id = rows
             .iter()
@@ -153,11 +153,46 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     Ok(Exit::Success)
 }
 
-// A committed journal is authoritative even if its later catalog update
-// failed. Reconcile into memory so listing can run on a read-only project.
-fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
+/// A project's sessions as their journals stand.
+pub(crate) struct CurrentSessions {
+    /// The sessions with events, the most recently used first.
+    rows: Vec<SessionRecord>,
+    /// The sessions that could not be read, so their last use is unknown.
+    unreadable: Vec<(SessionId, anyhow::Error)>,
+}
+
+impl CurrentSessions {
+    /// Every session, the most recently used first. Fails if one could not
+    /// be read, because it may be the newest.
+    pub(crate) fn newest_first(self) -> Result<Vec<SessionRecord>> {
+        match self.unreadable.into_iter().next() {
+            Some((id, error)) => Err(error.context(format!("reading session {id}"))),
+            None => Ok(self.rows),
+        }
+    }
+
+    /// The IDs of every session in the order to search them, with those that
+    /// could not be read last.
+    pub(crate) fn search_order(self) -> Vec<SessionId> {
+        let readable = self.rows.into_iter().map(|row| row.session_id);
+        readable
+            .chain(self.unreadable.into_iter().map(|(id, _)| id))
+            .collect()
+    }
+}
+
+/// Finds a project's sessions for a read-only command.
+///
+/// A committed journal is authoritative even if its later catalog update
+/// failed. Reconcile into memory so the command can run on a read-only
+/// project and leaves the catalog as it is.
+pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
+    let mut found = CurrentSessions {
+        rows: Vec::new(),
+        unreadable: Vec::new(),
+    };
     if !project.join(SESSIONS_DIR).try_exists()? {
-        return Ok(Vec::new());
+        return Ok(found);
     }
     let options = StoreOptions::default();
     let catalog = project.join(CATALOG_FILE);
@@ -170,54 +205,66 @@ fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
                 .map(|r| (r.session_id, r)),
         );
     }
-    let mut rows = Vec::new();
     for id in ProjectStore::session_ids_in(project)? {
-        let file = session_file(&id);
-        let journal = SqliteJournal::open_read_only(&project.join(&file), &options)?;
-        let head = journal.head(&id)?;
-        if head == Seq::ZERO {
-            continue;
+        match read_current(project, id, cached.remove(&id), &options) {
+            Ok(row) => found.rows.extend(row),
+            Err(error) => found.unreadable.push((id, error)),
         }
-        let mut row = cached
-            .remove(&id)
-            .filter(|r| r.head <= head)
-            .unwrap_or(SessionRecord {
-                session_id: id,
-                file,
-                head: Seq::ZERO,
-                created_at: None,
-                last_used_at: None,
-                status: None,
-                title: None,
-                working_dir: None,
-            });
-        if row.head != head {
-            for event in journal.read(&id, row.head)? {
-                anyhow::ensure!(
-                    row.head.next() == Some(event.seq),
-                    "gap in journal for session {id}"
-                );
-                for fact in ModelIndexer
-                    .facts(&event)
-                    .map_err(anyhow::Error::from_boxed)?
-                {
-                    match fact {
-                        CatalogFact::Status(s) => row.status = Some(s),
-                        CatalogFact::Title(t) => row.title = Some(t),
-                        CatalogFact::WorkingDir(d) => row.working_dir = Some(d),
-                        CatalogFact::ClearWorkingDir => row.working_dir = None,
-                        CatalogFact::Link { .. } => {} // Links do not affect the list columns.
-                    }
-                }
-                row.head = event.seq;
-                row.created_at.get_or_insert(event.recorded_at);
-                row.last_used_at = Some(event.recorded_at);
-            }
-        }
-        rows.push(row);
     }
-    rows.sort_by_key(|r| std::cmp::Reverse((r.last_used_at, r.session_id)));
-    Ok(rows)
+    found
+        .rows
+        .sort_by_key(|r| std::cmp::Reverse((r.last_used_at, r.session_id)));
+    Ok(found)
+}
+
+/// Brings the catalog's row for one session up to its journal's head, or
+/// returns `None` for a session without events.
+fn read_current(
+    project: &Path,
+    id: SessionId,
+    cached: Option<SessionRecord>,
+    options: &StoreOptions,
+) -> Result<Option<SessionRecord>> {
+    let file = session_file(&id);
+    let journal = SqliteJournal::open_read_only(&project.join(&file), options)?;
+    let head = journal.head(&id)?;
+    if head == Seq::ZERO {
+        return Ok(None);
+    }
+    let mut row = cached.filter(|r| r.head <= head).unwrap_or(SessionRecord {
+        session_id: id,
+        file,
+        head: Seq::ZERO,
+        created_at: None,
+        last_used_at: None,
+        status: None,
+        title: None,
+        working_dir: None,
+    });
+    if row.head != head {
+        for event in journal.read(&id, row.head)? {
+            anyhow::ensure!(
+                row.head.next() == Some(event.seq),
+                "gap in journal for session {id}"
+            );
+            for fact in ModelIndexer
+                .facts(&event)
+                .map_err(anyhow::Error::from_boxed)?
+            {
+                match fact {
+                    CatalogFact::Status(s) => row.status = Some(s),
+                    CatalogFact::Title(t) => row.title = Some(t),
+                    CatalogFact::WorkingDir(d) => row.working_dir = Some(d),
+                    CatalogFact::ClearWorkingDir => row.working_dir = None,
+                    CatalogFact::Link { .. } => {} // Links do not affect the list columns.
+                }
+            }
+            row.head = event.seq;
+            row.created_at.get_or_insert(event.recorded_at);
+            row.last_used_at = Some(event.recorded_at);
+        }
+    }
+    Ok(Some(row))
 }
 
 fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) -> Result<()> {

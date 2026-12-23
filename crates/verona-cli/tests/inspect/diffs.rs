@@ -371,7 +371,7 @@ pub(super) fn input(
     }
 }
 
-fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> String {
+pub(super) fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> String {
     let input = input(s, bytes, source_map);
     let invocation_id = input.invocation_id;
     s.commit(vec![EventDraft::new(
