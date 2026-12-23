@@ -208,9 +208,7 @@ impl Prepared {
             (
                 Item::text(
                     Role::System,
-                    format!(
-                        "Complete this command with scope_finish. Its structured result must match this JSON Schema:\n{contract}"
-                    ),
+                    crate::scope_tools::contract_text("command", contract),
                 ),
                 contract_ref,
             ),

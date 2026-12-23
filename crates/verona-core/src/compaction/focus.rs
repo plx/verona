@@ -16,7 +16,7 @@ use verona_config::{
     load::Config,
     schema::Schema,
 };
-use verona_model::{id::Seq, transition::ContextTransition};
+use verona_model::id::Seq;
 use verona_prompt::notices::Notice;
 use verona_provider::adapter::{AdapterInfo, Credentials};
 use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
