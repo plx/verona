@@ -7617,6 +7617,7 @@ dependencies = [
  "reqwest",
  "rustix",
  "secrecy",
+ "secret-service",
  "serde",
  "serde_json",
  "tempfile",
@@ -7629,6 +7630,7 @@ dependencies = [
  "verona-provider",
  "verona-types",
  "wiremock",
+ "zbus",
 ]
 
 [[package]]

@@ -71,6 +71,7 @@ use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
 use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
 
+use crate::controls::SettingsError;
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
 use crate::session::{EventDraft, SessionError};
@@ -1110,7 +1111,7 @@ impl AgentLoop {
             &call.name,
             refusal.cloned().or(checked.denied),
             diagnostic_paths.first(),
-        );
+        )?;
         self.observe_tool(source, &attribution, call, &info, &checked);
         let patch::Arguments {
             args,
@@ -1242,16 +1243,17 @@ impl AgentLoop {
         name: &str,
         initial: Option<Refusal>,
         target: Option<&DiagnosticTarget>,
-    ) -> Option<Refusal> {
+    ) -> Result<Option<Refusal>, SettingsError> {
+        const UNREADABLE: &str = "diagnostic report requires read access to a local workspace file";
         if name == SUBMIT_PLAN && !self.has_frozen_builtin(name) {
-            return Some(Refusal::other(
+            return Ok(Some(Refusal::other(
                 "plan submission is unavailable in this epoch",
-            ));
+            )));
         }
         if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
-            return Some(Refusal::other(
+            return Ok(Some(Refusal::other(
                 "the session plan tool is unavailable in this epoch",
-            ));
+            )));
         }
         if name == LSP
             && (!self.has_frozen_builtin(name)
@@ -1259,38 +1261,37 @@ impl AgentLoop {
                     .shared_environment()
                     .is_some_and(|e| e.kind() == verona_exec::env::EnvironmentKind::Local))
         {
-            return Some(Refusal::other(
+            return Ok(Some(Refusal::other(
                 "LSP queries require a local workspace and an enabled tool in this epoch",
-            ));
+            )));
         }
         if name == verona_tools_session::ask_user::NAME && !self.has_frozen_builtin(name) {
-            return Some(Refusal::other(
+            return Ok(Some(Refusal::other(
                 "the ask-user tool is unavailable in this epoch",
-            ));
+            )));
         }
         if !self.setup.tools.contains(name) {
-            return Some(Refusal::other(format!("unknown tool {name}")));
+            return Ok(Some(Refusal::other(format!("unknown tool {name}"))));
         }
         if self.mcp_unavailable(name) {
-            return Some(Refusal::other(
+            return Ok(Some(Refusal::other(
                 "the MCP tool is unavailable or changed since the epoch began",
-            ));
+            )));
         }
-        initial
-            .or_else(|| self.edit_denial(invocation, name).map(Refusal::Other))
-            .or_else(|| {
-                const UNREADABLE: &str =
-                    "diagnostic report requires read access to a local workspace file";
-                // A local workspace file that the read rules or the path
-                // policy keep from the model is a permission decision. No
-                // such file at all is not.
-                match target {
-                    _ if name != crate::diagnostics::TOOL => None,
-                    Some(target) if target.readable => None,
-                    Some(_) => Some(Refusal::permission(UNREADABLE)),
-                    None => Some(Refusal::other(UNREADABLE)),
-                }
-            })
+        if initial.is_some() {
+            return Ok(initial);
+        }
+        if let Some(reason) = self.edit_denial(invocation, name)? {
+            return Ok(Some(Refusal::Other(reason)));
+        }
+        // A local workspace file that the read rules or the path policy keep
+        // from the model is a permission decision. No such file at all is not.
+        Ok(match target {
+            _ if name != crate::diagnostics::TOOL => None,
+            Some(target) if target.readable => None,
+            Some(_) => Some(Refusal::permission(UNREADABLE)),
+            None => Some(Refusal::other(UNREADABLE)),
+        })
     }
 
     fn builtin_context(

@@ -397,11 +397,9 @@ fn no_section_accepts_an_unknown_key_without_a_message() {
             project.write("home/config/config.toml", &format!("{good}\n{key}=1\n"));
             let out = project.run(&["validate", "--json"]).output().unwrap();
             let body: Value = serde_json::from_slice(&out.stdout).unwrap();
-            // Hook settings are refused as a whole, without the key's name.
-            let expected = if spec == HOOKS { "[hooks]" } else { &key };
             let messages = [&body["error"], &body["warnings"]].map(Value::to_string);
             assert!(
-                messages.iter().any(|message| message.contains(expected)),
+                messages.iter().any(|message| message.contains(&key)),
                 "[{}] accepts {key} without a message: {body}",
                 spec.name
             );

@@ -18,6 +18,7 @@ use verona_decision::{
 };
 use verona_provider::{
     adapter::{AdapterInfo, LoweredRequest, SourceMap, Transformation},
+    error::LowerError,
     event::{ResponseAccumulator, StopReason},
     request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice},
 };
@@ -68,8 +69,9 @@ pub(super) fn prepare(
 ) -> (Option<Box<LanguageRequest>>, Call) {
     let model = choice.model.as_str();
     let adapter = provider.adapter.info();
+    // An observation holds a status, and never the text of an error.
     let Ok(config) = model_config(&ModelConfig::new(model), choice, &*provider.adapter) else {
-        return (None, Call::Skipped(Status::Unsupported));
+        return (None, Call::Skipped(Status::Invalid));
     };
     // This advisory request cannot accept arbitrary provider fields or a
     // tool override through a general-purpose role's parameters.
@@ -97,8 +99,15 @@ pub(super) fn prepare(
         "decision-question",
         Item::text(Role::User, packet.to_string()),
     ));
-    let Ok(lowered) = provider.adapter.lower(&request) else {
-        return (None, Call::Skipped(Status::Unsupported));
+    let lowered = match provider.adapter.lower(&request) {
+        Ok(lowered) => lowered,
+        Err(LowerError::Unsupported { .. }) => {
+            return (None, Call::Skipped(Status::Unsupported));
+        }
+        // Verona built a request that breaks the protocol or has no encoding.
+        Err(LowerError::Protocol(_) | LowerError::Encode { .. }) => {
+            return (None, Call::Skipped(Status::Invalid));
+        }
     };
     if lowered.model != request.model
         || lowered.adapter != adapter
