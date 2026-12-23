@@ -21,6 +21,7 @@ use verona_types::escape::Escaped;
 use crate::{
     Exit,
     args::{LoggingArgs, OutputFormat, PromptSource, RunArgs},
+    output::{Output, write_json},
     runtime::Interrupt,
 };
 mod profiles;
@@ -151,7 +152,7 @@ fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -
             input,
             args.output_format,
             structured,
-            &mut std::io::stdout().lock(),
+            &mut Output::new(std::io::stdout().lock()),
             interrupt,
         )
         .await
@@ -172,7 +173,7 @@ async fn drive(
     input: RunInput,
     format: OutputFormat,
     require_structured: bool,
-    out: &mut impl Write,
+    out: &mut Output<impl Write>,
     interrupt: &mut Interrupt,
 ) -> Result<Exit> {
     let open = async {
@@ -322,7 +323,7 @@ fn render_result(
     require_structured: bool,
     command_result: CommandResult,
     mut final_text: String,
-    out: &mut impl Write,
+    out: &mut Output<impl Write>,
 ) -> Result<Exit> {
     let mut structured_output = None;
     let (exit, status, error) = match done {
@@ -364,11 +365,11 @@ fn render_result(
     match format {
         OutputFormat::Text if require_structured => {
             if let Some(value) = structured_output {
-                writeln!(out, "{value}")?;
+                write_json(out, &value)?;
             }
         }
         OutputFormat::Text if !final_text.is_empty() => {
-            writeln!(out, "{final_text}")?;
+            out.write_original(final_text.as_bytes())?;
         }
         OutputFormat::Json => {
             let mut result =
@@ -379,8 +380,7 @@ fn render_result(
             if let CommandResult::Valid(value) = command_result {
                 result["command_result"] = value;
             }
-            serde_json::to_writer(&mut *out, &result)?;
-            writeln!(out)?;
+            write_json(out, &result)?;
         }
         OutputFormat::Text | OutputFormat::StreamJson => {}
     }
@@ -444,8 +444,7 @@ fn render_event(
     reply: &mut Option<Reply>,
 ) -> Result<()> {
     if format == OutputFormat::StreamJson {
-        serde_json::to_writer(&mut *out, event)?;
-        writeln!(out)?;
+        write_json(out, event)?;
         out.flush()?;
     } else if let ClientEvent::Durable(event) = event {
         match &event.event {
@@ -532,7 +531,7 @@ mod tests {
             RunInput::Message(vec![InputPart::text("scripted input")]),
             format,
             false,
-            &mut bytes,
+            &mut Output::for_test(&mut bytes, false),
             &mut Interrupt::never(),
         )
         .await

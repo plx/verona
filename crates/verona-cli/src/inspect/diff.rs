@@ -17,6 +17,7 @@ use verona_model::{
     state::SessionState,
     transition::region::CoveredRegion,
 };
+use verona_types::escape::Escaped;
 
 use super::{encoded_body, lookup_invocation, object, replay_through, write_json};
 
@@ -109,8 +110,7 @@ pub(super) fn show(
             }
             writeln!(out, "Invocation input {before} -> {after}")?;
             for change in fields {
-                writeln!(
-                    out,
+                let row = format!(
                     "{}: {} -> {}",
                     change.field,
                     change
@@ -119,14 +119,15 @@ pub(super) fn show(
                     change
                         .after
                         .map_or_else(|| "(absent)".to_owned(), Value::to_string)
-                )?;
+                );
+                writeln!(out, "{}", Escaped::line(row))?;
             }
             if let Some(change) = request {
-                writeln!(
-                    out,
+                let row = format!(
                     "Request at byte {}: {} -> {}",
                     change["offset"], change["removed"], change["added"]
-                )?;
+                );
+                writeln!(out, "{}", Escaped::line(row))?;
             } else {
                 writeln!(out, "Request bytes identical")?;
             }

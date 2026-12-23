@@ -1,11 +1,11 @@
-//! A checkout's files cannot control the terminal that shows them (#1254).
+//! A checkout's files cannot control the terminal that shows them (#1254, #1262).
 
 use std::process::Command;
 
 use serde_json::{Value, json};
 use verona_types::escape::Escaped;
 
-use super::Project;
+use super::{Project, hostile};
 
 /// What a crafted key or value holds, and how text output shows it. ESC and
 /// U+009B each start a control sequence, U+202E reverses the text after it,
@@ -22,12 +22,7 @@ const WRITTEN: &str = "é\\u001b[2J\u{9b}2J\u{202e}é";
 fn printed(command: &mut Command, status: i32) -> (String, String) {
     let out = command.output().expect("execute CLI");
     assert_eq!(out.status.code(), Some(status), "{out:?}");
-    let [stdout, stderr] = [out.stdout, out.stderr].map(|bytes| {
-        let text = String::from_utf8(bytes).expect("UTF-8");
-        assert_eq!(Escaped::block(&text).to_string(), text);
-        text
-    });
-    (stdout, stderr)
+    (hostile::printed(out.stdout), hostile::printed(out.stderr))
 }
 
 fn printed_json(command: &mut Command, status: i32) -> Value {
@@ -89,6 +84,110 @@ fn a_key_in_a_checkout_file_cannot_add_a_line_to_an_error() {
         stderr.contains(r"unknown field `x\nConfiguration is valid.\n`"),
         "{stderr}"
     );
+}
+
+/// Each error comes from another crate, or from a parser that it calls, and
+/// quotes a name or a value.
+#[test]
+fn a_name_in_a_checkout_file_cannot_add_a_line_to_an_error_from_another_crate() {
+    let shown = hostile::SHOWN;
+    let rule = "rule 0 of the project rules";
+    let glob = format!("{rule} has an invalid glob `[{shown}`: error parsing glob '[{shown}': ");
+    for (settings, expected) in [
+        (
+            "[roles.NAME]\nfallback = 'none'",
+            format!("role `{shown}` falls back to a role that is not defined"),
+        ),
+        (
+            "[roles.NAME]\nfallback = NAME",
+            format!("role fallbacks form a cycle: {shown} -> {shown}"),
+        ),
+        (
+            "[[permissions.rules]]\neffect = 'deny'\ntool = NAME",
+            format!("{rule}: unknown variant `{shown}`, expected `name` or `glob`"),
+        ),
+        (
+            "[[permissions.rules]]\neffect = 'deny'\ntool = { name = 'read' }\nNAME = 1",
+            format!("{rule}: unknown field `{shown}`"),
+        ),
+        (
+            "[[permissions.rules]]\neffect = 'deny'\ntool = { glob = GLOB }",
+            glob,
+        ),
+        (
+            "[[permissions.rules]]\neffect = 'deny'\ntool = { name = 'read' }\n\
+             args = [{ path = { anchor = 'absolute', glob = NAME } }]",
+            format!("{rule} has an absolute path pattern `{shown}` that is not absolute"),
+        ),
+        (
+            "[mcp.servers.NAME]\ncommand = 'x'",
+            format!("invalid MCP server {shown}: invalid tool name `{shown}`: "),
+        ),
+        (
+            "[mcp.servers.NAME]\nargs = []",
+            format!("a transport override for {shown} requires"),
+        ),
+    ] {
+        // A JSON string is a TOML basic string, with the line break escaped.
+        let settings = settings
+            .replace("NAME", &json!(hostile::NAME).to_string())
+            .replace("GLOB", &json!(format!("[{}", hostile::NAME)).to_string());
+        let project = project(&settings);
+        project.trust();
+        let mut run = project.command("run");
+        run.env("ANTHROPIC_API_KEY", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+            .arg("Hello");
+        let mut commands = vec![project.run(&["validate"])];
+        // A run compiles the globs only once the model calls a tool.
+        if !settings.contains("glob") {
+            commands.push(run);
+        }
+        for mut command in commands {
+            let (_, stderr) = printed(&mut command, 1);
+            assert_eq!(stderr.lines().count(), 1, "{stderr}");
+            assert!(stderr.contains(&expected), "{expected}\n{stderr}");
+        }
+        let report = printed_json(&mut project.run(&["validate"]), 1);
+        assert!(report["error"].as_str().unwrap().contains(&expected));
+    }
+}
+
+/// Only a session start selects a model, so `validate` accepts these files.
+#[test]
+fn a_name_in_a_checkout_file_cannot_add_a_line_to_the_error_of_a_model_choice() {
+    let shown = hostile::SHOWN;
+    for (args, settings, expected) in [
+        (
+            &["--role", "main"][..],
+            "[providers.anthropic.roles.main]\nmodel = NAME",
+            format!("fallbacks: anthropic: {shown} is not in the catalog"),
+        ),
+        (
+            &["--model", "unknown"],
+            "[providers.priority]\nglobal = [NAME]",
+            format!("no provider can serve `unknown` for role `main`: {shown}: "),
+        ),
+        (
+            &["--role", hostile::NAME],
+            "[roles.NAME]\n[providers.priority]\nglobal = [NAME]",
+            format!("no provider can serve role `{shown}` or its fallbacks: {shown}: "),
+        ),
+        (
+            &["--role", hostile::NAME],
+            "[roles.NAME]\n[providers.priority]\nglobal = []",
+            format!("no provider in priority order for role {shown}"),
+        ),
+    ] {
+        let project = project(&settings.replace("NAME", &json!(hostile::NAME).to_string()));
+        let mut run = project.command("run");
+        run.env("ANTHROPIC_API_KEY", "fixture")
+            .args(args)
+            .arg("Hello");
+        let (_, stderr) = printed(&mut run, 1);
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains(&expected), "{expected}\n{stderr}");
+    }
 }
 
 #[test]

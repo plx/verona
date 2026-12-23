@@ -28,6 +28,7 @@ mod decision_import;
 mod doctor;
 mod inspect;
 mod models;
+mod output;
 mod run;
 mod runtime;
 mod serve;
@@ -42,7 +43,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use verona_types::escape::Escaped;
 
-use crate::args::Cli;
+use crate::{args::Cli, output::Output};
 
 /// The exit-code table, as shown at the end of `verona --help`.
 pub(crate) const EXIT_CODES_HELP: &str = "\
@@ -110,7 +111,7 @@ where
             };
         }
     };
-    let mut out = std::io::stdout();
+    let mut out = Output::new(std::io::stdout());
     let result = match &cli.command {
         args::Command::Run(args) => run::run(args, &cli.logging),
         args::Command::Serve(args) => serve::run(args, &cli.logging),
