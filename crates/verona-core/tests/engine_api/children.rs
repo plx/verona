@@ -1,4 +1,6 @@
 //! End-to-end child session and message delivery scenarios (#283).
+#[path = "children/preamble.rs"]
+mod preamble;
 #[path = "children/reply.rs"]
 mod reply;
 

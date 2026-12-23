@@ -631,8 +631,7 @@ impl AgentLoop {
         setup: LoopSetup,
         ambient: Option<&Config>,
     ) -> Result<Self, LoopError> {
-        let catalog = verona_catalog::snapshot::bundled().map_err(RoleError::from)?;
-        Self::start_registered(session, setup, ambient, RoleProviders::new(catalog))
+        Starting::configured(session, &setup, ambient)?.start(setup)
     }
 
     /// Starts with the adapters and catalog that may serve a role. Also
@@ -650,24 +649,55 @@ impl AgentLoop {
         ambient: Option<&Config>,
         providers: RoleProviders,
     ) -> Result<Self, LoopError> {
+        Starting::with_providers(session, &setup, ambient, providers)?.start(setup)
+    }
+}
+
+/// A session with recorded settings, whose loop can start. Those settings
+/// choose the model of a new child, so the engine picks the child's preamble
+/// here, before the epoch freezes it (#1294).
+pub(crate) struct Starting {
+    pub(crate) session: Session,
+    pub(crate) providers: RoleProviders,
+    contract: Option<OutputContract>,
+    output_schema: Option<CompiledSchema>,
+}
+
+impl Starting {
+    /// The first half of [`AgentLoop::start_configured`].
+    pub(crate) fn configured(
+        session: Session,
+        setup: &LoopSetup,
+        ambient: Option<&Config>,
+    ) -> Result<Self, LoopError> {
+        let catalog = verona_catalog::snapshot::bundled().map_err(RoleError::from)?;
+        Self::registered(session, setup, ambient, RoleProviders::new(catalog))
+    }
+
+    /// The first half of [`AgentLoop::start_with_providers`].
+    pub(crate) fn with_providers(
+        session: Session,
+        setup: &LoopSetup,
+        ambient: Option<&Config>,
+        providers: RoleProviders,
+    ) -> Result<Self, LoopError> {
         if let Some(config) = ambient {
-            return Self::start_registered(session, setup, Some(config), providers);
+            return Self::registered(session, setup, Some(config), providers);
         }
         let table = verona_roles::defaults::builtin_table().map_err(RoleError::from)?;
         let defaults = verona_config::load::Loader::new()
             .defaults(table)
             .load()
             .map_err(RoleError::from)?;
-        Self::start_registered(session, setup, Some(&defaults), providers)
+        Self::registered(session, setup, Some(&defaults), providers)
     }
 
-    fn start_registered(
+    fn registered(
         mut session: Session,
-        mut setup: LoopSetup,
+        setup: &LoopSetup,
         ambient: Option<&Config>,
         mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
-        let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
         let primary = crate::roles::primary_provider(&setup.adapter.info().id);
         if providers.get(&primary).is_none() {
             providers.register(
@@ -682,8 +712,8 @@ impl AgentLoop {
             .loop_config()
             .unwrap_or(&setup.config)
             .output_contract
-            .as_ref();
-        let output_schema = contract.map(OutputContract::compile).transpose()?;
+            .clone();
+        let output_schema = contract.as_ref().map(OutputContract::compile).transpose()?;
         let mut catalog_ref = recorded.catalog_ref;
         if let Some(reference) = catalog_ref {
             let bytes = session
@@ -701,6 +731,24 @@ impl AgentLoop {
             catalog_ref = Some(session.put(&verona_types::MediaType::JSON, &frozen)?);
         }
         session.initialize_settings(primary, &setup.config, ambient, catalog_ref)?;
+        Ok(Self {
+            session,
+            providers,
+            contract,
+            output_schema,
+        })
+    }
+
+    /// Starts the loop. A session with no epoch starts its first epoch with
+    /// the setup's preamble.
+    pub(crate) fn start(self, mut setup: LoopSetup) -> Result<AgentLoop, LoopError> {
+        let Self {
+            mut session,
+            providers,
+            contract,
+            output_schema,
+        } = self;
+        let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
         if let Some(epoch) = session.epoch() {
             let configured = setup.preamble.web_search;
             let frozen = read_object(&session, epoch.preamble_ref)?;
@@ -745,7 +793,7 @@ impl AgentLoop {
         }
         let scheduler = SchedulerConfig::default();
         providers.register_secrets(&scheduler.secrets);
-        Ok(Self {
+        Ok(AgentLoop {
             catalogs,
             hooks,
             skill_catalog,
@@ -770,7 +818,9 @@ impl AgentLoop {
             family: crate::budgets::family::Family::default(),
         })
     }
+}
 
+impl AgentLoop {
     /// Subscribes to subsequent live invocation events. A slow receiver gets
     /// a lag notification when it falls behind the bounded channel. The
     /// journal retains invocation boundaries and the coalesced output.
