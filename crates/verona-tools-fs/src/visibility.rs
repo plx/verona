@@ -812,14 +812,16 @@ fn parse_patterns(dir: &Path, text: &[u8], ignores_case: bool) -> Result<Gitigno
         } else {
             line
         };
-        let line = if ignores_case {
+        let folded = if ignores_case {
             spelling::fold(line)
         } else {
             line.into()
         };
-        builder
-            .add_line(None, &line)
-            .map_err(|_| format!("line {number} is not a valid pattern"))?;
+        // Folding can turn a range in a class around: `[À-ſ]` ends in `s`
+        // then. Such a line is a valid pattern and counts as written.
+        if builder.add_line(None, &folded).is_err() && builder.add_line(None, line).is_err() {
+            return Err(format!("line {number} is not a valid pattern"));
+        }
     }
     builder.build().map_err(cannot_combine)
 }
@@ -1610,6 +1612,24 @@ pub(crate) mod tests {
             PathVisibility::default(),
             PathVisibility::default().case_insensitive(NormalizedPath::HOST_IGNORES_CASE)
         );
+    }
+
+    /// A pattern that only folding breaks does not make its file unreadable,
+    /// which would refuse everything next to it.
+    #[tokio::test]
+    async fn folding_makes_no_pattern_invalid() {
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "[\u{c0}-\u{17f}]*.txt\nsecrets/\n");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let filter = PathVisibility::default().case_insensitive(true);
+        for (path, expected) in [
+            ("SECRETS/key", Some(AgentExclusion::Path)),
+            ("\u{c9}tude.TXT", Some(AgentExclusion::Path)),
+            ("notes.txt", None),
+        ] {
+            let found = exclusion(&filter, &env, path, false).await;
+            assert_eq!(found, expected, "{path}");
+        }
     }
 
     /// A directory that finds its ignore file under another case ignores case,
