@@ -45,5 +45,5 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Compaction handoff**: `Handoff`
   (`crates/verona-context/src/compaction.rs`), the facts that replace a
   working sequence with a summary written by the `compaction` role (`ROLE`)
-  under hard pressure. Anchored entries are carried verbatim and open
-  attempts continue.
+  under hard pressure. Entries anchored to the session are carried verbatim
+  and open attempts continue.

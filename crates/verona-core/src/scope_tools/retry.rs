@@ -192,8 +192,8 @@ impl ScopeCall<'_> {
         let ids = s.env().ids.as_ref();
         // What stays in view decides what the new attempt has to show again.
         let bare = retry(state, command.clone(), &rules, &ids)?;
-        command.initial =
-            opening::for_retry(s, attempt, &bare).map_err(|e| DraftError::Engine(Box::new(e)))?;
+        command.initial = opening::for_retry(s, attempt, id, &bare)
+            .map_err(|e| DraftError::Engine(Box::new(e)))?;
         if command.initial.is_empty() {
             return Ok((bare, result));
         }

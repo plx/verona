@@ -7,7 +7,9 @@ use verona_model::entry::{CapabilityAction, Retention};
 use verona_model::id::ObjectRef;
 use verona_model::pressure::PressureTier;
 use verona_model::refs::SourceRef;
-use verona_model::transition::ContextTransition;
+use verona_model::transition::{ContextTransition, NewEntry};
+use verona_tokens::heuristic::HeuristicEstimator;
+use verona_types::BaselineTokens;
 
 /// An agent with two manuals, `style` and `checks`, whose instructions end in
 /// `style-text` and `checks-text`, each after `filler` words.
@@ -189,12 +191,19 @@ async fn a_retry_shows_the_contract_that_a_revised_goal_brought() {
 }
 
 /// The tool whose call the newest entry, a stated contract, names as a source.
+/// The open attempt is its origin.
 fn stated_by(agent: &AgentLoop) -> String {
     let state = agent.session().state();
     let entry = state.context.head().unwrap().head().unwrap();
-    let EntryBody::Content { source_refs, .. } = &entry.body else {
+    let EntryBody::Content {
+        source_refs,
+        origin_attempt_id,
+        ..
+    } = &entry.body
+    else {
         panic!("a message states the contract");
     };
+    assert_eq!(origin_attempt_id.as_ref(), open(agent).last());
     let [
         SourceRef::Object { .. },
         SourceRef::Operation { operation_id },
@@ -294,6 +303,31 @@ async fn contracts_come_first_and_then_the_manuals_of_inner_scopes() {
     assert!(call(&mut agent, &p, "scope_enter", enter).await.0);
     compact(&mut agent, &p).await;
     assert_eq!(look(&mut agent, &p, texts).await, [0, 0, 1]);
+}
+
+#[tokio::test]
+async fn what_is_left_out_always_leaves_a_notice() {
+    let (mut agent, _, preamble) = fixture([300, 200]);
+    command(&mut agent, &preamble, "outer", "style");
+    command(&mut agent, &preamble, "inner", "checks");
+    let s = agent.session();
+    let estimator = HeuristicEstimator::default();
+    let fitting = |limit| Openings::fitting(s, BaselineTokens::new(limit), &estimator).unwrap();
+    let whole = |found: &Openings| {
+        let manual = |e: &&(_, NewEntry)| matches!(e.1.body, EntryBody::Capability { .. });
+        found.entries.iter().filter(manual).count()
+    };
+    let all = fitting(u64::MAX).tokens.get();
+    assert_eq!(whole(&fitting(all)), 2);
+    let mut fewest = 2;
+    // Down to a limit that has room for no manual, but for each notice.
+    for limit in (250..all).rev() {
+        let found = fitting(limit);
+        assert!(found.tokens.get() <= limit);
+        assert_eq!(found.entries.len(), 4, "at most {limit} tokens");
+        fewest = fewest.min(whole(&found));
+    }
+    assert_eq!(fewest, 0);
 }
 
 #[tokio::test]

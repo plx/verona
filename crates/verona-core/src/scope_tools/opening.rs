@@ -181,15 +181,17 @@ fn statement(
     });
     let mut source_refs = vec![SourceRef::Object { object }];
     source_refs.extend(call);
-    authored(s, contract_text("scope", contract), source_refs)
+    let item = Item::text(Role::User, contract_text("scope", contract));
+    authored(s, &item, source_refs)
 }
 
-/// A user item that the harness writes for an attempt.
-fn authored(s: &Session, text: String, source_refs: Vec<SourceRef>) -> Result<NewEntry, LoopError> {
+/// An item that the harness writes for an attempt. [`added_by`] names the
+/// attempt once its id is known.
+fn authored(s: &Session, item: &Item, source_refs: Vec<SourceRef>) -> Result<NewEntry, LoopError> {
     Ok(NewEntry::new(
         s.next_id(),
         EntryBody::Content {
-            content_ref: s.put_json(&Item::text(Role::User, text))?,
+            content_ref: s.put_json(item)?,
             source_refs,
             origin_attempt_id: None,
             protocol_group_id: None,
@@ -197,12 +199,25 @@ fn authored(s: &Session, text: String, source_refs: Vec<SourceRef>) -> Result<Ne
     ))
 }
 
-/// What a retry of `attempt` adds to `bare`, the same retry without it. The
-/// lost entries lie in the region that the retry replaces, or in an earlier
-/// one. What stays in view, or is carried, is not repeated.
+/// `entry` as `attempt` adds it. A message that the harness wrote names the
+/// attempt as its origin, and a copied message keeps its own.
+fn added_by(attempt: AttemptId, mut entry: NewEntry) -> NewEntry {
+    if let EntryBody::Content {
+        origin_attempt_id, ..
+    } = &mut entry.body
+    {
+        origin_attempt_id.get_or_insert(attempt);
+    }
+    entry
+}
+
+/// What `successor`, a retry of `attempt`, adds to `bare`, the same retry
+/// without it. The lost entries lie in the region that the retry replaces, or
+/// in an earlier one. What stays in view, or is carried, is not repeated.
 pub(super) fn for_retry(
     s: &Session,
     attempt: &ScopeAttempt,
+    successor: AttemptId,
     bare: &ContextTransition,
 ) -> Result<Vec<NewEntry>, LoopError> {
     let retained = s
@@ -217,7 +232,11 @@ pub(super) fn for_retry(
         .chain(&bare.entries)
         .collect();
     let mut loaded = capability::active_among(view.iter().copied());
-    material(s, attempt, &view, &mut loaded)
+    let entries = material(s, attempt, &view, &mut loaded)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| added_by(successor, entry))
+        .collect())
 }
 
 /// Whether the host removed a manual since the scope last started afresh. A
@@ -263,14 +282,16 @@ fn removed(state: &SessionState, attempt: &ScopeAttempt, manual: ObjectRef) -> b
 #[derive(Debug)]
 pub(crate) struct Openings {
     /// Each entry with its attempt, which the compaction closes.
-    entries: Vec<(AttemptId, NewEntry)>,
+    pub(super) entries: Vec<(AttemptId, NewEntry)>,
     pub(crate) tokens: BaselineTokens,
 }
 
 impl Openings {
     /// Chooses what fits in `limit`: the contracts first, then the manuals from
     /// the innermost scope outwards. An entry that is too large is left out
-    /// whole, because half of a manual can mislead, and a notice says so.
+    /// whole, because half of a manual can mislead, and a notice says so. An
+    /// entry also counts as too large when it leaves no room for the notices
+    /// of those that come after it.
     pub(crate) fn fitting(
         s: &Session,
         limit: BaselineTokens,
@@ -283,25 +304,31 @@ impl Openings {
             let manual = matches!(entry.body, EntryBody::Capability { .. });
             (manual, std::cmp::Reverse(*depth))
         });
+        let cost = |item: &Item| RequestCosts::item_tokens(item, estimator);
+        let mut sizes = Vec::with_capacity(found.len());
+        for (_, _, entry) in &found {
+            let (notice, _) = left_out(s, entry)?;
+            sizes.push((cost(&shown(s, entry)?), cost(&notice)));
+        }
+        let mut later: BaselineTokens =
+            sizes.iter().map(|(whole, notice)| *whole.min(notice)).sum();
         let mut tokens = BaselineTokens::ZERO;
-        let mut fits = |entry: &NewEntry| -> Result<bool, LoopError> {
-            let item = shown(s, entry)?;
-            let total = tokens.saturating_add(RequestCosts::item_tokens(&item, estimator));
-            let fits = total <= limit;
-            if fits {
-                tokens = total;
-            }
-            Ok(fits)
-        };
         let mut chosen = vec![None; found.len()];
         for i in order {
             let entry = &found[i].2;
-            chosen[i] = if fits(entry)? {
-                Some(entry.clone())
+            let (whole, notice) = sizes[i];
+            later = later.saturating_sub(whole.min(notice));
+            let room = limit.saturating_sub(tokens);
+            let (size, added) = if whole.saturating_add(later) <= room {
+                (whole, entry.clone())
+            } else if notice <= room {
+                let (item, source_refs) = left_out(s, entry)?;
+                (notice, authored(s, &item, source_refs)?)
             } else {
-                let notice = left_out(s, entry)?;
-                fits(&notice)?.then_some(notice)
+                continue;
             };
+            tokens = tokens.saturating_add(size);
+            chosen[i] = Some(added);
         }
         let entries = found
             .iter()
@@ -371,9 +398,8 @@ impl Openings {
                     .attempts()
                     .find(|attempt| attempt.continues == Some(*closed))
                     .ok_or(TransitionError::MalformedAttempt(*closed))?;
-                Ok(entry
-                    .clone()
-                    .with_retention(Retention::anchored_to(successor.id)))
+                let entry = added_by(successor.id, entry.clone());
+                Ok(entry.with_retention(Retention::anchored_to(successor.id)))
             })
             .collect::<Result<_, TransitionError>>()?;
         let id = s.next_id();
@@ -413,8 +439,9 @@ fn shown(s: &Session, entry: &NewEntry) -> Result<Item, LoopError> {
     })?)
 }
 
-/// Says that a manual or a contract is too large to show again.
-fn left_out(s: &Session, entry: &NewEntry) -> Result<NewEntry, LoopError> {
+/// Says that a manual or a contract is too large to show again. Returns the
+/// message and its sources.
+fn left_out(s: &Session, entry: &NewEntry) -> Result<(Item, Vec<SourceRef>), LoopError> {
     let (text, source_refs) = match &entry.body {
         EntryBody::Capability { capability_ref, .. } => {
             let manual: Manual = read_object(s, *capability_ref)?;
@@ -436,5 +463,5 @@ fn left_out(s: &Session, entry: &NewEntry) -> Result<NewEntry, LoopError> {
         | EntryBody::ScopeSuccession { .. }
         | EntryBody::ScopeResult { .. } => unreachable!("an opening is a contract and manuals"),
     };
-    authored(s, text, source_refs)
+    Ok((Item::text(Role::User, text), source_refs))
 }
