@@ -5,7 +5,7 @@ use verona_catalog::snapshot::from_models_dev_value;
 use verona_model::id::AttemptId;
 
 /// An agent whose main model accepts far less input than its compaction model.
-fn compacting() -> (AgentLoop, Arc<ScriptedProvider>) {
+pub(super) fn compacting() -> (AgentLoop, Arc<ScriptedProvider>) {
     let limits =
         |input| json!({"tool_call":true,"limit":{"context":240_000,"input":input,"output":4096}});
     let catalog = from_models_dev_value(
@@ -48,7 +48,7 @@ fn compacting() -> (AgentLoop, Arc<ScriptedProvider>) {
 }
 
 /// Runs one scope tool call. Returns whether it was accepted, and its text.
-async fn call(
+pub(super) async fn call(
     agent: &mut AgentLoop,
     p: &ScriptedProvider,
     name: &str,
@@ -74,7 +74,7 @@ async fn open_three(agent: &mut AgentLoop, p: &ScriptedProvider) -> [String; 3] 
     shown
 }
 
-fn open(agent: &AgentLoop) -> Vec<AttemptId> {
+pub(super) fn open(agent: &AgentLoop) -> Vec<AttemptId> {
     let stack = agent.session().state().context.stack().unwrap();
     stack.attempt_ids()
 }
@@ -84,7 +84,7 @@ fn handles(agent: &AgentLoop) -> std::collections::BTreeMap<String, AttemptId> {
 }
 
 /// Fills the context, so that the next request compacts it first.
-async fn compact(agent: &mut AgentLoop, p: &ScriptedProvider) {
+pub(super) async fn compact(agent: &mut AgentLoop, p: &ScriptedProvider) {
     let before = open(agent);
     p.push(Turn::new().text("finding ".repeat(60_000)));
     agent.run().await.unwrap();

@@ -5,7 +5,10 @@ use crate::{
         BuiltRequest, PrepareInput, PreparedInvocation, RequestCosts, entry_source, fit_thresholds,
         sequence,
     },
-    scope_tools::materialize::{StoreMaterializer, recorded_dialect},
+    scope_tools::{
+        Openings,
+        materialize::{StoreMaterializer, recorded_dialect},
+    },
     session::{EventDraft, Session},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +27,7 @@ use verona_model::{
     pressure::{Measurement, PressureMeasured, PressureTier},
     proposal::{Decision, Proposal, ProposalKind, ProposalSurface, Verdict},
     refs::{ActorRef, EntryRef, EventRef, SourceRef},
-    transition::LifecycleDecision,
+    transition::{ContextTransition, LifecycleDecision},
 };
 use verona_provider::{
     adapter::WireDialect,
@@ -47,8 +50,10 @@ pub(crate) struct Pending {
     dialect: WireDialect,
     /// The main model's input budget, from the pressure measurement.
     budget: BilledTokens,
-    /// The offline count of the request without the summarized entries.
+    /// The offline count of the rebuilt request without the summary.
     retained: BaselineTokens,
+    /// What the open scopes show again after the rebuild, counted in `retained`.
+    openings: Openings,
     main_estimate: InputEstimate,
     bound: Vec<EntryRef>,
     focus: ObjectRef,
@@ -192,7 +197,7 @@ impl Pending {
                         item.request.item.role.as_str(),
                         visible(&item.request.item.content)
                     ));
-                } else if !e.body.is_scope_marker() {
+                } else if compaction::is_carried(e) {
                     if let Some(content) =
                         crate::inputs::user_message_content(&s.state().inbox, &e.body)
                     {
@@ -205,10 +210,16 @@ impl Pending {
                 excerpts.push((e.id(), lines.join("\n")));
             }
         }
-        let retained = agent
+        let kept = agent
             .request_counts
             .measure(&kept, estimator.as_ref())
             .total_tokens();
+        // Half of the room at most, so that the summary and new work fit too.
+        // The room is a difference, so it converts one to one.
+        let room = budget.saturating_sub(main_estimate.at_baseline(kept));
+        let limit = BaselineTokens::new(room.as_marginal_baseline().get() / 2);
+        let openings = Openings::fitting(s, limit, estimator.as_ref())?;
+        let retained = kept.saturating_add(openings.tokens);
         if main_estimate.at_baseline(retained) >= budget || excerpts.is_empty() {
             return Err(LoopError::Compaction("the immutable preamble and retained inputs leave no room for a handoff, or there are no working entries to summarize".into()));
         }
@@ -228,6 +239,7 @@ impl Pending {
             budget,
             dialect,
             retained,
+            openings,
             main_estimate: main_estimate.clone(),
             bound,
             focus,
@@ -394,18 +406,12 @@ impl AgentLoop {
         )
         .caused_by(observed)
         .attributed(attribution.clone());
-        let transition = self.handoff(plan, input, &output.response, at);
+        let rebuilt = self
+            .handoff(plan, input, &output.response, at)
+            .and_then(|t| self.rebuilt(plan, &receipt, t, &attribution));
         let mut drafts = vec![receipt];
-        match transition {
-            Ok(t) => drafts.push(
-                EventDraft::new(
-                    t.revision.defined_by.event_id,
-                    ActorRef::Harness,
-                    Payload::ContextTransitionCommitted(Box::new(t)),
-                )
-                .caused_by(at)
-                .attributed(attribution),
-            ),
+        match rebuilt {
+            Ok(events) => drafts.extend(events),
             Err(e) => {
                 self.commit_completion(drafts, invocation, &output.response)?;
                 return Err(e);
@@ -415,13 +421,36 @@ impl AgentLoop {
         Ok(())
     }
 
+    /// The rebuild, and the load that shows the open scopes' openings again.
+    /// Both commit with `receipt`, so no reader sees one without the other.
+    fn rebuilt(
+        &self,
+        plan: &Pending,
+        receipt: &EventDraft,
+        transition: ContextTransition,
+        attribution: &Attribution,
+    ) -> Result<Vec<EventDraft>, LoopError> {
+        let at = transition.revision.defined_by;
+        let rebuild = EventDraft::new(
+            at.event_id,
+            ActorRef::Harness,
+            Payload::ContextTransitionCommitted(Box::new(transition)),
+        )
+        .caused_by(self.session.event_ref(receipt.id))
+        .attributed(attribution.clone());
+        let state = self.session.preview(&[receipt.clone(), rebuild.clone()])?;
+        let load = plan.openings.draft(&self.session, &state)?;
+        let load = load.map(|load| load.caused_by(at).attributed(attribution.clone()));
+        Ok(std::iter::once(rebuild).chain(load).collect())
+    }
+
     fn handoff(
         &self,
         plan: &Pending,
         input: &InvocationInput,
         response: &DecodedResponse,
         completed: EventRef,
-    ) -> Result<verona_model::transition::ContextTransition, LoopError> {
+    ) -> Result<ContextTransition, LoopError> {
         if !plan.is_current(&self.session) {
             return Err(LoopError::Compaction(
                 "the source revision changed during summarization".into(),
