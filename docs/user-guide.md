@@ -1411,8 +1411,31 @@ OpenTelemetry SDK supports collector headers through
 Use the collector's final address. Verona follows no redirect from it,
 because the next host could get the headers, which often hold a key, and
 the trace data. A URL that redirects, for example from `http://` to
-`https://`, fails every export. Verona does not report a failed export,
-so check the URL if traces are missing.
+`https://`, fails every export.
+
+When an export fails, Verona logs the warning `traces are not reaching
+the OpenTelemetry collector`. Its `failure` field gives the reason:
+
+| `failure` | Meaning |
+| --- | --- |
+| `connection refused` | Nothing listens at the address. |
+| `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
+| `timed out` | The collector did not answer within two seconds. |
+| `HTTP status 401`, or another number | The collector answered with this status. A 401 or 403 often means a wrong key, and a 3xx is a redirect. |
+| `request failed` | Any other failure, such as a connection that closed early. |
+
+`failed_exports` counts the failed exports since Verona started exporting.
+The spans in a failed export are lost. An export that a retry saves is not
+a failed one. The warning leaves out the URL, the headers and the
+collector's answer.
+
+The warning comes back at most once every ten minutes while exports fail.
+If an export succeeds after a warning, Verona logs `traces are reaching the
+OpenTelemetry collector again` at the `info` level, which the CLI shows
+only with `-v` or `--log-level info`. The outage can return within those ten
+minutes without a new warning. These messages go only to the
+[local log](#read-local-session-traces), never to the collector.
+A failed export does not fail the run or change its output on stdout.
 
 The flag also applies to a session writer started by `sessions resume` or
 `serve`. Offline inspection never exports. Restarting a writer begins a
@@ -1442,7 +1465,8 @@ MCP tool calls and resource requests carry the operation's W3C
 Export is best effort. The SDK batches work on a separate thread. A
 collector outage does not roll back a committed session event. Embedders
 can supply a provider with `EngineBuilder::telemetry` and
-`verona_telemetry::export::Exporter::new`.
+`verona_telemetry::export::Exporter::new`. Verona does not log the failed
+exports of that provider.
 
 ## Report recorded token usage
 

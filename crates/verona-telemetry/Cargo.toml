@@ -12,7 +12,9 @@ publish.workspace = true
 dev-disclosure = ["verona-log/dev-disclosure"]
 
 [dependencies]
+async-trait = { workspace = true }
 opentelemetry = { workspace = true }
+opentelemetry-http = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 opentelemetry-otlp = { workspace = true }
 reqwest = { workspace = true }

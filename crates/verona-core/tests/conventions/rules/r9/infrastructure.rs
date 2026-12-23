@@ -70,6 +70,11 @@ const PACKAGES: &[(&str, &str, &str)] = &[
     ),
     (
         "crates/verona-telemetry/Cargo.toml",
+        "opentelemetry-http normal no-default",
+        "the export adapter notes how the SDK's HTTP requests fail (#1333)",
+    ),
+    (
+        "crates/verona-telemetry/Cargo.toml",
         "opentelemetry-otlp normal no-default http-proto,reqwest-blocking-client,reqwest-rustls,trace",
         "the export adapter owns OTLP HTTP setup",
     ),
@@ -460,6 +465,31 @@ const SOURCE: &[Boundary] = &[
             "prod impl Exporter::fn otlp / path SdkTracerProvider::builder",
             "prod impl Exporter::fn otlp / path opentelemetry_otlp::SpanExporter::builder",
             "prod impl Writer::fn traceparent / path TraceContextPropagator::new",
+        ],
+    },
+    Boundary {
+        file: "crates/verona-telemetry/src/export/report.rs",
+        reason: "the wrapper sees the SDK's requests and results to log one checked warning (#1333)",
+        count: 1,
+        keys: &[
+            "prod file / use opentelemetry_http::Bytes",
+            "prod file / use opentelemetry_http::HttpClient",
+            "prod file / use opentelemetry_http::HttpError",
+            "prod file / use opentelemetry_http::Request",
+            "prod file / use opentelemetry_http::Response",
+            "prod file / use opentelemetry_sdk::Resource",
+            "prod file / use opentelemetry_sdk::error::OTelSdkResult",
+            "prod file / use opentelemetry_sdk::trace::SpanData",
+            "prod file / use opentelemetry_sdk::trace::SpanExporter",
+        ],
+    },
+    Boundary {
+        file: "crates/verona-telemetry/src/export/report/tests.rs",
+        reason: "a fake exporter fails on demand under the wrapper (#1333)",
+        count: 1,
+        keys: &[
+            "test file / use opentelemetry_sdk::error::OTelSdkError",
+            "test impl Fake::fn export / path OTelSdkError::InternalFailure adb103387b3fbcc8bde8b16c8f7adbdf5168c680804f059c2f3cb1418faefed2",
         ],
     },
     Boundary {
