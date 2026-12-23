@@ -59,7 +59,9 @@ which can name private paths, so the journal records only a code.
 `CheckpointsError::CaptureUnavailable` means that the checkpoint has no
 workspace reference to restore. If the host reports
 `CheckpointsError::Unsettled`, inspect the workspace and reconcile the
-outstanding operation before deciding whether to retry.
+outstanding operation before deciding whether to retry. If restoring the
+files failed too, its `restore` field has that error and its message shows
+the reason, which can name private paths.
 Recovery never reruns the restore.
 
 Session bundles retain references, descriptors, skipped paths and notice

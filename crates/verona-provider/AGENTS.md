@@ -29,8 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Read the wall clock from the `HttpClient`'s `Clock`
   (`HttpClient::with_clock`), never from `SystemTime`: a `retry-after`
   date and a rate-limit reset are measured against it.
-- A WebSocket error keeps its cause, as `HttpError` does. Today `network`
-  in `crates/verona-provider/src/ws.rs` drops it (#791).
+- Put a WebSocket error's causes in its message with `failed`
+  (`crates/verona-provider/src/ws.rs`), without the URL.
 
 ## Types
 

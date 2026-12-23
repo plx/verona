@@ -34,7 +34,7 @@
 //! # Ok(()) }
 //! ```
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{error::Error, fmt, sync::Arc, time::Duration};
 
 use futures::{
     SinkExt, StreamExt,
@@ -53,6 +53,7 @@ use tokio_tungstenite::{
 };
 use tokio_util::sync::CancellationToken;
 use verona_types::ProviderRequestId;
+use verona_types::error::{ErrorChain, ForeignError};
 use verona_types::time::{Clock, Timestamp};
 
 use crate::{
@@ -116,7 +117,7 @@ impl fmt::Debug for WsResponse {
 
 type Result<T> = std::result::Result<T, ProviderError>;
 
-fn network(message: &'static str, id: Option<&ProviderRequestId>) -> ProviderError {
+fn network(message: impl Into<String>, id: Option<&ProviderRequestId>) -> ProviderError {
     ProviderError::Network {
         detail: ErrorDetail {
             request_id: id.cloned(),
@@ -124,6 +125,21 @@ fn network(message: &'static str, id: Option<&ProviderRequestId>) -> ProviderErr
         },
         should_retry: None,
     }
+}
+
+/// The error for a connection that failed with `cause`. Its message ends with
+/// the text of `cause` and its causes, as the adapters write an `HttpError`,
+/// because an [`ErrorDetail`] has no source (#791).
+///
+/// A caller takes the URL out of a `reqwest` error first. The text of a
+/// `tungstenite` error names a rule, a size or an I/O error, and never what
+/// the peer sent.
+fn failed(
+    message: &'static str,
+    cause: &(dyn Error + 'static),
+    id: Option<&ProviderRequestId>,
+) -> ProviderError {
+    network(format!("{message}: {}", ErrorChain::new(cause)), id)
 }
 
 fn invalid(message: &'static str) -> ProviderError {
@@ -268,7 +284,7 @@ impl WsClient {
             .header(header::SEC_WEBSOCKET_KEY, &key)
             .send()
             .await
-            .map_err(|_| network("WebSocket connection failed", None))?;
+            .map_err(|error| failed("WebSocket connection failed", &error.without_url(), None))?;
         let headers = response.headers();
         let now = self.http.clock().now();
         if let Some(reservation) = reservation {
@@ -293,10 +309,10 @@ impl WsClient {
             return Err(network("invalid WebSocket handshake", request_id.as_ref()));
         }
 
-        let upgraded = response
-            .upgrade()
-            .await
-            .map_err(|_| network("WebSocket upgrade failed", request_id.as_ref()))?;
+        let upgraded = response.upgrade().await.map_err(|error| {
+            let error = error.without_url();
+            failed("WebSocket upgrade failed", &error, request_id.as_ref())
+        })?;
         let config = WebSocketConfig::default()
             .max_frame_size(Some(MAX_MESSAGE_BYTES))
             .max_message_size(Some(MAX_MESSAGE_BYTES));
@@ -369,7 +385,7 @@ impl WsConnection {
             self.socket
                 .send(Message::text(payload))
                 .await
-                .map_err(|_| network("WebSocket write failed", id))
+                .map_err(|error| failed("WebSocket write failed", &ForeignError::from(error), id))
         })
         .await?;
         Ok(WsResponse {
@@ -450,8 +466,17 @@ async fn read(
     id: Option<&ProviderRequestId>,
 ) -> Result<Option<SseEvent>> {
     loop {
-        let Some(Ok(message)) = socket.next().await else {
-            return Err(network("WebSocket read failed", id));
+        let message = match socket.next().await {
+            Some(Ok(message)) => message,
+            Some(Err(error)) => {
+                return Err(failed(
+                    "WebSocket read failed",
+                    &ForeignError::from(error),
+                    id,
+                ));
+            }
+            // The connection had already ended, and it says no more than that.
+            None => return Err(network("WebSocket read failed", id)),
         };
         match message {
             Message::Ping(_) | Message::Pong(_) => {}
@@ -464,9 +489,13 @@ async fn read(
                 return Ok(None);
             }
             Message::Text(_) | Message::Binary(_) => {
-                let data = message
-                    .into_text()
-                    .map_err(|_| network("non-UTF-8 WebSocket message", id))?;
+                let data = message.into_text().map_err(|error| {
+                    failed(
+                        "non-UTF-8 WebSocket message",
+                        &ForeignError::from(error),
+                        id,
+                    )
+                })?;
                 return Ok(Some(SseEvent {
                     event: DEFAULT_EVENT_TYPE.into(),
                     data: data.to_string(),

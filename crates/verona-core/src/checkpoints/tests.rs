@@ -23,9 +23,9 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::Journal,
     layout::ProjectStore,
-    objects::{MemoryObjectStore, ObjectError},
+    objects::{MemoryObjectStore, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome},
 };
-use verona_types::error::ErrorChain;
+use verona_types::Blake3Digest;
 
 use super::*;
 use crate::{
@@ -440,6 +440,66 @@ fn a_restore_without_its_descriptor_reports_the_missing_object() {
         "{error:?}"
     );
     assert_eq!(fs::read(&file).unwrap(), b"after");
+}
+
+/// An empty store that cannot take a restore's outcome.
+#[derive(Default)]
+struct Full(MemoryObjectStore);
+
+impl ObjectStore for Full {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+        if String::from_utf8_lossy(bytes).contains("\"restored\"") {
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+        }
+        self.0.put(media_type, bytes)
+    }
+
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
+        self.0.get(digest)
+    }
+
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
+        self.0.meta(digest)
+    }
+
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
+        self.0.exists(digest)
+    }
+}
+
+#[test]
+fn an_outcome_that_cannot_be_recorded_keeps_why_the_restore_failed() {
+    let project = Project::new();
+    let mut host = project.files();
+    let mut s = project.start();
+    fs::write(project.root.join("drawing"), "before").unwrap();
+    let cut = host.checkpoint(&mut s, None).unwrap();
+    let env = SessionEnv::new(project.open("journal"), Arc::new(Full::default()));
+    let mut emptied = Session::open(env, s.id()).unwrap();
+    let error = host.restore(&mut emptied, cut.checkpoint.id).unwrap_err();
+    let CheckpointsError::Unsettled {
+        operation,
+        restore: Some(restore),
+        source: SessionError::Store(_),
+    } = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert!(matches!(
+        &**restore,
+        CheckpointsError::Restore {
+            source: EvidenceError::Read(ObjectError::NotFound(_)),
+            ..
+        }
+    ));
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        format!(
+            "could not record the outcome of file restore {operation} ({}): {}",
+            ErrorChain::new(restore),
+            ErrorChain::new(error.source().unwrap())
+        )
+    );
 }
 
 #[test]
