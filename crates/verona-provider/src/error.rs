@@ -31,7 +31,8 @@
 //! | 504 | [`Server`](ProviderError::Server) | yes | A gateway answered, so the connection works and the failure is behind it. |
 //! | any other 4xx | [`InvalidRequest`](ProviderError::InvalidRequest) | no | The request itself is at fault. |
 //! | any other 5xx | [`Server`](ProviderError::Server) | yes | The provider failed on its side. |
-//! | anything else, such as a redirect | [`InvalidRequest`](ProviderError::InvalidRequest) | no | The client does not follow it, so it happens again. |
+//! | any 3xx | [`InvalidRequest`](ProviderError::InvalidRequest) | no | The client follows no redirect, so it happens again. |
+//! | anything else | [`InvalidRequest`](ProviderError::InvalidRequest) | no | The status says nothing about a retry. |
 //!
 //! The Retried column is [`is_retryable_status`] for every status.
 //!
@@ -46,6 +47,8 @@
 //!   refusal that also carries the retry hint.
 //! - 401 and 403 stay [`Auth`](ProviderError::Auth) either way, because a
 //!   retry sends the same credential.
+//! - A 3xx stays [`InvalidRequest`](ProviderError::InvalidRequest) either
+//!   way, because a retry gets the same redirect.
 //!
 //! An adapter looks first for what its provider documents, such as an error
 //! code in the body or a status with a meaning of its own. Its module docs
@@ -379,6 +382,8 @@ impl ProviderError {
                 retry_after,
                 should_retry,
             }
+        } else if status.is_redirection() {
+            Self::InvalidRequest(detail)
         } else if matches!(code, 503 | 529) || (!by_status && should_retry == Some(true)) {
             Self::Overloaded {
                 detail,
@@ -653,8 +658,9 @@ mod tests {
         // with `false`.
         let invalid = "invalid_request";
         let cases = [
-            (302, invalid, "overloaded", invalid),
-            (307, invalid, "overloaded", invalid),
+            (302, invalid, invalid, invalid),
+            (307, invalid, invalid, invalid),
+            (308, invalid, invalid, invalid),
             (400, invalid, "overloaded", invalid),
             (401, "auth", "auth", "auth"),
             (402, invalid, "overloaded", invalid),
@@ -689,9 +695,10 @@ mod tests {
                 is_retryable_status(status(code)),
                 "{code}"
             );
-            // The header decides, except for a rejected credential.
-            let auth = matches!(code, 401 | 403);
-            assert_eq!(from_status(code, Some(true)).is_retryable(), !auth);
+            // The header decides, except for a redirect or a rejected
+            // credential.
+            let fixed = matches!(code, 300..=399 | 401 | 403);
+            assert_eq!(from_status(code, Some(true)).is_retryable(), !fixed);
             assert!(!from_status(code, Some(false)).is_retryable(), "{code}");
         }
     }

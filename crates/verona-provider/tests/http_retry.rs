@@ -435,3 +435,17 @@ async fn stalled_body_hits_idle_timeout() {
     assert_eq!(error.request_id(), Some(&"req_stall".into()));
     assert!(stream.next().await.is_none(), "stream ends after an error");
 }
+
+#[tokio::test]
+async fn a_redirect_is_a_final_status_error_that_shows_no_target() {
+    let http = client(HttpConfig::default());
+    let errors = verona_testkit::redirect::refused(async |url: String| {
+        http.send(http.post(url).body("private")).await
+    })
+    .await;
+    for (status, error) in errors {
+        assert_eq!(error.status(), Some(status));
+        assert!(!error.is_retryable(), "{status}");
+        assert_eq!(error.to_string(), format!("HTTP {status}"));
+    }
+}

@@ -275,8 +275,12 @@ fn refresh(
     out: &mut impl Write,
 ) -> Result<Exit> {
     let cache = CatalogCache::new(layout.cache_dir());
-    let http =
-        verona_provider::http::HttpClient::new(verona_provider::http::HttpConfig::default())?;
+    // A mirror may redirect to where it keeps the file. The request carries no
+    // key, and the feed is validated before it replaces the saved catalog.
+    let http = verona_provider::http::HttpClient::with_redirect_policy(
+        verona_provider::http::HttpConfig::default(),
+        reqwest::redirect::Policy::default(),
+    )?;
     let loaded = crate::runtime::one_shot(cache.refresh(
         &http,
         source,

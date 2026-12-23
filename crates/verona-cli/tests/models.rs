@@ -377,6 +377,32 @@ async fn refresh_changes_offline_listing_and_keeps_the_previous_version_after_fa
     assert_eq!(list["models"][0]["id"], "new-offline-model");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn refresh_follows_a_mirror_that_redirects() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let project = Project::new();
+    let mirror = MockServer::start().await;
+    let storage = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", storage.uri()))
+        .expect(1)
+        .mount(&mirror)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "demo":{"models":{"moved-model":{"limit":{"context":9000,"output":500}}}}
+        })))
+        .expect(1)
+        .mount(&storage)
+        .await;
+    let refresh = json(
+        &mut project.models(&["refresh", "--source", &mirror.uri()]),
+        0,
+    );
+    assert_eq!(refresh["source"], "fetched");
+    assert_eq!(refresh["models"], 1);
+}
+
 #[test]
 fn each_view_says_which_catalog_it_uses_and_why_it_passed_over_a_saved_one() {
     let project = Project::new();

@@ -1097,6 +1097,20 @@ async fn a_request_that_the_server_will_not_retry_changes_provider_without_a_coo
 }
 
 #[tokio::test]
+async fn a_redirect_ends_the_turn_after_one_send() {
+    // The header asks for a retry, which a redirect must not get.
+    let status = 307_u16.try_into().unwrap();
+    let error =
+        ProviderError::from_status(status, ErrorDetail::new("redirected"), None, Some(true));
+    let mut h = harness(vec![Turn::error(error)], vec![Turn::new().text("backup")]);
+    let error = h.agent.run().await.unwrap_err();
+    let shown = verona_types::error::ErrorChain::new(&error).to_string();
+    assert!(shown.contains("HTTP 307"), "{shown}");
+    assert_eq!(h.first.requests().len(), 1);
+    assert_eq!(h.next.requests(), []);
+}
+
+#[tokio::test]
 async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_outage() {
     use verona_types::secret::Secret;
     let clock = Arc::new(ManualClock::default());

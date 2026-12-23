@@ -38,6 +38,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "test-util"] }
 proptest = { workspace = true }
+verona-testkit = { workspace = true }
 wiremock = { workspace = true }
 
 [lints]
