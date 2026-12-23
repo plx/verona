@@ -504,8 +504,9 @@ panicked` or another fixed text.
 
 `failed_runs` counts the hook's failed runs at that point since Verona opened
 the session. If the hook keeps failing, the warning comes back at most once
-every ten minutes, even if the reason changes. Each failed run is in the
-journal, with a shorter text. An interrupted hook gives no warning.
+every ten minutes, even if the reason changes. Each session, including a child
+session, counts and warns on its own. Each failed run is in the journal, with a
+shorter text. An interrupted hook gives no warning.
 
 The warning leaves out the command, its arguments and environment, the URL,
 and the hook's output. It does show the name, which the journal also stores

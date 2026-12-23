@@ -7,9 +7,7 @@
 
 use std::{
     collections::{HashMap, hash_map::Entry},
-    error::Error,
-    io::{self, ErrorKind},
-    iter,
+    io::ErrorKind,
     time::Duration,
 };
 
@@ -19,7 +17,7 @@ use verona_log::{
     Loggable, RenderResult, Visible,
     policy::{Public, Rules},
 };
-use verona_provider::http::HttpError;
+use verona_provider::http::{HttpError, is_refused};
 
 /// The shortest time between two warnings about one hook at one point.
 const WARNING_INTERVAL: Duration = Duration::from_mins(10);
@@ -150,16 +148,8 @@ impl FailureKind {
     fn of_request(error: &HttpError) -> Self {
         match error {
             HttpError::Connect(source) if source.is_timeout() => Self::TimedOut,
-            HttpError::Connect(source) => {
-                let refused = iter::successors(source.source(), |&cause| cause.source())
-                    .find_map(|cause| cause.downcast_ref::<io::Error>())
-                    .is_some_and(|cause| cause.kind() == ErrorKind::ConnectionRefused);
-                if refused {
-                    Self::Refused
-                } else {
-                    Self::NoConnection
-                }
-            }
+            HttpError::Connect(source) if is_refused(source) => Self::Refused,
+            HttpError::Connect(_) => Self::NoConnection,
             HttpError::FirstByteTimeout { .. } | HttpError::IdleTimeout { .. } => Self::TimedOut,
             HttpError::Status(error) => Self::HttpStatus(error.status.as_u16()),
             HttpError::Admission(_)
