@@ -1326,6 +1326,8 @@ mod child_tools;
 #[path = "engine_api/children.rs"]
 mod children;
 
+#[path = "engine_api/anthropic_faults.rs"]
+mod anthropic_faults;
 #[path = "engine_api/archive.rs"]
 mod archive;
 
