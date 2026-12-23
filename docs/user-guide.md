@@ -819,7 +819,9 @@ directory and end with a notice:
 ```
 
 `lsp` leaves out locations in such a directory without a notice, as it does for
-excluded files. A missing ignore file excludes nothing and is no error.
+excluded files. A missing ignore file excludes nothing and is no error. If
+Verona has no permission to look for one in a directory, it treats that
+directory as if it had an unreadable one, and the error says so.
 
 Nothing in a session lifts the refusal: no permission rule, permission mode
 or approval, and no instruction in the conversation. To give the agent a

@@ -36,8 +36,9 @@
 //! - An ignore file that is there and cannot be read might hide anything in
 //!   its directory and below it, so all of that is refused until a person
 //!   fixes or removes the file (#1295). That goes for a file with a line that
-//!   is not UTF-8 or not a valid pattern, too, whatever its other lines say. A
-//!   file that is not there hides nothing.
+//!   is not UTF-8 or not a valid pattern, too, whatever its other lines say,
+//!   and for a directory that may not be searched, since it might have such a
+//!   file. A file that is not there hides nothing.
 //! - A walk needs the ignore files on the way to the directory it starts in
 //!   and the ones in it. If one of those cannot be read, the call fails. One
 //!   further down does not fail the walk, which leaves out everything in that
@@ -691,14 +692,22 @@ impl UnreadableFile {
 /// # Errors
 ///
 /// Says what is wrong with a file that is there, when any of it cannot be
-/// read.
+/// read, or that nobody can tell whether there is one.
 fn read_patterns(dir: &Path, path: &Path) -> Result<Gitignore, String> {
     let is_missing = match fs::metadata(path) {
         Ok(found) if found.is_file() => false,
         Ok(found) if found.is_dir() => return Err("it is a directory".to_owned()),
         // Opening a pipe would wait for a writer.
         Ok(_) => return Err("it is not a regular file".to_owned()),
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => return Err(error.to_string()),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            // The file is there when it can be looked at without following a
+            // link. Otherwise nobody can tell.
+            return Err(if fs::symlink_metadata(path).is_ok() {
+                error.to_string()
+            } else {
+                "it might not exist, but there is no permission to look in its directory".to_owned()
+            });
+        }
         Err(_) if fs::symlink_metadata(path).is_ok_and(|found| found.is_symlink()) => {
             return Err("it is a symbolic link that leads to no file".to_owned());
         }
@@ -1580,6 +1589,31 @@ pub(crate) mod tests {
         );
         assert!(read("src/gen/out.rs").await.is_some());
         assert_eq!(read("README.md").await, None);
+    }
+
+    /// Nobody can tell whether a directory that may not be searched has an
+    /// ignore file, so a refusal does not say that it has one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_directory_that_may_not_be_searched_might_have_an_ignore_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo = sample_repo();
+        let dir = repo.path().join("src");
+        let set = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode));
+        set(0o600).expect("permissions");
+        let is_searchable = fs::metadata(dir.join("main.rs")).is_ok();
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let filter = PathVisibility::default();
+        let refused = refusal(&filter, &env, "src/main.rs", false, AgentAccess::Read).await;
+        // So that the workspace can be removed.
+        set(0o700).expect("permissions");
+        // A superuser can search it, and finds no such file.
+        let expected = (!is_searchable).then(|| {
+            let problem = "it might not exist, but there is no permission to look in its directory";
+            unchecked("src/main.rs", "src/.veronaignore", problem, "read it")
+        });
+        assert_eq!(refused, expected);
     }
 
     /// The files above the workspace count, and the root's own does.
