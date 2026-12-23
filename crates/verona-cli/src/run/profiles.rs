@@ -1,4 +1,4 @@
-//! Resolve native and compatibility child profiles for the headless host (#238, #1071).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234).
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
@@ -31,6 +31,15 @@ enum Field {
     Tools,
     DisallowedTools,
     Restrictions,
+    AutoCompactWindow,
+    Background,
+    Color,
+    Effort,
+    Experimental,
+    InitialPrompt,
+    Memory,
+    OmitClaudeMd,
+    Unrecognized(String),
     Other,
 }
 
@@ -53,14 +62,26 @@ impl Field {
     }
 
     // A partial agent import reports only skipped tool allowances and
-    // unrecognized YAML keys. A model rejection always fails the import.
-    fn partial(message: &str) -> Self {
-        if message.starts_with("tools: unknown tool ")
-            || message.starts_with("tools: skipped qualified ")
-        {
-            Self::Tools
-        } else {
-            Self::Other
+    // YAML keys that Verona does not use. A model rejection always fails the
+    // import. The log names a key that Claude Code documents. Any other key
+    // could be any text, so it is a private field.
+    // https://code.claude.com/docs/en/sub-agents#frontmatter-reference
+    fn partial(message: String) -> Self {
+        match message.as_str() {
+            "autoCompactWindow" => Self::AutoCompactWindow,
+            "background" => Self::Background,
+            "color" => Self::Color,
+            "effort" => Self::Effort,
+            "experimental" => Self::Experimental,
+            "initialPrompt" => Self::InitialPrompt,
+            "memory" => Self::Memory,
+            "omitClaudeMd" => Self::OmitClaudeMd,
+            text if text.starts_with("tools: unknown tool ")
+                || text.starts_with("tools: skipped qualified ") =>
+            {
+                Self::Tools
+            }
+            _ => Self::Unrecognized(message),
         }
     }
 
@@ -94,6 +115,12 @@ fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
                 known => known,
             };
             return (field, DiscoveryFailure::Unsupported);
+        }
+        Cause::Claude(ClaudeImportError::Misspelled { field, limit }) => {
+            return (
+                Field::classify(limit),
+                DiscoveryFailure::Misspelled(field.clone()),
+            );
         }
     };
     (field, DiscoveryFailure::Invalid)
@@ -159,7 +186,7 @@ pub(super) fn load(
         for warning in imported.warnings {
             verona_log::warn!("partially imported Claude subagent";
                 source = ProfileSource::Claude, path = warning.path,
-                field = Field::partial(&warning.message));
+                field = Field::partial(warning.message));
         }
         profiles.extend(imported.definitions);
         // Stable sort retains Verona before Claude within each scope.
