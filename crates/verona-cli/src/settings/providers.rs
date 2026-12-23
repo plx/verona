@@ -295,7 +295,7 @@ fn skips(requested: &RoleId, skipped: &[(RoleId, ProviderId, SkipReason)]) -> St
 #[derive(Debug, thiserror::Error)]
 #[error(
     "no provider can serve `{model}` for role `{role}`: {}",
-    .reasons.iter().map(|(provider, reason)| format!("{provider}: {reason}")).collect::<Vec<_>>().join("; ")
+    Escaped::line(.reasons.iter().map(|(provider, reason)| format!("{provider}: {reason}")).collect::<Vec<_>>().join("; "))
 )]
 pub(crate) struct Refused {
     role: RoleId,

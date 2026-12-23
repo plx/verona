@@ -42,8 +42,9 @@ settings, and what it runs and serves.
   message names only its own step.
 - Text from a checkout, a provider or a recorded session is printed through
   `Escaped` or `escape_toml`: a name, a path or a row with `Escaped::line`,
-  and text with a layout of its own with `Escaped::block`. JSON goes through
-  `write_json` or `write_json_pretty` (`src/output.rs`), whose escapes read
+  and text with a layout of its own with `Escaped::block`, or with `lines`
+  (`src/output.rs`) if its lines can end with `\r\n`. JSON goes through
+  `write_json` or `write_json_pretty` in the same file, whose escapes read
   back as the original characters. Only the model's answer and the request in
   `inspect invocation` keep their bytes in a file or a pipe
   (`Output::write_original`). `config watch` needs none of these, because it

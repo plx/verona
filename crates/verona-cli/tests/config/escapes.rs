@@ -157,19 +157,24 @@ fn a_name_in_a_checkout_file_cannot_add_a_line_to_an_error_from_another_crate() 
 #[test]
 fn a_name_in_a_checkout_file_cannot_add_a_line_to_the_error_of_a_model_choice() {
     let shown = hostile::SHOWN;
-    for (role, settings, expected) in [
+    for (args, settings, expected) in [
         (
-            "main",
+            &["--role", "main"][..],
             "[providers.anthropic.roles.main]\nmodel = NAME",
             format!("fallbacks: anthropic: {shown} is not in the catalog"),
         ),
         (
-            hostile::NAME,
+            &["--model", "unknown"],
+            "[providers.priority]\nglobal = [NAME]",
+            format!("no provider can serve `unknown` for role `main`: {shown}: "),
+        ),
+        (
+            &["--role", hostile::NAME],
             "[roles.NAME]\n[providers.priority]\nglobal = [NAME]",
             format!("no provider can serve role `{shown}` or its fallbacks: {shown}: "),
         ),
         (
-            hostile::NAME,
+            &["--role", hostile::NAME],
             "[roles.NAME]\n[providers.priority]\nglobal = []",
             format!("no provider in priority order for role {shown}"),
         ),
@@ -177,7 +182,8 @@ fn a_name_in_a_checkout_file_cannot_add_a_line_to_the_error_of_a_model_choice() 
         let project = project(&settings.replace("NAME", &json!(hostile::NAME).to_string()));
         let mut run = project.command("run");
         run.env("ANTHROPIC_API_KEY", "fixture")
-            .args(["--role", role, "Hello"]);
+            .args(args)
+            .arg("Hello");
         let (_, stderr) = printed(&mut run, 1);
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
         assert!(stderr.contains(&expected), "{expected}\n{stderr}");

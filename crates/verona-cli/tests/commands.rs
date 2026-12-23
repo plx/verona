@@ -130,7 +130,7 @@ fn a_command_file_cannot_control_the_terminal_that_lists_or_invokes_it() {
         fs::create_dir_all(path).unwrap();
     }
     let quoted = Escaped::line(serde_json::json!(NAME));
-    let goal = format!("Tell {NAME}\n\tthe news.");
+    let goal = format!("Tell {NAME}\r\n\tthe news.");
     let body = format!("---\ndescription: {quoted}\nargument_hint: {quoted}\n---\n{goal}");
     // A direction override is no control character, so it may be in a name.
     fs::write(native.join("news\u{202e}.md"), &body).unwrap();
@@ -185,11 +185,11 @@ fn a_command_file_cannot_control_the_terminal_that_lists_or_invokes_it() {
     let path = list[2]["source"]["path"].as_str().unwrap();
     assert!(path.ends_with("/news\u{202e}.md"), "{path}");
 
-    // The template has lines of its own, so its line breaks stay.
+    // The template has lines of its own, so its line breaks stay, also `\r\n`.
     let (stdout, _) = cli(&["invoke", "news\u{202e}"]);
     assert_eq!(
         String::from_utf8(stdout).unwrap(),
-        format!("{}\n", Escaped::block(&goal))
+        format!("Tell {}\r\n\tthe news.\n", Escaped::block(NAME))
     );
     let (stdout, _) = cli(&["invoke", "news\u{202e}", "--json"]);
     let invoked: Value = serde_json::from_str(&printed(stdout)).unwrap();

@@ -2,7 +2,7 @@
 
 use crate::{
     args::{ConfigOverride, OverrideParser},
-    output::{write_json, write_json_pretty},
+    output::{lines, write_json, write_json_pretty},
     settings,
 };
 use anyhow::Result;
@@ -80,9 +80,7 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
             } else {
                 match result {
                     Invocation::Help { commands } => write_list(out, commands.iter(), false)?,
-                    Invocation::Template(command) => {
-                        writeln!(out, "{}", Escaped::block(command.goal))?;
-                    }
+                    Invocation::Template(command) => writeln!(out, "{}", lines(&command.goal))?,
                     Invocation::Mcp { messages } => write_json_pretty(out, &messages)?,
                 }
             }

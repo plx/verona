@@ -4,7 +4,8 @@
 //! Such text can hold characters that control a terminal, change the direction
 //! of the text around them or add a line that looks like Verona's own. A
 //! command shows a name, a path or a whole row through [`Escaped::line`] and
-//! text with lines of its own through [`Escaped::block`]. It writes JSON with
+//! text with lines of its own through [`Escaped::block`], or through [`lines`]
+//! if a file or a model wrote its line endings. It writes JSON with
 //! [`write_json`] or [`write_json_pretty`], which a parser reads back as the
 //! original values.
 //!
@@ -44,7 +45,7 @@ impl<W: Write> Output<W> {
     pub(crate) fn write_original(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.terminal {
             let text = String::from_utf8_lossy(bytes);
-            write!(self.out, "{}", Escaped::block(text))?;
+            self.out.write_all(lines(&text).as_bytes())?;
         } else {
             self.out.write_all(bytes)?;
         }
@@ -60,6 +61,15 @@ impl<W: Write> Write for Output<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.out.flush()
     }
+}
+
+/// Shows `text` with its line breaks and tabs, and its other control characters
+/// as escapes. A line can also end with `\r\n`, as in a file from Windows. Any
+/// other `\r` is an escape, because it lets a line overwrite itself.
+pub(crate) fn lines(text: &str) -> String {
+    let parts = text.split("\r\n");
+    let shown: Vec<_> = parts.map(|part| Escaped::block(part).to_string()).collect();
+    shown.join("\r\n")
 }
 
 /// Writes JSON on one line. Only a string in it can hold a character to
@@ -111,7 +121,7 @@ mod tests {
                 out.out
             };
             prop_assert_eq!(written(false), [&bytes[..], b"\n"].concat());
-            let shown = String::from_utf8(written(true)).unwrap();
+            let shown = String::from_utf8(written(true)).unwrap().replace("\r\n", "\n");
             prop_assert_eq!(Escaped::block(&shown).to_string(), shown.as_str());
         }
     }
@@ -119,11 +129,11 @@ mod tests {
     #[test]
     fn a_terminal_keeps_line_breaks_tabs_and_ordinary_text() {
         let mut out = Output::for_test(Vec::new(), true);
-        out.write_original("é\tone\n  two\u{1b}[2J\u{9b}\u{202e}\r\n".as_bytes())
+        out.write_original("é\tone\n  two\u{1b}[2J\u{9b}\u{202e}\r\nno\rok\r\r\n".as_bytes())
             .unwrap();
         assert_eq!(
             String::from_utf8(out.out).unwrap(),
-            "é\tone\n  two\\u001B[2J\\u009B\\u202E\\r\n\n"
+            "é\tone\n  two\\u001B[2J\\u009B\\u202E\r\nno\\rok\\r\r\n\n"
         );
     }
 }
