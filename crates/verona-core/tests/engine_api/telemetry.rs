@@ -361,6 +361,31 @@ async fn resuming_an_unobserved_session_traces_only_new_work_and_propagates_its_
     );
 }
 
+#[tokio::test]
+async fn an_engine_that_replaces_another_exports_through_its_exporter() {
+    let fixture = Fixture::new();
+    let answers = || Script::new().turn(Turn::new().text("private-reply"));
+    // Each collector forgets its spans when its last exporter is dropped.
+    let (exporter, memory) = collector();
+    let first = fixture
+        .builder(answers())
+        .telemetry(Some(exporter.clone()))
+        .build();
+    let (unused, other) = collector();
+    let second = fixture
+        .builder(answers())
+        .telemetry(Some(unused.clone()))
+        .build_replacing(&first);
+    drop(first);
+
+    let handle = second.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    drop((handle, second));
+    one(&memory.get_finished_spans().unwrap(), "invoke_agent verona");
+    assert_eq!(other.get_finished_spans().unwrap(), Vec::<SpanData>::new());
+}
+
 fn scoped_script() -> Script {
     Script::new()
         .turn(

@@ -17,7 +17,8 @@ use verona_config::load::{
     Config, ConfigError, Loader, PROJECT_DIR, WarningKind, local_file, project_file,
 };
 use verona_config::schema::{
-    CREDENTIALS, DECISION, LSP, MCP, PERMISSIONS, PROVIDERS, ROLES, SANDBOX, Section, SectionSpec,
+    CREDENTIALS, DECISION, HOOKS, LSP, MCP, PERMISSIONS, PROVIDERS, ROLES, SANDBOX, Section,
+    SectionSpec,
 };
 
 use fixture::{scratch, write};
@@ -749,8 +750,8 @@ fn ordinary_section_errors_keep_the_deserializer_detail() {
     assert!(error.to_string().contains(flag), "{error}");
 }
 
-/// `[roles]`, `[providers]`, `[decision]` and `[lsp]` hold free-form tables, so
-/// no reader may show a value from them (#1253, #1267).
+/// `[roles]`, `[providers]`, `[decision]`, `[lsp]` and `[hooks]` hold free-form
+/// values, so no reader may show a value from them (#1253, #1267, #791).
 #[test]
 fn errors_in_a_section_with_free_form_values_say_only_what_was_expected() {
     #[derive(Debug, Deserialize)]
@@ -787,7 +788,7 @@ fn errors_in_a_section_with_free_form_values_say_only_what_was_expected() {
     let file = tmp.path().join("user.toml");
     // Without its closing brace, a `-c` argument or a variable is one string.
     let unclosed = "{list=[], free={token='sentinel'}";
-    for spec in [&ROLES, &PROVIDERS, &DECISION, &LSP] {
+    for spec in [&ROLES, &PROVIDERS, &DECISION, &LSP, &HOOKS] {
         for (value, at_fault, problem) in [
             (
                 "{list=1, free={token='sentinel'}}",

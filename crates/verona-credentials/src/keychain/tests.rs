@@ -97,6 +97,31 @@ fn a_headless_session_bus_may_have_a_service_no_service_or_a_locked_collection()
     }
 }
 
+/// The first add chooses the backend for good, so a probe that fails chooses
+/// nothing (#791).
+#[test]
+fn a_failed_probe_of_the_keychain_service_chooses_no_backend() {
+    let home = TempDir::new().unwrap();
+    let native = Arc::new(Memory::default());
+    native.probe_fails.store(true, Ordering::SeqCst);
+    let mut store = store(&home, &native, false);
+    store.platform = Platform::LinuxHeadless;
+    let error = store
+        .add(&n("custom"), &Secret::new("synthetic"))
+        .unwrap_err();
+    assert!(
+        matches!(error, StoreError::Keychain(KeychainFailure::Platform)),
+        "{error:?}"
+    );
+    assert_eq!(fs::read_dir(&store.directory).unwrap().count(), 0);
+
+    native.probe_fails.store(false, Ordering::SeqCst);
+    assert_eq!(
+        store.add(&n("custom"), &Secret::new("synthetic")).unwrap(),
+        Backend::Keychain
+    );
+}
+
 #[test]
 fn file_backend_reopens_without_bus_state_and_requires_private_regular_files() {
     let temp = TempDir::new().unwrap();

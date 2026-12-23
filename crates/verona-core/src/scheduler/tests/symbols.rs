@@ -4,6 +4,7 @@ use verona_lsp::client::{ClientError, CloseReason};
 use verona_lsp::manager::ManagerError;
 use verona_lsp::registry::RegistryError;
 use verona_lsp::source::SourceError;
+use verona_permissions::paths::PathViolation;
 
 use super::*;
 use crate::diagnostics::tests::observe;
@@ -40,6 +41,10 @@ fn each_failure_logs_its_category_without_server_text_or_paths() {
             "server_unavailable",
         ),
         (ManagerError::Unmanaged(path()), "server_unavailable"),
+        (
+            PathViolation::SymlinkLoop { path: path() }.into(),
+            "path_unresolved",
+        ),
         (ManagerError::Install(TEXT.into()), "server_unavailable"),
         (io_error().into(), "server_unavailable"),
         (ClientError::Io(io_error()).into(), "server_unavailable"),
