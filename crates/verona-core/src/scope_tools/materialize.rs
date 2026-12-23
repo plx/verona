@@ -24,6 +24,7 @@ use verona_provider_anthropic::cuts as messages;
 use verona_provider_openai::cuts as responses;
 use verona_store::objects::ObjectStore;
 use verona_types::ToolCallId;
+use verona_types::error::ErrorChain;
 
 use crate::prepare::{
     Materialize, MaterializeError, MaterializedItem, ResultLowering, ScopeResultRef, load_item,
@@ -130,8 +131,7 @@ impl<'a> StoreMaterializer<'a> {
     }
 
     fn state(&self) -> Result<&'a SessionState, MaterializeError> {
-        self.state
-            .ok_or_else(|| MaterializeError("scope results require session state".into()))
+        self.state.ok_or(MaterializeError::NoState)
     }
 
     fn render(
@@ -143,19 +143,15 @@ impl<'a> StoreMaterializer<'a> {
         prospective_fold: bool,
     ) -> Result<ResultLowering, MaterializeError> {
         if outcome.id != result.outcome_id || outcome.attempt_id != result.represented_attempt_id {
-            return Err(MaterializeError(
-                "scope result belongs to a different outcome or attempt".into(),
-            ));
+            return Err(MaterializeError::ForeignOutcome);
         }
         let projection = outcome
             .projections
             .iter()
             .find(|p| p.id == result.projection_id)
-            .ok_or_else(|| {
-                MaterializeError(format!(
-                    "outcome {} has no projection {}",
-                    outcome.id, result.projection_id
-                ))
+            .ok_or(MaterializeError::MissingProjection {
+                outcome: outcome.id,
+                projection: result.projection_id,
             })?;
         let answer = if prospective_fold {
             None
@@ -180,12 +176,7 @@ impl<'a> StoreMaterializer<'a> {
                     ),
                 )
             }
-            None => {
-                return Err(MaterializeError(format!(
-                    "projection {} requires a trace rendering",
-                    projection.id
-                )));
-            }
+            None => return Err(MaterializeError::NoRendering(projection.id)),
         };
         if item.role != Role::User
             || !item.content.iter().all(|block| {
@@ -195,10 +186,7 @@ impl<'a> StoreMaterializer<'a> {
                 )
             })
         {
-            return Err(MaterializeError(format!(
-                "projection {} must render user text, images or documents",
-                projection.id
-            )));
+            return Err(MaterializeError::UnsupportedRendering(projection.id));
         }
         Ok(match answer {
             Some(call_id) => ResultLowering::AnswersCall {
@@ -223,17 +211,17 @@ impl<'a> StoreMaterializer<'a> {
             let attempt = state
                 .attempts
                 .get(id)
-                .ok_or_else(|| MaterializeError(format!("missing attempt {id}")))?;
+                .ok_or(MaterializeError::MissingAttempt(id))?;
             let Some(opened_by) = attempt.opened_by else {
                 return Ok(None);
             };
             let tree = state
                 .context
                 .tree_containing(opened_by.entry_id)
-                .ok_or_else(|| MaterializeError(format!("missing opening tree for {id}")))?;
+                .ok_or(MaterializeError::MissingOpeningTree(id))?;
             let marker = tree
                 .get(opened_by.entry_id)
-                .ok_or_else(|| MaterializeError(format!("missing opening marker for {id}")))?;
+                .ok_or(MaterializeError::MissingOpeningMarker(id))?;
             if let EntryBody::ScopeSuccession {
                 from_attempt_id, ..
             } = marker.body
@@ -258,7 +246,7 @@ impl<'a> StoreMaterializer<'a> {
             let revision = state
                 .context
                 .revision(attempt.started_revision_id)
-                .ok_or_else(|| MaterializeError(format!("missing opening revision for {id}")))?;
+                .ok_or(MaterializeError::MissingOpeningRevision(id))?;
             let acknowledgment = revision
                 .added
                 .windows(2)
@@ -280,7 +268,7 @@ impl<'a> StoreMaterializer<'a> {
                     // call without using its name or guessing the last call.
                     let prefix = tree
                         .path_to(marker.base.parent)
-                        .ok_or_else(|| MaterializeError("missing opening prefix".into()))?;
+                        .ok_or(MaterializeError::MissingOpeningPrefix)?;
                     for member in prefix
                         .iter_rev()
                         .filter(|e| protocol_group(e) == Some(group))
@@ -294,15 +282,11 @@ impl<'a> StoreMaterializer<'a> {
                             }
                         }
                     }
-                    return Err(MaterializeError(format!(
-                        "opening acknowledgment for {id} answers an unknown call"
-                    )));
+                    return Err(MaterializeError::UnknownCall(id));
                 }
             }
             if is_enter_call {
-                return Err(MaterializeError(format!(
-                    "missing opening acknowledgment for {id}"
-                )));
+                return Err(MaterializeError::MissingAcknowledgment(id));
             }
             return Ok(None);
         }
@@ -359,16 +343,13 @@ impl Materialize for StoreMaterializer<'_> {
             .context
             .closure(result.represented_attempt_id)
             .filter(|c| c.outcome_id == Some(result.outcome_id))
-            .ok_or_else(|| {
-                MaterializeError(format!(
-                    "missing matching closure for {}",
-                    result.represented_attempt_id
-                ))
-            })?;
+            .ok_or(MaterializeError::MissingClosure(
+                result.represented_attempt_id,
+            ))?;
         let outcome = state
             .context
             .outcome(result.outcome_id)
-            .ok_or_else(|| MaterializeError(format!("missing outcome {}", result.outcome_id)))?;
+            .ok_or(MaterializeError::MissingOutcome(result.outcome_id))?;
         self.render(entry, result, outcome, closure.disposition, false)
     }
 }
@@ -464,7 +445,7 @@ impl ScopeCutRules<'_> {
                 Some(first) => sequence::materialize(entries, first.base.epoch_id, self).map_err(
                     |(entry, error)| CutError::ProtocolInput {
                         entry,
-                        reason: error.to_string(),
+                        reason: ErrorChain::new(&error).to_string(),
                     },
                 )?,
                 None => Vec::new(),
@@ -539,7 +520,7 @@ impl ProtocolRules for ScopeCutRules<'_> {
             let Some((call_id, group)) = self
                 .materializer
                 .opening_answer(attempt_id)
-                .map_err(|e| invalid(e.to_string()))?
+                .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?
             else {
                 continue;
             };
