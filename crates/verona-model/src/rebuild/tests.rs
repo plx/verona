@@ -2,50 +2,13 @@
 use super::*;
 use crate::{
     entry::{Anchor, CapabilityAction},
-    fold::harness::{Rules, Session, obj, ses},
+    fold::harness::{Rules, Session, obj, reference, ses},
     id::{AttemptId, IdGen, ProjectionId},
     outcome::Rung,
     proposal::ProposalKind,
-    revision::TriggerKind,
-    rewind::copy_of,
-    scope::Execution,
     transition::{Finish, finish},
 };
 use proptest::prelude::*;
-
-fn reference(id: EntryId) -> EntryRef {
-    EntryRef {
-        session_id: ses(),
-        entry_id: id,
-    }
-}
-
-fn command(s: &Session) -> Rebuild {
-    Rebuild {
-        from_revision: s.head().unwrap(),
-        to_epoch: s.ids.next_id(),
-        revision_id: s.ids.next_id(),
-        preamble_ref: obj("revised preamble"),
-        reason: EpochReason::Rebuild,
-        style: Style::Selective,
-        layout: s
-            .live_entries()
-            .iter()
-            .map(|e| (copy_of(ses(), e, s.ids.next_id()), Method::Copy))
-            .collect(),
-        dropped: vec![],
-        opened: vec![],
-        closed: vec![],
-        decision: None,
-        trigger: s.trigger(TriggerKind::Pressure),
-        focus_ref: Some(obj("finish the original task")),
-        cost: TransitionCost {
-            tokens_billed_again: 1024,
-            bound_content_dropped: vec![],
-        },
-        defined_by: s.next_at(),
-    }
-}
 
 fn finish_with_headline(s: &mut Session, attempt: AttemptId) -> ProjectionId {
     let detailed = s.projection(Rung::RESULT);
@@ -103,7 +66,7 @@ fn example_15_6_coarsens_an_outcome_hoists_rules_and_finishes_at_the_new_resume_
     s.finish(ClosureDisposition::Completed);
     s.append(vec![s.content("b")]);
     let prior = s.state.context.head().unwrap().clone();
-    let mut c = command(&s);
+    let mut c = s.copying_rebuild();
     let entry = &mut c.layout[1];
     let EntryBody::ScopeResult { projection_id, .. } = &mut entry.0.body else {
         panic!("missing X outcome")
@@ -177,7 +140,7 @@ fn hoist_preserves_the_lifetime_and_trigger_of_every_source() {
             originals.push(reference(s.append(vec![rule])[0]));
             s.finish(ClosureDisposition::Completed);
         }
-        let mut c = command(&s);
+        let mut c = s.copying_rebuild();
         let mut rule = crate::capability::entry(
             s.ids.next_id(),
             obj("rules"),
@@ -190,68 +153,13 @@ fn hoist_preserves_the_lifetime_and_trigger_of_every_source() {
     }
 }
 
-fn handoff(s: &Session) -> Rebuild {
-    let mut c = command(s);
-    c.style = Style::Handoff;
-    c.layout.clear();
-    let frames = s.state.context.stack().unwrap();
-    let entered = frames.attempt_ids();
-    c.decision = Some(s.accept(ProposalKind::Finish, entered.last().copied()));
-    let mut parent = None;
-    for e in s.live_entries() {
-        if e.base.retention.anchor() == Some(Anchor::Session) {
-            c.layout
-                .push((copy_of(ses(), &e, s.ids.next_id()), Method::Copy));
-        } else if let EntryBody::ScopeOpen { attempt_id: old } = e.body {
-            let id = s.ids.next_id();
-            let marker = NewEntry {
-                id: s.ids.next_id(),
-                body: EntryBody::ScopeOpen { attempt_id: id },
-                derived_from: vec![reference(e.id())],
-                retention: Retention::Region,
-            };
-            c.opened.push(ScopeAttempt {
-                id,
-                scope_id: s.state.attempts.get(old).unwrap().scope_id,
-                parent_attempt_id: parent,
-                retry_of: None,
-                continues: Some(old),
-                execution: Execution::Inline,
-                opened_by: Some(reference(marker.id)),
-                covers: None,
-                child_session_id: None,
-                started_revision_id: c.revision_id,
-                defined_by: c.defined_by,
-            });
-            c.closed.insert(
-                0,
-                AttemptClosure {
-                    attempt_id: old,
-                    disposition: ClosureDisposition::Continued,
-                    reason_ref: None,
-                    outcome_id: None,
-                    operations: vec![],
-                    defined_by: c.defined_by,
-                },
-            );
-            c.layout.push((marker, Method::Copy));
-            parent = Some(id);
-        } else {
-            let mut text = s.content("authored handoff");
-            text.derived_from.push(reference(e.id()));
-            c.layout.push((text, Method::Authored));
-        }
-    }
-    c
-}
-
 #[test]
 fn same_session_handoff_replaces_each_attempt_and_preserves_the_parent_chain() {
     let mut s = Session::new();
     s.append(vec![user(&s, "u1")]);
     let outer = s.enter("outer");
     let inner = s.enter("inner");
-    let c = handoff(&s);
+    let c = s.handoff_rebuild();
     let new = c.opened.iter().map(|a| a.id).collect::<Vec<_>>();
     let good = rebuild(&s.state, c, &Rules).unwrap();
     let mut changed = good.clone();
@@ -303,7 +211,7 @@ fn only_the_handled_message_may_leave_an_open_session_anchor() {
     };
     let ids = s.append(vec![anchored("handled"), anchored("different content")]);
     let drop_at = |s: &Session, i: usize| {
-        let mut c = command(s);
+        let mut c = s.copying_rebuild();
         c.layout.remove(i);
         c.dropped.push(Dropped {
             entry: reference(ids[i]),
@@ -368,7 +276,7 @@ fn grouped_copies_require_native_protocol_completeness_and_anchors_require_exact
         s.grouped("call", group),
         s.grouped("result", group),
     ]);
-    let mut partial = command(&s);
+    let mut partial = s.copying_rebuild();
     partial.layout.pop();
     partial.dropped.push(Dropped {
         entry: reference(ids[2]),
@@ -378,14 +286,14 @@ fn grouped_copies_require_native_protocol_completeness_and_anchors_require_exact
         rebuild(&s.state, partial, &Rules),
         Err(TransitionError::Cut(CutError::CopyInOpenGroup { .. }))
     ));
-    let mut lost = command(&s);
+    let mut lost = s.copying_rebuild();
     lost.layout.remove(0);
     lost.dropped.push(Dropped {
         entry: reference(ids[0]),
         disposition: Disposition::Superseded,
     });
     assert!(rebuild(&s.state, lost, &Rules).is_err());
-    let mut forged = command(&s);
+    let mut forged = s.copying_rebuild();
     let mut replacement = s.content("a substitute");
     replacement.derived_from.push(reference(ids[0]));
     forged.layout[0] = (replacement, Method::Authored);
@@ -402,7 +310,7 @@ proptest! {
         let mut paths=Vec::new();
         for _ in 0..rounds {
             paths.push(s.state.context.head().unwrap().clone());
-            let t=rebuild(&s.state, command(&s), &Rules).unwrap();
+            let t=rebuild(&s.state, s.copying_rebuild(), &Rules).unwrap();
             let i=pick%t.entries.len();
             let mut bad=t.clone();
             bad.entries[i].base.derived_from.clear();

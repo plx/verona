@@ -3,7 +3,7 @@
 
 use super::catalog_resume::resume_and_send;
 use super::search_epoch::{check, later_epochs};
-use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response};
+use super::{Fixture, Mock, MockServer, ResponseTemplate, method};
 use crate::web_search::{completed, configure, search_tools};
 use crate::{response_with, responses_reply, thinking_first};
 use serde_json::{Value, json};
@@ -16,6 +16,12 @@ const DELEGATE: &str = "Delegate the task.";
 const NEST: &str = "Delegate the rest.";
 /// The task of the child that a test looks at.
 const TASK: &str = "Check the setup.";
+/// The start of the instruction that `--output-schema` adds.
+const INSTRUCTION: &str = "Your final response must be one JSON value";
+/// The answer of a session that is not asked for JSON.
+const DONE: &str = "Done.";
+/// The answer to a request to correct [`DONE`].
+const CORRECTED: &str = r#"{"count":42}"#;
 
 type Call = (&'static str, Value);
 
@@ -45,6 +51,17 @@ impl Sent {
     fn mentions(&self, prompt: &str) -> usize {
         let conversation = Value::from(self.conversation().clone()).to_string();
         conversation.matches(prompt).count()
+    }
+
+    /// Whether it asks for a corrected JSON value.
+    fn is_correction(&self) -> bool {
+        let last = self.conversation().last().expect("a message").to_string();
+        last.contains("Return a corrected final JSON value")
+    }
+
+    /// The JSON Schema for the answer, on the Anthropic wire.
+    fn schema(&self) -> &Value {
+        &self.body["output_config"]["format"]["schema"]
     }
 
     /// Whether the child with [`TASK`] sent it.
@@ -128,17 +145,24 @@ impl Sent {
                 }),
                 None => json!({
                     "type":"message","id":"msg_done","role":"assistant","status":"completed",
-                    "content":[{"type":"output_text","text":"Done.","annotations":[]}]
+                    "content":[{"type":"output_text","text":DONE,"annotations":[]}]
                 }),
             });
         }
-        let mut reply = match call {
-            Some((tool, arguments)) => response_with(
+        let mut reply = if let Some((tool, arguments)) = call {
+            response_with(
                 &json!({"type":"tool_use","id":id,"name":tool,"input":{}}),
                 &json!({"type":"input_json_delta","partial_json":arguments.to_string()}),
                 "tool_use",
-            ),
-            None => response(),
+            )
+        } else {
+            let corrected = self.is_correction();
+            let text = if corrected { CORRECTED } else { DONE };
+            response_with(
+                &json!({"type":"text","text":""}),
+                &json!({"type":"text_delta","text":text}),
+                "end_turn",
+            )
         };
         if !self.is_child() {
             // Anthropic refuses thinking that follows another preamble.
@@ -183,12 +207,15 @@ async fn provider(spawn: Value, steps: Vec<Call>) -> MockServer {
     server
 }
 
-/// The three commands that can start a child.
+/// The commands that can start a child.
 #[derive(Debug, Clone, Copy)]
 enum Start<'a> {
     Run,
+    /// `verona run` with the JSON Schema in this file.
+    Schema(&'a str),
     Resume(&'a str),
-    Serve(&'a str),
+    /// `verona serve`, and how many answers the turn takes.
+    Serve(&'a str, usize),
 }
 
 struct Project {
@@ -225,9 +252,12 @@ impl Project {
     async fn send(&self, start: Start<'_>, prompt: &str) -> (String, Vec<Sent>) {
         let earlier = self.sent().await.len();
         let session = match start {
-            Start::Run => {
+            Start::Run | Start::Schema(_) => {
                 let mut run = self.command("run");
                 run.args([prompt, "-o", "json", "--permission-mode", "accept-edits"]);
+                if let Start::Schema(file) = start {
+                    run.args(["--output-schema", file]);
+                }
                 let result = completed(&run.output().await.expect("run"));
                 result["session"].as_str().expect("session id").to_owned()
             }
@@ -237,9 +267,16 @@ impl Project {
                 completed(&resume.output().await.expect("resume"));
                 session.to_owned()
             }
-            Start::Serve(session) => {
+            Start::Serve(session, answers) => {
                 let content = json!([{"kind":"text","text":prompt}]);
-                resume_and_send(&self.fixture, self.command("serve"), session, content).await;
+                resume_and_send(
+                    &self.fixture,
+                    self.command("serve"),
+                    session,
+                    content,
+                    answers,
+                )
+                .await;
                 session.to_owned()
             }
         };
@@ -337,7 +374,7 @@ async fn a_child_starts_the_same_under_run_resume_and_serve() {
         for (start, original) in [
             (Start::Run, None),
             (Start::Resume(&resumed), Some(first)),
-            (Start::Serve(&served), Some(second)),
+            (Start::Serve(&served, 1), Some(second)),
         ] {
             let case = format!("{start:?}, trusted: {trusted}");
             let (session, sent) = project.send(start, DELEGATE).await;
@@ -428,7 +465,7 @@ async fn a_child_of_a_child_gets_the_tools_that_its_parent_may_pass_on() {
 
     let (session, run) = project.send(Start::Run, DELEGATE).await;
     let (_, resume) = project.send(Start::Resume(&resumed), DELEGATE).await;
-    let (_, serve) = project.send(Start::Serve(&served), DELEGATE).await;
+    let (_, serve) = project.send(Start::Serve(&served, 1), DELEGATE).await;
     // The first child of the new session is resumed on its own.
     let child = project.child(&session);
     let (_, resumed_child) = project.send(Start::Resume(&child), NEST).await;
@@ -448,5 +485,48 @@ async fn a_child_of_a_child_gets_the_tools_that_its_parent_may_pass_on() {
         ("child", resumed_child),
     ] {
         assert_eq!(last(&sent), new, "{case}");
+    }
+}
+
+/// `--output-schema` is for the session that the command starts (#1292).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_output_schema_applies_to_no_child_or_grandchild() {
+    let schema = json!({
+        "type":"object","properties":{"count":{"type":"integer"}},
+        "required":["count"],"additionalProperties":false
+    });
+    let project = Project::new(json!({"task":NEST}), vec![]).await;
+    configure(&project.fixture, CURRENT);
+    project.write("schema.json", schema.to_string());
+    let start = Start::Schema("schema.json");
+    let (resumed, _) = project.send(start, "Hello.").await;
+    let (served, _) = project.send(start, "Hello.").await;
+
+    for start in [start, Start::Resume(&resumed), Start::Serve(&served, 2)] {
+        let (_, sent) = project.send(start, DELEGATE).await;
+        let (parent, children): (Vec<_>, Vec<_>) = sent
+            .into_iter()
+            .partition(|sent| sent.mentions(DELEGATE) > 0);
+
+        // The child spawns the grandchild, waits for it and answers.
+        let grandchild = children.iter().filter(|sent| sent.is_child()).count();
+        assert_eq!((children.len(), grandchild), (4, 1), "{start:?}");
+        for request in &children {
+            assert_eq!(request.schema(), &Value::Null, "{start:?}");
+            assert!(!request.preamble().concat().contains(INSTRUCTION));
+        }
+
+        // The parent gets the plain text, and its own plain text is refused.
+        let [spawn, _, answer, correction] = &parent[..] else {
+            panic!("{} requests, {start:?}", parent.len());
+        };
+        for request in &parent {
+            assert_eq!(request.schema(), &schema, "{start:?}");
+            assert_eq!(request.preamble(), spawn.preamble(), "{start:?}");
+        }
+        assert!(spawn.preamble().concat().contains(INSTRUCTION));
+        let (result, failed) = &answer.results()[1];
+        assert!(result.contains(DONE) && !failed, "{start:?}: {result}");
+        assert!(correction.is_correction(), "{start:?}");
     }
 }

@@ -85,4 +85,6 @@ settings, and what it runs and serves.
   every command, also when the command resumes a session. That session
   replays its own preamble, and the children that it starts begin with the
   new one. `startup_model` selects the model of a new session for the same
-  reason. ([tests](tests/run/child_setup.rs))
+  reason. The contract of `--output-schema` goes to
+  `EngineBuilder::output_contract` and not into the setup, so no child gets
+  it. ([tests](tests/run/child_setup.rs))
