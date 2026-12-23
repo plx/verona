@@ -25,6 +25,15 @@
 //!
 //! [`SystemClock`]: time::SystemClock
 //!
+//! # Pure helpers
+//!
+//! A helper that several crates share joins this crate only as a constructor
+//! or method of a type, so that its result carries what it means and the
+//! crate stays a vocabulary. [`NormalizedPath::new`] normalizes a path
+//! lexically, [`FrontMatter::split`] splits a Markdown file, and
+//! [`ByteSize::from_len`] makes a byte count of a buffer's length. A helper
+//! that does I/O belongs in the lowest crate that its users depend on.
+//!
 //! # Value types
 //!
 //! A value type wraps a primitive so that the compiler tells one concept
@@ -98,6 +107,9 @@ pub mod escape;
 pub mod fingerprint;
 pub use fingerprint::McpDescriptionId;
 
+mod front_matter;
+pub use front_matter::{FrontMatter, UnclosedFrontMatter};
+
 mod index;
 pub use index::{BlockIndex, SummaryPartIndex};
 
@@ -123,6 +135,9 @@ mod money;
 pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 
 mod newtype;
+
+mod path;
+pub use path::NormalizedPath;
 
 mod permission;
 pub use permission::{ParsePermissionModeError, PermissionMode};

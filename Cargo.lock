@@ -8383,6 +8383,7 @@ name = "verona-types"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "proptest",
  "secrecy",
  "serde",
  "serde_json",

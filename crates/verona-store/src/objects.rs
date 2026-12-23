@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
 use verona_model::id::ObjectRef;
-use verona_types::{Blake3Digest, InvalidMediaType, MediaType};
+use verona_types::{Blake3Digest, ByteSize, InvalidMediaType, MediaType};
 
 use crate::layout::staging_dir;
 
@@ -198,7 +198,7 @@ fn verify(meta: &ObjectMeta, bytes: &[u8]) -> Result<(), ObjectError> {
         digest: meta.digest,
         corruption,
     };
-    let actual_size = len_u64(bytes);
+    let actual_size = ByteSize::from_len(bytes.len()).get();
     if actual_size != meta.size {
         return Err(corrupt(Corruption::SizeMismatch {
             recorded: meta.size,
@@ -210,10 +210,6 @@ fn verify(meta: &ObjectMeta, bytes: &[u8]) -> Result<(), ObjectError> {
         return Err(corrupt(Corruption::DigestMismatch { actual }));
     }
     Ok(())
-}
-
-fn len_u64(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 /// The map behind [`MemoryObjectStore`].
@@ -265,7 +261,7 @@ impl ObjectStore for MemoryObjectStore {
         let meta = ObjectMeta {
             digest,
             media_type: media_type.clone(),
-            size: len_u64(bytes),
+            size: ByteSize::from_len(bytes.len()).get(),
         };
         objects.insert(digest, (meta.clone(), Arc::from(bytes)));
         Ok(PutOutcome {
@@ -496,7 +492,7 @@ impl ObjectStore for FsObjectStore {
                 let meta = ObjectMeta {
                     digest,
                     media_type: media_type.clone(),
-                    size: len_u64(bytes),
+                    size: ByteSize::from_len(bytes.len()).get(),
                 };
                 let created = self.write_new(&meta, |file| file.write_all(bytes))?;
                 PutOutcome {
@@ -798,7 +794,7 @@ mod tests {
         let blob = noise(24 * 1024 * 1024 + 7);
         each_store(|store| {
             let put = store.put(&MediaType::OCTET_STREAM, &blob).unwrap();
-            assert_eq!(put.meta.size, len_u64(&blob));
+            assert_eq!(put.meta.size, ByteSize::from_len(blob.len()).get());
             let object = store.get(&put.meta.digest).unwrap();
             assert_eq!(object.bytes.len(), blob.len());
             assert!(object.bytes == blob);
@@ -827,7 +823,7 @@ mod tests {
             let meta = ObjectMeta {
                 digest,
                 media_type: MediaType::OCTET_STREAM,
-                size: len_u64(&bytes),
+                size: ByteSize::from_len(bytes.len()).get(),
             };
             let phase = std::env::var(PHASE).unwrap();
             let published = store

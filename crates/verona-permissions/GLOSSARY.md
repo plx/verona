@@ -64,9 +64,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   checks the canonical path, and every link hop on the way to it, against the
   workspace, extra roots (`RootAccess`) and `ProtectedPath` patterns
   (`Protection`: `WriteOnly` or `ReadWrite`).
-  Rule path patterns (`PathPattern`, `PathAnchor`) instead see lexically
-  normalized paths and do no I/O. That normalization copies `verona-exec`'s;
-  #757 keeps one.
+  Rule path patterns (`PathPattern`, `PathAnchor`) instead see
+  [normalized paths](../../GLOSSARY.md#paths) and do no I/O.
 - **Trust record**: `WorkspaceTrust`
   (`crates/verona-permissions/src/trust.rs`) stores the host's
   `TrustStatus` (unknown, declined or trusted) for one canonical checkout in

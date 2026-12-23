@@ -99,11 +99,12 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use verona_types::NormalizedPath;
 
 use crate::process::{CommandSpec, ProcessError, ProcessOutput, Shell};
 
@@ -267,7 +268,7 @@ impl Roots {
                 reason: "the path is empty".to_owned(),
             });
         }
-        let resolved = normalize_lexically(&self.primary.join(path));
+        let resolved = NormalizedPath::new(self.primary.join(path)).into_path_buf();
         if self.contains(&resolved) {
             Ok(resolved)
         } else {
@@ -278,42 +279,13 @@ impl Roots {
 
 fn absolute_root(root: PathBuf) -> EnvResult<PathBuf> {
     if root.is_absolute() {
-        Ok(normalize_lexically(&root))
+        Ok(NormalizedPath::new(root).into_path_buf())
     } else {
         Err(EnvError::InvalidPath {
             path: root,
             reason: "a root must be an absolute path".to_owned(),
         })
     }
-}
-
-/// Removes `.` and `..` components from a path without touching any file
-/// system.
-///
-/// A `..` that would climb above the start of an absolute path is dropped,
-/// as the operating system does. A `..` at the start of a relative path is
-/// kept.
-#[must_use]
-pub fn normalize_lexically(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                Some(Component::ParentDir | Component::CurDir) | None => {
-                    out.push(component.as_os_str());
-                }
-            },
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                out.push(component.as_os_str());
-            }
-        }
-    }
-    out
 }
 
 /// The kind of object at a path.
@@ -751,15 +723,6 @@ mod tests {
             roots.display(&abs("/work/project-other/x")),
             abs("/work/project-other/x").display().to_string()
         );
-    }
-
-    #[test]
-    fn normalization_keeps_leading_parents_of_relative_paths() {
-        assert_eq!(
-            normalize_lexically(Path::new("../a/./b/..")),
-            Path::new("../a")
-        );
-        assert_eq!(normalize_lexically(&abs("/../a")), abs("/a"));
     }
 
     #[test]
