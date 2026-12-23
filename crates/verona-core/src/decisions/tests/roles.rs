@@ -9,9 +9,13 @@ use verona_config::{
 };
 use verona_decision::subq::SubqConfig;
 use verona_provider::{
-    adapter::Credentials,
+    adapter::{
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        WireDialect,
+    },
+    error::{LowerError, ProtocolError},
     event::{StopReason, Usage},
-    request::ToolChoice,
+    request::{CanonicalRequest, ToolChoice},
 };
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_types::BilledTokens;
@@ -499,4 +503,79 @@ async fn assessment_has_no_language_fallback_or_authority() {
         assert_eq!(session.state().operations, before.operations);
         assert_eq!(session.state().controls, before.controls);
     }
+}
+
+/// Lowers no request.
+#[derive(Debug)]
+struct Refusing {
+    inner: ScriptedProvider,
+    error: LowerError,
+}
+
+impl ProviderAdapter for Refusing {
+    fn info(&self) -> AdapterInfo {
+        self.inner.info()
+    }
+
+    fn capabilities(&self, model: &ModelId) -> Capabilities {
+        self.inner.capabilities(model)
+    }
+
+    fn dialect(&self, model: &ModelId) -> WireDialect {
+        self.inner.dialect(model)
+    }
+
+    fn lower(&self, _: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
+        Err(self.error.clone())
+    }
+
+    fn stream(
+        &self,
+        request: LoweredRequest,
+        credentials: Credentials,
+        cancel: CancellationToken,
+    ) -> ProviderStream {
+        self.inner.stream(request, credentials, cancel)
+    }
+}
+
+/// Only a shape that the provider cannot express is unsupported. A request
+/// that Verona built wrongly or could not encode is invalid (#791).
+#[tokio::test]
+async fn a_language_request_that_cannot_be_prepared_records_why() {
+    let unsupported = LowerError::Unsupported {
+        what: "private".into(),
+    };
+    let protocol = LowerError::Protocol(vec![ProtocolError::EmptyItem {
+        at: "decision-question".into(),
+    }]);
+    let encode = LowerError::Encode {
+        message: "private".into(),
+    };
+    for (error, status) in [
+        (unsupported, Status::Unsupported),
+        (protocol, Status::Invalid),
+        (encode, Status::Invalid),
+    ] {
+        let mut providers = RoleProviders::new(Catalog::default());
+        let inner = ScriptedProvider::new(Script::new());
+        let adapter = Arc::new(Refusing {
+            inner,
+            error: error.clone(),
+        });
+        providers.register("language", adapter, Credentials::None);
+        let registry = Registry::from_config_with_roles(&host(SETTINGS), [], providers).unwrap();
+        let result = consult(&mut fixture(), &registry, question()).await;
+        assert_eq!(result.observation.status, status, "{error:?}");
+        assert!(result.answer().is_none());
+        assert!(!format!("{result:?}").contains("private"), "{result:?}");
+    }
+
+    // The role's own parameter has the wrong type.
+    let settings = SETTINGS.replace("max_output_tokens = 64", "max_output_tokens = \"many\"");
+    let (providers, model) = language(Turn::new().text("[0.9,0.1]"));
+    let registry = Registry::from_config_with_roles(&host(&settings), [], providers).unwrap();
+    let result = consult(&mut fixture(), &registry, question()).await;
+    assert_eq!(result.observation.status, Status::Invalid);
+    assert_eq!(model.requests().len(), 0);
 }

@@ -34,9 +34,9 @@ to `verona-hooks`.
 - Registration and dispatch use [typed errors](../../REVIEW.md#errors).
   Today `Handler::run` and `Registry::register` return `String` and
   `&'static str` (#790). Errors never include a command, its arguments
-  or a settings file's contents. Today `load` preserves the location of
-  a bad URL but replaces other `Config::section` errors with a fixed
-  message, losing key, file and line (#791).
+  or a settings file's contents. An error in the `[hooks]` section names the
+  key, the file and line, and what was expected. A handler that cannot be
+  registered still has no location (#790).
 - Each documented hook point and stop reason has a production caller.
   Check the [delivery table](README.md#delivery) against
   [the engine](../verona-core/src/hooks.rs). Only a library host that

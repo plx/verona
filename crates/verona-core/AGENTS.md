@@ -38,8 +38,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
 - Log edit, capture and symbol-query failure kinds, without paths or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
-- Keep a failure's cause. Today `edit_denial` reports a failed object read
-  as "was not offered" (#791).
+- Read a frozen object with `controls::read_object` and return its error.
 
 ## Types
 

@@ -16,8 +16,7 @@ to `verona-config`.
   (`crates/verona-cli/tests/config/sections.rs`) checks each section.
 - Callers keep the `ConfigError::Invalid` that `Config::section` returns, which
   names the key, the file and the line. Use `ConfigError::redact_value` for
-  sensitive input. Today some callers, including the credential check in
-  `crates/verona-cli/src/doctor.rs`, still drop the location (#791).
+  sensitive input.
 - An error about a section in `FREE_FORM` (`src/schema.rs`) names the key,
   its source and what was expected, never the rejected value or the `-c`
   argument. `Config::section` does this for every reader. A new section with a

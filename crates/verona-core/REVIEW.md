@@ -41,8 +41,6 @@ conversions to the client protocol.
   After a crash, `recovery::reconcile` records what may have happened in one
   commit and calls no model or tool. A frozen object is read through
   `controls::read_object`, which keeps missing, corrupt and undecodable apart.
-  Today `edit_denial` (`src/scheduler/patch.rs`) reads with `.ok()` and tells
-  the model the tool "was not offered" (#791).
   ([spec 13.1](../../docs/spec/data-model.md))
 - The scheduler journals each call's permission decision before the tool
   runs, gives only allowed calls `operation.started`, and commits results

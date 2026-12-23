@@ -16,6 +16,7 @@ use verona_lsp::client::ClientOptions;
 use verona_lsp::diagnostics::Mode;
 use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
+use verona_permissions::paths::PathViolation;
 
 /// A temporary workspace, removed on drop. Its root is resolved, so it
 /// matches the resolved paths the manager records.
@@ -150,6 +151,40 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
     manager.open(&input, "installed".into()).await.unwrap();
     assert!(executable.exists());
     manager.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_path_that_cannot_be_resolved_is_not_reported_as_unmanaged() {
+    let space = Workspace::new();
+    let mut manager = Manager::new(registry(definition()), [space.root.clone()]).unwrap();
+    let looped = space.root.join("loop.txt");
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let error = manager.open(&looped, "text".into()).await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ManagerError::Path(PathViolation::SymlinkLoop { path }) if *path == looped
+        ),
+        "{error:?}"
+    );
+    fs::write(space.root.join("file"), "").unwrap();
+    let below = space.root.join("file/text.txt");
+    let error = manager.open(&below, "text".into()).await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ManagerError::Path(PathViolation::Unresolvable { path, .. }) if *path == below
+        ),
+        "{error:?}"
+    );
+    // A path that resolves can still have no server.
+    let other = space.root.join("text.unknown");
+    let error = manager.open(&other, "text".into()).await.unwrap_err();
+    assert!(
+        matches!(&error, ManagerError::Unmanaged(path) if *path == other),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]

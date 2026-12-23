@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use verona_catalog::model::Catalog;
 use verona_config::{
     env_snapshot::{BaseUrlError, EnvSnapshot},
@@ -172,6 +172,19 @@ impl BuiltinProvider {
     }
 }
 
+/// Why [`BuiltinProvider::adapter`] could not build `provider`'s transport,
+/// for a role-resolution trace or a report. Only the endpoint validator
+/// guarantees that its whole chain is safe there, so any other cause stays
+/// out.
+pub(crate) fn transport_failure(provider: &ProviderId, error: anyhow::Error) -> String {
+    let context = format!("invalid {provider} transport settings");
+    if error.is::<BaseUrlError>() {
+        format!("{:#}", error.context(context))
+    } else {
+        context
+    }
+}
+
 /// The ids of the built-in providers, in the default provider order.
 pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
     let mut ids = [""; BuiltinProvider::ALL.len()];
@@ -310,10 +323,7 @@ impl HeadlessProviders {
         refreshable: bool,
         chat: &chat::Clients,
     ) -> Result<Self> {
-        let credentials = host
-            .get_section::<CredentialsConfig>()
-            .map_err(|_| anyhow!("invalid host credential configuration"))?
-            .unwrap_or_default();
+        let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
         let secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         let resolver = CredentialResolver::new(credentials);
@@ -331,14 +341,7 @@ impl HeadlessProviders {
                     match builtin.cataloged(super::env_snapshot(), Some(&shared)) {
                         Ok(pair) => pair,
                         Err(error) => {
-                            let context = format!("invalid {provider} transport settings");
-                            // Only the endpoint validator guarantees its whole
-                            // chain is safe in a role-resolution trace.
-                            let reason = if error.is::<BaseUrlError>() {
-                                format!("{:#}", error.context(context))
-                            } else {
-                                context
-                            };
+                            let reason = transport_failure(&id, error);
                             unavailable.insert(id, reason);
                             continue;
                         }

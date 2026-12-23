@@ -7,7 +7,10 @@ mod claude;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use serde::{Deserialize, Deserializer};
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error as _, Unexpected},
+};
 use verona_config::{
     load::{Config, ConfigError},
     schema::HOOKS,
@@ -26,10 +29,11 @@ pub(crate) use claude::Selector;
 #[derive(Debug, thiserror::Error)]
 #[expect(clippy::error_impl_error, reason = "renamed by #790")]
 pub enum Error {
-    /// An invalid HTTP endpoint, with its setting and source location.
+    /// The configuration layers or the `[hooks]` section are invalid. The
+    /// error names the key, where it is set and what was expected there.
     #[error(transparent)]
-    Endpoint(Box<ConfigError>),
-    /// An invalid or unavailable trusted layer.
+    Config(Box<ConfigError>),
+    /// A handler that the `[hooks]` section declares cannot be registered.
     #[error("invalid hook settings: {0}")]
     Settings(&'static str),
     /// A Claude settings file could not be loaded or interpreted safely.
@@ -54,18 +58,32 @@ struct Settings {
 /// long for the platform's clock.
 type Timeout = Secs<1>;
 
-// Internally tagged enums lose the field path in TOML errors. The one
-// diagnostic we forward must identify the field and contain no input.
-const INVALID_URL: &str = "invalid hooks.handlers.url";
+// `Config::section` keeps what an error expected and drops the rejected value
+// (#791). An error inside an internally tagged enum has no field path, so the
+// key that it names is the whole list. Say which field is wrong.
+fn handler_name<'de, D: Deserializer<'de>>(input: D) -> Result<HandlerName, D::Error> {
+    HandlerName::deserialize(input).map_err(|_| {
+        D::Error::invalid_value(
+            Unexpected::Other("name"),
+            &"`hooks.handlers.name` to be nonblank text",
+        )
+    })
+}
 
 fn handler_url<'de, D: Deserializer<'de>>(input: D) -> Result<HttpEndpoint<HookUrl>, D::Error> {
-    HttpEndpoint::deserialize(input).map_err(|_| serde::de::Error::custom(INVALID_URL))
+    HttpEndpoint::deserialize(input).map_err(|_| {
+        D::Error::invalid_value(
+            Unexpected::Other("URL"),
+            &"`hooks.handlers.url` to be an HTTP or HTTPS URL without a user name, password or fragment",
+        )
+    })
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Definition {
     Command {
+        #[serde(deserialize_with = "handler_name")]
         name: HandlerName,
         point: Point,
         command: String,
@@ -74,6 +92,7 @@ enum Definition {
         failure_policy: Option<FailurePolicy>,
     },
     Http {
+        #[serde(deserialize_with = "handler_name")]
         name: HandlerName,
         point: Point,
         #[serde(deserialize_with = "handler_url")]
@@ -82,6 +101,7 @@ enum Definition {
         failure_policy: Option<FailurePolicy>,
     },
     VerifyUntilGreen {
+        #[serde(deserialize_with = "handler_name")]
         name: HandlerName,
         command: String,
         args: Option<Vec<String>>,
@@ -180,15 +200,9 @@ pub fn load(
 ) -> Result<Registry, Error> {
     let settings = config
         .execution_settings()
-        .map_err(|_| Error::Settings("cannot select trusted layers"))?
+        .map_err(|error| Error::Config(Box::new(error)))?
         .section::<Settings>(&HOOKS)
-        .map_err(|error| {
-            if matches!(&error, ConfigError::Invalid {message, ..} if message == INVALID_URL) {
-                Error::Endpoint(Box::new(error.without_override_value()))
-            } else {
-                Error::Settings("check [hooks] and [[hooks.handlers]] fields")
-            }
-        })?
+        .map_err(|error| Error::Config(Box::new(error)))?
         .unwrap_or_default();
     let mut registry = Registry::default();
     if let Some(maximum) = settings.max_continuations {

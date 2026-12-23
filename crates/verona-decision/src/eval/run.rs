@@ -398,7 +398,7 @@ pub enum Status {
     Answered,
     /// Provider rejected this shape.
     Unsupported,
-    /// Malformed or mismatched output.
+    /// Malformed or mismatched output, or a request that could not be built.
     Invalid,
     /// Service refused the current rate.
     RateLimited,

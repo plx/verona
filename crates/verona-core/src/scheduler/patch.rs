@@ -18,6 +18,10 @@ use verona_tools_fs::visibility::AgentAccess;
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
 use super::{AgentLoop, Refusal, stricter};
+use crate::{
+    controls::{SettingsError, read_object},
+    prepare::FrozenModelConfig,
+};
 use verona_types::PermissionMode;
 
 pub(super) struct Arguments {
@@ -294,17 +298,23 @@ impl AgentLoop {
         (checked, named.into_iter().collect())
     }
 
+    /// The refusal for an edit tool that `invocation` was not offered.
+    ///
+    /// # Errors
+    ///
+    /// The frozen model configuration, which says what was offered, could not
+    /// be read. That is a fault of the store and not a mistake of the model.
     pub(super) fn edit_denial(
         &self,
         invocation: verona_model::id::InvocationId,
         name: &str,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, SettingsError> {
         if !matches!(name, "apply_patch" | "edit" | "multi_edit") {
-            return None;
+            return Ok(None);
         }
         if self.setup.preamble.editing.is_none() {
             // Old epochs must keep the interface that was actually frozen.
-            return (name == "apply_patch"
+            return Ok((name == "apply_patch"
                 && !self
                     .setup
                     .preamble
@@ -312,24 +322,13 @@ impl AgentLoop {
                     .tools
                     .iter()
                     .any(|t| t.spec.name() == name))
-            .then(|| "apply_patch is unavailable in this epoch".into());
+            .then(|| "apply_patch is unavailable in this epoch".into()));
         }
         let Some(record) = self.session.state().invocations.get(invocation) else {
-            return Some(format!("{name} requires a recorded invocation"));
+            return Ok(Some(format!("{name} requires a recorded invocation")));
         };
-        let style = self
-            .session
-            .store()
-            .get(record.input.model_config_ref.as_digest())
-            .ok()
-            .and_then(|o| {
-                serde_json::from_slice::<crate::prepare::FrozenModelConfig>(&o.bytes).ok()
-            })
-            .and_then(|f| f.edit_style);
-        if style.is_some_and(|s| s.offers(name)) {
-            None
-        } else {
-            Some(format!("{name} was not offered to this invocation"))
-        }
+        let config: FrozenModelConfig = read_object(&self.session, record.input.model_config_ref)?;
+        let offered = config.edit_style.is_some_and(|style| style.offers(name));
+        Ok((!offered).then(|| format!("{name} was not offered to this invocation")))
     }
 }
