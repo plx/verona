@@ -23,6 +23,7 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::r#loop::LoopSetup;
+use crate::prepare::RequestPreamble;
 
 pub(crate) use inputs::{commit_inputs, notice, shown_inputs};
 pub(crate) use lifecycle::{ScopeCall, separate_decision};
@@ -73,20 +74,32 @@ impl LoopSetup {
     /// Returns the conflicting name when a registered tool already owns it.
     pub fn with_scope_tools(mut self) -> Result<Self, RegistryError> {
         let registry = Arc::make_mut(&mut self.tools);
-        for (command, tool) in TOOLS.iter() {
+        for (_, tool) in TOOLS.iter() {
             registry.register(ToolOrigin::Builtin, tool.clone())?;
-            self.preamble.base.tools.push(ToolDefinition::function(
+        }
+        self.preamble.declare_scope_tools();
+        Ok(self)
+    }
+}
+
+impl RequestPreamble {
+    /// Advertises scope operations and their guidance.
+    /// [`LoopSetup::with_scope_tools`] does this for the setup's own preamble.
+    /// Call it once on another preamble that is used with that setup, such as
+    /// a child's (#1294).
+    pub fn declare_scope_tools(&mut self) {
+        for (command, _) in TOOLS.iter() {
+            self.base.tools.push(ToolDefinition::function(
                 PreambleSource::Tool(command.name()),
                 command.name(),
                 command.description(),
                 command.input_schema(),
             ));
         }
-        self.preamble.base.system.push(SystemBlock::new(
+        self.base.system.push(SystemBlock::new(
             PreambleSource::Block("scope-guidance"),
             SCOPE_GUIDANCE,
         ));
-        Ok(self)
     }
 }
 

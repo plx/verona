@@ -31,8 +31,7 @@ use verona_model::{
 };
 use verona_provider::adapter::SourceMap;
 use verona_store::{
-    catalog::Catalog,
-    layout::{CATALOG_FILE, OBJECTS_DIR, session_file},
+    layout::{OBJECTS_DIR, session_file},
     objects::{FsObjectStore, Object},
     projections::{ProjectionError, Projections, open_read_only, session_events},
     schema::StoreOptions,
@@ -139,12 +138,20 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
     let sessions = if let Some(id) = args.session {
         vec![id]
     } else {
-        let catalog = open_read_only(&project.join(CATALOG_FILE), &StoreOptions::default())
-            .with_context(|| format!("opening the catalog in {}", project.display()))?;
-        let mut records = Catalog::read_sessions(&catalog)?;
-        records.retain(|r| r.created_at.is_some());
-        records.sort_by_key(|r| std::cmp::Reverse((r.last_used_at, r.session_id)));
-        records.into_iter().map(|r| r.session_id).collect()
+        let found = crate::sessions::find_current(project)?;
+        // A search by invocation ID needs no newest session, so it can pass
+        // over one that cannot be read.
+        if matches!(
+            args.view,
+            View::Invocation { .. } | View::Diff(diff::Target::Invocations { .. })
+        ) {
+            found.search_order()
+        } else {
+            let rows = found
+                .newest_first()
+                .context("finding the most recently used session; use --session to choose one")?;
+            rows.into_iter().map(|r| r.session_id).collect()
+        }
     };
     let first = sessions
         .first()

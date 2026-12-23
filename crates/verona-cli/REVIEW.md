@@ -83,8 +83,11 @@ settings, and what it runs and serves.
   before the runtime (#1181).
 - `assemble` (`src/run/setup.rs`) builds the preamble of a new session for
   every command, also when the command resumes a session. That session
-  replays its own preamble, and the children that it starts begin with the
-  new one. `startup_model` selects the model of a new session for the same
-  reason. The contract of `--output-schema` goes to
+  replays its own preamble. `startup_model` selects the model of a new session
+  for the same reason. Each new child gets a preamble for the model that it
+  starts on (`child_preamble`). `Prompts::load` reads what the preambles have
+  in common, once for each command. A file, Git or clock read in
+  `Prompts::preamble` would give two children on one model different prompts,
+  and the provider's cache would miss. The contract of `--output-schema` goes to
   `EngineBuilder::output_contract` and not into the setup, so no child gets
   it. ([tests](tests/run/child_setup.rs))

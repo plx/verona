@@ -108,6 +108,20 @@ enum Values {
     },
 }
 
+impl Values {
+    fn child_role(
+        selection: &crate::api::ChildRole,
+        inherited: &BTreeMap<RoleId, ModelOverride>,
+    ) -> Self {
+        let role = selection.role.clone();
+        let mut overrides = inherited.clone();
+        if let Some(pin) = &selection.model {
+            overrides.insert(role.clone(), pin.clone());
+        }
+        Self::ChildRole { role, overrides }
+    }
+}
+
 pub(crate) fn loop_catalog_ref(
     value: serde_json::Value,
 ) -> Result<Option<ObjectRef>, serde_json::Error> {
@@ -308,6 +322,16 @@ impl SessionSettings {
             },
         }
         Ok(())
+    }
+
+    /// These settings with what [`Session::inherit_child_role`] records.
+    pub(crate) fn with_child_role(
+        mut self,
+        selection: &crate::api::ChildRole,
+        inherited: &BTreeMap<RoleId, ModelOverride>,
+    ) -> Result<Self, SettingsError> {
+        self.apply(Values::child_role(selection, inherited))?;
+        Ok(self)
     }
 
     fn apply_layer(&mut self, values: &toml::Table) -> Result<(), SettingsError> {
@@ -536,14 +560,9 @@ impl Session {
         inherited: &BTreeMap<RoleId, ModelOverride>,
         cause: EventRef,
     ) -> Result<(), SettingsError> {
-        let role = selection.role.clone();
-        let mut overrides = inherited.clone();
-        if let Some(pin) = &selection.model {
-            overrides.insert(role.clone(), pin.clone());
-        }
         let draft = self
             .settings_draft(
-                &Values::ChildRole { role, overrides },
+                &Values::child_role(selection, inherited),
                 ConfigLayer::Invocation,
                 ActorRef::Harness,
                 "child role selection".into(),

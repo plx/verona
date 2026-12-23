@@ -14,6 +14,8 @@ mod context;
 mod decisions;
 #[path = "inspect/diffs.rs"]
 mod diffs;
+#[path = "inspect/newest.rs"]
+mod newest;
 #[path = "inspect/settings.rs"]
 mod settings;
 #[path = "inspect/transitions.rs"]
@@ -72,13 +74,17 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
+        self.command("inspect", args)
+    }
+
+    fn command(&self, name: &str, args: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_verona"))
             .current_dir(&self.root)
             .env("VERONA_HOME", self.root.join("home"))
-            .arg("inspect")
+            .arg(name)
             .args(args)
             .output()
-            .expect("execute inspector")
+            .expect("run verona")
     }
 
     fn output(&self, args: &[&str]) -> String {
@@ -473,7 +479,7 @@ fn inspecting_a_missing_project_creates_nothing() {
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("catalog")
+            .contains("this project has no recorded sessions")
     );
     assert!(!fixture.root.join("home").exists());
 }
