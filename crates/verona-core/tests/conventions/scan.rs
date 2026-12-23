@@ -15,7 +15,9 @@
 //! - the message of each struct and enum variant whose type derives
 //!   `Error`, with its fields and the one that thiserror's `source()`
 //!   returns, and every type that implements `Error` by hand, which R8 looks
-//!   at (#739, #1185).
+//!   at (#739, #1185);
+//! - what the public functions return, with the type aliases and imports that
+//!   say what those types are, which R10 looks at ([`returns`], #790).
 //!
 //! [`ledger`] records migrations before the definition checks skip deprecated
 //! items. Literals in attributes, such as doc comments, serde
@@ -24,6 +26,7 @@
 
 pub(crate) mod ledger;
 pub(crate) mod logging;
+pub(crate) mod returns;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -312,6 +315,7 @@ pub(crate) struct Facts {
     pub(crate) bindings: Vec<Binding>,
     pub(crate) error_messages: Vec<ErrorMessage>,
     pub(crate) error_impls: Vec<ErrorImpl>,
+    pub(crate) signatures: returns::Signatures,
     /// Each crate's workspace dependencies, from its manifest rather than
     /// its files: normal and build dependencies, target-specific ones
     /// included. Cargo allows a dev-dependency cycle, so dev-dependencies
@@ -360,6 +364,9 @@ impl Facts {
                 e.test |= file_is_test;
                 e
             }));
+        if !file_is_test {
+            self.signatures.extend(other.signatures);
+        }
     }
 
     /// Turns each call to a type-defining workspace macro into the
@@ -825,6 +832,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
 
     fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
         self.logging_use(i);
+        self.signature_use(i);
         visit::visit_item_use(self, i);
     }
 
@@ -866,6 +874,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     }
 
     fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        self.returned_by_fn(i);
         let test = self.enter(&i.attrs, format!("fn {}", i.sig.ident));
         visit::visit_item_fn(self, i);
         self.leave(test);
@@ -899,6 +908,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
             .and_then(|(path, _)| path.segments.last())
             .is_some_and(|s| s.ident == "Error");
         let test = self.enter(&i.attrs, format!("impl {name}"));
+        self.returned_by_impl(i, &name);
         if implements_error {
             self.facts.error_impls.push(ErrorImpl {
                 name,
@@ -912,6 +922,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
         self.def(Kind::Trait, &i.ident, &i.vis, &i.attrs, None);
         let test = self.enter(&i.attrs, format!("trait {}", i.ident));
+        self.returned_by_trait(i);
         visit::visit_item_trait(self, i);
         self.leave(test);
     }
@@ -1025,6 +1036,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
 
     fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
         self.logging_alias(i);
+        self.signature_alias(i);
         self.def(Kind::TypeAlias, &i.ident, &i.vis, &i.attrs, None);
         visit::visit_item_type(self, i);
     }

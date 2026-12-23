@@ -163,7 +163,7 @@ fn every_dialect_survives_the_journal() {
 
 /// An agent that hands off on its first request: the main model accepts far
 /// less input than the context holds, and a compaction model summarizes it.
-fn compacting(s: Session, adapter: Arc<ScriptedProvider>) -> AgentLoop {
+pub(super) fn compacting(s: Session, adapter: Arc<ScriptedProvider>) -> AgentLoop {
     use crate::r#loop::{LoopConfig, LoopSetup};
     use crate::roles::RoleProviders;
     use verona_config::layer::{Layer, LayerData};

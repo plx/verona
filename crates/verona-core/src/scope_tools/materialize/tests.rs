@@ -2,6 +2,7 @@
 
 mod costs;
 mod dialect;
+mod errors;
 
 use std::sync::Arc;
 
@@ -741,7 +742,7 @@ fn a_committed_middle_fold_accepts_only_ordered_local_entries_before_its_copied_
     ] {
         let bad = trace(&s, event, &ids, 0, true);
         assert_eq!(
-            render(&bad).unwrap_err().0,
+            render(&bad).unwrap_err().to_string(),
             format!(
                 "entry {outside} is outside the ordered trace region for {}",
                 outcome.attempt_id
@@ -751,7 +752,7 @@ fn a_committed_middle_fold_accepts_only_ordered_local_entries_before_its_copied_
     let mut foreign = outcome.projections[0].clone();
     foreign.selected_entries[1].session_id = s.next_id();
     assert_eq!(
-        render(&foreign).unwrap_err().0,
+        render(&foreign).unwrap_err().to_string(),
         format!(
             "entry {answer} is outside the ordered trace region for {}",
             outcome.attempt_id
@@ -1007,7 +1008,10 @@ fn a_rebuilt_trace_resolves_its_archived_opening_marker_and_selected_entries() {
         .with_state(state)
         .trace(entry, outcome, &wrong_epoch, None, closure.disposition)
         .unwrap_err();
-    assert_eq!(error.0, format!("missing covered path for {attempt}"));
+    assert_eq!(
+        error.to_string(),
+        format!("missing covered path for {attempt}")
+    );
 }
 
 #[test]

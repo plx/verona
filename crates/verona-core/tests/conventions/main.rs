@@ -43,6 +43,9 @@
 //!   should be the source.
 //! - R9 ([`rules::r9`], #1067) protects the checked logging facade. Check
 //!   written backend uses, including tests, and exact Cargo declarations.
+//! - R10 ([`rules::r10`], #790): a public function or a public trait's method
+//!   in a library crate does not return a `Result` whose error is a string,
+//!   also when a type alias hides it.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code. Every backticked `crates/...` path in
@@ -390,6 +393,11 @@ fn shared_names_are_spelled_out_in_one_crate() {
 #[test]
 fn error_messages_leave_out_their_source() {
     check("R8");
+}
+
+#[test]
+fn public_functions_return_typed_errors() {
+    check("R10");
 }
 
 #[test]

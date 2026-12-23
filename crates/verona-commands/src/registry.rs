@@ -15,6 +15,7 @@ use std::{
 };
 use thiserror::Error;
 use verona_config::paths::StorageLayout;
+use verona_tools::result::ToolError;
 use verona_types::error::ErrorChain;
 
 /// Provenance of the command shown in a client.
@@ -100,12 +101,12 @@ pub enum RegistryError {
     #[error(transparent)]
     Render(#[from] command::CommandError),
     /// An MCP server rejected the prompt or the connection failed.
-    #[error("MCP prompt {name}: {reason}")]
+    #[error("MCP prompt {name}")]
     Mcp {
         /// Qualified invocation name.
         name: String,
         /// Server or transport error.
-        reason: String,
+        source: ToolError,
     },
 }
 
@@ -338,9 +339,9 @@ impl Registry {
                     self.clients[server]
                         .get(prompt, values)
                         .await
-                        .map_err(|reason| RegistryError::Mcp {
+                        .map_err(|source| RegistryError::Mcp {
                             name: name.into(),
-                            reason,
+                            source,
                         })?;
                 Ok(Invocation::Mcp { messages })
             }

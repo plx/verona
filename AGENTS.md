@@ -40,7 +40,8 @@ tracks the build, and each task issue names the crate and files it owns.
   at the site, in a comment or a lint's `#[expect]` reason.
 - A library crate's public functions and public trait methods return a
   `thiserror` type, never `Result<_, String>` or `Result<_, &'static str>`.
-  Only `verona-cli` uses `anyhow`, and `deny.toml` rejects it elsewhere.
+  The conventions test follows type aliases to find these. Only `verona-cli`
+  uses `anyhow`, and `deny.toml` rejects it elsewhere.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.
