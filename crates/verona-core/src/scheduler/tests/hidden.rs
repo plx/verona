@@ -343,6 +343,47 @@ async fn a_file_that_is_hidden_during_the_approval_is_refused_by_its_tool() {
     assert!(!dir.path().join("secret.txt").exists());
 }
 
+/// macOS volumes ignore letter case by default, so a call can spell a hidden
+/// path in another case without a link to follow.
+#[tokio::test]
+async fn another_letter_case_of_a_hidden_path_is_hidden() {
+    let dir = workspace();
+    let key = "VAULT/key.txt";
+    if !dir.path().join(key).exists() {
+        // A volume that tells case apart has no such spelling.
+        return;
+    }
+    let calls = [
+        ("read", json!({"path": key})),
+        ("write", json!({"path": key, "content": "new"})),
+        ("lsp", json!({"path": key, "operation": "document_symbols"})),
+        ("lsp_diagnostics", json!({"path": key})),
+    ];
+    let patches = [("apply_patch", patch("*** Delete File: VAULT/key.txt"))];
+    for calls in [&calls[..], &patches] {
+        let visibility = PathVisibility::default();
+        let (agent, operations, asked) =
+            run(dir.path(), calls, visibility, None, Person::default()).await;
+        assert_eq!(asked, [""; 0]);
+        for (id, (tool, _)) in operations.into_iter().zip(calls) {
+            let denial = recorded(&agent, id)["denial"].to_string();
+            let expected = format!("\"`{key}` is excluded by a .veronaignore file, ");
+            assert!(denial.starts_with(&expected), "{tool}: {denial}");
+        }
+        // An edit that ran all the same would get no diagnostics.
+        let target = agent
+            .diagnostic_path(
+                &json!({"path": key}),
+                agent.shared_environment(),
+                agent.tool_paths().unwrap().as_ref(),
+                &Matcher::new(&RuleSet::new(), PathBases::default()).unwrap(),
+                PermissionMode::Default,
+            )
+            .await;
+        assert!(!target.unwrap().readable);
+    }
+}
+
 /// A patch is refused for any one of its paths, and a path for any name that
 /// its links give it.
 #[cfg(unix)]

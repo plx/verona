@@ -45,8 +45,9 @@ conversions to the client protocol.
 - Nobody is asked to approve a call that would be refused anyway.
   `checked_arguments` (`src/scheduler/patch.rs`) refuses a path that the path
   policy or `SchedulerConfig::visibility` rules out before `resolve_permission`
-  runs. Both see the path that `tool_info` declares and every path in a patch.
-  The filter does not see a shell's `cwd`, since its command can go anywhere.
+  runs. Both see the path that `tool_info` declares and every path in a patch,
+  as the call spells it and in its canonical form. The filter does not see a
+  shell's `cwd`, since its command can go anywhere.
   ([#873](https://github.com/plx/verona/issues/873))
 - Every `ToolResult` passes through `redact::result`
   (`src/scheduler/redact.rs`) before the journal or the spill store sees

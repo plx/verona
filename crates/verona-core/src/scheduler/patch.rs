@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    iter,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -33,6 +34,8 @@ pub(super) struct Arguments {
 struct NamedPath {
     /// The path resolved lexically inside the environment's roots.
     absolute: PathBuf,
+    /// The canonical path that the path policy allowed.
+    canonical: PathBuf,
     /// The path as the call's tool shows it in a refusal.
     shown: String,
 }
@@ -139,6 +142,7 @@ fn evaluate(
             let named = targets.into_iter().map(|target| NamedPath {
                 shown: target.given.display().to_string(),
                 absolute: target.absolute,
+                canonical: target.checked.canonical().to_owned(),
             });
             (checked, named.collect())
         }
@@ -155,12 +159,18 @@ fn evaluate(
     }
 }
 
-/// The path that a call to a tool other than `apply_patch` names, in `env`.
+/// The path that a call to a tool other than `apply_patch` names, in `env`,
+/// for which the path policy gave `checked`.
 ///
 /// It is `None` for a tool that runs a command. Such a tool names the
 /// directory that the command starts in, and the command can go anywhere from
 /// there without asking the filter.
-fn named_path(info: &ToolInfo, call: &ToolCallBlock, env: &SharedEnvironment) -> Option<NamedPath> {
+fn named_path(
+    info: &ToolInfo,
+    call: &ToolCallBlock,
+    env: &SharedEnvironment,
+    checked: &CheckedPath,
+) -> Option<NamedPath> {
     if info.command_arg.is_some() {
         return None;
     }
@@ -177,7 +187,11 @@ fn named_path(info: &ToolInfo, call: &ToolCallBlock, env: &SharedEnvironment) ->
     } else {
         given.to_owned()
     };
-    Some(NamedPath { absolute, shown })
+    Some(NamedPath {
+        absolute,
+        canonical: checked.canonical().to_owned(),
+        shown,
+    })
 }
 
 impl AgentLoop {
@@ -185,8 +199,9 @@ impl AgentLoop {
     /// permission rules and what the model may see.
     ///
     /// A call that names a hidden path is refused here, so that nobody is
-    /// asked to approve a call that its tool then refuses. The tool asks the
-    /// filter again when it runs, since the files can change in between.
+    /// asked to approve a call that its tool then refuses. The file tools and
+    /// `lsp` ask the filter again when they run, since the files can change in
+    /// between.
     pub(super) async fn checked_arguments(
         &self,
         info: &ToolInfo,
@@ -197,9 +212,9 @@ impl AgentLoop {
         mode: PermissionMode,
     ) -> Arguments {
         let (mut checked, named) = self.ruled_arguments(info, call, matcher, paths, env, mode);
-        // The caller gives no path policy for a call that it refuses already.
+        // There is no path to ask about unless the path policy allowed it. The
+        // caller gives no policy for a call that it refuses already.
         if checked.denied.is_none()
-            && paths.is_some()
             && let Some(env) = env
         {
             checked.denied = self.hidden_path(info, &named, env).await;
@@ -208,6 +223,10 @@ impl AgentLoop {
     }
 
     /// The refusal for the first of these paths that the model may not see.
+    ///
+    /// The filter follows the links in a path itself, and takes each name as
+    /// spelled. The canonical path also has the letter case that the disk
+    /// has, which another spelling can differ from on macOS.
     async fn hidden_path(
         &self,
         info: &ToolInfo,
@@ -221,11 +240,14 @@ impl AgentLoop {
             AgentAccess::Read
         };
         for path in named {
-            let reason = visibility
-                .reason_to_refuse(env.as_ref(), &path.absolute, &path.shown, access)
-                .await;
-            if let Some(reason) = reason {
-                return Some(Refusal::permission(reason));
+            let stored = (path.canonical != path.absolute).then_some(&path.canonical);
+            for name in iter::once(&path.absolute).chain(stored) {
+                let reason = visibility
+                    .reason_to_refuse(env.as_ref(), name, &path.shown, access)
+                    .await;
+                if let Some(reason) = reason {
+                    return Some(Refusal::permission(reason));
+                }
             }
         }
         None
@@ -259,6 +281,9 @@ impl AgentLoop {
                 Some(Err(denied)) => (None, Some(denied)),
             };
         let decision = super::call_decision(matcher, info, call, &args, path.as_ref(), mode);
+        let named = env
+            .zip(path.as_ref())
+            .and_then(|(env, checked)| named_path(info, call, env, checked));
         let checked = Arguments {
             args,
             decision,
@@ -266,7 +291,6 @@ impl AgentLoop {
             access: None,
             path,
         };
-        let named = env.and_then(|env| named_path(info, call, env));
         (checked, named.into_iter().collect())
     }
 

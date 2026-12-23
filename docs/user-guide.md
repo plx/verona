@@ -787,10 +787,13 @@ refused because it cannot be checked. The check happens before the tool opens
 the file, so it does not see a link that changes in the meantime.
 
 Verona refuses a call that names an excluded path before it asks for approval,
-so nobody has to answer a question that changes nothing. The tool checks the
-path again when it runs, because a file can become excluded while a call waits
-for an answer. A shell command that starts in an excluded directory is not
-refused. It goes through the usual approval.
+so nobody has to answer a question that changes nothing. This check also looks
+at the name that the disk has for the path. So on a file system that ignores
+letter case, as macOS uses by default, `SECRETS/key` is refused when
+`secrets/` is excluded. The file tools and `lsp` check the path again when they
+run, because a file can become excluded while a call waits for an answer. A
+shell command that starts in an excluded directory is not refused. It goes
+through the usual approval.
 
 Nothing in a session lifts the refusal: no permission rule, permission mode
 or approval, and no instruction in the conversation. To give the agent a
