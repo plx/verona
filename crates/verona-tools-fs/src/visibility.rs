@@ -33,6 +33,13 @@
 //!   link among them, so it can show a link that leads to a hidden file.
 //! - A name is judged by the rules of the deepest root that contains it. One
 //!   in no root is left to path protection.
+//! - A pattern, also one that starts with `!`, matches whatever the case and
+//!   the Unicode composition where the file system ignores case (#1296). That
+//!   is on macOS and Windows ([`NormalizedPath::HOST_IGNORES_CASE`]), and
+//!   elsewhere when a directory also finds its ignore file under a name in
+//!   another case. Each name of a path is judged both as given and as the
+//!   file system spells it, so no other spelling of an entry that is there
+//!   gets past.
 //! - An ignore file that is there and cannot be read might hide anything in
 //!   its directory and below it, so all of that is refused until a person
 //!   fixes or removes the file (#1295). That goes for a file with a line that
@@ -74,6 +81,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -81,8 +89,10 @@ use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ::ignore::{DirEntry, Match, WalkBuilder};
 use verona_exec::env::{Environment, FileKind, Roots};
 use verona_tools::result::ToolError;
-use verona_types::IgnoreFileName;
 use verona_types::links::{Hop, LinkWalk, MAX_LINK_HOPS, TooManyLinks};
+use verona_types::{IgnoreFileName, NormalizedPath};
+
+mod spelling;
 
 /// Which paths the model may see. See the [module documentation](self).
 ///
@@ -100,6 +110,9 @@ use verona_types::links::{Hop, LinkWalk, MAX_LINK_HOPS, TooManyLinks};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathVisibility {
     ignore_files: Vec<IgnoreFileName>,
+    /// Whether every pattern ignores case. Otherwise a pattern does so only
+    /// where the file system is seen to.
+    ignores_case: bool,
 }
 
 impl Default for PathVisibility {
@@ -129,7 +142,18 @@ impl PathVisibility {
     pub const fn from_ignore_files(names: Vec<IgnoreFileName>) -> Self {
         Self {
             ignore_files: names,
+            ignores_case: NormalizedPath::HOST_IGNORES_CASE,
         }
+    }
+
+    /// Sets whether patterns ignore case wherever the ignore file is. Defaults
+    /// to [`NormalizedPath::HOST_IGNORES_CASE`], as path protection does. When
+    /// it is `false`, the patterns of an ignore file still ignore case if the
+    /// directory of that file does.
+    #[must_use]
+    pub const fn case_insensitive(mut self, yes: bool) -> Self {
+        self.ignores_case = yes;
+        self
     }
 
     /// Hides nothing.
@@ -279,8 +303,9 @@ impl PathVisibility {
     }
 
     /// Checks each name of a path, the first of which is the path as spelled
-    /// and the last where it leads. Returns the rules for the names of the
-    /// file itself, or how the path is hidden. This reads ignore files.
+    /// and the last where it leads, also as the file system spells it. Returns
+    /// the rules for the names of the file itself, or how the path is hidden.
+    /// This reads ignore files.
     fn judge_blocking(&self, roots: &Roots, names: &[Name]) -> Result<Vec<Rules>, AgentExclusion> {
         let (mut judged, mut hidden) = (Vec::new(), Vec::new());
         let mut unreadable = None;
@@ -289,18 +314,21 @@ impl PathVisibility {
             if names[..at].contains(name) {
                 continue;
             }
-            let Some(mut rules) = self.rules_for(roots, &name.path) else {
-                continue;
-            };
-            let found = match rules.hide(Path::new(""), name.is_dir) {
-                Ok(false) if name.is_entered => rules.hide_inside(Path::new("")),
-                found => found,
-            };
-            match found {
-                Ok(true) => hidden.push(name),
-                Ok(false) if name.is_end => judged.push(rules),
-                Ok(false) => {}
-                Err(file) => unreadable = unreadable.or(Some(file)),
+            let stored = spelling::stored(&name.path);
+            for path in iter::once(&name.path).chain(&stored) {
+                let Some(mut rules) = self.rules_for(roots, path) else {
+                    continue;
+                };
+                let found = match rules.hide(Path::new(""), name.is_dir) {
+                    Ok(false) if name.is_entered => rules.hide_inside(Path::new("")),
+                    found => found,
+                };
+                match found {
+                    Ok(true) => hidden.push(name),
+                    Ok(false) if name.is_end => judged.push(rules),
+                    Ok(false) => {}
+                    Err(file) => unreadable = unreadable.or(Some(file)),
+                }
             }
         }
         let is_hidden = |name: Option<&Name>| name.is_some_and(|name| hidden.contains(&name));
@@ -324,7 +352,7 @@ impl PathVisibility {
         let by_file = self
             .ignore_files
             .iter()
-            .map(|file| Matcher::new(root, file));
+            .map(|file| Matcher::new(root, file, self.ignores_case));
         Some(Rules {
             path: path.strip_prefix(root).ok()?.to_path_buf(),
             by_file: by_file.collect(),
@@ -348,6 +376,7 @@ impl PathVisibility {
         match self.follow(env, dir, true, true).await {
             Ok(names) => Ok(VisibleWalk {
                 dir: dir.to_path_buf(),
+                ignores_case: self.ignores_case || names.iter().any(Rules::ignore_case),
                 filter: self.clone(),
                 roots: env.roots().clone(),
                 names: Arc::new(Mutex::new(names)),
@@ -495,6 +524,17 @@ impl Rules {
         self.ask(below, |matcher, path| Ok(matcher.rules_in(path)?.is_none()))
     }
 
+    /// Whether any pattern read so far ignores case.
+    fn ignore_case(&self) -> bool {
+        let read = self
+            .by_file
+            .iter()
+            .flat_map(|matcher| matcher.dirs.values());
+        read.flatten()
+            .flatten()
+            .any(|patterns| patterns.layers().any(|layer| layer.ignores_case))
+    }
+
     /// Asks each matcher. One that excludes the path decides. Otherwise the
     /// unreadable file nearest the top is the answer, since files of another
     /// name might hide the directory that a deeper one is in.
@@ -540,6 +580,8 @@ struct Matcher {
     root: PathBuf,
     /// The root with its links resolved. The directories above this one count.
     real_root: PathBuf,
+    /// Whether every pattern ignores case.
+    ignores_case: bool,
     /// What is known about each directory, relative to the root. A directory
     /// is here only when all those above it are and none of them is hidden.
     dirs: HashMap<PathBuf, DirRules>,
@@ -553,6 +595,13 @@ type DirRules = Result<Option<Patterns>, UnreadableFile>;
 #[derive(Clone, Debug, Default)]
 struct Patterns(Option<Arc<Layer>>);
 
+impl Patterns {
+    /// The files, from the deepest up.
+    fn layers(&self) -> impl Iterator<Item = &Layer> {
+        iter::successors(self.0.as_deref(), |layer| layer.above.0.as_deref())
+    }
+}
+
 /// The patterns of one ignore file.
 #[derive(Debug)]
 struct Layer {
@@ -560,17 +609,21 @@ struct Layer {
     /// Whether the file is above the root, and so matches paths by the name
     /// that the real root gives them.
     is_above_root: bool,
+    /// Whether the patterns ignore case. They are [folded](spelling::fold)
+    /// then, and so must be a path to match.
+    ignores_case: bool,
     /// Those of the files further up.
     above: Patterns,
 }
 
 impl Matcher {
-    fn new(root: &Path, file: &IgnoreFileName) -> Self {
+    fn new(root: &Path, file: &IgnoreFileName, ignores_case: bool) -> Self {
         Self {
             file: file.clone(),
             root: root.to_path_buf(),
             // A root that is not there has no ignore files in it either.
             real_root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+            ignores_case,
             dirs: HashMap::new(),
         }
     }
@@ -635,11 +688,13 @@ impl Matcher {
         is_above_root: bool,
     ) -> Result<Patterns, UnreadableFile> {
         let path = dir.join(self.file.as_str());
-        match read_patterns(dir, &path) {
+        let ignores_case = self.ignores_case || spelling::ignores_case_in(dir, self.file.as_str());
+        match read_patterns(dir, &path, ignores_case) {
             Ok(patterns) if patterns.is_empty() => Ok(above),
             Ok(patterns) => Ok(Patterns(Some(Arc::new(Layer {
                 patterns,
                 is_above_root,
+                ignores_case,
                 above,
             })))),
             Err(problem) => Err(UnreadableFile { path, problem }),
@@ -647,17 +702,20 @@ impl Matcher {
     }
 
     fn matches(&self, patterns: &Patterns, path: &Path, is_dir: bool) -> bool {
-        let mut next = patterns;
-        while let Some(layer) = &next.0 {
+        for layer in patterns.layers() {
             let root = if layer.is_above_root {
                 &self.real_root
             } else {
                 &self.root
             };
-            match layer.patterns.matched(root.join(path), is_dir) {
+            let mut path = root.join(path);
+            if layer.ignores_case {
+                path = spelling::fold_path(&path);
+            }
+            match layer.patterns.matched(path, is_dir) {
                 Match::Ignore(_) => return true,
                 Match::Whitelist(_) => return false,
-                Match::None => next = &layer.above,
+                Match::None => {}
             }
         }
         false
@@ -687,13 +745,14 @@ impl UnreadableFile {
 }
 
 /// The patterns in the ignore file at `path`, for the paths in `dir`. There
-/// are none when there is no such file.
+/// are none when there is no such file. Patterns that ignore case match only a
+/// [folded](spelling::fold_path) path.
 ///
 /// # Errors
 ///
 /// Says what is wrong with a file that is there, when any of it cannot be
 /// read, or that nobody can tell whether there is one.
-fn read_patterns(dir: &Path, path: &Path) -> Result<Gitignore, String> {
+fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<Gitignore, String> {
     let is_missing = match fs::metadata(path) {
         Ok(found) if found.is_file() => false,
         Ok(found) if found.is_dir() => return Err("it is a directory".to_owned()),
@@ -714,17 +773,55 @@ fn read_patterns(dir: &Path, path: &Path) -> Result<Gitignore, String> {
         Err(error) if is_absence(&error) => true,
         Err(error) => return Err(error.to_string()),
     };
-    let mut builder = GitignoreBuilder::new(dir);
-    if !is_missing && let Some(error) = builder.add(path) {
-        // The file can go away before it is opened.
-        if !error.io_error().is_some_and(is_absence) {
-            return Err(problem_with(&error, None));
+    let text = if is_missing {
+        Vec::new()
+    } else {
+        match fs::read(path) {
+            Ok(text) => text,
+            // The file can go away before it is opened.
+            Err(error) if is_absence(&error) => Vec::new(),
+            Err(error) => return Err(error.to_string()),
         }
-    }
-    // The error can quote the patterns.
+    };
+    parse_patterns(dir, &text, ignores_case)
+}
+
+/// The patterns in `text`, taken line by line as [`GitignoreBuilder::add`]
+/// does, which cannot fold them.
+///
+/// # Errors
+///
+/// Says which line is wrong. A pattern's own error quotes the pattern, which
+/// can name a hidden path, so this gives the line and not the error.
+fn parse_patterns(dir: &Path, text: &[u8], ignores_case: bool) -> Result<Gitignore, String> {
+    let cannot_combine = |_| "its patterns cannot be used together".to_owned();
+    let dir = if ignores_case {
+        spelling::fold_path(dir)
+    } else {
+        dir.to_path_buf()
+    };
+    let mut builder = GitignoreBuilder::new(dir);
     builder
-        .build()
-        .map_err(|_| "its patterns cannot be used together".to_owned())
+        .case_insensitive(ignores_case)
+        .map_err(cannot_combine)?;
+    for (number, line) in (1..).zip(text.split(|byte| *byte == b'\n')) {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let line = str::from_utf8(line).map_err(|_| format!("line {number} is not UTF-8"))?;
+        let line = if number == 1 {
+            line.trim_start_matches('\u{feff}')
+        } else {
+            line
+        };
+        let line = if ignores_case {
+            spelling::fold(line)
+        } else {
+            line.into()
+        };
+        builder
+            .add_line(None, &line)
+            .map_err(|_| format!("line {number} is not a valid pattern"))?;
+    }
+    builder.build().map_err(cannot_combine)
 }
 
 /// Whether the error means that there is no such file, and could not be one
@@ -739,27 +836,6 @@ fn is_absence(error: &io::Error) -> bool {
     )
 }
 
-/// What is wrong with an ignore file, for a sentence, from the first of the
-/// errors that reading it gave. A pattern's error quotes the pattern, which
-/// can name a hidden path, so this gives the line and not the error.
-fn problem_with(error: &::ignore::Error, line: Option<u64>) -> String {
-    use ::ignore::Error;
-
-    let at = line.map_or_else(|| "a line".to_owned(), |line| format!("line {line}"));
-    match error {
-        Error::Partial(errors) if !errors.is_empty() => problem_with(&errors[0], line),
-        Error::WithLineNumber { line, err } => problem_with(err, Some(*line)),
-        Error::WithPath { err, .. } | Error::WithDepth { err, .. } => problem_with(err, line),
-        Error::Io(error) if error.kind() == ErrorKind::InvalidData => format!("{at} is not UTF-8"),
-        Error::Io(error) => error.to_string(),
-        Error::Partial(_)
-        | Error::Loop { .. }
-        | Error::Glob { .. }
-        | Error::UnrecognizedFileType(_)
-        | Error::InvalidDefinition => format!("{at} is not a valid pattern"),
-    }
-}
-
 /// The filter for the entries of one walk, from [`PathVisibility::walk`].
 /// Clones share the rules they have read.
 #[derive(Clone, Debug)]
@@ -767,6 +843,8 @@ pub(crate) struct VisibleWalk {
     dir: PathBuf,
     filter: PathVisibility,
     roots: Roots,
+    /// Whether patterns ignore case in the directory it starts in.
+    ignores_case: bool,
     /// The rules for each name of `dir`.
     names: Arc<Mutex<Vec<Rules>>>,
     /// The unreadable ignore files that the walk came to, one for each
@@ -809,7 +887,13 @@ impl VisibleWalk {
     /// files. A pattern in one that starts with `!` brings back into a listing
     /// what `.gitignore`, `.ignore` or the rule on hidden files leaves out.
     /// What the walk hides is for [`hides`](Self::hides) to say.
+    ///
+    /// The builder has one switch for the case of all its files. So where
+    /// these patterns ignore case, `.gitignore` and `.ignore` do too, as
+    /// `.gitignore` does for Git on such a file system. Without the switch, a
+    /// file that a `!` pattern shows only in another case would be missing.
     pub(crate) fn add_search_rules(&self, builder: &mut WalkBuilder) {
+        builder.ignore_case_insensitive(self.ignores_case);
         for file in &self.filter.ignore_files {
             builder.add_custom_ignore_filename(file.as_str());
         }
@@ -951,7 +1035,6 @@ pub enum AgentExclusion {
 #[cfg(test)]
 pub(crate) mod tests {
     use verona_exec::local::LocalEnvironment;
-    use verona_types::NormalizedPath;
     use verona_types::links::HopKind;
 
     use super::*;
@@ -1458,6 +1541,201 @@ pub(crate) mod tests {
         }
     }
 
+    /// With the option set, no spelling of a hidden name gets past the
+    /// patterns, whether or not the file exists, and `!` brings back what it
+    /// names in any case.
+    #[tokio::test]
+    async fn patterns_ignore_case_where_the_host_does() {
+        let repo = Workspace::new();
+        repo.write(
+            ".veronaignore",
+            "secrets/\n*.PEM\n!Public.pem\n/sub/\u{e9}tude/\nstra\u{df}e\n[[:upper:]]1\n\\!b[a-c]\n",
+        );
+        repo.write("secrets/key.txt", "x\n");
+        repo.write("sub/.veronaignore", "!Shown.PEM\nEXTRA\n");
+        // Patterns above the root count as well.
+        let env = LocalEnvironment::new(repo.path().join("sub"))
+            .and_then(|env| env.with_additional_root(repo.path()))
+            .expect("environment");
+        let top = env.roots().additional()[0].clone();
+        let insensitive = PathVisibility::default().case_insensitive(true);
+        let sensitive = PathVisibility::default().case_insensitive(false);
+        // The file system decides what the option leaves open.
+        let volume_ignores_case = repo.path().join(".VERONAIGNORE").exists();
+
+        // Whether each path is hidden, and whether it is with regard to case.
+        for (path, hidden, as_written) in [
+            ("secrets/key.txt", true, true),
+            ("SECRETS/key.txt", true, false),
+            ("Secrets/new/file", true, false),
+            ("server.pem", true, false),
+            ("server.PEM", true, true),
+            ("Public.pem", false, true),
+            ("PUBLIC.PEM", false, true),
+            ("sub/shown.pem", false, false),
+            ("sub/other.pem", true, false),
+            ("sub/extra", true, false),
+            ("sub/\u{e9}tude/x", true, true),
+            // The other ways to write it.
+            ("sub/e\u{301}tude/x", true, false),
+            ("sub/\u{c9}TUDE/x", true, false),
+            ("SUB/E\u{301}TUDE/x", true, false),
+            ("STRASSE", true, false),
+            // A class of letters means the same as before.
+            ("A1", true, true),
+            ("a1", true, false),
+            ("!B[A-C]", false, false),
+            ("!BB", true, false),
+            ("secrets-not", false, false),
+            ("sub/etude/x", false, false),
+        ] {
+            let path = top.join(path);
+            for (filter, expected) in [
+                (&insensitive, hidden),
+                (
+                    &sensitive,
+                    if volume_ignores_case {
+                        hidden
+                    } else {
+                        // `!Public.pem` names nothing that `*.PEM` hides.
+                        as_written && !path.ends_with("Public.pem")
+                    },
+                ),
+            ] {
+                let answer = filter.exclusion(&env, &path, false).await;
+                assert_eq!(answer.is_some(), expected, "{}", path.display());
+            }
+        }
+        assert_eq!(
+            PathVisibility::default(),
+            PathVisibility::default().case_insensitive(NormalizedPath::HOST_IGNORES_CASE)
+        );
+    }
+
+    /// A directory that finds its ignore file under another case ignores case,
+    /// whatever the host does by default. Two names for one file look the
+    /// same as that, and two files do not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn patterns_ignore_case_where_the_directory_does() {
+        for (same_file, hidden) in [(true, true), (false, false)] {
+            let repo = Workspace::new();
+            repo.write(".veronaignore", "secrets/\n*.key\n!KEEP.key\n");
+            let other = repo.path().join(".VERONAIGNORE");
+            if other.exists() {
+                // A volume that ignores case, where there can be only one.
+                continue;
+            }
+            if same_file {
+                fs::hard_link(repo.path().join(".veronaignore"), other).expect("link");
+            } else {
+                fs::write(other, "").expect("write");
+            }
+            let env = LocalEnvironment::new(repo.path()).expect("environment");
+            let filter = PathVisibility::default().case_insensitive(false);
+            assert_eq!(
+                exclusion(&filter, &env, "SECRETS/key.txt", false).await,
+                hidden.then_some(AgentExclusion::Path)
+            );
+            let root = env.roots().primary();
+            let walk = filter.walk(&env, root, ".").await.expect("may walk");
+            assert_eq!(walk.hides(&root.join("SECRETS"), true), hidden);
+            assert_eq!(walk.hides(&root.join("keep.key"), false), !hidden);
+            // The search rules follow.
+            assert_eq!(walk.ignores_case, hidden);
+        }
+    }
+
+    /// The same on a disk that ignores case, as macOS volumes do by default.
+    /// CI runs this on macOS.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_system_that_ignores_case_gives_no_way_around_the_filter() {
+        use std::os::unix::fs::symlink;
+
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "Vault/\n*.key\n!KEEP.key\n\u{e9}tude\n");
+        repo.write("vault/note.txt", "x\n");
+        repo.write("sub/some.key", "x\n");
+        repo.write("sub/keep.key", "x\n");
+        repo.write("e\u{301}tude", "x\n");
+        if !repo.path().join("VAULT/note.txt").exists() {
+            // A volume that tells case apart has no such spelling.
+            return;
+        }
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let root = env.roots().primary().to_path_buf();
+        // Absolute links can spell the workspace in another case, too.
+        let upper = PathBuf::from(root.to_str().expect("UTF-8").to_uppercase());
+        symlink(upper.join("vault/note.txt"), root.join("door")).expect("link");
+        symlink("../readme", root.join("vault/out")).expect("link");
+        symlink(upper.join("VAULT/OUT"), root.join("chain")).expect("link");
+        repo.write("readme", "x\n");
+
+        // With the option off, the file system is asked instead.
+        for filter in [
+            PathVisibility::default().case_insensitive(true),
+            PathVisibility::default().case_insensitive(false),
+        ] {
+            for (path, expected) in [
+                ("vault/note.txt", Some(AgentExclusion::Path)),
+                ("VAULT/note.txt", Some(AgentExclusion::Path)),
+                ("VAULT/new.txt", Some(AgentExclusion::Path)),
+                ("SUB/SOME.KEY", Some(AgentExclusion::Path)),
+                ("\u{e9}tude", Some(AgentExclusion::Path)),
+                ("e\u{301}tude", Some(AgentExclusion::Path)),
+                ("\u{c9}TUDE", Some(AgentExclusion::Path)),
+                ("door", Some(AgentExclusion::Target)),
+                ("chain", Some(AgentExclusion::Route)),
+                ("SUB/Keep.key", None),
+                ("README", None),
+            ] {
+                assert_eq!(
+                    exclusion(&filter, &env, path, false).await,
+                    expected,
+                    "{path}"
+                );
+            }
+            let start = env.resolve(Path::new("SUB")).expect("resolves");
+            let walk = filter.walk(&env, &start, "SUB").await.expect("may walk");
+            assert!(walk.hides(&start.join("some.key"), false));
+            assert!(!walk.hides(&start.join("keep.key"), false));
+            let vault = env.resolve(Path::new("VAULT")).expect("resolves");
+            assert!(filter.walk(&env, &vault, "VAULT").await.is_err());
+        }
+        // A link keeps the spelling it was given, as does a missing name.
+        for (path, stored) in [
+            ("VAULT/NOTE.TXT", "vault/note.txt"),
+            ("VAULT/NEW", "vault/NEW"),
+            ("VAULT/OUT", "vault/OUT"),
+        ] {
+            let found = spelling::stored(&upper.join(path));
+            assert_eq!(found, Some(root.join(stored)), "{path}");
+        }
+    }
+
+    /// The ignore file in a hidden directory is not named under another
+    /// spelling of the directory either.
+    #[tokio::test]
+    async fn no_spelling_makes_a_refusal_name_a_file_in_a_hidden_directory() {
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "secrets/\n");
+        // On a volume that tells case apart, this stands in for the same
+        // directory.
+        repo.mkdir("SECRETS/.veronaignore");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let filter = PathVisibility::default().case_insensitive(true);
+        for spelled in ["SECRETS/key", "secrets/key", "SECRETS"] {
+            let resolved = env.resolve(Path::new(spelled)).expect("resolves");
+            let reason = filter
+                .reason_to_refuse(&env, &resolved, spelled, AgentAccess::Read)
+                .await
+                .expect("refused");
+            let expected = format!("`{spelled}` is excluded by a .veronaignore file, ");
+            assert!(reason.starts_with(&expected), "{reason}");
+        }
+    }
+
     /// Puts something unreadable at a path.
     #[cfg(unix)]
     pub(crate) type Spoil = fn(&Path);
@@ -1764,6 +2042,7 @@ pub(crate) mod tests {
             dir: PathBuf::new(),
             filter,
             roots: Roots::new(root.path()).expect("absolute"),
+            ignores_case: false,
             names: Arc::default(),
             unreadable: Arc::default(),
         };

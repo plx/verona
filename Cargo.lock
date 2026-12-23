@@ -8269,6 +8269,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "unicode-normalization",
  "verona-exec",
  "verona-syntax",
  "verona-tools",

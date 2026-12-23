@@ -1506,14 +1506,12 @@ impl AgentLoop {
                 decide_paths(matcher, &read, &canonical, checked.as_ref(), decision, mode).effect
                     == Effect::Allow
             });
-        let hides = async |name: &Path| {
-            let visibility = &self.scheduler.visibility;
-            let exclusion = visibility.exclusion(env.as_ref(), name, false).await;
-            exclusion.is_some()
-        };
-        // `path` is canonical, so it has the letter case that the disk has,
-        // which `resolved` can differ from on macOS.
-        let readable = allowed && !hides(&resolved).await && !hides(&path).await;
+        let visibility = &self.scheduler.visibility;
+        let readable = allowed
+            && visibility
+                .exclusion(env.as_ref(), &resolved, false)
+                .await
+                .is_none();
         Some(DiagnosticTarget {
             named: resolved,
             path,
