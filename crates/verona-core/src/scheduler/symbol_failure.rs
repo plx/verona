@@ -1,4 +1,5 @@
-//! Log why a language server failed a symbol query (#1184).
+//! Log why a language server failed a symbol query (#1184), or why the
+//! query's source file could not be read (#1248).
 //!
 //! The model sees a fixed text that does not say why. The `lsp` tool keeps the
 //! failure as its error's source.
@@ -9,7 +10,9 @@ use verona_log::{
     Loggable, RenderResult, Visible,
     policy::{Public, Rules},
 };
-use verona_lsp::{client::ClientError, manager::ManagerError, registry::RegistryError};
+use verona_lsp::{
+    client::ClientError, manager::ManagerError, registry::RegistryError, source::SourceError,
+};
 use verona_tools::result::ToolError;
 
 // Only these fixed words reach the log. The messages in the source chain can
@@ -39,13 +42,34 @@ impl Loggable for SymbolFailure<'_> {
     }
 }
 
-/// Log the failure if a language server caused `error`. The model cannot
-/// repair the server but the host can, so this is a warning, as it is for
-/// the diagnostics collected after an edit.
+// The same words as for a failed read around an edit.
+struct ReadFailure<'a>(&'a SourceError);
+
+impl Loggable for ReadFailure<'_> {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        out.text(match self.0 {
+            SourceError::Metadata(_) => "file_metadata",
+            SourceError::Open(_) | SourceError::Read(_) => "file_read",
+        })
+    }
+}
+
+/// Log the failure if a language server or a failed read of the source file
+/// caused `error`. The model cannot repair either but the host can, so this
+/// is a warning, as it is for the diagnostics collected around an edit.
 pub(super) fn log(error: &ToolError) {
-    if let Some(cause) = error.source().and_then(|source| source.downcast_ref()) {
+    let Some(source) = error.source() else {
+        return;
+    };
+    if let Some(cause) = source.downcast_ref::<ManagerError>() {
         verona_log::warn!("the language server failed a symbol query";
             failure = SymbolFailure(cause)
+        );
+    } else if let Some(cause) = source.downcast_ref::<SourceError>() {
+        verona_log::warn!("could not read the source file of a symbol query";
+            failure = ReadFailure(cause)
         );
     }
 }

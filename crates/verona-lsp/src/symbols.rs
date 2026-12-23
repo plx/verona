@@ -30,7 +30,7 @@ use crate::{
     client::ClientError,
     manager::{Manager, ManagerError},
     registry::Registry,
-    source::{self, Source},
+    source::{self, Source, SourceError},
 };
 
 /// Built-in name used by the permission scheduler.
@@ -86,7 +86,8 @@ impl AuthorizedFile {
 ///
 /// When the server fails a query, the model sees only a fixed text. The
 /// [`ToolError`]'s `source()` is then the [`ManagerError`], which can name host
-/// paths and quote the server.
+/// paths and quote the server. When the source file cannot be read, it is the
+/// [`SourceError`].
 #[derive(Debug)]
 pub struct SymbolTool {
     root: PathBuf,
@@ -216,12 +217,7 @@ impl SymbolTool {
                 "No managed language server handles this file.",
             ));
         }
-        let Ok(Source::Text(text)) = source::read(approved).await else {
-            return Err(ToolError::failed(format!(
-                "Expected a UTF-8 source file of at most {}.",
-                source::LIMIT
-            )));
-        };
+        let text = source_text(source::read(approved).await)?;
         if named.canonicalize().ok().as_deref() != Some(approved)
             || approved.canonicalize().ok().as_deref() != Some(approved)
         {
@@ -261,6 +257,25 @@ struct OpenBuffer<'a> {
 impl Drop for OpenBuffer<'_> {
     fn drop(&mut self) {
         let _ = self.manager.close(self.path);
+    }
+}
+
+// The model learns which of the cases it met. The operating system's reason
+// for a failed read is for the host, so it stays in the source.
+fn source_text(read: Result<Source, SourceError>) -> Result<String, ToolError> {
+    match read {
+        Ok(Source::Text(text)) => Ok(text),
+        Ok(Source::Missing) => Err(ToolError::failed(
+            "The source file does not exist. Check the path.",
+        )),
+        Ok(Source::Unsupported) => Err(ToolError::failed(format!(
+            "Expected a UTF-8 source file of at most {}.",
+            source::LIMIT
+        ))),
+        Err(error) => Err(ToolError::failed_with_cause(
+            "The source file could not be read.",
+            error,
+        )),
     }
 }
 
@@ -339,6 +354,25 @@ mod tests {
 
     use super::*;
     use crate::registry::RegistryError;
+
+    // `source.rs` tests that `read` returns these errors, and
+    // `tests/symbols.rs` runs the tool on a file it may not open.
+    #[test]
+    fn every_failed_read_keeps_its_cause_and_shows_a_fixed_text() {
+        for kind in [SourceError::Metadata, SourceError::Open, SourceError::Read] {
+            let cause = kind(std::io::Error::other("private detail"));
+            let expected = cause.to_string();
+            let error = source_text(Err(cause)).unwrap_err();
+            let source = std::error::Error::source(&error)
+                .and_then(|source| source.downcast_ref::<SourceError>())
+                .expect("the failed read");
+            assert_eq!(source.to_string(), expected);
+            assert_eq!(
+                error.into_result(),
+                ToolResult::error("The source file could not be read.")
+            );
+        }
+    }
 
     #[derive(Debug)]
     struct EveryPath;

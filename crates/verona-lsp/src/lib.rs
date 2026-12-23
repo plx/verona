@@ -8,7 +8,7 @@ pub mod diagnostics;
 pub mod manager;
 mod position;
 pub mod registry;
-mod source;
+pub mod source;
 pub mod symbols;
 mod transport;
 
