@@ -52,6 +52,8 @@ mod secret_output;
 mod shadow;
 #[path = "run/telemetry.rs"]
 mod telemetry;
+#[path = "run/unusable_rules.rs"]
+mod unusable_rules;
 #[path = "run/visibility.rs"]
 mod visibility;
 #[path = "run/web_fetch.rs"]

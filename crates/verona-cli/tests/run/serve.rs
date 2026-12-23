@@ -781,6 +781,74 @@ async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_i
     assert!(status.success());
 }
 
+/// The server refuses the opens that need the rules, and keeps running (#1353).
+#[tokio::test]
+async fn a_rule_that_cannot_be_used_refuses_an_open_before_any_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new();
+    // Record a session with rules that can be used.
+    let start = json!({"command_id":"start"});
+    let (child, mut client) = stdio(&fixture, &server.uri(), true);
+    client.initialize().await;
+    client.send(2, "session/start_session", start.clone()).await;
+    let opened = client.until(|n| n["id"] == 2).await;
+    let session = opened["result"]["session"].clone();
+    assert!(session.is_string(), "{opened}");
+    drop(client);
+    let stopped = timeout(DEADLINE, child.wait_with_output()).await;
+    let output = stopped.expect("the server exits").expect("wait for it");
+    assert!(output.status.success(), "{output:?}");
+
+    let config = fixture.root.join(".verona/config.toml");
+    std::fs::create_dir_all(fixture.root.join(".verona")).expect("project configuration directory");
+    std::fs::write(
+        &config,
+        "[[permissions.rules]]\neffect = 'deny'\ntool = { glob = '{a' }\n",
+    )
+    .expect("write the rule");
+    let (mut child, mut client) = stdio(&fixture, &server.uri(), true);
+    client.initialize().await;
+    let resume = json!({"command_id":"resume","session":session});
+    for (id, method, params) in [
+        (2, "session/start_session", &start),
+        (3, "session/resume_session", &resume),
+    ] {
+        client.send(id, method, params.clone()).await;
+        let failed = client.reply(id).await;
+        let message = failed["error"]["data"]["error"]["message"].as_str();
+        assert!(
+            message.is_some_and(|message| {
+                message.starts_with("checking permissions.rules[0] from ")
+                    && message.contains("config.toml:1:")
+                    && message.contains(" (project layer): rule 0 of the project rules")
+            }),
+            "{failed}"
+        );
+    }
+    // Reading the session needs no rules.
+    client
+        .send(4, "session/subscribe", json!({"session":session}))
+        .await;
+    let read = client.reply(4).await;
+    assert!(read.get("error").is_none(), "{read}");
+
+    std::fs::write(&config, "").expect("remove the rule");
+    client.send(5, "session/resume_session", resume).await;
+    let opened = client.until(|n| n["id"] == 5).await;
+    assert_eq!(opened["result"]["session"], session, "{opened}");
+    drop(client);
+    let status = timeout(DEADLINE, child.wait())
+        .await
+        .expect("the server exits when its input closes")
+        .expect("wait for the server");
+    assert!(status.success());
+}
+
 #[tokio::test]
 async fn an_open_that_no_provider_can_serve_gives_the_reason_for_each_one() {
     let fixture = Fixture::new();
