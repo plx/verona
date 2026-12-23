@@ -1,4 +1,4 @@
-//! Handle resolution and transactional retry placement (#113).
+//! Handle resolution (#1302) and transactional retry placement (#113).
 
 use super::lifecycle::{DraftError, ScopeCall};
 use super::materialize::StoreMaterializer;
@@ -21,6 +21,11 @@ use verona_types::error::ErrorChain;
 
 /// Reconstruct the short opening handles from committed history, including
 /// attempts which have already closed. Branches never reuse a revision.
+///
+/// A compaction continues every open attempt under a new id, all in one
+/// revision, and shows the model no new handle. So a handle follows its
+/// attempt through each `continues` link and names the latest one. The
+/// compaction's own revision still names the innermost of them.
 pub(super) fn handles(s: &Session) -> BTreeMap<String, AttemptId> {
     let state = s.state();
     let mut next = state.head_revision_id;
@@ -30,15 +35,55 @@ pub(super) fn handles(s: &Session) -> BTreeMap<String, AttemptId> {
         .attempts()
         .map(|a| (a.started_revision_id, a.id))
         .collect();
+    let continued: BTreeMap<_, _> = state
+        .attempts
+        .attempts()
+        .filter_map(|a| Some((a.continues?, a.id)))
+        .collect();
     let mut handles = BTreeMap::new();
     while let Some(revision) = next.and_then(|id| state.context.revision(id)) {
-        if let Some(id) = by_revision.get(&revision.id) {
+        if let Some(mut id) = by_revision.get(&revision.id) {
+            while let Some(successor) = continued.get(id) {
+                id = successor;
+            }
             handles.insert(format!("a{ordinal}"), *id);
         }
         ordinal = ordinal.saturating_sub(1);
         next = revision.previous_head;
     }
     handles
+}
+
+/// The attempt that a handle names. The refusal of an unknown one lists the
+/// open handles, because a compaction takes the text that showed them out of
+/// the model's view, and a command's scope opens without showing its own.
+pub(super) fn named(s: &Session, handle: &str) -> Result<AttemptId, DraftError> {
+    let handles = handles(s);
+    if let Some(id) = handles.get(handle) {
+        return Ok(*id);
+    }
+    let stack = s.state().context.stack()?;
+    let open: Vec<_> = stack
+        .frames()
+        .iter()
+        .filter_map(|frame| {
+            // Of two handles, the lower number is the one the scope opened
+            // with. The other is a compaction's own.
+            handles
+                .iter()
+                .filter(|(_, id)| **id == frame.attempt_id)
+                .map(|(handle, _)| handle.as_str())
+                .min_by_key(|handle| (handle.len(), *handle))
+        })
+        .collect();
+    let open = if open.is_empty() {
+        "No attempt is open.".to_owned()
+    } else {
+        format!("Open attempts, outermost first: {}.", open.join(", "))
+    };
+    Err(DraftError::Refuse(format!(
+        "Unknown attempt handle {handle}. {open}"
+    )))
 }
 
 /// The attempt whose place `attempt` took: by a retry, by a handoff, or by
@@ -109,10 +154,7 @@ impl ScopeCall<'_> {
         top: Option<AttemptId>,
     ) -> Result<AttemptId, DraftError> {
         match self.call.arguments.get("attempt").and_then(|v| v.as_str()) {
-            Some(handle) => handles(s)
-                .get(handle)
-                .copied()
-                .ok_or_else(|| DraftError::Refuse(format!("Unknown attempt handle {handle}."))),
+            Some(handle) => named(s, handle),
             None => top.ok_or_else(|| {
                 DraftError::Refuse(
                     "Supply the earlier attempt handle when no attempt is open.".into(),

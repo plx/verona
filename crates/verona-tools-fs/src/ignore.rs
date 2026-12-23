@@ -241,6 +241,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// A walk leaves out what the filter hides and nothing that it brings
+    /// back, when case does not matter. Git's rules ignore case with it.
+    #[tokio::test]
+    async fn a_walk_ignores_case_with_the_filter() {
+        let repo = Workspace::new();
+        repo.mkdir(".git");
+        repo.write(".gitignore", "BUILD/\n");
+        repo.write(".veronaignore", "*.KEY\n!Keep.key\n!BUILD/\n");
+        repo.write("sub/some.key", "x\n");
+        repo.write("sub/keep.key", "x\n");
+        repo.write("sub/.gitignore", "*.LOG\n");
+        repo.write("sub/app.log", "x\n");
+        repo.write("build/out", "x\n");
+        for (ignores_case, expected) in [
+            (
+                true,
+                [
+                    ("sub/some.key", Status::Hidden),
+                    ("sub/keep.key", Status::Included),
+                    ("sub/app.log", Status::Ignored),
+                    ("build/out", Status::Included),
+                ],
+            ),
+            (
+                false,
+                [
+                    ("sub/some.key", Status::Included),
+                    ("sub/keep.key", Status::Included),
+                    ("sub/app.log", Status::Included),
+                    ("build/out", Status::Included),
+                ],
+            ),
+        ] {
+            if !ignores_case && repo.path().join(".VERONAIGNORE").exists() {
+                // The filter ignores case on such a volume all the same.
+                continue;
+            }
+            let filter = PathVisibility::default().case_insensitive(ignores_case);
+            assert_statuses(&hermetic(), &filter, &repo, &expected).await;
+        }
+    }
+
     #[tokio::test]
     async fn gitignore_rules() {
         assert_statuses(
