@@ -49,6 +49,11 @@ enum Field {
     Other,
 }
 
+// How the importer starts a warning about an entry of `tools`. The rest quotes
+// the entry. Any other warning is only the name of a field.
+const UNKNOWN_TOOL: &str = "tools: unknown tool ";
+const QUALIFIED_TOOL: &str = "tools: skipped qualified ";
+
 impl Field {
     // Select a fixed label at the boundary. Never keep the input as a fallback.
     fn classify(value: &str) -> Self {
@@ -92,9 +97,7 @@ impl Field {
             "initialPrompt" => Self::InitialPrompt,
             "memory" => Self::Memory,
             "omitClaudeMd" => Self::OmitClaudeMd,
-            text if text.starts_with("tools: unknown tool ")
-                || text.starts_with("tools: skipped qualified ") =>
-            {
+            text if text.starts_with(UNKNOWN_TOOL) || text.starts_with(QUALIFIED_TOOL) => {
                 Self::Tools
             }
             _ => Self::Unrecognized(message),
@@ -147,11 +150,12 @@ fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
 /// What a partial import leaves out, for `verona doctor`. It names the field
 /// and never its value.
 pub(crate) fn left_out(message: &str) -> String {
-    match Field::partial(message.to_owned()) {
-        Field::Tools => {
-            "Verona skips an entry of the field tools that it cannot map to one of its tools".into()
-        }
-        _ => format!("Verona does not use the field {message}"),
+    if message.starts_with(UNKNOWN_TOOL) {
+        "the field tools names a tool that Verona does not know".into()
+    } else if message.starts_with(QUALIFIED_TOOL) {
+        "the field tools allows only some uses of a tool, and Verona skips such an entry".into()
+    } else {
+        format!("Verona does not use the field {message}")
     }
 }
 

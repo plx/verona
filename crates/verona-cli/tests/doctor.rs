@@ -1168,7 +1168,13 @@ const AGENT_FILES: &[[&str; 4]] = &[
         "project/.claude",
         "i-tools",
         "name: fixture\ndescription: Test\ntools: [Read, private-value, other-private-value, Bash(private-value)]",
-        "imported in part: Verona skips an entry of the field tools that it cannot map to one of its tools",
+        "imported in part: the field tools allows only some uses of a tool, and Verona skips such an entry",
+    ],
+    [
+        "project/.claude",
+        "i-tools",
+        "name: fixture\ndescription: Test\ntools: [Read, private-value, other-private-value, Bash(private-value)]",
+        "imported in part: the field tools names a tool that Verona does not know",
     ],
 ];
 
@@ -1239,6 +1245,23 @@ fn an_agent_file_outside_the_project_is_listed_and_not_read() {
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
     let expected: Vec<_> = expected.iter().map(|m| ["warning", m.as_str()]).collect();
     assert_eq!(agent_checks(&checks), expected);
+}
+
+#[test]
+fn an_agent_file_is_listed_once_when_the_project_is_the_home_directory() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    let path = write_agent(project.join(".claude/agents/a.md"), "name: a");
+    let mut doctor = setup.doctor();
+    doctor
+        .env("HOME", &project)
+        .env("ANTHROPIC_API_KEY", "fixture");
+    let expected = format!(
+        "{} (skipped: missing or invalid field description)",
+        path.display()
+    );
+    let checks = report(&mut doctor, 0);
+    assert_eq!(agent_checks(&checks), [["warning", expected.as_str()]]);
 }
 
 #[test]

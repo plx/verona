@@ -2,10 +2,11 @@
 
 use super::{Report, Status};
 use crate::run::profiles::{self, Found};
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 use verona_catalog::refresh::CatalogCache;
 use verona_commands::claude::Sources;
 use verona_config::paths::StorageLayout;
+use verona_types::error::ErrorChain;
 
 const NAME: &str = "layouts.agent";
 
@@ -15,29 +16,32 @@ const NAME: &str = "layouts.agent";
 /// The log hides the path, the field and the reason, so startup warnings
 /// point here for them. A field's value stays out of the report too.
 pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, claude: bool) {
-    let mut sources = None;
-    if !claude {
+    let sources = if claude {
+        match CatalogCache::new(layout.cache_dir()).load() {
+            Ok(loaded) => Some(Sources {
+                models: profiles::aliases(&loaded.catalog),
+                // The tools only decide what an agent may use, not whether its
+                // file loads.
+                ..Sources::default()
+            }),
+            Err(error) => {
+                let message = format!(
+                    "Agent files for Claude Code are not checked, because the model catalog does not load: {}",
+                    ErrorChain::new(&error)
+                );
+                report.add(NAME, Status::Warning, message, None);
+                None
+            }
+        }
+    } else {
         report.add(
             NAME,
             Status::Ok,
             "Agent files for Claude Code are not checked or loaded: disabled by configuration.",
             None,
         );
-    } else if let Ok(loaded) = CatalogCache::new(layout.cache_dir()).load() {
-        sources = Some(Sources {
-            models: profiles::aliases(&loaded.catalog),
-            // The tools only decide what an agent may use, not whether its file
-            // loads.
-            ..Sources::default()
-        });
-    } else {
-        report.add(
-            NAME,
-            Status::Warning,
-            "Agent files for Claude Code are not checked, because the model catalog does not load.",
-            None,
-        );
-    }
+        None
+    };
     let Found { native, claude } = profiles::discover(layout, cwd, sources.as_ref());
     let (problems, warnings) =
         claude.map_or_default(|imported| (imported.problems, imported.warnings));
@@ -50,11 +54,13 @@ pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, cla
         let left_out = profiles::left_out(&warning.message);
         (warning.path, "imported in part", left_out)
     });
-    let mut files: Vec<_> = skipped.chain(partial).collect();
-    // One line for all the tools that a file's list has in vain.
-    files.dedup();
-    for (path, state, reason) in files {
+    // Several tools in one list can give the same message. If the project is the
+    // home directory, a session finds its files for Claude Code twice.
+    let mut shown = BTreeSet::new();
+    for (path, state, reason) in skipped.chain(partial) {
         let message = format!("{} ({state}: {reason})", path.display());
-        report.add(NAME, Status::Warning, message, None);
+        if shown.insert(message.clone()) {
+            report.add(NAME, Status::Warning, message, None);
+        }
     }
 }
