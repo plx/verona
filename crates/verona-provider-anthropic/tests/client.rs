@@ -25,7 +25,7 @@ use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::{Item, Role};
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter};
-use verona_provider::error::ProviderError;
+use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::ratelimit::{
@@ -37,6 +37,7 @@ use verona_provider::request::{
 use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
 use verona_provider_anthropic::error::REQUEST_TOO_LARGE;
 use verona_provider_anthropic::wire::API_VERSION;
+use verona_types::error::ErrorChain;
 use verona_types::secret::Secret;
 use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_string_contains, header, method, path};
@@ -182,6 +183,29 @@ async fn requests_carry_auth_version_beta_and_the_lowered_body() {
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].body, body, "the body is sent byte for byte");
     assert!(received[0].headers.get("authorization").is_none());
+}
+
+/// The error says what is wrong with the credential and never shows it (#791).
+#[test]
+fn a_credential_that_cannot_be_a_header_says_why() {
+    let client = client_at("http://localhost", RateLimits::shared());
+    let request = hello(&client);
+    for (credentials, expected) in [
+        (
+            Credentials::ApiKey(Secret::new(" ")),
+            "the API key is not a valid header value: blank credential",
+        ),
+        (
+            Credentials::BearerToken(Secret::new("private\n")),
+            "the bearer token is not a valid header value: failed to parse header value",
+        ),
+    ] {
+        let error = client.build_request(&request, &credentials).unwrap_err();
+        assert_eq!(
+            error,
+            ProviderError::InvalidRequest(ErrorDetail::new(expected))
+        );
+    }
 }
 
 #[tokio::test]
@@ -766,15 +790,15 @@ async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
     for (response, expected) in [
         (
             ResponseTemplate::new(200).set_body_json(json!({"ignored": 0})),
-            "input_tokens",
+            "decoding the response: missing field `input_tokens` at line 1 column 13",
         ),
         (
             ResponseTemplate::new(200).set_body_string(" ".repeat(65537)),
-            "64 KiB",
+            "the response exceeds 64 KiB",
         ),
         (
             api_error(401, "authentication_error", "invalid", "req_count"),
-            "authentication",
+            "sending the request: authentication failed: invalid (HTTP 401)",
         ),
     ] {
         let server = MockServer::start().await;
@@ -786,7 +810,11 @@ async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
         let client = client_for(&server);
         let estimator = client.token_estimator(&"claude-opus-4-7".into(), &Credentials::None);
         let error = estimator.count_request(&request).await.unwrap_err();
-        assert!(error.to_string().contains(expected), "{error}");
+        // The chain shows each cause once.
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            format!("token count failed: {expected}")
+        );
     }
 }
 
@@ -896,6 +924,7 @@ async fn a_redirect_never_receives_the_key_or_the_text_of_a_token_count() {
     })
     .await;
     for (status, error) in errors {
-        assert!(error.to_string().contains(status.as_str()), "{error}");
+        let error = ErrorChain::new(&error).to_string();
+        assert!(error.contains(status.as_str()), "{error}");
     }
 }

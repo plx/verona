@@ -17,7 +17,7 @@ use verona_model::{
 };
 use verona_process::RunError;
 use verona_store::{
-    journal::Journal,
+    journal::{Journal, JournalError},
     layout::ProjectStore,
     sessions::{SessionError, SessionStart},
 };
@@ -60,6 +60,20 @@ pub enum WorktreeError {
     /// worktree stays in place.
     #[error("session journal changed, worktree retained")]
     Retained(#[source] SessionError),
+    /// Creating the session failed, and its journal could then not be read to
+    /// see whether it has the session. The worktree stays in place. The read
+    /// failure is the source, so the message has the creation failure with
+    /// its causes (#791).
+    #[error(
+        "session creation failed ({}), cannot tell whether the session exists, worktree retained",
+        ErrorChain::new(creation)
+    )]
+    Uncertain {
+        /// Why the session could not be created.
+        creation: SessionError,
+        /// Why its journal could not be read.
+        source: Box<JournalError>,
+    },
     /// Creating the session failed, and then so did removing its worktree.
     /// The cleanup failure is the source, so the message has the creation
     /// failure with its causes.
@@ -178,8 +192,15 @@ pub fn create_session(
         Err(error) => {
             // A failed commit can have an uncertain outcome. Never remove
             // a checkout already assigned in a session's journal.
-            if store.head(&id).map_err(SessionError::from)? != Seq::ZERO {
-                return Err(WorktreeError::Retained(error));
+            match store.head(&id) {
+                Ok(Seq::ZERO) => {}
+                Ok(_) => return Err(WorktreeError::Retained(error)),
+                Err(source) => {
+                    return Err(WorktreeError::Uncertain {
+                        creation: error,
+                        source: Box::new(source),
+                    });
+                }
             }
             match remove_owned(&owner.root, id) {
                 Ok(()) => Err(error.into()),

@@ -117,6 +117,15 @@ struct Block {
 
 type WireResult<T> = Result<T, String>;
 
+/// `n` in a narrower type, or `problem`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the conversion error says only that the number does not fit, which `problem` says with what it counts"
+)]
+fn narrow<N: TryInto<T>, T>(n: N, problem: &str) -> WireResult<T> {
+    n.try_into().map_err(|_| problem.to_owned())
+}
+
 fn string<'a>(value: &'a Value, key: &str) -> WireResult<&'a str> {
     value
         .get(key)
@@ -478,8 +487,7 @@ impl StreamDecoder {
                 return Err("content type changed during response".into());
             }
         } else {
-            let index =
-                BlockIndex::try_from(self.blocks.len()).map_err(|_| "too many content blocks")?;
+            let index: BlockIndex = narrow(self.blocks.len(), "too many content blocks")?;
             self.blocks.insert(
                 wire_index,
                 Block {
@@ -551,7 +559,7 @@ impl StreamDecoder {
                     for (p, part) in parts.iter().enumerate() {
                         self.part_snapshot(
                             i,
-                            u32::try_from(p).map_err(|_| "too many content parts")?,
+                            narrow(p, "too many content parts")?,
                             part,
                             done,
                             out,
@@ -660,11 +668,7 @@ impl StreamDecoder {
                 )?;
                 if let Some(list) = value["annotations"].as_array() {
                     for (n, ann) in list.iter().enumerate() {
-                        block.annotation(
-                            u32::try_from(n).map_err(|_| "too many annotations")?,
-                            ann,
-                            out,
-                        )?;
+                        block.annotation(narrow(n, "too many annotations")?, ann, out)?;
                     }
                 }
             }
@@ -692,12 +696,7 @@ impl StreamDecoder {
 
     fn final_items(&mut self, output: &[Value], out: &mut Vec<ProviderEvent>) -> WireResult<()> {
         for (i, item) in output.iter().enumerate() {
-            self.item_snapshot(
-                u32::try_from(i).map_err(|_| "too many output items")?,
-                item,
-                true,
-                out,
-            )?;
+            self.item_snapshot(narrow(i, "too many output items")?, item, true, out)?;
         }
         Ok(())
     }
@@ -764,9 +763,8 @@ fn usage(response: &Value) -> WireResult<Usage> {
     let write = counts
         .input_tokens_details
         .and_then(|d| d.cache_write_tokens)
-        .map(u64::try_from)
-        .transpose()
-        .map_err(|_| "negative cache write count")?;
+        .map(|n| narrow::<_, u64>(n, "negative cache write count"))
+        .transpose()?;
     let input = counts
         .input_tokens
         .checked_sub(read.unwrap_or_default())
@@ -795,7 +793,7 @@ impl Block {
         for (name, is_summary) in [("summary", true), ("content", false)] {
             if let Some(parts) = value[name].as_array() {
                 for (n, part) in parts.iter().enumerate() {
-                    let n = u32::try_from(n).map_err(|_| "too many reasoning parts")?;
+                    let n: u32 = narrow(n, "too many reasoning parts")?;
                     self.update(
                         if is_summary {
                             Field::Summary(SummaryPartIndex::new(n))
