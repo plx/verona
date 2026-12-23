@@ -29,8 +29,8 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::glob::{
-    WalkLimit, environment, excluded_schema, parse_args, resolve_dir, run_blocking,
-    walk_errors_notice, walk_options,
+    WalkLimit, environment, excluded_schema, incomplete_schema, parse_args, resolve_dir,
+    run_blocking, walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
 use crate::visibility::{PathVisibility, VisibleWalk};
@@ -203,10 +203,7 @@ impl Tool for ListTool {
                     "type": "boolean",
                     "description": "Whether some entries were left out.",
                 },
-                "incomplete": {
-                    "type": "boolean",
-                    "description": "Whether the walk stopped early, so `total` and `excluded` are lower bounds.",
-                },
+                "incomplete": incomplete_schema(),
                 "excluded": excluded_schema(),
                 "depth": {"type": "integer", "description": "The depth listed."},
             },
@@ -307,6 +304,10 @@ impl Tool for ListTool {
         if let Some(notice) = visible.notice(walked.excluded) {
             let _ = write!(text, "\n\n[{notice}]");
         }
+        let unreadable = visible.unreadable_notice();
+        if let Some(notice) = &unreadable {
+            let _ = write!(text, "\n\n[{notice}]");
+        }
         if let Some(notice) = walk_errors_notice(walked.errors, walked.first_error.as_deref()) {
             let _ = write!(text, "\n\n{notice}");
         }
@@ -315,7 +316,7 @@ impl Tool for ListTool {
             "entries": structured,
             "total": listing.total,
             "truncated": truncated,
-            "incomplete": walked.incomplete,
+            "incomplete": walked.incomplete || unreadable.is_some(),
             "excluded": walked.excluded,
             "depth": depth,
         })))
@@ -486,6 +487,8 @@ fn select(dir: &Path, entries: Vec<Entry>, limit: usize) -> Listing {
 #[cfg(test)]
 mod tests {
     use crate::glob::tests::{ONE_LEFT_OUT, Workspace, context, hermetic};
+    #[cfg(unix)]
+    use crate::{glob::tests::one_unread, visibility::tests::SPOILED};
 
     use super::*;
 
@@ -681,6 +684,71 @@ mod tests {
             list(repo.path(), args).await.joined_text(),
             "`vault` has no entries to show.\n\n\
              [Left out 2 entries that a .veronaignore file excludes.]"
+        );
+    }
+
+    /// A listing goes on past an unreadable ignore file below its start. It
+    /// shows the directory and nothing in it, and says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_ignore_file_leaves_out_its_directory() {
+        for (problem, spoil) in SPOILED {
+            let repo = sample_repo();
+            spoil(&repo.path().join("src/tools/.veronaignore"));
+            for (args, expected) in [
+                (
+                    json!({"path": "src", "depth": 3}),
+                    format!(
+                        "src/a-b.rs\nsrc/lib.rs\nsrc/tools/\n\n{}",
+                        one_unread("src/tools/.veronaignore", problem)
+                    ),
+                ),
+                // Not one that the listing does not come to.
+                (
+                    json!({"path": "src", "depth": 1}),
+                    "src/a-b.rs\nsrc/lib.rs\nsrc/tools/".to_owned(),
+                ),
+            ] {
+                let incomplete = args["depth"] == 3;
+                let result = list(repo.path(), args).await;
+                assert_eq!(result.joined_text(), expected);
+                let structured = result.structured.expect("structured");
+                assert_eq!(structured["incomplete"], incomplete);
+                assert_eq!(structured["excluded"], 0);
+            }
+            let result = list(repo.path(), json!({"path": "src/tools"})).await;
+            assert!(result.is_error, "{}", result.joined_text());
+
+            // Of several, the notice names the first, in path order.
+            spoil(&repo.path().join("tests/.veronaignore"));
+            let text = list(repo.path(), json!({"depth": 3})).await.joined_text();
+            assert!(
+                text.ends_with(&format!(
+                    "\n\n[Left out everything in 2 directories, because their ignore files \
+                     cannot be read. First: `src/tools/.veronaignore`: {problem}. Ask the user \
+                     to fix or remove them.]"
+                )),
+                "{text}"
+            );
+        }
+    }
+
+    /// The notice names one file for a directory, under the name that the
+    /// model used, however many names the directory has.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listing_through_a_link_names_an_unreadable_ignore_file_once() {
+        let repo = Workspace::new();
+        repo.mkdir("pub/sub/.veronaignore");
+        repo.write("pub/sub/x", "x\n");
+        std::os::unix::fs::symlink("pub", repo.path().join("a")).expect("link");
+        let result = list(repo.path(), json!({"path": "a", "depth": 2})).await;
+        assert_eq!(
+            result.joined_text(),
+            format!(
+                "a/sub/\n\n{}",
+                one_unread("a/sub/.veronaignore", "it is a directory")
+            )
         );
     }
 
