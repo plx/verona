@@ -237,7 +237,8 @@ it, because the next host could get your key and your conversation.
 A base URL that redirects, for example from `http://` to `https://`, fails
 with an error that names the status, such as `HTTP 307`. Verona does not
 retry it. If a gateway or a sign-in page on your network redirects, fix that
-first.
+first. [Trace export](user-guide.md#export-session-traces) needs the
+collector's final address too.
 
 An invalid `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` or `GEMINI_BASE_URL`
 makes that provider unavailable. Verona can still choose the next provider
