@@ -214,7 +214,8 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
 }
 
 /// Brings the catalog's row for one session up to its journal's head, or
-/// returns `None` for a session without events.
+/// returns `None` for a session without events or one whose creation never
+/// finished.
 fn read_current(
     project: &Path,
     id: SessionId,
@@ -222,7 +223,9 @@ fn read_current(
     options: &StoreOptions,
 ) -> Result<Option<SessionRecord>> {
     let file = session_file(&id);
-    let journal = SqliteJournal::open_read_only(&project.join(&file), options)?;
+    let Some(journal) = SqliteJournal::open_if_created(&project.join(&file), options)? else {
+        return Ok(None);
+    };
     let head = journal.head(&id)?;
     if head == Seq::ZERO {
         return Ok(None);

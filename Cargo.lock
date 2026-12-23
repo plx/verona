@@ -8150,8 +8150,10 @@ dependencies = [
 name = "verona-telemetry"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "log",
  "opentelemetry",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "proptest",

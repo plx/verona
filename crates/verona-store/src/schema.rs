@@ -18,11 +18,29 @@
 //! Migrations live in `migrations/` at the crate root, one SQL file per
 //! version, and are applied in order. SQLite's `user_version` records how far
 //! a database has been migrated.
+//!
+//! # A creation that stops halfway
+//!
+//! [`open`] creates a session's file, switches it to WAL and then migrates
+//! it, all before the first event. All pending migrations and the new
+//! `user_version` commit in one transaction. So a process that is killed on
+//! the way leaves one of these at version 0, without tables:
+//!
+//! - an empty file
+//! - a file whose first page is not finished, with the rollback journal that
+//!   SQLite uses until the switch to WAL
+//! - a file with only SQLite's header, and an empty write-ahead log or one
+//!   that ends before the migration's commit
+//!
+//! No accepted event can be in such a file. `open_if_created` recognizes it,
+//! and every scan of a project's sessions passes over it (#1326).
 
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, ffi};
 use rusqlite_migration::{M, Migrations};
 use verona_types::error::ForeignError;
 
@@ -113,6 +131,85 @@ pub(crate) fn open_read_only(path: &Path, options: &StoreOptions) -> rusqlite::R
     Ok(conn)
 }
 
+/// How many times [`open_if_created`] looks at a database if another process
+/// changes its rollback journal in the meantime. That process goes on to
+/// create the session, so a second look almost always decides.
+const LOOKS: usize = 3;
+
+/// Opens the session database at `path` with [`open_read_only`], or returns
+/// `None` if no session was ever created in it. The module documentation
+/// lists what an interrupted creation leaves.
+///
+/// Only a database at version 0 without tables counts. Any other one is
+/// opened, so that reading it shows what is wrong with it.
+///
+/// This leaves the files as they are, because another process may be
+/// creating the session now.
+pub(crate) fn open_if_created(
+    path: &Path,
+    options: &StoreOptions,
+) -> rusqlite::Result<Option<Connection>> {
+    look_for_session(path, options, pages_to_restore)
+}
+
+/// [`open_if_created`] with the function that reads the rollback journal, so
+/// that a test can do there what another process can do at that moment.
+fn look_for_session(
+    path: &Path,
+    options: &StoreOptions,
+    pages_to_restore: impl Fn(&Path) -> io::Result<u32>,
+) -> rusqlite::Result<Option<Connection>> {
+    let mut look = 1;
+    loop {
+        let conn = open_read_only(path, options)?;
+        let never_migrated = conn.query_row(
+            "SELECT user_version = 0 AND NOT EXISTS (SELECT 1 FROM sqlite_schema)
+             FROM pragma_user_version",
+            [],
+            |row| row.get(0),
+        );
+        let error = match never_migrated {
+            Ok(true) => return Ok(None),
+            Ok(false) => return Ok(Some(conn)),
+            Err(error) if needs_rollback(&error) => error,
+            Err(error) => return Err(error),
+        };
+        match pages_to_restore(path) {
+            // The interrupted transaction was the first one.
+            Ok(0) => return Ok(None),
+            // SQLite has just seen this journal. If it is gone or has no
+            // header, another process has undone the transaction since, and
+            // the database itself now shows what it holds.
+            Err(_) if look < LOOKS => look += 1,
+            Ok(_) | Err(_) => return Err(error),
+        }
+    }
+}
+
+/// Whether a read failed because SQLite must first undo an interrupted
+/// transaction from a rollback journal, which a read-only connection cannot
+/// do.
+fn needs_rollback(error: &rusqlite::Error) -> bool {
+    error
+        .sqlite_error()
+        .is_some_and(|error| error.extended_code == ffi::SQLITE_READONLY_ROLLBACK)
+}
+
+/// The size, in pages, to which the rollback journal of the database at
+/// `path` takes it back.
+fn pages_to_restore(path: &Path) -> io::Result<u32> {
+    // The journal's header holds the size at offset 16
+    // (https://www.sqlite.org/fileformat2.html#the_rollback_journal).
+    let mut before = [0; 16];
+    let mut pages = [0; 4];
+    let mut journal = path.as_os_str().to_owned();
+    journal.push("-journal");
+    let mut journal = File::open(journal)?;
+    journal.read_exact(&mut before)?;
+    journal.read_exact(&mut pages)?;
+    Ok(u32::from_be_bytes(pages))
+}
+
 /// Opens a private in-memory store database, prepared with [`prepare`]. It
 /// disappears when the connection closes, so it suits tests and scratch use.
 ///
@@ -187,6 +284,65 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
         assert_eq!(usize::try_from(version).ok(), Some(latest_version()));
+    }
+
+    /// Leaves an unfinished first transaction at `path`, as a killed process
+    /// does.
+    fn leave_first_transaction(path: &Path) {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let live = dir.path().join("live.db");
+        let conn = Connection::open(&live).expect("open");
+        conn.execute_batch("BEGIN IMMEDIATE; CREATE TABLE unfinished (id INTEGER)")
+            .expect("begin");
+        conn.cache_flush().expect("write the pages");
+        std::fs::copy(&live, path).expect("copy the database");
+        std::fs::copy(live.with_extension("db-journal"), journal_of(path))
+            .expect("copy the journal");
+    }
+
+    fn journal_of(path: &Path) -> std::path::PathBuf {
+        path.with_extension("db-journal")
+    }
+
+    /// No thread can hit this moment reliably, so the test acts for the other
+    /// process between SQLite's look at the journal and ours.
+    #[test]
+    fn a_scan_looks_again_if_another_process_changes_the_rollback_journal() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("session.db");
+        let options = StoreOptions::default();
+        let scan = |other_process: &dyn Fn()| {
+            leave_first_transaction(&path);
+            look_for_session(&path, &options, |path| {
+                other_process();
+                pages_to_restore(path)
+            })
+            .map(|conn| conn.is_some())
+        };
+
+        // It has undone the transaction and begun its own, whose journal is
+        // still empty.
+        let begun = scan(&|| {
+            for file in [&path, &journal_of(&path)] {
+                File::create(file).expect("empty the file");
+            }
+        });
+        assert_eq!(begun, Ok(false));
+        // It has gone on to migrate the database.
+        assert_eq!(
+            scan(&|| drop(open(&path, &options).expect("create"))),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn a_rollback_journal_that_stays_without_a_header_is_an_error() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("session.db");
+        drop(open(&path, &StoreOptions::default()).expect("create"));
+        std::fs::write(journal_of(&path), "damaged").expect("write a journal");
+        let error = open_if_created(&path, &StoreOptions::default()).expect_err("refused");
+        assert!(needs_rollback(&error), "{error}");
     }
 
     #[test]
