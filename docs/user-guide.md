@@ -801,6 +801,32 @@ run, because a file can become excluded while a call waits for an answer. A
 shell command that starts in an excluded directory is not refused. It goes
 through the usual approval.
 
+An ignore file that is there but cannot be read could hide anything in its
+directory and below. So the tools refuse every path there, and the error names
+the ignore file. This covers a file without read permission, a directory in its
+place, a symbolic link that leads to no file, and a file with a line that is not
+UTF-8 or not a valid pattern. The other lines of such a file do not count until
+it is fixed:
+
+```text
+Permission denied: `src/main.rs` cannot be checked, because the ignore file `src/.veronaignore` cannot be read: line 2 is not a valid pattern. [...]
+```
+
+Fix or remove the file yourself. The agent's file tools cannot, because they
+refuse the ignore file too. A call that does not need the file still works.
+`glob`, `list` and `grep` fail only when they need it for the directory they
+start in. When they come to one further down, they leave out everything in its
+directory and end with a notice:
+
+```text
+[Left out everything in 1 directory, because its ignore file cannot be read. `src/.veronaignore`: it is a directory. Ask the user to fix or remove it.]
+```
+
+`lsp` leaves out locations in such a directory without a notice, as it does for
+excluded files. A missing ignore file excludes nothing and is no error. If
+Verona has no permission to look for one in a directory, it treats that
+directory as if it had an unreadable one, and the error says so.
+
 Nothing in a session lifts the refusal: no permission rule, permission mode
 or approval, and no instruction in the conversation. To give the agent a
 file back, change the rule in `.veronaignore`. For the agent, changing that

@@ -21,6 +21,13 @@ to `verona-tools-fs`.
   `PathVisibility::walk`, then builds its walker with
   `IgnoreOptions::filtered_walk` and the call's `ToolContext::read_filter`. No
   tool reads an ignore file or names one by itself.
+- Nothing passes over an ignore file that is there and cannot be read, as the
+  `ignore` crate does. A call that needs the file is refused. A walk that comes
+  to one further down leaves out everything in that directory and says so. The
+  text names the file, never a pattern in it or a file in a hidden directory
+  (`an_unreadable_ignore_file_refuses_what_it_could_hide` and
+  `a_refusal_names_no_unreadable_file_in_a_hidden_directory`,
+  `src/visibility.rs`).
 - A listing's count of hidden entries depends only on the directories it went
   into. A count that changed with the pattern, a filter or the search text
   would let the model guess a hidden name

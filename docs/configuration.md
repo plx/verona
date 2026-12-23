@@ -201,6 +201,11 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
+An ignore file that is there but cannot be read, or that has an invalid
+pattern, is an error and is never passed over. The tools then
+[refuse the paths it could hide](user-guide.md#keep-the-agent-away-from-files),
+and taking a checkpoint fails.
+
 Your own settings replace a list, and `[]` turns it off. That covers the user
 file, your personal file for the project, `VERONA_*` variables and `-c`. The
 project file and the checkout-local file can only add to it, and need no
