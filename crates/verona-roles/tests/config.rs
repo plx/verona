@@ -262,16 +262,10 @@ fallback = "primary"
 "#,
     );
     let err = load(dir).expect_err("unknown fallback");
-    let RolesConfigError::UnknownFallback {
-        role: from,
-        fallback,
-        at,
-    } = &err
-    else {
+    let RolesConfigError::UnknownFallback { role: from, at } = &err else {
         panic!("expected an unknown fallback, got {err}");
     };
     assert_eq!(from, &role("reviewer"));
-    assert_eq!(fallback, &role("primary"));
     assert_eq!(err.key(), Some(ROLES.key(["reviewer", "fallback"])));
     let at = at.as_ref().expect("source is known");
     assert_eq!(at.layer, Layer::Project);
@@ -286,7 +280,6 @@ fallback = "primary"
     let message = err.to_string();
     assert!(message.contains("config.toml:4:1"), "{message}");
     assert!(message.contains("roles.reviewer.fallback"), "{message}");
-    assert!(message.contains("`primary`"), "{message}");
 }
 
 #[test]
@@ -352,13 +345,15 @@ fn unknown_role_field_is_an_error() {
 /// A role's `params` can hold a token, and a `-c` argument can hold the role
 /// (#1267).
 #[test]
-fn errors_and_warnings_leave_out_the_override_and_the_rejected_value() {
+fn errors_leave_out_the_override_and_the_rejected_value() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
     let dir = tmp.path();
     let file = dir.join("user.toml");
     let levels = "one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`";
     // Without its closing brace, a `-c` argument or a variable is one string.
     let unclosed = "{model='m', params={token='sentinel'}";
+    // So is one that sets two keys.
+    let two_keys = "'y', params={token='sentinel'}";
     for (at, value, at_fault, problem) in [
         (
             "providers.x.default",
@@ -400,7 +395,13 @@ fn errors_and_warnings_leave_out_the_override_and_the_rejected_value() {
             "roles.x",
             "{fallback='y', params={token='sentinel'}}",
             "roles.x.fallback",
-            "role `x` falls back to `y`, which is not a defined role".to_owned(),
+            "role `x` falls back to a role that is not defined".to_owned(),
+        ),
+        (
+            "roles.x.fallback",
+            two_keys,
+            "roles.x.fallback",
+            "role `x` falls back to a role that is not defined".to_owned(),
         ),
         (
             "roles.x",
@@ -425,8 +426,8 @@ fn errors_and_warnings_leave_out_the_override_and_the_rejected_value() {
             error(Loader::new().env([(variable.as_str(), value)])),
             format!("environment variable {variable} (env layer): {problem}")
         );
-        // A file with an unclosed brace does not load at all.
-        if value != unclosed {
+        // Neither loads from a file at all.
+        if value != unclosed && value != two_keys {
             write(&file, &format!("{at} = {value}\n"));
             let text = error(Loader::new().user_file(&file));
             let start = format!("{}:1:", file.display());
@@ -437,7 +438,10 @@ fn errors_and_warnings_leave_out_the_override_and_the_rejected_value() {
             );
         }
     }
+}
 
+#[test]
+fn a_warning_leaves_out_the_override() {
     let config = Loader::new()
         .flag("providers.x.roles.y={model='m', params={token='sentinel'}}")
         .load()

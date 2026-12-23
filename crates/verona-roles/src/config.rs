@@ -183,17 +183,17 @@ pub enum RolesConfigError {
     #[error(transparent)]
     Config(#[from] ConfigError),
     /// A role falls back to a role that is not defined. The key at fault is
-    /// `roles.<role>.fallback`.
+    /// `roles.<role>.fallback`. The error leaves out the name that is set
+    /// there: a `-c` argument or a variable that is not valid TOML is one
+    /// string, which can also hold the role's `params`.
     #[error(
-        "{}key `{}`: role `{role}` falls back to `{fallback}`, which is not a defined role",
+        "{}key `{}`: role `{role}` falls back to a role that is not defined",
         at_prefix(at.as_ref()),
         fallback_key(role)
     )]
     UnknownFallback {
         /// The role whose fallback is wrong.
         role: RoleId,
-        /// The undefined role it names.
-        fallback: RoleId,
         /// Where the fallback was set, when it is known.
         at: Option<Source>,
     },
@@ -355,7 +355,6 @@ fn check_fallbacks(config: &Config, roles: &RolesSection) -> Result<(), RolesCon
         {
             return Err(RolesConfigError::UnknownFallback {
                 role: role.clone(),
-                fallback: fallback.clone(),
                 at: locate(config, &fallback_key(role)),
             });
         }

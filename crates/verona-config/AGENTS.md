@@ -22,8 +22,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   owner, and read it through its `SectionSpec`.
 - `Config::section` keeps rejected values of `CREDENTIALS` and `FREE_FORM`
   sections out of errors for every reader. Omit the `-c` argument from an
-  error about the shape of a section or profile, and about an unknown key.
-  For another wrong value, use `Source::for_value_at`.
+  error about the shape of a section or profile, and from a warning or error
+  about an unknown key. For another wrong value, use `Source::for_value_at`.
 - Only "not found" becomes absence. Propagate `ProjectSource::infer` errors,
   so an unreadable `.git/config` cannot move the project's storage.
 - Settings a repository must not control come from `Config::host_settings`,

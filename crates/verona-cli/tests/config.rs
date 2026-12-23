@@ -332,7 +332,7 @@ fn validation_leaves_out_every_value_of_a_section_with_a_free_form_table() {
             "roles.x",
             format!("{{fallback='y', {params}}}"),
             "roles.x.fallback",
-            "role `x` falls back to `y`, which is not a defined role",
+            "role `x` falls back to a role that is not defined",
         ),
         (
             "providers.x.default",
