@@ -309,7 +309,7 @@ impl<'a> Template<'a> {
             .saturating_add(MAX_PATTERN_BYTES);
         // Only the leading spaces on the line can be carried across the
         // template. Cap the scan for very long lines using the renderer's
-        // lookbehind window (ast-grep-core 0.51.3).
+        // lookbehind window (ast-grep-core 0.51.4).
         let at = found.range().start;
         let prefix = &source.as_bytes()[at.saturating_sub(512)..at];
         let indent = prefix
