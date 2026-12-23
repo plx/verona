@@ -14,7 +14,10 @@ to `verona-lsp`.
   `AuthorizedFile` with the named path, both canonicalized again after the
   file is read, and refuses a mismatch (`SymbolTool::execute`). Results outside
   the call's read filter are hidden, an edit with an inaccessible target is
-  withheld, and nothing applies an edit or runs a server command.
+  withheld, and nothing applies an edit or runs a server command. The tool
+  asks its `PathVisibility` about the file and each result, at every link on the
+  way, whatever the read filter says. It gives no count of what it left out,
+  because one would tell whether a hidden file mentions the symbol.
   `AuthorizedFile::new` takes only a `CheckedPath`. ([GLOSSARY.md](GLOSSARY.md))
 - LSP positions use zero-based lines and UTF-16 columns. The tool and edit
   diagnostics display both from 1. Conversions go through `src/position.rs`.

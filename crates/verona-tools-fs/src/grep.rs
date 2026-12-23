@@ -14,7 +14,9 @@
 //! - File-type filters (ripgrep's type names, such as `rust` or `py`) and
 //!   glob filters.
 //! - The workspace's ignore rules, through [`IgnoreOptions`], so the walk
-//!   skips what `.gitignore`, `.ignore` and the agent ignore file exclude.
+//!   skips what `.gitignore` and `.ignore` exclude, and [`PathVisibility`],
+//!   which keeps out what the model may not see, whatever the glob filter
+//!   names. A notice says how many entries that left out, without names.
 //! - Binary detection: files that [`detect::classify`] calls binary are
 //!   skipped, and so is the rest of a file once a zero byte turns up later in
 //!   it. Text in UTF-16 or a legacy encoding is transcoded before searching,
@@ -59,10 +61,11 @@ use verona_tools::tool::Tool;
 use verona_types::{ByteSize, error::ErrorChain};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::ignore::{AgentAccess, IgnoreMatcher, IgnoreOptions, IgnoreStatus};
+use crate::ignore::IgnoreOptions;
 use crate::read::cut_line;
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
+use crate::visibility::{AgentAccess, PathVisibility, VisibleWalk};
 
 /// The name the grep tool is registered under.
 pub const NAME: &str = "grep";
@@ -131,6 +134,8 @@ impl fmt::Display for OutputMode {
 pub struct GrepConfig {
     /// Which ignore rules the search honors.
     pub ignore: IgnoreOptions,
+    /// Which paths the model may see.
+    pub visibility: PathVisibility,
     /// How many results a call returns when the model gives no `limit`.
     pub default_limit: usize,
     /// The largest `limit` the model may ask for. Larger values are lowered
@@ -153,6 +158,7 @@ impl Default for GrepConfig {
     fn default() -> Self {
         Self {
             ignore: IgnoreOptions::default(),
+            visibility: PathVisibility::default(),
             default_limit: DEFAULT_LIMIT,
             max_limit: DEFAULT_MAX_LIMIT,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
@@ -207,8 +213,8 @@ fn describe(config: &GrepConfig) -> String {
 Use this instead of running grep or rg in the shell.
 
 Searches every file under `path` (default: the workspace root), skipping files excluded by \
-.gitignore, .ignore or the agent ignore file, hidden files, and binary files. Files are \
-searched in path order.
+.gitignore or .ignore, hidden files, and binary files. Files that you may not see are left out, \
+and a notice says how many entries that was. Files are searched in path order.
 
 Output modes (`output_mode`):
 - files_with_matches (default): the paths of files that contain a match.
@@ -384,17 +390,20 @@ impl Tool for GrepTool {
             }
         };
 
-        // The walker applies agent rules below the path, but not rules that
-        // exclude the path itself or a directory above it, nor where a
-        // symbolic link leads, so the path goes through the check every
-        // path-taking tool makes.
-        self.config
-            .ignore
-            .refuse_agent_ignored(env.as_ref(), &target, is_dir, requested, AgentAccess::Read)
-            .await?;
+        // A walk asks the filter about each entry below the path, and this
+        // asks it about the path itself.
+        let visibility = &self.config.visibility;
+        let walk = if is_dir {
+            Some(visibility.walk(env.as_ref(), &target, requested).await?)
+        } else {
+            visibility
+                .refuse(env.as_ref(), &target, false, requested, AgentAccess::Read)
+                .await?;
+            None
+        };
 
         let roots = env.roots().clone();
-        let mut search = Search::new(&self.config, &args, target, is_dir, roots)?;
+        let mut search = Search::new(&self.config, &args, target, walk, roots)?;
         search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
         tokio::task::spawn_blocking(move || search.run(&cancel))
@@ -456,7 +465,9 @@ struct Search {
     types: Types,
     overrides: Override,
     target: PathBuf,
-    is_dir: bool,
+    /// The filter for the entries of the directory `target`, or `None` when
+    /// it is a file.
+    walk: Option<VisibleWalk>,
     /// The environment's roots.
     roots: Roots,
 }
@@ -467,7 +478,7 @@ impl Search {
         config: &GrepConfig,
         args: &GrepArgs,
         target: PathBuf,
-        is_dir: bool,
+        walk: Option<VisibleWalk>,
         roots: Roots,
     ) -> Result<Self, ToolError> {
         let matcher = if let Some(language) = args.structural {
@@ -516,14 +527,13 @@ impl Search {
             types,
             overrides,
             target,
-            is_dir,
+            walk,
             roots,
         })
     }
 
     /// Runs the search and formats the result.
     fn run(self, cancel: &CancellationToken) -> Result<ToolResult, ToolError> {
-        let mut agent = self.agent_matcher();
         let mut run = Run {
             search: &self,
             collector: Collector::new(&self),
@@ -531,8 +541,8 @@ impl Search {
             searcher: self.searcher(None),
             cancel,
         };
-        if self.is_dir {
-            for entry in self.walk_builder().build() {
+        if let Some(visible) = &self.walk {
+            for entry in self.walk_builder(visible).build() {
                 if run.cancel.is_cancelled() {
                     return Err(ToolError::Cancelled);
                 }
@@ -546,18 +556,11 @@ impl Search {
                     }
                 };
                 if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                    run.stats.excluded += visible.hidden_in(&entry, None);
                     continue;
                 }
                 if matches!(&self.matcher, Matcher::Structural(language, _) if !language.accepts(entry.path()))
                 {
-                    continue;
-                }
-                // A `glob` match overrides every ignore rule in the walker,
-                // the agent ignore file's included, so check each file
-                // against the agent rules on their own.
-                if agent.as_mut().is_some_and(|matcher| {
-                    matcher.check(entry.path(), false) == IgnoreStatus::AgentIgnored
-                }) {
                     continue;
                 }
                 let len = entry.metadata().map_or(0, |metadata| metadata.len());
@@ -572,24 +575,9 @@ impl Search {
         Ok(run.finish())
     }
 
-    /// The matcher for checking the files under the search path against
-    /// the agent rules on their own, since a `glob` match overrides them in
-    /// the walker. The search path itself was checked before the search.
-    fn agent_matcher(&self) -> Option<IgnoreMatcher> {
-        self.ignore.agent_ignore_file.as_ref()?;
-        let root = self
-            .roots
-            .iter()
-            .filter(|root| self.target.starts_with(root))
-            .max_by_key(|root| root.components().count())?;
-        Some(self.ignore.matcher(root.to_path_buf()))
-    }
-
     /// The walker for a directory search.
-    fn walk_builder(&self) -> WalkBuilder {
-        let mut builder = self
-            .ignore
-            .filtered_walk(&self.target, self.read_filter.clone());
+    fn walk_builder(&self, visible: &VisibleWalk) -> WalkBuilder {
+        let mut builder = self.ignore.filtered_walk(visible, self.read_filter.clone());
         builder
             .types(self.types.clone())
             .overrides(self.overrides.clone())
@@ -860,6 +848,9 @@ struct Stats {
     binary_skipped: usize,
     binary_partial: usize,
     too_large: usize,
+    /// Entries left out because the model may not see them, whether or not
+    /// the search would have looked at them.
+    excluded: usize,
     errors: usize,
     first_error: Option<String>,
 }
@@ -1028,6 +1019,11 @@ impl Run<'_> {
                 search.max_multiline_file_bytes
             ));
         }
+        let excluded = search
+            .walk
+            .as_ref()
+            .and_then(|walk| walk.notice(stats.excluded));
+        notices.extend(excluded);
         if let Some(error) = &stats.first_error {
             notices.push(format!(
                 "Could not search {} {}. First error: {error}",
@@ -1047,6 +1043,7 @@ impl Run<'_> {
             "next_offset": collector.truncation.map(|_| last),
             "files_searched": stats.files_searched,
             "binary_files_skipped": stats.binary_skipped,
+            "excluded": stats.excluded,
             "errors": stats.errors,
         });
         ToolResult::text(text).with_structured(structured)
@@ -1264,6 +1261,7 @@ mod tests {
     use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
+    use crate::glob::tests::ONE_LEFT_OUT;
 
     /// A temporary workspace, removed on drop.
     struct Workspace(tempfile::TempDir);
@@ -1340,6 +1338,11 @@ mod tests {
         result.joined_text()
     }
 
+    /// `text`, then the notice of a search whose walk met one hidden entry.
+    fn with_one_left_out(text: &str) -> String {
+        format!("{text}\n{ONE_LEFT_OUT}")
+    }
+
     #[tokio::test]
     async fn structural_matches_count_lines_once_and_respect_filters_context_and_pages() {
         let repo = sample_repo();
@@ -1353,12 +1356,14 @@ mod tests {
         let mut args = json!({"pattern":"old($A)", "structural":"python", "output_mode":"content", "context":1});
         assert_eq!(
             text(&tool(), &repo, args.clone()).await,
-            "a.pyi\n1-# first\n2:old(\n3:    value\n4:)\n5-# after\n--\n7-# again\n8:old(a); old(b)"
+            with_one_left_out(
+                "a.pyi\n1-# first\n2:old(\n3:    value\n4:)\n5-# after\n--\n7-# again\n8:old(a); old(b)"
+            )
         );
         args["offset"] = json!(5);
         assert_eq!(
             text(&tool(), &repo, args.clone()).await,
-            "a.pyi\n7-# again\n8:old(a); old(b)"
+            with_one_left_out("a.pyi\n7-# again\n8:old(a); old(b)")
         );
         args["offset"] = json!(0);
         args["output_mode"] = json!("count");
@@ -1376,7 +1381,7 @@ mod tests {
     async fn files_with_matches_is_the_default_and_honors_ignore_rules() {
         let repo = sample_repo();
         let out = text(&tool(), &repo, json!({"pattern": "add"})).await;
-        assert_eq!(out, "README.md\nsrc/lib.rs\nsrc/main.rs");
+        assert_eq!(out, with_one_left_out("README.md\nsrc/lib.rs\nsrc/main.rs"));
     }
 
     #[tokio::test]
@@ -1390,7 +1395,9 @@ mod tests {
         .await;
         assert_eq!(
             out,
-            "src/lib.rs\n1:pub fn add(a: i32, b: i32) -> i32 {\n5:pub fn sub(a: i32, b: i32) -> i32 {"
+            with_one_left_out(
+                "src/lib.rs\n1:pub fn add(a: i32, b: i32) -> i32 {\n5:pub fn sub(a: i32, b: i32) -> i32 {"
+            )
         );
 
         let out = text(
@@ -1536,25 +1543,25 @@ mod tests {
     async fn type_and_glob_filters() {
         let repo = sample_repo();
         let out = text(&tool(), &repo, json!({"pattern": "add", "type": "rust"})).await;
-        assert_eq!(out, "src/lib.rs\nsrc/main.rs");
+        assert_eq!(out, with_one_left_out("src/lib.rs\nsrc/main.rs"));
         let out = text(
             &tool(),
             &repo,
             json!({"pattern": "add", "type": "markdown"}),
         )
         .await;
-        assert_eq!(out, "README.md");
+        assert_eq!(out, with_one_left_out("README.md"));
         let out = text(&tool(), &repo, json!({"pattern": "add", "glob": "*.md"})).await;
-        assert_eq!(out, "README.md");
+        assert_eq!(out, with_one_left_out("README.md"));
         let out = text(&tool(), &repo, json!({"pattern": "add", "glob": "!*.md"})).await;
-        assert_eq!(out, "src/lib.rs\nsrc/main.rs");
+        assert_eq!(out, with_one_left_out("src/lib.rs\nsrc/main.rs"));
         let out = text(
             &tool(),
             &repo,
             json!({"pattern": "add", "glob": "src/**/m*.rs"}),
         )
         .await;
-        assert_eq!(out, "src/main.rs");
+        assert_eq!(out, with_one_left_out("src/main.rs"));
         // Globs are relative to the search path.
         let out = text(
             &tool(),
@@ -1827,15 +1834,20 @@ mod tests {
         .await;
         assert_eq!(out, "src/lib.rs");
 
-        // The agent ignore file is a hard boundary, which a glob that
-        // names the excluded files does not cross.
-        for glob in ["*.txt", "secrets/**", "**/key.txt"] {
-            let out = text(&tool(), &repo, json!({"pattern": "add", "glob": glob})).await;
-            assert!(!out.contains("secrets"), "{glob}: {out}");
+        // What the model may not see is a hard boundary, which a glob that
+        // names the excluded files does not cross. The notice is the same
+        // whatever the glob names.
+        for glob in ["*.txt", "secrets/**", "**/key.txt", "nothing"] {
+            let args = json!({"pattern": "secret", "glob": glob});
+            let out = text(&tool(), &repo, args).await;
+            assert_eq!(out, with_one_left_out("No matches found."), "{glob}");
         }
         repo.write(".veronaignore", "secrets/\n*.md\n");
         let out = text(&tool(), &repo, json!({"pattern": "add", "glob": "*.md"})).await;
-        assert_eq!(out, "No matches found.");
+        assert_eq!(
+            out,
+            "No matches found.\n[Left out 2 entries that a .veronaignore file excludes.]"
+        );
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("secrets", repo.path().join("door")).expect("link");

@@ -1,4 +1,8 @@
 //! Post-edit diagnostics delivery and the session-scoped explicit report tool (#212).
+//!
+//! A file that the model may not see has no report: the scheduler asks its
+//! filter (`SchedulerConfig::visibility`, #869) before it reads the file, and
+//! before it shows a report collected earlier.
 
 use async_trait::async_trait;
 use serde_json::{Value, json};

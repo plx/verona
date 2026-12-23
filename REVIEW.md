@@ -147,14 +147,21 @@ before they ask for review.
   limit on links. It refuses a path whose hops it cannot all check. Its tests
   include a chain of links that passes through a place it guards and leads
   back out, and a workspace that is itself reached through a link.
-  Today `LocalEnvironment::confine` (`crates/verona-exec/src/local.rs`), which
-  keeps file operations in the roots, follows dangling links by itself and
-  checks only where a path ends.
+  A check that matches names, such as a permission rule or an ignore file,
+  matches the full name that each hop gives the file (`Hop::names`).
   ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
   [#869](https://github.com/plx/verona/issues/869))
 - A permission rule on a path is held against the path as given, the
   canonical path and [`CheckedPath::route`](crates/verona-permissions/src/paths.rs).
   On the route only deny and ask rules count.
+- Whether the model may see a path is
+  [`PathVisibility`](crates/verona-tools-fs/src/visibility.rs)'s answer alone. A
+  tool that takes, lists or reports a path asks the session's one value, and
+  no other code reads an ignore file to decide it. The scheduler asks it before
+  it asks a person to approve a call. The file tools and `lsp` ask again when
+  they run.
+  ([#869](https://github.com/plx/verona/issues/869),
+  [#873](https://github.com/plx/verona/issues/873))
 
 ## Secrets
 
@@ -320,7 +327,7 @@ back here. A crate with no specific risks says so in one line.
   registry order, qualified names, atomic source refresh, stored types and
   fingerprints, protocol mirrors, schema checks and argument parsing.
 - [`verona-tools-fs`](crates/verona-tools-fs/REVIEW.md): read before write,
-  I/O through the environment, walk filters and the agent ignore file, tools
+  I/O through the environment, walk filters and what the model may see, tools
   matched by name, byte-preserving edits, stable model-facing text, blocking
   work.
 - [`verona-tools-patch`](crates/verona-tools-patch/REVIEW.md): paths

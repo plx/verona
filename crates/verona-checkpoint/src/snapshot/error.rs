@@ -60,7 +60,7 @@ pub enum CheckpointError {
     #[error("expected a regular {name} file")]
     IgnoreFile {
         /// The file's name.
-        name: &'static str,
+        name: String,
     },
     /// An ignore file at the workspace root could not be read or parsed.
     #[error("reading checkpoint ignore rules")]

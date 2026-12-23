@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 use rusqlite_migration::{M, Migrations};
+use verona_types::error::ForeignError;
 
 /// How long a connection waits for another connection's lock before giving
 /// up with `SQLITE_BUSY`, unless [`StoreOptions::busy_timeout`] says
@@ -54,15 +55,27 @@ impl Default for StoreOptions {
 pub enum SchemaError {
     /// SQLite rejected a statement or could not open the database.
     #[error("SQLite error while preparing the store database")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[source] ForeignError<rusqlite::Error>),
 
     /// A migration failed, or the database's schema version is unknown.
     #[error("store schema migration failed")]
-    Migration(#[from] rusqlite_migration::Error),
+    Migration(#[source] ForeignError<rusqlite_migration::Error>),
 
     /// SQLite did not switch a file-backed database to WAL journaling.
     #[error("SQLite kept journal mode `{0}` instead of switching to WAL")]
     JournalMode(String),
+}
+
+impl From<rusqlite::Error> for SchemaError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error.into())
+    }
+}
+
+impl From<rusqlite_migration::Error> for SchemaError {
+    fn from(error: rusqlite_migration::Error) -> Self {
+        Self::Migration(error.into())
+    }
 }
 
 /// The store's schema migrations, in order.

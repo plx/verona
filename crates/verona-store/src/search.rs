@@ -28,6 +28,7 @@ use verona_model::{
     id::{ScopeId, SessionId},
     refs::{EventRef, Timestamp},
 };
+use verona_types::error::ForeignError;
 
 use crate::{
     journal::{Journal, JournalError, Seq, SqlText, seq_from_sql},
@@ -195,7 +196,13 @@ pub enum SearchError {
     Incomplete,
     /// The full-text index could not be queried.
     #[error(transparent)]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(ForeignError<rusqlite::Error>),
+}
+
+impl From<rusqlite::Error> for SearchError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error.into())
+    }
 }
 
 impl ProjectStore {

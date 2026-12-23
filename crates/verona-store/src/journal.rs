@@ -33,6 +33,7 @@ use rusqlite::{Connection, ErrorCode, ToSql, Transaction, TransactionBehavior};
 use verona_model::event::{self as model, EventColumns, EventKind, RawEvent, StoredFormError};
 use verona_model::id::{EventId, SessionId};
 use verona_model::refs::Timestamp;
+use verona_types::error::ForeignError;
 
 use crate::schema::{self, SchemaError, StoreOptions};
 
@@ -237,7 +238,13 @@ pub enum JournalError {
 
     /// SQLite reported an error.
     #[error("SQLite error in the journal")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[source] ForeignError<rusqlite::Error>),
+}
+
+impl From<rusqlite::Error> for JournalError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error.into())
+    }
 }
 
 /// A durable, ordered, append-only event log per session.

@@ -66,6 +66,7 @@ use verona_tools::context::{EnvironmentHandle, ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
+use verona_tools_fs::visibility::PathVisibility;
 use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
 use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
@@ -89,6 +90,11 @@ pub struct SchedulerConfig {
     pub file_tracker: Option<Arc<verona_tools_fs::state::FileStateTracker>>,
     /// Optional local language servers for post-edit diagnostics.
     pub diagnostics: Option<Arc<crate::diagnostics::DiagnosticFeedback>>,
+    /// Which paths the model may see. The scheduler refuses a call that names
+    /// a hidden one before it asks anyone to approve the call (#873), and
+    /// collects no diagnostics for it. Pass the value that the file tools
+    /// have, since each tool also asks its own when it runs.
+    pub visibility: PathVisibility,
     /// Known credentials removed from tool output before storage and projection.
     pub secrets: Arc<verona_telemetry::init::SecretList>,
     /// The layered rules and managed ceiling.
@@ -125,6 +131,7 @@ impl Default for SchedulerConfig {
             approval_shadow: None,
             file_tracker: None,
             diagnostics: None,
+            visibility: PathVisibility::default(),
             secrets: Arc::default(),
             rules: RuleSet::new(),
             skill_grants: verona_skills::grants::Policy::default(),
@@ -1091,16 +1098,13 @@ impl AgentLoop {
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
         let refusal = source.refusal();
-        let mut checked = self.checked_arguments(
-            &info,
-            call,
-            matcher,
-            paths.filter(|_| refusal.is_none()),
-            env,
-            mode,
-        );
-        let diagnostic_paths =
-            self.diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode);
+        let policy = paths.filter(|_| refusal.is_none());
+        let mut checked = self
+            .checked_arguments(&info, call, matcher, policy, env, mode)
+            .await;
+        let diagnostic_paths = self
+            .diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode)
+            .await;
         checked.denied = self.tool_denial(
             invocation,
             &call.name,
@@ -1437,7 +1441,7 @@ impl AgentLoop {
         }
     }
 
-    fn diagnostic_targets(
+    async fn diagnostic_targets(
         &self,
         call: &ToolCallBlock,
         access: Option<&verona_tools_patch::tool::PatchAccess>,
@@ -1449,15 +1453,14 @@ impl AgentLoop {
         if self.scheduler.diagnostics.is_none() {
             return Vec::new();
         }
-        let diagnose = |args: &Value| self.diagnostic_path(args, env, paths, matcher, mode);
         if let Some(patch) = access {
-            patch
-                .targets()
-                .filter_map(|(given, authorized)| {
-                    let target = diagnose(&serde_json::json!({"path":given}))?;
-                    (target.path == authorized.as_path()).then_some(target)
-                })
-                .collect()
+            let mut targets = Vec::new();
+            for (given, authorized) in patch.targets() {
+                let args = serde_json::json!({"path":given});
+                let target = self.diagnostic_path(&args, env, paths, matcher, mode).await;
+                targets.extend(target.filter(|target| target.path == authorized.as_path()));
+            }
+            targets
         } else if matches!(
             call.name.as_str(),
             "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
@@ -1467,13 +1470,16 @@ impl AgentLoop {
             .get(&call.name)
             .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
         {
-            diagnose(&call.arguments).into_iter().collect()
+            self.diagnostic_path(&call.arguments, env, paths, matcher, mode)
+                .await
+                .into_iter()
+                .collect()
         } else {
             Vec::new()
         }
     }
 
-    fn diagnostic_path(
+    async fn diagnostic_path(
         &self,
         args: &Value,
         env: Option<&SharedEnvironment>,
@@ -1494,12 +1500,20 @@ impl AgentLoop {
         if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
             return None;
         }
-        let readable =
+        let allowed =
             check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok_and(|checked| {
                 let decision = matcher.decide(&read, args, mode);
                 decide_paths(matcher, &read, &canonical, checked.as_ref(), decision, mode).effect
                     == Effect::Allow
             });
+        let hides = async |name: &Path| {
+            let visibility = &self.scheduler.visibility;
+            let exclusion = visibility.exclusion(env.as_ref(), name, false).await;
+            exclusion.is_some()
+        };
+        // `path` is canonical, so it has the letter case that the disk has,
+        // which `resolved` can differ from on macOS.
+        let readable = allowed && !hides(&resolved).await && !hides(&path).await;
         Some(DiagnosticTarget {
             named: resolved,
             path,

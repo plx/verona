@@ -7418,7 +7418,6 @@ dependencies = [
  "verona-model",
  "verona-process",
  "verona-store",
- "verona-tools-fs",
  "verona-types",
 ]
 
@@ -7437,6 +7436,7 @@ dependencies = [
  "proptest",
  "reqwest",
  "rpassword",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -7768,6 +7768,7 @@ dependencies = [
  "verona-exec",
  "verona-permissions",
  "verona-tools",
+ "verona-tools-fs",
  "verona-types",
 ]
 

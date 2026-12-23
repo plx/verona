@@ -62,17 +62,20 @@ impl Chains {
     }
 
     /// The decision on a call the path policy allows.
-    fn decide(&self, rules: &[Rule], tool: &str, arguments: Value) -> Decision {
+    async fn decide(&self, rules: &[Rule], tool: &str, arguments: Value) -> Decision {
         let call = ToolCallBlock::new("call", tool, arguments);
         let env = self.agent.shared_environment();
-        let checked = self.agent.checked_arguments(
-            &tool_info(&self.agent.setup.tools, tool, env),
-            &call,
-            &self.matcher(rules),
-            Some(&self.paths),
-            env,
-            PermissionMode::Default,
-        );
+        let checked = self
+            .agent
+            .checked_arguments(
+                &tool_info(&self.agent.setup.tools, tool, env),
+                &call,
+                &self.matcher(rules),
+                Some(&self.paths),
+                env,
+                PermissionMode::Default,
+            )
+            .await;
         assert_eq!(checked.denied, None, "{tool}");
         checked.decision
     }
@@ -113,19 +116,21 @@ async fn a_deny_or_ask_rule_applies_to_a_name_the_path_had_on_the_way() {
         // Allowed at both ends, and by no rule on the way.
         let top = Rule::allow(ToolSelector::name(tool)).with_arg(ArgPattern::workspace_path("*"));
         for path in [chain, plain] {
-            let decision = chains.decide(std::slice::from_ref(&top), tool, arguments(tool, path));
+            let decision = chains
+                .decide(std::slice::from_ref(&top), tool, arguments(tool, path))
+                .await;
             assert_eq!(decision.effect, Effect::Allow, "{tool} {path}: {decision}");
         }
         for effect in [Effect::Deny, Effect::Ask] {
             let rules = [top.clone(), private(effect, ruled)];
-            let decision = chains.decide(&rules, tool, arguments(tool, chain));
+            let decision = chains.decide(&rules, tool, arguments(tool, chain)).await;
             assert_eq!(decision.effect, effect, "{tool}: {decision}");
             assert_eq!(
                 decision.matched_rule().map(|matched| &matched.rule),
                 Some(&rules[1]),
                 "{tool}"
             );
-            let decision = chains.decide(&rules, tool, arguments(tool, plain));
+            let decision = chains.decide(&rules, tool, arguments(tool, plain)).await;
             assert_eq!(decision.effect, Effect::Allow, "{tool}: {decision}");
         }
     }
@@ -137,7 +142,7 @@ async fn an_allow_rule_on_the_way_allows_nothing() {
     let chains = Chains::new();
     for tool in ["write", "apply_patch"] {
         let rules = [private(Effect::Allow, tool)];
-        let decision = chains.decide(&rules, tool, arguments(tool, "chain"));
+        let decision = chains.decide(&rules, tool, arguments(tool, "chain")).await;
         assert_eq!(decision.effect, Effect::Ask, "{tool}: {decision}");
         assert_eq!(decision.matched_rule(), None, "{tool}");
     }
@@ -224,7 +229,7 @@ async fn diagnostics_do_not_read_through_a_denied_path() {
         });
     chains.agent.scheduler.diagnostics =
         crate::diagnostics::DiagnosticFeedback::configured(registry, chains.dir.path()).unwrap();
-    let readable = |path: &str, rules: &[Rule]| {
+    let readable = async |path: &str, rules: &[Rule]| {
         chains
             .agent
             .diagnostic_path(
@@ -234,13 +239,26 @@ async fn diagnostics_do_not_read_through_a_denied_path() {
                 &chains.matcher(rules),
                 PermissionMode::Default,
             )
+            .await
             .unwrap()
             .readable
     };
     let deny = [private(Effect::Deny, "read")];
-    assert!(readable("chain", &[]));
-    assert!(!readable("chain", &deny));
-    assert!(readable("plain", &deny));
+    assert!(readable("chain", &[]).await);
+    assert!(!readable("chain", &deny).await);
+    assert!(readable("plain", &deny).await);
+
+    // No rule and no mode shows a file that an ignore file hides.
+    let ignore = chains.dir.path().join(".veronaignore");
+    for (hidden, chain, plain) in [
+        ("private/\n", false, true),
+        ("plain\n", true, false),
+        ("notes.txt\n", false, false),
+    ] {
+        std::fs::write(&ignore, hidden).unwrap();
+        assert_eq!(readable("chain", &[]).await, chain, "{hidden}");
+        assert_eq!(readable("plain", &[]).await, plain, "{hidden}");
+    }
 }
 
 /// Rules match JSON strings, so a name that is not UTF-8 cannot be held
@@ -262,14 +280,17 @@ async fn a_name_that_is_not_utf8_is_refused_at_any_hop() {
         for (tool, field) in [("read", "path"), ("apply_patch", "patch")] {
             let call = ToolCallBlock::new("call", tool, arguments(tool, path));
             let env = chains.agent.shared_environment();
-            let checked = chains.agent.checked_arguments(
-                &tool_info(&chains.agent.setup.tools, tool, env),
-                &call,
-                &chains.matcher(&[]),
-                Some(&chains.paths),
-                env,
-                PermissionMode::Default,
-            );
+            let checked = chains
+                .agent
+                .checked_arguments(
+                    &tool_info(&chains.agent.setup.tools, tool, env),
+                    &call,
+                    &chains.matcher(&[]),
+                    Some(&chains.paths),
+                    env,
+                    PermissionMode::Default,
+                )
+                .await;
             assert_eq!(
                 checked.denied,
                 Some(Refusal::other(format!(

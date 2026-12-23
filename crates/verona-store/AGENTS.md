@@ -23,6 +23,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   projection change raises `PROJECTION_VERSION`.
 - Keep the `Payload` matches in `ModelIndexer::facts` and `index_event`
   exhaustive. Explain why an event adds no catalog fact or search record.
+- Hold a `rusqlite` or `rusqlite_migration` error in a `ForeignError`
+  (`crates/verona-types/src/error.rs`). Their messages can repeat a cause.
 - Take times and ids from a `Clock` and `IdGen` the caller chose. The
   store's own lifecycle events use the `ProjectStore`'s
   (`ProjectStore::with_clock`, `ProjectStore::with_ids`).

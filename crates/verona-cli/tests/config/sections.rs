@@ -6,9 +6,9 @@ use serde_json::Value;
 use verona_config::{
     load::{Config, Loader},
     schema::{
-        ASK_USER, BUDGETS, CHAT_COMPLETIONS, CHECKS, CREDENTIALS, DECISION, EDITING, HOOKS,
-        INSTRUCTIONS, LOGIN_ENVIRONMENT, LSP, MCP, PERMISSIONS, PROMPT_CACHE, PROVIDERS, ROLES,
-        SANDBOX, Schema, SectionSpec, WEB_SEARCH,
+        ASK_USER, BUDGETS, CHAT_COMPLETIONS, CHECKPOINTS, CHECKS, CREDENTIALS, DECISION, EDITING,
+        HOOKS, INSTRUCTIONS, LOGIN_ENVIRONMENT, LSP, MCP, PERMISSIONS, PROMPT_CACHE, PROVIDERS,
+        ROLES, SANDBOX, Schema, SectionSpec, VISIBILITY, WEB_SEARCH,
     },
 };
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
@@ -130,6 +130,20 @@ const CASES: &[(SectionSpec, Decision)] = &[
             c.section::<verona_instructions::imports::InstructionSettings>(&INSTRUCTIONS)
                 .is_ok()
         }),
+    ),
+    example(
+        VISIBILITY,
+        Merged,
+        "visibility.ignore_files=['.aiexclude']",
+        "visibility.ignore_files=['../.aiexclude']",
+        Decoder(|c, _| verona_config::ignore_files::visibility(c).is_ok()),
+    ),
+    example(
+        CHECKPOINTS,
+        Merged,
+        "checkpoints.ignore_files=['.aiexclude']",
+        "checkpoints.ignore_files=['../.aiexclude']",
+        Decoder(|c, _| verona_config::ignore_files::checkpoints(c).is_ok()),
     ),
     example(
         EDITING,

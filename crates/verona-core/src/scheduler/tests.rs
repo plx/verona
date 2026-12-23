@@ -4,6 +4,7 @@ mod arguments;
 mod assessments;
 mod edit_tools;
 mod handoff;
+mod hidden;
 #[cfg(unix)]
 mod links;
 mod progress;
