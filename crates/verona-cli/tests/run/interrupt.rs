@@ -266,7 +266,7 @@ async fn ctrl_c_ends_a_run_that_waits_for_another_session_to_start() {
     assert!(recorded.status.success(), "{recorded:?}");
     let lock = start_lock(&fixture.root.join("home")).expect("a session has started");
     let lock = fs::File::open(lock).expect("open the start lock");
-    lock.lock().expect("hold the start lock");
+    lock.try_lock().expect("hold the start lock");
     // Verona handles Ctrl-C by the time it runs the helper.
     let helper = fixture.root.join("helper");
     let prints_key = format!("{}; echo fixture-only-key", record_pid(&helper));

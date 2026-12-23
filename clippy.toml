@@ -81,6 +81,13 @@ disallowed-methods = [
     # temp_dir does not.
     { path = "std::env::temp_dir", reason = "create temporary files and directories with tempfile::TempDir or tempfile::NamedTempFile, which remove them on drop" },
 
+    # Waiting for a file lock (#793). Another process can hold it for any
+    # length of time, so the wait never runs on an async worker. Each site's
+    # reason says what keeps it off one. File::try_lock fails at once and
+    # stays legal.
+    { path = "std::fs::File::lock", reason = "waits for other processes: call it only on a blocking thread, or use File::try_lock" },
+    { path = "std::fs::File::lock_shared", reason = "waits for other processes: call it only on a blocking thread, or use File::try_lock_shared" },
+
     # Raw writes bypass field policy or the scoped dispatcher (#1067).
     { path = "tracing::Span::record", reason = "declare a typed late field with verona_log::span! and use its setter" },
     { path = "tracing::Span::record_all", reason = "declare typed late fields with verona_log::span! and use their setters" },

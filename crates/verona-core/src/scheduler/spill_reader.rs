@@ -15,6 +15,7 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::{ByteSize, SpillHandle};
 
+use crate::api::blocking;
 use crate::r#loop::LoopSetup;
 use crate::session::Session;
 use verona_store::objects::ObjectError;
@@ -118,6 +119,10 @@ pub(super) fn access(
     Ok(None)
 }
 
+fn failed(error: &dyn std::error::Error) -> ToolError {
+    ToolError::failed(ErrorChain::new(error).to_string())
+}
+
 struct Reader;
 
 #[async_trait]
@@ -158,16 +163,19 @@ impl Tool for Reader {
                 "The handle does not match this call.",
             ));
         }
-        let page = access
-            .spiller
-            .read(
-                &args.handle,
-                ReadWindow::Bytes {
-                    offset: args.offset,
-                    len: args.length.get().min(ByteSize::from_len(PAGE_BYTES).get()),
-                },
-            )
-            .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
+        // A read resolves the whole spilled object, however short the page is.
+        let window = ReadWindow::Bytes {
+            offset: args.offset,
+            len: args.length.get().min(ByteSize::from_len(PAGE_BYTES).get()),
+        };
+        let (spiller, handle) = (access.spiller.clone(), args.handle);
+        let read = blocking::run("the spill read", move || spiller.read(&handle, window));
+        let page = tokio::select! {
+            biased;
+            page = read => page.map_err(|e| failed(&e))?.map_err(|e| failed(&e))?,
+            // The read cannot be stopped. It changes nothing, so leave it.
+            () = ctx.cancellation().cancelled() => return Err(ToolError::Cancelled),
+        };
         // A start past EOF also moves back, but returns an empty page.
         if args.offset < page.total.bytes && args.offset != page.offset {
             return Err(ToolError::invalid_arguments(format!(
@@ -180,5 +188,106 @@ impl Tool for Reader {
         let mut text = page.text;
         text.truncate(text.floor_char_boundary(PAGE_BYTES));
         Ok(ToolResult::text(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Mutex, time::Duration};
+
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+    use verona_context::spill::SpillPolicy;
+    use verona_store::objects::{MemoryObjectStore, Object, ObjectMeta, ObjectStore, PutOutcome};
+    use verona_tokens::heuristic::HeuristicEstimator;
+    use verona_tools::context::test_operation_id;
+    use verona_types::{Blake3Digest, MediaType};
+
+    use super::*;
+
+    /// A store whose reads wait for the test, as a slow disk's would.
+    struct HeldStore {
+        objects: MemoryObjectStore,
+        reading: mpsc::UnboundedSender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl HeldStore {
+        /// Tells the test that a read has begun, then waits for its release.
+        fn hold(&self) {
+            self.reading.send(()).unwrap();
+            let release = self.release.lock().unwrap();
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
+
+    impl ObjectStore for HeldStore {
+        fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+            self.objects.put(media_type, bytes)
+        }
+        fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
+            self.hold();
+            self.objects.get(digest)
+        }
+        fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
+            self.objects.meta(digest)
+        }
+        fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
+            self.objects.exists(digest)
+        }
+    }
+
+    /// Starts a read of `spilled output` and drives it until the store is
+    /// reading. `then` runs on the test's only thread while that read is held.
+    /// It gets the sender that ends the read. Returns the call's result.
+    async fn held_read(
+        cancel: CancellationToken,
+        then: impl FnOnce(std::sync::mpsc::Sender<()>),
+    ) -> Result<ToolResult, ToolError> {
+        let (reading, mut read) = mpsc::unbounded_channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let store = HeldStore {
+            objects: MemoryObjectStore::new(),
+            reading,
+            release: Mutex::new(held),
+        };
+        let stored = store.put(&MediaType::TEXT_UTF8, b"spilled output").unwrap();
+        let handle = SpillHandle::from_digest(stored.meta.digest);
+        let spiller = Spiller::new(
+            Arc::new(store),
+            Arc::new(HeuristicEstimator::new()),
+            SpillPolicy::default(),
+        );
+        let ctx = ToolContext::new(test_operation_id(1))
+            .with_environment(EnvironmentHandle::new(Access { spiller, handle }))
+            .with_cancellation(cancel);
+        let mut call = Reader.call(&ctx, json!({"handle":handle,"offset":8,"length":6}));
+        tokio::select! {
+            biased;
+            started = read.recv() => started.unwrap(),
+            ended = &mut call => panic!("the call ended before its read: {ended:?}"),
+        }
+        then(release);
+        call.await
+    }
+
+    #[tokio::test]
+    async fn a_slow_read_leaves_the_worker_free() {
+        let page = held_read(CancellationToken::new(), |release| {
+            release.send(()).unwrap();
+        });
+        assert_eq!(page.await.unwrap().joined_text(), "output");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_call_does_not_wait_for_a_slow_read() {
+        let cancel = CancellationToken::new();
+        let mut held = None;
+        let result = held_read(cancel.clone(), |release| {
+            cancel.cancel();
+            held = Some(release);
+        });
+        assert!(matches!(result.await, Err(ToolError::Cancelled)));
+        held.unwrap().send(()).unwrap();
     }
 }
