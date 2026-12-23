@@ -1,10 +1,11 @@
-//! The process host for the session wire protocol (#295, #1071).
+//! The process host for the session wire protocol (#295, #1071, #1283).
 
 mod acp;
 
 use crate::{
     Exit,
     args::{ConfigOverride, LoggingArgs, OverrideParser, RunArgs},
+    run::{ServerEngine, ServerError},
     settings,
 };
 use anyhow::{Context, Result};
@@ -13,15 +14,16 @@ use clap::Args;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, OnceLock,
+        Arc, PoisonError, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
 use tokio::sync::Mutex;
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_core::api::{Engine, SessionHandle};
+use verona_model::id::SessionId;
 use verona_protocol::{
-    command::ClientCommand,
+    command::{ClientCommand, Command},
     event::{ErrorInfo, ErrorKind, Rejection},
     wire::{self, Subscribe, Subscription, WireEngine},
 };
@@ -85,8 +87,9 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
                 result = stop => result,
             }
         };
-        if let Some(engine) = host.engine.get() {
-            engine
+        if let Some(server) = host.engine.get() {
+            server
+                .engine
                 .suspend()
                 .await
                 .map_err(|err| anyhow::anyhow!("{}", err.message))?;
@@ -102,31 +105,46 @@ struct Host {
     args: RunArgs,
     logging: LoggingArgs,
     /// Built by the first request that opens a writer. A successful build is
-    /// kept until the server stops. A failed build is not, so the user can
-    /// fix configuration, checkout trust, credentials or an MCP server and
-    /// open again without restarting the server.
-    engine: BuildCell<Engine, String>,
+    /// kept until the server stops, unless it can only resume sessions and a
+    /// request needs more. A failed build is not kept, so the user can fix
+    /// configuration, checkout trust, credentials or an MCP server and open
+    /// again without restarting the server.
+    engine: BuildCell<ServerEngine, Refusal>,
+}
+
+/// Why a build failed, and the session that it was for. `None` is a new one.
+#[derive(Clone)]
+struct Refusal {
+    error: ServerError,
+    session: Option<SessionId>,
 }
 
 impl Host {
-    /// Builds the engine if no build has succeeded yet. Concurrent opens wait
-    /// for one build and share its result. If the open running the build is
+    /// The engine for `command`. Builds one if no build has succeeded yet, or
+    /// if the last one cannot open the session (#1283). Concurrent opens wait
+    /// for one build and share its result, except an error that concerns only
+    /// the session of another open. If the open running the build is
     /// cancelled, for example because its client disconnected, the next
     /// waiting open builds it again.
-    ///
-    /// A failed build is reported as [`ErrorKind::Internal`] with its error
-    /// chain. Most failures come from the host's setup rather than from the
-    /// command, so `InvalidCommand` would blame the client, and the protocol
-    /// has no kind for configuration.
-    async fn engine(&self) -> Result<&Engine, ErrorInfo> {
+    async fn engine(&self, command: &ClientCommand) -> Result<Engine, ErrorInfo> {
+        let session = match command.command {
+            Command::ResumeSession { session } => Some(session),
+            // Also a command that opens nothing, which the engine rejects.
+            _ => None,
+        };
         self.engine
-            .get_or_build(|| async {
-                crate::run::server_engine(&self.args, &self.logging)
-                    .await
-                    .map_err(|err| format!("{err:#}"))
-            })
+            .get_or_build(
+                |server| server.opens(session),
+                |refusal| !refusal.error.session_only || refusal.session == session,
+                |previous| async move {
+                    ServerEngine::build(&self.args, &self.logging, session, previous)
+                        .await
+                        .map_err(|error| Refusal { error, session })
+                },
+            )
             .await
-            .map_err(|message| ErrorInfo::new(ErrorKind::Internal, message))
+            .map(|server| server.engine)
+            .map_err(|refusal| refusal.error.info)
     }
 }
 
@@ -134,13 +152,16 @@ impl Host {
 /// one.
 ///
 /// Callers that arrive while a build runs wait for it and share its result,
-/// error included, and the first caller after a failure builds again.
+/// error included, and the first caller after a failure builds again. A caller
+/// that the result does not suit builds again too, and a successful build
+/// replaces the last one.
 /// `tokio::sync::OnceCell::get_or_try_init` also drops a failed build, but
 /// each caller that waited for it would then run a build of its own in turn,
 /// so the last of several opens behind an MCP server that times out would
 /// wait for every timeout.
 struct BuildCell<T, E> {
-    value: OnceLock<T>,
+    // Held only to clone or replace the value.
+    value: RwLock<Option<T>>,
     /// Locked while a build runs. Records the latest failed build.
     build: Mutex<Option<Failure<E>>>,
     /// How many builds have failed. A caller reads it before waiting for
@@ -156,42 +177,62 @@ struct Failure<E> {
     error: E,
 }
 
-impl<T, E: Clone> BuildCell<T, E> {
+impl<T: Clone, E: Clone> BuildCell<T, E> {
     fn new() -> Self {
         Self {
-            value: OnceLock::new(),
+            value: RwLock::new(None),
             build: Mutex::new(None),
             failures: AtomicU64::new(0),
         }
     }
 
-    /// The value, if a build has succeeded.
-    fn get(&self) -> Option<&T> {
-        self.value.get()
+    /// The value of the last build that succeeded.
+    fn get(&self) -> Option<T> {
+        self.value
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
-    /// Returns the value, running `build` if no build has succeeded. A caller
-    /// that finds another build running waits for it and returns its value or
-    /// its error. If the caller running a build is cancelled, the next waiting
-    /// caller runs `build` itself.
-    async fn get_or_build<F, Fut>(&self, build: F) -> Result<&T, E>
+    /// Returns the value if it `suits` the caller, and otherwise runs `build`
+    /// with the value to replace. A caller that finds another build running
+    /// waits for it and returns its value, if that suits the caller, or its
+    /// error, if that `applies` to the caller. If the caller running a build is
+    /// cancelled, the next waiting caller runs `build` itself.
+    async fn get_or_build<S, B>(
+        &self,
+        suits: impl Fn(T) -> S,
+        applies: impl Fn(&E) -> bool,
+        build: impl FnOnce(Option<T>) -> B,
+    ) -> Result<T, E>
     where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<T, E>>,
+        S: Future<Output = bool>,
+        B: Future<Output = Result<T, E>>,
     {
-        if let Some(value) = self.value.get() {
-            return Ok(value);
-        }
         let seen = self.failures.load(Ordering::Acquire);
-        let mut latest = self.build.lock().await;
-        if let Some(value) = self.value.get() {
+        if let Some(value) = self.get()
+            && suits(value.clone()).await
+        {
             return Ok(value);
         }
-        if let Some(failure) = latest.as_ref().filter(|failure| failure.number > seen) {
+        let mut latest = self.build.lock().await;
+        let value = self.get();
+        if let Some(value) = &value
+            && suits(value.clone()).await
+        {
+            return Ok(value.clone());
+        }
+        if let Some(failure) = latest.as_ref()
+            && failure.number > seen
+            && applies(&failure.error)
+        {
             return Err(failure.error.clone());
         }
-        match build().await {
-            Ok(value) => Ok(self.value.get_or_init(|| value)),
+        match build(value).await {
+            Ok(value) => {
+                *self.value.write().unwrap_or_else(PoisonError::into_inner) = Some(value.clone());
+                Ok(value)
+            }
             Err(error) => {
                 let number = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
                 *latest = Some(Failure {
@@ -217,7 +258,7 @@ impl WireEngine for Host {
     }
 
     async fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection> {
-        let engine = self.engine().await.map_err(|error| {
+        let engine = self.engine(&command).await.map_err(|error| {
             Rejection::new(command.id.clone(), command.command.session(), error)
         })?;
         engine.open(command).await
@@ -229,7 +270,7 @@ impl WireEngine for Host {
         approvals: bool,
     ) -> Result<Subscription<Self::Session>, ErrorInfo> {
         match self.engine.get() {
-            Some(engine) => engine.subscribe(request, approvals).await,
+            Some(server) => server.engine.subscribe(request, approvals).await,
             None => Engine::replay(&self.project, request).await,
         }
     }
@@ -350,6 +391,17 @@ mod tests {
     };
     use tokio::sync::watch;
 
+    impl<T: Clone, E: Clone> BuildCell<T, E> {
+        /// For callers that every value and every error suits.
+        async fn any<F: Future<Output = Result<T, E>>>(
+            &self,
+            build: impl FnOnce() -> F,
+        ) -> Result<T, E> {
+            self.get_or_build(|_| std::future::ready(true), |_| true, |_| build())
+                .await
+        }
+    }
+
     /// Counts a run, then finishes with `outcome` once `gate` opens.
     async fn build(
         runs: &AtomicUsize,
@@ -366,14 +418,14 @@ mod tests {
         let cell = BuildCell::new();
         let runs = AtomicUsize::new(0);
         let (_open, gate) = watch::channel(true);
-        let failed = cell.get_or_build(|| build(&runs, gate.clone(), Err("broken")));
+        let failed = cell.any(|| build(&runs, gate.clone(), Err("broken")));
         assert_eq!(failed.await, Err("broken"));
         assert_eq!(cell.get(), None);
-        let built = cell.get_or_build(|| build(&runs, gate.clone(), Ok(1)));
-        assert_eq!(built.await, Ok(&1));
-        let kept = cell.get_or_build(|| build(&runs, gate.clone(), Ok(2)));
-        assert_eq!(kept.await, Ok(&1));
-        assert_eq!(cell.get(), Some(&1));
+        let built = cell.any(|| build(&runs, gate.clone(), Ok(1)));
+        assert_eq!(built.await, Ok(1));
+        let kept = cell.any(|| build(&runs, gate.clone(), Ok(2)));
+        assert_eq!(kept.await, Ok(1));
+        assert_eq!(cell.get(), Some(1));
         assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 
@@ -383,17 +435,17 @@ mod tests {
             let cell = BuildCell::new();
             let runs = AtomicUsize::new(0);
             let (open, gate) = watch::channel(false);
-            let mut first = pin!(cell.get_or_build(|| build(&runs, gate.clone(), outcome)));
-            let mut second = pin!(cell.get_or_build(|| build(&runs, gate.clone(), Ok(2))));
+            let mut first = pin!(cell.any(|| build(&runs, gate.clone(), outcome)));
+            let mut second = pin!(cell.any(|| build(&runs, gate.clone(), Ok(2))));
             assert!(poll!(first.as_mut()).is_pending());
             assert!(poll!(second.as_mut()).is_pending());
             open.send_replace(true);
-            assert_eq!(first.await.copied(), outcome);
-            assert_eq!(second.await.copied(), outcome);
+            assert_eq!(first.await, outcome);
+            assert_eq!(second.await, outcome);
             assert_eq!(runs.load(Ordering::SeqCst), 1);
             // A caller that arrives later builds again only after a failure.
-            let later = cell.get_or_build(|| build(&runs, gate.clone(), Ok(3)));
-            assert_eq!(later.await.copied(), Ok(outcome.unwrap_or(3)));
+            let later = cell.any(|| build(&runs, gate.clone(), Ok(3)));
+            assert_eq!(later.await, Ok(outcome.unwrap_or(3)));
         }
     }
 
@@ -402,13 +454,52 @@ mod tests {
         let cell = BuildCell::new();
         let runs = AtomicUsize::new(0);
         let (open, gate) = watch::channel(false);
-        let mut first = Box::pin(cell.get_or_build(|| build(&runs, gate.clone(), Ok(1))));
-        let mut second = pin!(cell.get_or_build(|| build(&runs, gate.clone(), Ok(2))));
+        let mut first = Box::pin(cell.any(|| build(&runs, gate.clone(), Ok(1))));
+        let mut second = pin!(cell.any(|| build(&runs, gate.clone(), Ok(2))));
         assert!(poll!(first.as_mut()).is_pending());
         assert!(poll!(second.as_mut()).is_pending());
         drop(first);
         open.send_replace(true);
-        assert_eq!(second.await, Ok(&2));
+        assert_eq!(second.await, Ok(2));
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    /// Opens `need` with a value that suits only the same need.
+    async fn open(
+        cell: &BuildCell<u32, (u32, &'static str)>,
+        need: u32,
+        runs: &AtomicUsize,
+        gate: watch::Receiver<bool>,
+        outcome: Result<u32, &'static str>,
+    ) -> Result<u32, (u32, &'static str)> {
+        cell.get_or_build(
+            |value| std::future::ready(value == need),
+            |(failed, _)| *failed == need,
+            |_| async move { build(runs, gate, outcome).await.map_err(|e| (need, e)) },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_waiting_caller_builds_if_the_result_is_for_another_need() {
+        for outcome in [Err("broken"), Ok(1)] {
+            let cell = BuildCell::new();
+            let runs = AtomicUsize::new(0);
+            let (gate, opened) = watch::channel(false);
+            let mut first = pin!(open(&cell, 1, &runs, opened.clone(), outcome));
+            let mut same = pin!(open(&cell, 1, &runs, opened.clone(), Ok(1)));
+            let mut other = pin!(open(&cell, 2, &runs, opened.clone(), Ok(2)));
+            assert!(poll!(first.as_mut()).is_pending());
+            assert!(poll!(same.as_mut()).is_pending());
+            assert!(poll!(other.as_mut()).is_pending());
+            gate.send_replace(true);
+            let result = outcome.map_err(|error| (1, error));
+            assert_eq!(first.await, result);
+            assert_eq!(same.await, result);
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+            assert_eq!(other.await, Ok(2));
+            assert_eq!(cell.get(), Some(2));
+            assert_eq!(runs.load(Ordering::SeqCst), 2);
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1287, #1294).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294).
 
 pub(crate) mod blocking;
 mod child_tools;
@@ -261,6 +261,23 @@ impl EngineBuilder {
             stopping: Arc::default(),
         }
     }
+
+    /// Builds an engine to use from now on in place of `previous`, which must
+    /// be for the same project (#1283).
+    ///
+    /// The two engines share their active sessions. A session that is active
+    /// in `previous` keeps its setup, and so do the children that it starts.
+    /// This engine returns the handle of such a session instead of opening the
+    /// session again. [`Engine::suspend`] on either one stops both.
+    #[must_use]
+    pub fn build_replacing(self, previous: &Engine) -> Engine {
+        Engine {
+            builder: Arc::new(self),
+            sessions: previous.sessions.clone(),
+            opening: previous.opening.clone(),
+            stopping: previous.stopping.clone(),
+        }
+    }
 }
 
 /// The entry point for a project's sessions. Commands return the submitting
@@ -361,7 +378,9 @@ impl Engine {
         }
     }
 
-    fn active(&self, id: SessionId) -> Option<SessionHandle> {
+    /// The handle of a session that has its writer open in this engine.
+    #[must_use]
+    pub fn active(&self, id: SessionId) -> Option<SessionHandle> {
         lock(&self.sessions)
             .get(&id)
             .and_then(Weak::upgrade)

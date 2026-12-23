@@ -267,6 +267,45 @@ async fn suspending_prevents_new_work_and_leaves_idle_sessions_resumable() {
     assert!(resumed.reader().head().unwrap() > head);
 }
 
+#[tokio::test]
+async fn an_engine_that_replaces_another_keeps_its_active_sessions() {
+    let fixture = Fixture::new();
+    let resume = |id| ClientCommand::new("reopen", Command::ResumeSession { session: id });
+    let first = fixture
+        .builder(Script::new().turn(Turn::new().text("first")))
+        .build();
+    let old = first.open(start()).await.unwrap();
+    let second = fixture
+        .builder(Script::new().turn(Turn::new().text("second")))
+        .build_replacing(&first);
+    assert!(second.active(old.id()).is_some());
+
+    // The writer is not opened again, and keeps the setup it started with.
+    let same = second.open(resume(old.id())).await.unwrap();
+    same.submit(message(&same)).await.unwrap();
+    assert!(old.wait_idle().await.unwrap().is_some());
+    let start = Command::StartSession {
+        cwd: None,
+        controls: vec![],
+    };
+    let new = second
+        .open(ClientCommand::new("start/2", start))
+        .await
+        .unwrap();
+    assert_ne!(new.id(), old.id());
+    new.submit(message(&new)).await.unwrap();
+    assert!(new.wait_idle().await.unwrap().is_some());
+
+    // Stopping the engine in use stops the sessions of the other one too.
+    second.suspend().await.unwrap();
+    for handle in [&old, &new] {
+        let mut late = message(handle);
+        late.id = "msg/late".into();
+        let rejected = handle.submit(late).await.unwrap_err();
+        assert_eq!(rejected.error.message, "the host is stopping");
+    }
+}
+
 // Models another process that is starting a session in this project. It
 // holds the start lock until the returned sender is dropped, or for ten
 // seconds, so an open that blocks the test's own thread fails, not hangs.

@@ -83,11 +83,17 @@ settings, and what it runs and serves.
   before the runtime (#1181).
 - `assemble` (`src/run/setup.rs`) builds the preamble of a new session for
   every command, also when the command resumes a session. That session
-  replays its own preamble. `startup_model` selects the model of a new session
-  for the same reason. Each new child gets a preamble for the model that it
+  replays its own preamble. `Loaded::startup_model` selects the model of a new
+  session for the same reason. Each new child gets a preamble for the model that it
   starts on (`child_preamble`). `Prompts::load` reads what the preambles have
   in common, once for each command. A file, Git or clock read in
   `Prompts::preamble` would give two children on one model different prompts,
   and the provider's cache would miss. The contract of `--output-schema` goes to
   `EngineBuilder::output_contract` and not into the setup, so no child gets
   it. ([tests](tests/run/child_setup.rs))
+- `verona serve` keeps one engine (`BuildCell`, `src/serve.rs`). If no provider
+  can serve `main`, that engine is set up for a recorded session and must never
+  start a new one, or resume one that recorded no model: it would run on the
+  model of another session. `ServerEngine::opens` (`src/run/setup.rs`) decides
+  this for each open. `EngineBuilder::build_replacing` keeps the active sessions
+  when a later open needs another engine. ([tests](tests/run/serve_resume.rs))
