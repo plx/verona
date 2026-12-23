@@ -256,8 +256,7 @@ impl PromptClient for McpSource {
         Box::pin(async move {
             tokio::time::timeout(self.timeout, self.prompt_messages(name, arguments))
                 .await
-                .map_err(|_| ToolError::timeout(self.timeout).to_string())?
-                .map_err(|error| error.to_string())
+                .map_err(|_| ToolError::timeout(self.timeout))?
         })
     }
 }

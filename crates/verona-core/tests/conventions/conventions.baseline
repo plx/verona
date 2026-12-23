@@ -57,4 +57,3 @@ R5.id	ApprovalId	verona-permissions	1
 R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
 R5.id	CommandId	verona-protocol	1
-R6.pub_field	crates/verona-core/src/prepare.rs	struct MaterializeError	1

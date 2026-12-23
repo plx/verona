@@ -66,10 +66,11 @@ use verona_context::accounting::ModelLimits;
 use verona_context::cache::{CachePlan, CachePolicy, Placement};
 use verona_context::tool_catalog::DeferredTools;
 use verona_model::apply::Payload;
+use verona_model::capability::CapabilityError;
 use verona_model::entry::{CapabilityAction, ContextEntry};
 use verona_model::epoch::Epoch;
 use verona_model::id::{
-    AttemptId, EntryId, InvocationId, ObjectRef, OutcomeId, ProjectionId, RevisionId, Seq,
+    AttemptId, EntryId, InvocationId, NoteId, ObjectRef, OutcomeId, ProjectionId, RevisionId, Seq,
     SessionId,
 };
 use verona_model::invocation::InvocationInput;
@@ -98,12 +99,13 @@ use verona_types::{
     BaselineTokens, BindingNamespace, McpDescriptionId, MediaType, ModelId, ProviderId, ToolCallId,
 };
 
+use crate::api::ApiError;
+
 mod counts;
 mod pdf;
 pub(crate) mod sequence;
 pub(crate) use counts::RequestCounter;
 pub use sequence::MaterializedItem;
-use verona_types::error::ErrorChain;
 
 /// The request source reference for a context entry: the entry id's text
 /// form.
@@ -556,9 +558,141 @@ pub enum ResultLowering {
 }
 
 /// Why an entry could not be materialized.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct MaterializeError(pub String);
+///
+/// A scope tool's refusal shows this error with its causes to the model, and
+/// the journal stores the refusal. So a changed message, or a message on a
+/// transparent variant, changes what both get. Write the error as text with
+/// [`ErrorChain`](verona_types::error::ErrorChain), because `Display` leaves
+/// out the causes.
+#[derive(Debug, thiserror::Error)]
+pub enum MaterializeError {
+    /// An object could not be read.
+    #[error(transparent)]
+    Store(#[from] ObjectError),
+    /// An object is not the JSON of an item or a capability.
+    #[error(transparent)]
+    Decode(#[from] serde_json::Error),
+    /// A capability's manual is invalid.
+    #[error(transparent)]
+    Capability(#[from] CapabilityError),
+    /// The scope markers on the path of a covered attempt derive no stack.
+    #[error(transparent)]
+    Stack(#[from] StackError),
+    /// An archived entry that a trace selects could not be materialized.
+    #[error("trace entry {entry}")]
+    TraceEntry {
+        /// The archived entry.
+        entry: EntryId,
+        /// Why.
+        source: Box<MaterializeError>,
+    },
+    /// A note that a trace states as a fact could not be read.
+    #[error("trace note {note}")]
+    TraceNote {
+        /// The note.
+        note: NoteId,
+        /// Why.
+        source: Box<ApiError>,
+    },
+    /// The materializer has no session state to find the result in.
+    #[error("scope results require session state")]
+    NoState,
+    /// No closure of the attempt has the outcome that the entry names.
+    #[error("missing matching closure for {0}")]
+    MissingClosure(AttemptId),
+    /// The session has no such outcome.
+    #[error("missing outcome {0}")]
+    MissingOutcome(OutcomeId),
+    /// The outcome is not the one that the entry names, or it is another
+    /// attempt's.
+    #[error("scope result belongs to a different outcome or attempt")]
+    ForeignOutcome,
+    /// The outcome does not have the selected projection.
+    #[error("outcome {outcome} has no projection {projection}")]
+    MissingProjection {
+        /// The outcome.
+        outcome: OutcomeId,
+        /// The projection that the entry selects.
+        projection: ProjectionId,
+    },
+    /// The projection selects entries, states facts or leaves something out,
+    /// and has no rendering that shows it.
+    #[error("projection {0} requires a trace rendering")]
+    NoRendering(ProjectionId),
+    /// The projection's rendering has a role or a block that a result cannot
+    /// have.
+    #[error("projection {0} must render user text, images or documents")]
+    UnsupportedRendering(ProjectionId),
+    /// The session has no such attempt.
+    #[error("missing attempt {0}")]
+    MissingAttempt(AttemptId),
+    /// No entry tree has the attempt's opening marker.
+    #[error("missing opening tree for {0}")]
+    MissingOpeningTree(AttemptId),
+    /// The attempt's opening marker is not in its entry tree.
+    #[error("missing opening marker for {0}")]
+    MissingOpeningMarker(AttemptId),
+    /// The revision that started the attempt is missing.
+    #[error("missing opening revision for {0}")]
+    MissingOpeningRevision(AttemptId),
+    /// The path before an opening marker is broken.
+    #[error("missing opening prefix")]
+    MissingOpeningPrefix,
+    /// A tool call opened the attempt, and no acknowledgment follows its
+    /// marker.
+    #[error("missing opening acknowledgment for {0}")]
+    MissingAcknowledgment(AttemptId),
+    /// The attempt's opening acknowledgment answers a call that is not in its
+    /// protocol group.
+    #[error("opening acknowledgment for {0} answers an unknown call")]
+    UnknownCall(AttemptId),
+    /// The entry tree that a trace selects from is missing.
+    #[error("missing archive tree")]
+    MissingArchiveTree,
+    /// The session does not have a note that a trace states as a fact.
+    #[error("missing trace note {0}")]
+    MissingTraceNote(NoteId),
+    /// The attempt is missing, or the path that it covers does not open it.
+    #[error("missing covered attempt {0}")]
+    MissingCoveredAttempt(AttemptId),
+    /// The attempt has no closure, or no revision comes before it.
+    #[error("missing covered revision for {0}")]
+    MissingCoveredRevision(AttemptId),
+    /// The path that the attempt covers is missing or is in another tree.
+    #[error("missing covered path for {0}")]
+    MissingCoveredPath(AttemptId),
+    /// The attempt's region does not start on the path that it covers.
+    #[error("missing covered region for {0}")]
+    MissingCoveredRegion(AttemptId),
+    /// A trace selects an entry of another region or session, or repeats an
+    /// entry or takes one out of order.
+    #[error("entry {entry} is outside the ordered trace region for {attempt}")]
+    OutsideTrace {
+        /// The selected entry.
+        entry: EntryId,
+        /// The attempt that the trace stands for.
+        attempt: AttemptId,
+    },
+    /// A selected entry is not in the tree that the trace selects from.
+    #[error("entry {0} is not in the entry tree")]
+    MissingEntry(EntryId),
+    /// A trace's cached rendering has a role or a block that a result cannot
+    /// have.
+    #[error("cached trace must contain user text, images or documents")]
+    UnsupportedCachedTrace,
+    /// The provider would refuse the selected calls, and the trace has no
+    /// cached rendering to show instead.
+    #[error("selected trace has an incomplete tool round and no cached rendering")]
+    IncompleteTrace,
+    /// An earlier item has the id of a selected call, and the trace has no
+    /// cached rendering to show instead.
+    #[error("selected trace repeats an earlier tool call id and has no cached rendering")]
+    RepeatedCall,
+    /// Another implementation of [`Materialize`] failed for a reason of its
+    /// own.
+    #[error(transparent)]
+    Host(Box<dyn std::error::Error + Send + Sync>),
+}
 
 /// Turns entries into request items: the `materialize` step of spec 13.2.
 ///
@@ -631,10 +765,8 @@ pub fn load_item(
     store: &dyn ObjectStore,
     content_ref: &ObjectRef,
 ) -> Result<Item, MaterializeError> {
-    let object = store
-        .get(content_ref.as_digest())
-        .map_err(|error| MaterializeError(ErrorChain::new(&error).to_string()))?;
-    serde_json::from_slice(&object.bytes).map_err(|error| MaterializeError(error.to_string()))
+    let object = store.get(content_ref.as_digest())?;
+    Ok(serde_json::from_slice(&object.bytes)?)
 }
 
 /// The request fails the fit check (spec 13.2, section 10).
@@ -1714,6 +1846,7 @@ mod tests {
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn, collect};
     use verona_tokens::testing::PerChar;
     use verona_types::BilledTokens;
+    use verona_types::error::ErrorChain;
 
     use super::*;
 
@@ -1747,7 +1880,7 @@ mod tests {
             self.results
                 .get(&result.represented_attempt_id)
                 .cloned()
-                .ok_or_else(|| MaterializeError("no projection".into()))
+                .ok_or_else(|| MaterializeError::Host("no projection".into()))
         }
     }
 

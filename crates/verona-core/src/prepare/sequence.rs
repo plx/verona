@@ -79,9 +79,10 @@ pub(crate) fn materialize(
     for (entry, segment) in sequence.iter().zip(&mut segments) {
         let selected = call_ids(&segment.items);
         if segment.trace && selected.iter().any(|id| calls.contains(id)) {
-            segment.items = segment.cached.take().ok_or_else(|| {
-                (entry.id(), MaterializeError("selected trace repeats an earlier tool call id and has no cached rendering".into()))
-            })?;
+            segment.items = segment
+                .cached
+                .take()
+                .ok_or_else(|| (entry.id(), MaterializeError::RepeatedCall))?;
         } else {
             calls.extend(selected);
         }

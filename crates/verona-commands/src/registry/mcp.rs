@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Debug, pin::Pin};
+use verona_tools::result::ToolError;
 
 /// A prompt definition from an MCP server's paginated prompts/list results.
 #[derive(Debug, Clone, Deserialize)]
@@ -45,8 +46,8 @@ pub enum Role {
     Assistant,
 }
 
-/// Asynchronous prompts/get result. Transport errors are surfaced to the invoking client.
-pub type Response<'a> = Pin<Box<dyn Future<Output = Result<Vec<Message>, String>> + Send + 'a>>;
+/// Asynchronous prompts/get result. The invoking client sees the error with its causes.
+pub type Response<'a> = Pin<Box<dyn Future<Output = Result<Vec<Message>, ToolError>> + Send + 'a>>;
 
 /// A connected server's prompt client. The MCP host supplies this together
 /// with its unmodified prompts/list descriptors.
