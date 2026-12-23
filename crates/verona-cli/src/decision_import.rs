@@ -80,6 +80,10 @@ fn collect(path: &Path) -> Result<()> {
     append(file, row.len() as u64, |mut file| file.write_all(&row))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the decision-import command has no async runtime"
+)]
 fn append(file: File, size: u64, write: impl FnOnce(&File) -> io::Result<()>) -> Result<()> {
     file.lock()?;
     let lock = FileLock::new(file);
@@ -110,6 +114,10 @@ fn append(file: File, size: u64, write: impl FnOnce(&File) -> io::Result<()>) ->
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the decision-import command has no async runtime"
+)]
 pub(crate) fn run(args: &ImportArgs, out: &mut impl Write) -> Result<()> {
     match &args.operation {
         Operation::Capture {

@@ -51,7 +51,7 @@ use crate::state::{FileStateTracker, StaleFile, WriteCheck};
 use crate::structural::Dialect;
 use crate::text::{self, LineEnding, convert_line_endings, normalize_line_endings};
 use crate::visibility::PathVisibility;
-use crate::write::{self, Target, plural, unified_diff};
+use crate::write::{self, Target, plural};
 
 /// One exact replacement in a file.
 ///
@@ -968,11 +968,12 @@ async fn edit_file(
 
     ctx.check_cancelled()?;
     write::commit(env, files, &target, &bytes, seen).await?;
-    let diff = unified_diff(
-        &target.display,
-        Some(&decoded.normalized()),
-        &normalize_line_endings(&applied.text),
-    );
+    let diff = write::diff_of_write(
+        &target,
+        Some(decoded.normalized().into_owned()),
+        normalize_line_endings(&applied.text).into_owned(),
+    )
+    .await?;
     Ok(Edited {
         target,
         applied,
@@ -1009,7 +1010,7 @@ mod tests {
     use crate::read::ReadTool;
     use crate::state::ReadRange;
     use crate::write::WriteTool;
-    use crate::write::testing::Workspace;
+    use crate::write::testing::{Workspace, with_one_blocking_thread};
 
     fn apply(text: &str, ending: LineEnding, edits: &[Edit]) -> Result<Applied, EditFailure> {
         apply_edits(text, ending, edits)
@@ -1880,6 +1881,27 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, ToolError::Cancelled);
         assert_eq!(ws.get("a.txt"), b"a\n");
+    }
+
+    #[test]
+    fn an_edit_cancelled_during_its_diff_still_reports_the_change() {
+        with_one_blocking_thread(async {
+            let ws = Workspace::new();
+            ws.put("a.txt", "one\ntwo\n");
+            ws.read("a.txt").await;
+            let args = json!({"path": "a.txt", "old_string": "two", "new_string": "2"});
+            let result = ws.cancel_during_diff(&edit_tool(&ws), "a.txt", args).await;
+            assert_eq!(ws.get("a.txt"), b"one\n2\n");
+            assert_eq!(
+                result.rendering,
+                Some(ClientRendering::Diff {
+                    files: vec![FileDiff::new(
+                        "a.txt",
+                        "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+2\n"
+                    )],
+                })
+            );
+        });
     }
 
     #[tokio::test]

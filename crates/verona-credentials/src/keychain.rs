@@ -166,6 +166,10 @@ impl CredentialStore {
     }
 
     /// Serializes a read/refresh/replace sequence for one credential across processes.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "every credential store operation can block, so async callers run it in spawn_blocking"
+    )]
     pub(crate) fn account_lock(&self, name: &CredentialName) -> Result<FileLock, StoreError> {
         let file = Directory::create(&self.directory)?.account_lock(name)?;
         file.lock()?;
