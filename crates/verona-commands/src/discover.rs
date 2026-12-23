@@ -180,6 +180,8 @@ pub(crate) fn scan(
         Located::Outside(_) => return Err(Cause::Outside),
         Located::Missing(_) => return Ok(()),
     }
+    // List the directory by the name it was given, because problems report
+    // paths under that name. `read` checks every file found there.
     let mut paths = Vec::new();
     let mut directories = vec![directory.to_owned()];
     while let Some(current) = directories.pop() {

@@ -73,10 +73,10 @@ to `verona-config`.
   ([GLOSSARY.md](../../GLOSSARY.md#paths))
 - `PathBoundary` (`src/boundary.rs`) decides which commands and skills
   Verona loads. It judges only where a path ends, so it does not replace the
-  permission policy for a path that a tool names. A caller reads the path
-  that `locate` returned, not the one it asked about. A dangling link is an
-  error, except as the directory where a search starts: there it counts as
-  no directory.
+  permission policy for a path that a tool names. A caller opens a file by
+  the path that `locate` returned, not the one it asked about. A dangling
+  link is an error, except as the directory where a search starts: there it
+  counts as no directory.
 - A linked worktree gets its main checkout's personal file only after the
   back-link check in the `personal` module docs, so a crafted `.git` file
   cannot read another project's settings. Storage stays owner-only:

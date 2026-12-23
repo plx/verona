@@ -55,8 +55,8 @@ impl PathBoundary {
 
     /// Resolves `path` and says whether it leads inside this boundary.
     ///
-    /// Links are followed, and their target must stay inside. Read the path
-    /// this returns, not `path`, which may lead elsewhere by then.
+    /// Links are followed, and their target must stay inside. Open a file by
+    /// the path this returns, not by `path`, which may lead elsewhere by then.
     ///
     /// # Errors
     ///
