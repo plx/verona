@@ -1,5 +1,7 @@
 //! A child's recorded agent profile keeps its JSON (#775).
 
+mod histories;
+
 use super::{Policy, Profile, ProfileName};
 use std::path::Path;
 use verona_commands::agent::{Agent, AgentName};
