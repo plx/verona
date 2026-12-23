@@ -48,8 +48,8 @@ to `verona-exec`.
   hex so that old sessions still reopen their captures.
   `Started` is journaled before the probe runs, and a
   resumed session that finds it records `Failed` instead of probing again.
-  Today a failure records `Failed` or `Unavailable` without its cause (#791
-  files a follow-up).
+  Today a failure records `Failed` or `Unavailable` without its cause
+  (#1360).
 - Output stays bytes until `CapturedOutput::to_lossy_string`, and a cut keeps
   the head and the tail and counts the bytes between. The shell tool's
   description and schema are formatted from its configured limits

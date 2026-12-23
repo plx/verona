@@ -35,7 +35,8 @@ Shared terms and the Types table are in the
   (`crates/verona-checkpoint/src/journal.rs`) implements the model's
   `Workspace` trait: it takes a snapshot, stores the `Snapshot` as a JSON
   descriptor object, and returns a `WorkspaceRef`. On failure `capture`
-  returns `None` and `capture_error` exposes the cause. The descriptor
+  returns `None` and `capture_error` exposes the cause. `paths_error` does
+  the same for the changed and skipped path lists. The descriptor
   stores skipped paths as UTF-8 strings or, for non-UTF-8 paths,
   `{"bytes":"<hex>"}` with lowercase hex digits.
 - **Session worktree**: a detached Git worktree for one session, at

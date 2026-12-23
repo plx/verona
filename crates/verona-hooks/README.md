@@ -9,9 +9,11 @@ user input. The CLI builds this registry from
 Library hosts opt in explicitly.
 
 Each `verona_hooks::HandlerName` must contain at least one non-whitespace
-character and be unique at its hook point. `Registry::register` accepts a
-string and checks both rules. `Request.handler` holds the validated name.
-In JSON the name is the original string, including any spaces and colons.
+character and be unique at its hook point. The journal, the log and the
+model can show a name, so never put a secret in one. `Registry::register`
+accepts a string and checks both rules. `Request.handler` holds the
+validated name. In JSON the name is the original string, including any
+spaces and colons.
 The journal records the external actor as `hook:<name>`.
 
 ```rust
@@ -60,9 +62,13 @@ async fn install(agent: &mut AgentLoop) -> Result<(), Box<dyn std::error::Error>
 A run that fails returns a `HandlerError`. Return a failure of your own as
 `HandlerError::Host`, with any error type inside. The journal records the
 error's message, with known secrets redacted, and leaves out its causes, so
-put what a reader needs in the message. A handler that this crate provides
-fails with one of the other variants, and `CommandHook::new`, `HttpHook::new`
-and `VerifyUntilGreen::new` return a `SetupError`.
+put what a reader needs in the message. The log gets a
+[warning](../../docs/configuration.md#when-a-hook-fails) with the handler's
+name, its point and the kind of failure. For your own error it says only
+`handler returned an error`, because the message could hold a secret. A
+handler that this crate provides fails with one of the other variants, and
+`CommandHook::new`, `HttpHook::new` and `VerifyUntilGreen::new` return a
+`SetupError`.
 
 ## HTTP handlers
 

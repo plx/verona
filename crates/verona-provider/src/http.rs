@@ -39,7 +39,9 @@
 //! system directly. It measures a `retry-after` date and a rate-limit reset
 //! time against that clock, so a test can fix the times it sees.
 
+use std::error::Error;
 use std::fmt;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -291,6 +293,19 @@ impl HttpError {
             }
         }
     }
+}
+
+/// Whether the operating system refused the connection.
+#[must_use]
+pub fn is_refused(error: &reqwest::Error) -> bool {
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<io::Error>() {
+            return error.kind() == io::ErrorKind::ConnectionRefused;
+        }
+        cause = error.source();
+    }
+    false
 }
 
 /// An error from reading a whole response body within a size limit, as
@@ -571,6 +586,10 @@ impl HttpClient {
     ) -> Result<HttpResponse, HttpError> {
         let send = self.inner.execute(request);
         let response = match self.config.first_byte_timeout {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a timeout's error says only that it passed, which FirstByteTimeout says with its length"
+            )]
             Some(after) => tokio::time::timeout(after, send)
                 .await
                 .map_err(|_| HttpError::FirstByteTimeout { after })?,
