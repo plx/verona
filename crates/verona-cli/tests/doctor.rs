@@ -350,6 +350,13 @@ fn a_malformed_setting_is_named_with_its_location_and_without_its_value() {
             "key `chat_completions.lab.base_url`: invalid chat_completions host settings",
         ),
         (
+            "transport.chat_completions",
+            "chat_completions.lab={base_url='http://localhost/v1',\
+             headers={cookie='private-sentinel'}}"
+                .to_owned(),
+            "key `chat_completions.lab.headers`: invalid or reserved Chat Completions header",
+        ),
+        (
             "hooks",
             format!("hooks.handlers=[{hook},timeout_secs=0}}]"),
             "key `hooks.handlers`: invalid value, expected a whole number of seconds",
