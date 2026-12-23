@@ -92,8 +92,9 @@ impl fmt::Display for ErrorChain<'_> {
 ///
 /// The message is the dependency's. `source()` skips each cause whose whole
 /// text the message already has, and returns the first one with something to
-/// add. The chain then has the same words as before, each of them once. The
-/// check compares text because a dependency can hide which case it is in, as
+/// add. That one is shown whole, even where it repeats part of the message,
+/// and its own causes follow it as they are. The check compares text because
+/// a dependency can hide which case it is in, as
 /// `tracing_subscriber::filter::ParseError` does.
 ///
 /// Hold a dependency's error in this type only if it repeats a cause like
