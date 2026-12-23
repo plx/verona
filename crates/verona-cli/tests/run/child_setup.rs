@@ -420,13 +420,8 @@ const ON_ANTHROPIC: &str = "
     providers.anthropic.roles.main.model = 'claude-sonnet-5-5'
 ";
 
-/// Writes the files that a session which starts today reads. The server and
-/// the hook need a trusted checkout.
-fn upgrade(project: &Project) {
-    configure(&project.fixture, CURRENT);
-    project.write("AGENTS.md", "Follow the current instructions.");
-    let skill = "---\nname: guide\ndescription: Current guide.\n---\nGuide.";
-    project.write(".verona/skills/guide/SKILL.md", skill);
+/// Adds an MCP server to the checkout, which has to be trusted.
+fn add_mcp_server(project: &Project) {
     let server =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
     let server = json!({"command":"python3","args":[server,"legacy"]});
@@ -434,6 +429,16 @@ fn upgrade(project: &Project) {
         ".mcp.json",
         json!({"mcpServers":{"local":server}}).to_string(),
     );
+}
+
+/// Writes the files that a session which starts today reads. The server and
+/// the hook need a trusted checkout.
+fn upgrade(project: &Project) {
+    configure(&project.fixture, CURRENT);
+    project.write("AGENTS.md", "Follow the current instructions.");
+    let skill = "---\nname: guide\ndescription: Current guide.\n---\nGuide.";
+    project.write(".verona/skills/guide/SKILL.md", skill);
+    add_mcp_server(project);
     let hook = json!({"type":"command","command":"echo hooked >&2; exit 2"});
     project.write(
         ".claude/settings.json",
@@ -943,5 +948,45 @@ async fn an_agent_that_lists_most_tools_works_on_a_window_of_8192_tokens() {
         assert!(found.contains("notes"), "{main}: {found}");
         let (result, _) = &parent.last().expect("a request").results()[1];
         assert!(result.contains(DONE), "{main}: {result}");
+    }
+}
+
+/// On a small window, Verona holds back every MCP tool. A child can load the one
+/// on its list, and no other tool of that server (#1330).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_loads_a_listed_mcp_tool_on_a_small_window() {
+    let echo = json!({"name":"mcp__local__echo","arguments":{"value":1}});
+    let steps = vec![
+        ("tool_search", json!({"query":"mcp__local__"})),
+        ("call_tool", echo),
+    ];
+    let project = Project::new(json!({"task":TASK,"agent":"caller"}), steps).await;
+    project.git(&["init", "--quiet"]);
+    add_mcp_server(&project);
+    let trust = project.command("trust").arg("--yes").output().await;
+    assert!(trust.expect("trust").status.success());
+    let profile = "---\ndescription: Call\ntools: [read, mcp__local__echo]\n---\nCall.";
+    let allow = Start::With(&["-c", "permissions.allow=['mcp__local__echo']"]);
+    for (child, expected) in [
+        ("anthropic", &["read", "mcp__local__echo"][..]),
+        (LOCAL, &["read", "tool_search", "call_tool"]),
+    ] {
+        project.split("anthropic", child);
+        project.restore();
+        project.write(".verona/agents/caller.md", profile);
+        let (_, sent) = project.send(allow, DELEGATE).await;
+        let sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
+        assert_eq!(sent[0].tools(), expected, "{child}");
+        let prompt = sent[0].undated_preamble();
+        assert_eq!(prompt.contains("tool_search"), child == LOCAL, "{child}");
+        if child == LOCAL {
+            let results = sent.last().expect("a request").results();
+            let [(search, _), (called, _)] = &results[..] else {
+                panic!("{results:?}");
+            };
+            assert!(search.contains("mcp__local__echo"), "{search}");
+            assert!(!search.contains("mcp__local__change"), "{search}");
+            assert!(called.contains("from fixture"), "{called}");
+        }
     }
 }
