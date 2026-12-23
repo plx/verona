@@ -85,7 +85,7 @@ resume uses your configured provider and can incur charges.
 
 Run `verona commands list` to see available slash commands with their names, argument hints and sources. Add `--json` to inspect the path and origin for each active definition and any definitions it shadows. The built-in `/help` command lists the same registry. Project files take precedence over personal files, and native Verona definitions take precedence over Claude definitions in the same scope.
 
-Use `verona commands invoke /review main` to print the rendered goal for a local `review.md` command. A command name is not empty and has no `/`, `\` or whitespace, and one leading slash is optional, so `verona commands invoke //review` and `verona run --command "two words"` are usage errors that exit with status 2. `verona commands invoke /review main --json` also prints its template identity, requested capabilities, tool grants, role and result contract. Listing and local invocation work without provider credentials. Embedded clients can register a connected MCP server's prompts in this registry and invoke them by qualified name. [Slash command definitions and runtime](../crates/verona-commands/README.md#list-and-invoke-commands)
+Use `verona commands invoke /review main` to print the rendered goal for a local `review.md` command. A command name is not empty and has no `/`, `\`, whitespace or control characters, and one leading slash is optional, so `verona commands invoke //review` and `verona run --command "two words"` are usage errors that exit with status 2. `verona commands invoke /review main --json` also prints its template identity, requested capabilities, tool grants, role and result contract. Listing and local invocation work without provider credentials. Embedded clients can register a connected MCP server's prompts in this registry and invoke them by qualified name. [Slash command definitions and runtime](../crates/verona-commands/README.md#list-and-invoke-commands)
 
 The template identity includes an id like `commands/review.md` and a digest of the whole file, including its front matter. Verona checks the id when registering a template and when reading a saved reference. Use a nonempty relative path with `/` separators. Backslashes, empty path segments, `.` and `..` are invalid, so a saved id such as `commands/../review.md` fails even with a valid digest.
 
@@ -184,7 +184,7 @@ For Anthropic, a 200k-context model accepts up to 100 images and 100 PDF pages a
 
 An engine host can report a workspace change with `SessionHandle::notify(Notice::FileChanged { path, change })`. The session records that observation immediately and inserts the harness-labelled notice after any outstanding tool results, before preparing the next invocation. An idle session keeps the notice for its next turn.
 
-The default text output prints the final model reply. JSON output includes the session ID, status, final text and any turn error. If a turn stops during compaction or after a local tool call without a final answer, the text is empty. A refusal or partial reply to you can still appear when the turn fails. Check the exit code or JSON status.
+The default text output prints the final model reply. If standard output is a terminal, Verona shows [control characters](#text-that-could-control-your-terminal) in the reply as escapes. A file or a pipe gets the reply's original bytes. JSON output includes the session ID, status, final text and any turn error. If a turn stops during compaction or after a local tool call without a final answer, the text is empty. A refusal or partial reply to you can still appear when the turn fails. Check the exit code or JSON status.
 
 Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs go to standard error or the file selected by `--log-file`. Command errors still go to standard error.
 
@@ -491,7 +491,7 @@ Headless runs discover named Markdown profiles in four locations. In precedence 
 
 A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. Its agent profile must then list `tool_search` and `call_tool`, or have no tool list. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
 
-To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children. Each new child gets a copy of the engine's preamble. If children can run on another model than the parent, pass a function that builds the preamble for a model to `EngineBuilder::child_preambles`.
+To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children. Each new session and each new child gets a copy of the engine's preamble. If a session or a child can start on another model than the one that the engine is set up for, pass a function that builds the preamble for a model to `EngineBuilder::preambles`.
 
 An engine client can start a child with `Engine::spawn_child(&parent, task_id, task_text)`. Use a fresh `MessageId` for each task and reuse it when retrying the same request. The child starts in the same project with its own journal. It receives the supplied task, the project's preamble and the more restrictive of the parent's permission mode and its own starting mode. Its model cannot read the parent's transcript through the delegation.
 
@@ -886,7 +886,7 @@ verona inspect scopes --json
 The scopes view shows each attempt’s goal or brief, its narrative and the
 available result projections. The context view shows the projection selected
 for that revision. Both commands display plain scope text on a single line,
-escaping control characters. Verona recognizes text from model scope tools
+[escaping control characters](#text-that-could-control-your-terminal). Verona recognizes text from model scope tools
 and after-edit checks even when another session already stored the same
 bytes as plain text. Replaying a repair shows the original brief and passing
 headline. Inspection also shows the check output in the narrative and result.
@@ -1066,7 +1066,8 @@ applied each layer and the reference to its stored values. A refresh can
 replace earlier ambient settings. The inspector reads the recorded state
 without consulting current settings files. It omits the ambient values,
 external source locations and unrecognized source data. Role and model
-names are visible. Text output escapes control characters.
+names are visible.
+[Control characters](#text-that-could-control-your-terminal) show as escapes.
 
 ### Inspect recorded settings from Rust
 
@@ -1490,6 +1491,20 @@ collector outage does not roll back a committed session event. Embedders
 can supply a provider with `EngineBuilder::telemetry` and
 `verona_telemetry::export::Exporter::new`. Verona does not log the failed
 exports of that provider.
+
+## Text that could control your terminal
+
+A checkout, a provider or a recorded session can hold characters that
+control a terminal or change the direction of the text around them. Verona
+shows such a character as an escape, for example `\u001B`. In a name or
+another text that belongs on one line, a line break shows as `\n`. JSON
+output uses the same escapes, and a JSON parser reads back the original
+values.
+
+Two outputs can go to another program that needs the exact bytes: the
+reply that `verona run` or `verona sessions resume` prints as text, and the
+request in `verona inspect invocation`. Verona escapes them only when
+standard output is a terminal, and their line breaks and tabs stay.
 
 ## Report recorded token usage
 

@@ -26,7 +26,7 @@ use verona_tools::{
     source::{SourceError, SourceListing, SourceTrust, ToolSource},
     tool::ToolDefinition,
 };
-use verona_types::{ByteSize, layout::PROJECT_MCP_MANIFEST};
+use verona_types::{ByteSize, escape::Escaped, layout::PROJECT_MCP_MANIFEST};
 
 use verona_types::{HttpEndpoint, InvalidEndpoint, endpoint::McpServerUrl};
 
@@ -121,7 +121,7 @@ pub enum ServersError {
         source: InvalidEndpoint,
     },
     /// An enabled server's declaration is invalid.
-    #[error("invalid MCP server {name}")]
+    #[error("invalid MCP server {}", Escaped::line(name))]
     Server {
         /// The server's name.
         name: String,
@@ -735,7 +735,7 @@ fn server_url<'de, D: Deserializer<'de>>(
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
     /// The named server tries to replace part of a transport.
-    #[error("a transport override for {0} requires a command or URL")]
+    #[error("a transport override for {} requires a command or URL", Escaped::line(.0))]
     InvalidOverride(String),
     /// The server name is not a valid tool namespace.
     #[error(transparent)]
@@ -1244,6 +1244,26 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 ("shared", Enablement::Enabled)
             ]
         );
+    }
+
+    #[test]
+    fn a_line_break_in_a_server_name_cannot_add_a_line_to_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, user) = (dir.path(), dir.path().join("user.toml"));
+        for (declaration, expected) in [
+            (
+                "command = 'notes'",
+                r"invalid MCP server a\nb\u001B: invalid tool name `a\nb\u001B`: a namespace may",
+            ),
+            ("args = []", r"a transport override for a\nb\u001B requires"),
+        ] {
+            let settings = format!("[mcp.servers.\"a\\nb\\u001b\"]\n{declaration}\n");
+            std::fs::write(&user, settings).unwrap();
+            let config = Loader::new().user_file(&user).load().unwrap();
+            let secrets = SecretEnvironment::default();
+            let error = Servers::discover(&config, root, root, false, None, &secrets).unwrap_err();
+            assert!(chain(&error).starts_with(expected), "{}", chain(&error));
+        }
     }
 
     #[test]

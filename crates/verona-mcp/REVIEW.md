@@ -13,7 +13,8 @@ to `verona-mcp`.
   approval can appear in diagnostics but cannot hide an approved declaration.
 - An error about a declaration names the file and the server, never a
   value: `manifest` and `server` replace serde's message, because `env`
-  values can be secrets.
+  values can be secrets. A name that `validate_namespace` has not checked is
+  shown through `Escaped::line` (#1262).
 - A transport error shows only the scheme, host and port of a server's URL,
   because the path and the query can hold a token. `Client`
   (`src/connection/client.rs`) wraps both HTTP clients and rewrites an error

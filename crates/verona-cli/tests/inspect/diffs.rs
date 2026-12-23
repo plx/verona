@@ -45,7 +45,7 @@ pub(super) fn commit(session: &mut Session, transition: ContextTransition) {
         .expect("commit context transition");
 }
 
-fn content(s: &Session, id: EntryId) -> NewEntry {
+pub(super) fn content(s: &Session, id: EntryId) -> NewEntry {
     NewEntry::new(
         id,
         EntryBody::Content {

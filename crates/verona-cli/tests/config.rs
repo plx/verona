@@ -13,6 +13,8 @@ use verona_testkit::executable::write_executable;
 
 #[path = "config/escapes.rs"]
 mod escapes;
+#[path = "fixtures/hostile.rs"]
+mod hostile;
 #[path = "fixtures/permission_rules.rs"]
 mod permission_rules;
 #[path = "config/sections.rs"]

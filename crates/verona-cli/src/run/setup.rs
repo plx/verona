@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294).
+//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1329).
 
 use crate::{
     args::{self, LoggingArgs, RunArgs},
@@ -22,7 +22,7 @@ use verona_config::{
     schema::EDITING,
 };
 use verona_core::{
-    api::{Engine, EngineBuilder, NewChild},
+    api::{Engine, EngineBuilder, NewSession},
     r#loop::{LoopConfig, LoopSetup},
     prepare::{ModelConfig, RequestPreamble},
     roles::RoleProvider,
@@ -563,7 +563,7 @@ fn assemble(
             .with_archive_tools()
             .with_hooks(settings::hooks(&config, &host, &cwd)?)
             .with_child_tools(profiles)
-            .child_preambles(move |child| child_preamble(&prompts, &chat, main, child))
+            .preambles(move |session| session_preamble(&prompts, &chat, main, session))
             .output_contract(output_contract)
             .roles(providers.registry)
             .config(config)
@@ -1044,19 +1044,21 @@ impl PromptModel {
     }
 }
 
-/// Builds the preamble of a new child for the model that it starts on, which
-/// can differ from `main`, the model that a new session starts on (#1294).
-fn child_preamble(
+/// Builds the preamble of a new session for the model that it starts on. A child
+/// (#1294) and a session that a client starts with a model or role control
+/// (#1329) can start on another model than `main`, the one that the command
+/// selected for a new session.
+fn session_preamble(
     prompts: &Prompts,
     chat: &settings::providers::chat::Clients,
     main: PromptModel,
-    child: NewChild<'_>,
+    session: NewSession<'_>,
 ) -> Result<RequestPreamble, ErrorInfo> {
-    let mut model = PromptModel::new(child.model, chat);
+    let mut model = PromptModel::new(session.model, chat);
     // A child that can't load a deferred tool loses it, so its own window alone
     // takes no tool from it. If the window of `main` is small too, such a child
     // never had the tool. All of its tools might not fit in the window.
-    model.small_window &= child.loads_deferred_tools || main.small_window;
+    model.small_window &= session.loads_deferred_tools || main.small_window;
     let mut preamble = prompts
         .preamble(model)
         .map_err(|error| ErrorInfo::new(ErrorKind::Internal, format!("{error:#}")))?;
@@ -1065,7 +1067,7 @@ fn child_preamble(
 }
 
 /// What the preambles of one command have in common. The command reads the
-/// files, the Git state and the clock once, so that its children on one model
+/// files, the Git state and the clock once, so that its sessions on one model
 /// share a preamble, and with it the provider's cached prefix (#1294).
 struct Prompts {
     templates: TemplateRegistry,

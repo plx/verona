@@ -33,6 +33,7 @@ use verona_types::{
     ModelId, ProviderId, RoleId,
     endpoint::{ApiRoot, TlsOrLoopback},
     error::ErrorChain,
+    escape::Escaped,
 };
 
 use super::catalog::refresh_advice;
@@ -205,7 +206,7 @@ type Rebuild = Box<dyn Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Syn
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SelectModelError {
     /// The role's priority order is empty.
-    #[error("no provider in priority order for role {role}")]
+    #[error("no provider in priority order for role {}", Escaped::line(role))]
     NoPriority { role: RoleId },
     /// `--model` holds a provider and the id of one of its models, the form
     /// that `verona models list` prints.
@@ -256,8 +257,9 @@ pub(crate) enum SelectModelError {
     /// Without `--model`, every provider tried for the role or for a role it
     /// falls back to was skipped.
     #[error(
-        "no provider can serve role `{role}` or its fallbacks: {}{}",
-        skips(role, skipped),
+        "no provider can serve role `{}` or its fallbacks: {}{}",
+        Escaped::line(role),
+        Escaped::line(skips(role, skipped)),
         .advice.map_or_default(|advice| format!("; {advice}"))
     )]
     Unserved {
@@ -293,7 +295,7 @@ fn skips(requested: &RoleId, skipped: &[(RoleId, ProviderId, SkipReason)]) -> St
 #[derive(Debug, thiserror::Error)]
 #[error(
     "no provider can serve `{model}` for role `{role}`: {}",
-    .reasons.iter().map(|(provider, reason)| format!("{provider}: {reason}")).collect::<Vec<_>>().join("; ")
+    Escaped::line(.reasons.iter().map(|(provider, reason)| format!("{provider}: {reason}")).collect::<Vec<_>>().join("; "))
 )]
 pub(crate) struct Refused {
     role: RoleId,

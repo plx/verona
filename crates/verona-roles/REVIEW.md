@@ -25,7 +25,8 @@ definitions, provider preferences and the resolver.
 - A configuration error names the key and the file and line that set it, and a
   reference that is only suspicious is a `RolesWarning` (`src/config.rs`).
   `RolesConfigError::location` returns that location, and `Error::source`
-  stays the underlying error.
+  stays the underlying error. Errors show a name through `Escaped::line`, so
+  that a line break in it cannot add a line (#1262).
 - A role's or preference's `params` can hold a token. Errors and warnings take
   their source through `locate` (`src/config.rs`), which drops the text of a
   `-c` argument. `UnknownFallback` also leaves out the name it rejects,

@@ -12,7 +12,7 @@ use verona_model::{
     refs::{EventRef, SourceRef},
 };
 use verona_protocol::command::PermissionMode;
-use verona_types::RoleId;
+use verona_types::{RoleId, escape::Escaped};
 
 #[derive(Serialize)]
 struct Settings {
@@ -118,7 +118,7 @@ impl Settings {
             "Session {}  through event {}",
             self.session_id, self.as_of_seq
         )?;
-        writeln!(out, "Role  {}", self.role.as_str().escape_debug())?;
+        writeln!(out, "Role  {}", Escaped::line(&self.role))?;
         writeln!(out, "Tool permission mode  {}", name(self.permission_mode)?)?;
         let modes = self.approval_modes;
         writeln!(
@@ -137,9 +137,9 @@ impl Settings {
             write!(
                 out,
                 "  {}  {}/{}",
-                role.as_str().escape_debug(),
-                pin.provider.as_str().escape_debug(),
-                pin.model.as_str().escape_debug()
+                Escaped::line(role),
+                Escaped::line(&pin.provider),
+                Escaped::line(&pin.model)
             )?;
             if let Some(effort) = pin.effort {
                 write!(out, "  effort {}", name(effort)?)?;

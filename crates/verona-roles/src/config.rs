@@ -81,7 +81,7 @@ use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Source};
 use verona_config::load::{Config, ConfigError};
 use verona_config::schema::{PROVIDERS, ROLES};
-use verona_types::{ProviderId, RoleId};
+use verona_types::{ProviderId, RoleId, escape::Escaped};
 
 use crate::prefs::{DataPolicy, ProviderPreferences, ProviderPriority};
 use crate::resolve::ResolverInput;
@@ -187,9 +187,10 @@ pub enum RolesConfigError {
     /// there: a `-c` argument or a variable that is not valid TOML is one
     /// string, which can also hold the role's `params`.
     #[error(
-        "{}key `{}`: role `{role}` falls back to a role that is not defined",
+        "{}key `{}`: role `{}` falls back to a role that is not defined",
         at_prefix(at.as_ref()),
-        fallback_key(role)
+        fallback_key(role),
+        Escaped::line(role)
     )]
     UnknownFallback {
         /// The role whose fallback is wrong.
@@ -317,13 +318,13 @@ fn at_prefix(at: Option<&Source>) -> String {
     at.map_or_default(|at| format!("{at}: "))
 }
 
-/// Renders a fallback cycle as `a -> b -> a`.
+/// Renders a fallback cycle as `a -> b -> a`, on one line.
 fn cycle_text(cycle: &[RoleId]) -> String {
     let mut parts: Vec<&str> = cycle.iter().map(RoleId::as_str).collect();
     if let Some(first) = cycle.first() {
         parts.push(first.as_str());
     }
-    parts.join(" -> ")
+    Escaped::line(parts.join(" -> ")).to_string()
 }
 
 fn role_key(role: &RoleId) -> KeyPath {
