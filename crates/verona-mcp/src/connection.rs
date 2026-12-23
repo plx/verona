@@ -1,5 +1,6 @@
 //! Connection ownership, handshake and catalogue invalidation (#206, #648).
 
+mod client;
 mod transport;
 
 use std::{process::Stdio, sync::Arc, time::Duration};
@@ -17,6 +18,7 @@ use tokio::{sync::watch, task::JoinHandle};
 use verona_provider::http::{HttpClient, HttpConfig};
 use verona_tools::result::ToolError;
 
+use client::Client;
 pub(super) use transport::request_failed;
 use transport::{ClientTransport, Kind, startup_failed};
 
@@ -75,7 +77,7 @@ impl Kind {
             }
             Endpoint::Http(url) => {
                 let transport = StreamableHttpClientTransport::with_client(
-                    http_client()?.reqwest().clone(),
+                    Client::new(http_client()?.reqwest().clone()),
                     StreamableHttpClientTransportConfig::with_uri(url.as_str()),
                 );
                 Self::Http(transport)
@@ -86,7 +88,7 @@ impl Kind {
                     endpoint.clone(),
                 );
                 let transport = StreamableHttpClientTransport::with_client(
-                    client,
+                    Client::new(client),
                     StreamableHttpClientTransportConfig::with_uri(endpoint.url().as_str()),
                 );
                 Self::Authorized(transport)

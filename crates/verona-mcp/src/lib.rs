@@ -75,7 +75,8 @@ pub enum Endpoint {
     AuthorizedHttp(authorization::AuthorizedEndpoint),
 }
 
-// A derived implementation would also print stdio arguments.
+// A derived implementation would also print stdio arguments and the path of
+// a URL, which can hold a token.
 impl fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -84,7 +85,10 @@ impl fmt::Debug for Endpoint {
                 .field("program", program)
                 .finish_non_exhaustive(),
             Self::AuthorizedHttp(endpoint) => fmt::Debug::fmt(endpoint, f),
-            Self::Http(url) => f.debug_tuple("Http").field(url).finish(),
+            Self::Http(url) => f
+                .debug_struct("Http")
+                .field("origin", &url.as_url().origin().ascii_serialization())
+                .finish_non_exhaustive(),
         }
     }
 }
