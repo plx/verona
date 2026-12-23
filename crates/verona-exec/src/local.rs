@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use verona_types::NormalizedPath;
 use verona_types::links::{Hop, HopKind, LinkWalk};
 
 use crate::env::{
     CancelSignal, DirEntry, DirectoryPage, EnvError, EnvResult, Environment, EnvironmentId,
-    EnvironmentKind, FileKind, Metadata, Roots, normalize_lexically,
+    EnvironmentKind, FileKind, Metadata, Roots,
 };
 use crate::process::{self, CommandSpec, ProcessOutput, Shell};
 
@@ -123,7 +124,9 @@ impl LocalEnvironment {
     }
 
     fn add_alias(&mut self, root: RootAlias) {
-        if root.given != root.canonical && !self.aliases.iter().any(|a| a.given == root.given) {
+        if root.given.as_path() != root.canonical
+            && !self.aliases.iter().any(|a| a.given == root.given)
+        {
             self.aliases.push(root);
         }
     }
@@ -234,7 +237,7 @@ fn link_location(roots: &Roots, link: &Path) -> std::io::Result<PathBuf> {
 #[derive(Debug, Clone)]
 struct RootAlias {
     /// The root as the caller spelled it.
-    given: PathBuf,
+    given: NormalizedPath,
     /// The root with every symbolic link resolved.
     canonical: PathBuf,
 }
@@ -296,12 +299,14 @@ fn choose_shell(shell: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Shell {
 /// Makes a root absolute and normalized, then canonicalizes it.
 fn canonical_root(root: &Path) -> EnvResult<RootAlias> {
     let given = std::path::absolute(root)
-        .map(|path| normalize_lexically(&path))
+        .map(NormalizedPath::new)
         .map_err(|err| EnvError::from_io("resolve root", root, err))?;
     let canonical = std::fs::canonicalize(&given)
-        .map_err(|err| EnvError::from_io("resolve root", &given, err))?;
+        .map_err(|err| EnvError::from_io("resolve root", given.as_path(), err))?;
     if !canonical.is_dir() {
-        return Err(EnvError::NotADirectory { path: given });
+        return Err(EnvError::NotADirectory {
+            path: given.into_path_buf(),
+        });
     }
     Ok(RootAlias { given, canonical })
 }

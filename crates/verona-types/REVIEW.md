@@ -12,6 +12,9 @@ to `verona-types`.
   definition moves here stays reachable at its `verona_model` path, as
   `Timestamp` is (a plain re-export from `verona_model::refs`).
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
+- A new pure helper is a constructor or method of a type that names what it
+  returns, not a free function.
+  ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
 - A change to a module keeps the rules that its doc comment states under
   `# Rules`, such as a serialized form that must not change. A new type is
   described in its module's doc comment, with its rules, not in the crate

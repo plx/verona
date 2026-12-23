@@ -373,8 +373,7 @@ back here. A crate with no specific risks says so in one line.
   bounded handlers, command-free errors, production hook points.
 - [`verona-commands`](crates/verona-commands/REVIEW.md): fail-closed Claude
   import, Claude tool groups, requested grants, template identity, MCP
-  prompt names, precedence, discovery boundary, front matter shared with
-  skills.
+  prompt names, precedence, discovery boundary.
 - [`verona-script`](crates/verona-script/REVIEW.md): host-owned calls,
   limits that only shrink, snapshot format version, snapshot key, stub
   fingerprint, worker process, CI-only worker check.

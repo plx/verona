@@ -593,8 +593,8 @@ pub enum AgentExclusion {
 
 #[cfg(test)]
 mod tests {
-    use verona_exec::env::normalize_lexically;
     use verona_exec::local::LocalEnvironment;
+    use verona_types::NormalizedPath;
     use verona_types::links::HopKind;
 
     use super::*;
@@ -880,7 +880,7 @@ mod tests {
         let env = LocalEnvironment::new(repo.path()).expect("environment");
         let root = env.roots().primary().to_path_buf();
         let hop = |path: &str, kind, rest: &str| Hop {
-            path: normalize_lexically(&root.join(path)),
+            path: NormalizedPath::new(root.join(path)).into_path_buf(),
             kind,
             rest: rest.into(),
         };

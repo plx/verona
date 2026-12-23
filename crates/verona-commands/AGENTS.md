@@ -15,9 +15,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-commands/src/registry.rs` and `claude/tools.rs` spell
   `mcp__` by hand, and `valid_part` accepts server names that
   `validate_namespace` refuses (#767).
-- Front matter splitting has one home, shared with `verona-skills`. Today
-  `frontmatter` (`crates/verona-commands/src/command.rs`) is copied in
-  `Skill::parse` (#757).
+- Front matter splitting is `verona_types::FrontMatter::split`'s, shared
+  with `verona-skills`. Look for no `---` line or byte-order mark here.
 
 ## Rules
 

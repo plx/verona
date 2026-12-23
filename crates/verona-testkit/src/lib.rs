@@ -8,5 +8,6 @@ pub mod env;
 #[cfg(unix)]
 pub mod executable;
 pub mod golden;
+pub mod redirect;
 pub mod scripted;
 pub mod simulation;

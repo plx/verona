@@ -39,5 +39,3 @@ to `verona-commands`.
   `PathBoundary` (`crates/verona-config/src/boundary.rs`) found inside the
   project or the user's directory. A missing directory is no problem; a
   dangling link to a file is one.
-- The front matter split (`src/command.rs`) is a copy of `verona-skills`',
-  so a fix to one is made in both. #757 keeps one.

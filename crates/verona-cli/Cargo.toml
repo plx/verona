@@ -70,6 +70,7 @@ tokio-util = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 rpassword = { workspace = true }
+reqwest = { workspace = true }
 
 [dev-dependencies]
 lopdf = { workspace = true }

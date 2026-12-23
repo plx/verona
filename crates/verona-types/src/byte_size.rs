@@ -92,9 +92,11 @@ impl ByteSize {
 
     /// The length of a buffer or a string, such as `str::len` or
     /// `Vec::len`.
+    ///
+    /// The conversion is exact: `usize` is at most 64 bits wide on every
+    /// target Rust supports.
     #[must_use]
     pub const fn from_len(len: usize) -> Self {
-        // `usize` is at most 64 bits wide on every target Rust supports.
         Self(len as u64)
     }
 
