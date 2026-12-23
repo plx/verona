@@ -1019,11 +1019,10 @@ impl Run<'_> {
                 search.max_multiline_file_bytes
             ));
         }
-        let excluded = search
-            .walk
-            .as_ref()
-            .and_then(|walk| walk.notice(stats.excluded));
-        notices.extend(excluded);
+        if let Some(walk) = &search.walk {
+            notices.extend(walk.notice(stats.excluded));
+            notices.extend(walk.unreadable_notice());
+        }
         if let Some(error) = &stats.first_error {
             notices.push(format!(
                 "Could not search {} {}. First error: {error}",
@@ -1262,6 +1261,8 @@ mod tests {
 
     use super::*;
     use crate::glob::tests::ONE_LEFT_OUT;
+    #[cfg(unix)]
+    use crate::{glob::tests::one_unread, visibility::tests::SPOILED};
 
     /// A temporary workspace, removed on drop.
     struct Workspace(tempfile::TempDir);
@@ -1865,6 +1866,37 @@ mod tests {
                 "{}",
                 result.joined_text()
             );
+        }
+    }
+
+    /// A search goes on past an unreadable ignore file below its start, and
+    /// shows no match in that directory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_ignore_file_leaves_out_its_directory() {
+        for (problem, spoil) in SPOILED {
+            let repo = sample_repo();
+            repo.write("docs/deep/key.txt", "add\n");
+            spoil(&repo.path().join("docs/.veronaignore"));
+            let result = run(&tool(), &repo, json!({"pattern": "add"})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!(
+                    "README.md\nsrc/lib.rs\nsrc/main.rs\n{ONE_LEFT_OUT}\n{}",
+                    one_unread("docs/.veronaignore", problem)
+                )
+            );
+            let structured = result.structured.expect("structured");
+            assert_eq!(structured["errors"], 0);
+            for path in ["docs", "docs/deep", "docs/deep/key.txt"] {
+                let result = run(&tool(), &repo, json!({"pattern": "add", "path": path})).await;
+                let text = result.joined_text();
+                assert!(result.is_error, "{text}");
+                assert!(
+                    text.starts_with(&format!("Permission denied: `{path}` cannot be checked")),
+                    "{text}"
+                );
+            }
         }
     }
 

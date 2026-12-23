@@ -426,22 +426,34 @@ async fn agent_ignored_paths_are_refused_before_any_change() {
             "*** Add File: door/new.txt\n+leaked",
         ]);
     }
-    for body in cases {
-        // An earlier hunk on an allowed path does not run either.
-        let failure = patch(&format!("*** Add File: first\n+first\n{body}"))
-            .apply(&env, &tracker, |_, _| true)
-            .await
-            .unwrap_err();
-        assert_eq!(failure.completed, [], "{body}");
-        assert!(
-            failure.message.starts_with("Permission denied: `")
-                && failure
-                    .message
-                    .contains("so the agent may not create, change or delete it"),
-            "{body}: {}",
-            failure.message
-        );
-        assert!(!dir.path().join("first").exists(), "{body}");
+    let ignore = dir.path().join(".veronaignore");
+    let unreadable = dir.path().join("secrets/.veronaignore");
+    for broken in [true, false] {
+        if broken {
+            // An ignore file that cannot be read might hide the same paths.
+            fs::remove_file(&ignore).unwrap();
+            fs::create_dir(&unreadable).unwrap();
+        } else {
+            fs::remove_dir(&unreadable).unwrap();
+            fs::write(&ignore, "secrets/\n").unwrap();
+        }
+        for body in &cases {
+            // An earlier hunk on an allowed path does not run either.
+            let failure = patch(&format!("*** Add File: first\n+first\n{body}"))
+                .apply(&env, &tracker, |_, _| true)
+                .await
+                .unwrap_err();
+            assert_eq!(failure.completed, [], "{body}");
+            assert!(
+                failure.message.starts_with("Permission denied: `")
+                    && failure
+                        .message
+                        .contains("so the agent may not create, change or delete it"),
+                "{body}: {}",
+                failure.message
+            );
+            assert!(!dir.path().join("first").exists(), "{body}");
+        }
     }
     assert_eq!(
         fs::read(dir.path().join("secrets/key.txt")).unwrap(),
