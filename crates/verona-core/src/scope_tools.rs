@@ -6,6 +6,7 @@ pub(crate) mod cost;
 mod cuts;
 mod inputs;
 mod lifecycle;
+mod opening;
 mod raise;
 mod records;
 mod retry;
@@ -27,6 +28,7 @@ use crate::prepare::RequestPreamble;
 
 pub(crate) use inputs::{commit_inputs, notice, shown_inputs};
 pub(crate) use lifecycle::{ScopeCall, separate_decision};
+pub(crate) use opening::{Openings, contract_text};
 pub(crate) use records::artifacts;
 
 /// Instructions supplied in the epoch that advertises the scope tools.
