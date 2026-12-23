@@ -225,7 +225,8 @@ pub struct InstructionLoad {
     /// closest directory to the reached path that had something new.
     pub directory: PathBuf,
     /// The instruction file names that the load followed, in load order. One
-    /// of them can be another name for a file that was loaded before.
+    /// of them can be another name for a file that was loaded before. A name
+    /// that was skipped is not here, so a later load tries it again.
     pub names: Vec<PathBuf>,
     /// What the load produced.
     pub snapshot: InstructionSnapshot,
@@ -427,22 +428,27 @@ impl InstructionLoader {
         let plan = self.plan()?;
         let discovery = plan.discover_ordered(&self.import_settings, &self.harness_homes);
         let every_file = |_: &Candidate| Verdict::Load;
+        let (names, snapshot) = self.read(&plan, discovery, HashSet::new(), &every_file);
         Ok(InstructionLoad {
             directory: plan.cwd.clone(),
-            names: names(&discovery),
-            snapshot: self.read(&plan, discovery, HashSet::new(), &every_file),
+            names,
+            snapshot,
             root: plan.root,
         })
     }
 
+    /// Reads the files of `discovery`. Also returns the names that it
+    /// followed, which are the [`names`](InstructionLoad::names) of the load.
     fn read(
         &self,
         plan: &SearchPlan,
         discovery: Discovery,
         loaded: HashSet<PathBuf>,
         gate: &dyn FileGate,
-    ) -> InstructionSnapshot {
-        crate::imports::read(
+    ) -> (Vec<PathBuf>, InstructionSnapshot) {
+        let roots = discovery.roots.iter().map(|file| file.path.clone());
+        let mut names: Vec<_> = roots.collect();
+        let snapshot = crate::imports::read(
             plan,
             discovery,
             &self.import_settings,
@@ -450,7 +456,14 @@ impl InstructionLoader {
             loaded,
             self.cap_bytes,
             gate,
-        )
+        );
+        // A file that was loaded can be among the skipped ones too, when an
+        // import leads back to it.
+        names.retain(|name| {
+            snapshot.files.iter().any(|file| file.path == *name)
+                || !snapshot.skipped.iter().any(|file| file.path == *name)
+        });
+        (names, snapshot)
     }
 
     /// The files outside the project that the host lets an import name, by
@@ -466,9 +479,10 @@ impl InstructionLoader {
     /// Searches each directory from the project root down to `path`, so the
     /// outermost new file comes first. `loads` are the session's earlier
     /// loads. A file that one of them has is not loaded again, whatever has
-    /// become of it, and neither is a skipped file reported again. `gate`
-    /// decides about each new file before it is opened. The cap applies to
-    /// this load on its own and works as it does at the start.
+    /// become of it. An instruction file that one of them skipped is tried
+    /// again, and reported again only for another reason. `gate` decides about
+    /// each new file before it is opened. The cap applies to this load on its
+    /// own and works as it does at the start.
     ///
     /// Returns `None` when there is nothing new, including for a path outside
     /// the root. A load can hold skipped files and no loaded ones.
@@ -486,14 +500,13 @@ impl InstructionLoader {
         let plan = self.plan()?;
         let dirs = plan.dirs_for(path)?;
         let known = Known::of(loads, &plan.root);
-        let mut discovery = Discovery::in_dirs(&dirs, &self.import_settings);
+        let mut discovery = Discovery::in_dirs(&dirs, &self.import_settings, gate);
         // Go by the names and not by the files behind them. A new CLAUDE.md
         // can be a link to an AGENTS.md that was loaded without its imports.
         discovery
             .roots
             .retain(|file| !known.names.contains(&file.path));
-        let names = names(&discovery);
-        let mut snapshot = self.read(&plan, discovery, known.files, gate);
+        let (names, mut snapshot) = self.read(&plan, discovery, known.files, gate);
         let found = snapshot.skipped.len();
         snapshot
             .skipped
@@ -520,12 +533,6 @@ impl InstructionLoader {
             snapshot,
         }))
     }
-}
-
-/// The names that a load of `discovery` follows.
-fn names(discovery: &Discovery) -> Vec<PathBuf> {
-    let names = discovery.roots.iter().map(|file| file.path.clone());
-    names.collect()
 }
 
 /// The BLAKE3 digest of `bytes`, as an [`InstructionFile`] records it.

@@ -537,6 +537,23 @@ async fn a_skipped_file_is_recorded_once() {
     assert_eq!(count(&last, "project-instructions"), 0);
 }
 
+/// The text does not come from a tool, but known credentials leave it all the
+/// same before the journal and the model get it.
+#[tokio::test]
+async fn a_known_credential_is_taken_out_of_the_text() {
+    let rules = "Sub rules. Use sk-known-credential here.";
+    let checkout = Checkout::new(&[("sub/AGENTS.md", rules), ("sub/file.rs", "")]);
+    let (mut agent, provider) = checkout.start(reads(&["sub/file.rs"]));
+    let secret = Secret::new("sk-known-credential");
+    assert!(agent.scheduler.secrets.add_credential(&secret));
+    agent.run().await.unwrap();
+    let last = provider.canonical_requests().pop().unwrap();
+    assert_eq!(count(&last, "Sub rules. Use [REDACTED] here."), 1);
+    let snapshot = last_load(&agent).snapshot;
+    assert!(!snapshot.text.contains("sk-known"), "{}", snapshot.text);
+    assert_eq!(snapshot.digest, snapshot.compute_digest());
+}
+
 /// The log says how many files a load left out or cut. The names and the
 /// reasons are in the session.
 #[tokio::test]
@@ -752,12 +769,58 @@ async fn a_compaction_drops_the_files_and_the_next_call_loads_them_again() {
     assert_eq!(sources(&agent), expected);
 }
 
+/// A session that asks nobody about its scopes.
+fn scoped_session() -> Session {
+    use verona_model::control::{ApprovalMode, ControlChange, DecisionKind};
+
+    let mut session = session();
+    let accept = ControlChange::ApprovalMode {
+        decision: DecisionKind::LifecycleProposal,
+        mode: ApprovalMode::AcceptAll,
+    };
+    let accept = Payload::ControlChanged(accept);
+    let accept = EventDraft::new(session.next_id(), ActorRef::User, accept);
+    session.commit(vec![accept]).unwrap();
+    session
+}
+
+/// A rewind to a position before the files came in leaves them behind.
+#[tokio::test]
+async fn a_rewind_drops_the_files_and_the_next_call_loads_them_again() {
+    let checkout = Checkout::new(&[("sub/AGENTS.md", "Sub rules."), ("sub/file.rs", "")]);
+    let read = |id: &str| Turn::new().tool_call(id, "read", json!({"path": "sub/file.rs"}));
+    let rewind = |id: &str, cut: Value| Turn::new().tool_call(id, "scope_rewind", cut);
+    let script = Script::new()
+        .turn(read("before"))
+        .turn(rewind("offers", json!({})));
+    let provider = Arc::new(ScriptedProvider::new(script));
+    let mut setup = checkout.setup(&provider).with_scope_tools().unwrap();
+    setup.config.max_iterations = std::num::NonZeroUsize::new(2).unwrap();
+    let mut agent = checkout.ready(AgentLoop::start(scoped_session(), setup).unwrap());
+    let run = agent.run().await.unwrap();
+    let offers = agent.session.state().operations.get(run.operations[1]);
+    let offers = offers.unwrap().result_ref.unwrap();
+    let offers: Value = crate::controls::read_object(&agent.session, offers).unwrap();
+    let offers = offers["structured"]["scope_cut_offers"].as_array().unwrap();
+    let start = "Start of the current user request";
+    let start = offers.iter().find(|offer| offer["label"] == start).unwrap();
+    for turn in [
+        rewind("rewind", json!({"cut": start["handle"]})),
+        read("after"),
+        done(),
+    ] {
+        provider.push(turn);
+    }
+    while agent.run().await.unwrap().stop != LoopStop::EndTurn {}
+    let requests = provider.canonical_requests();
+    let counts: Vec<_> = requests.iter().map(|r| count(r, "Sub rules.")).collect();
+    assert_eq!(counts, [0, 1, 1, 0, 1]);
+}
+
 /// The files leave with the scope that a call loaded them in, also for a
 /// session that is read back.
 #[tokio::test]
 async fn the_files_leave_with_their_scope_and_the_next_call_loads_them_again() {
-    use verona_model::control::{ApprovalMode, ControlChange, DecisionKind};
-
     let checkout = Checkout::new(&[("sub/AGENTS.md", "Sub rules."), ("sub/file.rs", "")]);
     let read = |id: &str| Turn::new().tool_call(id, "read", json!({"path": "sub/file.rs"}));
     let finish = json!({"narrative": "Looked at it."});
@@ -769,16 +832,8 @@ async fn the_files_leave_with_their_scope_and_the_next_call_loads_them_again() {
         .turn(read("outside"))
         .turn(done());
     let provider = Arc::new(ScriptedProvider::new(script));
-    let mut session = session();
-    let accept = ControlChange::ApprovalMode {
-        decision: DecisionKind::LifecycleProposal,
-        mode: ApprovalMode::AcceptAll,
-    };
-    let accept = Payload::ControlChanged(accept);
-    let accept = EventDraft::new(session.next_id(), ActorRef::User, accept);
-    session.commit(vec![accept]).unwrap();
     let setup = || checkout.setup(&provider).with_scope_tools().unwrap();
-    let mut agent = checkout.ready(AgentLoop::start(session, setup()).unwrap());
+    let mut agent = checkout.ready(AgentLoop::start(scoped_session(), setup()).unwrap());
     agent.run().await.unwrap();
     let session = Session::open(agent.session.env().clone(), agent.session.id()).unwrap();
     let mut agent = checkout.ready(AgentLoop::start(session, setup()).unwrap());

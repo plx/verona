@@ -13,7 +13,8 @@
 //! - **Trust.** The files come from the checkout, like those at the start,
 //!   and load under the same rules. An import stays in the project unless the
 //!   host lists the file. On top of that, a file loads only if the `read` tool
-//!   could read it without asking anyone ([`Access`]).
+//!   could read it without asking anyone ([`Access`]). Known credentials are
+//!   taken out of the text, as they are out of what a tool returns.
 //! - **Decision.** [`decide`] alone says whether a file that may be read is
 //!   loaded.
 //! - **Record.** Each load is a `snapshot.recorded` event with its
@@ -31,6 +32,7 @@
 //! A session from before that record was kept loads nothing later, because
 //! nothing says which files it has.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,7 @@ use verona_model::refs::ActorRef;
 use verona_model::transition::{Append, load_capability};
 use verona_permissions::paths::CheckedPath;
 use verona_permissions::provenance::Observations;
+use verona_telemetry::init::Redact as _;
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolResult;
 use verona_tools_fs::visibility::{AgentAccess, PathVisibility};
@@ -309,7 +312,13 @@ impl AgentLoop {
     }
 
     /// Commits a later load: its snapshot, and the entry that shows its text.
-    fn record_reached(&mut self, load: InstructionLoad) -> Result<(), LoopError> {
+    fn record_reached(&mut self, mut load: InstructionLoad) -> Result<(), LoopError> {
+        // What `read` returns goes through `redact::result`. This text does not,
+        // so take out the known credentials here.
+        if let Cow::Owned(clean) = self.scheduler.secrets.redact(&load.snapshot.text) {
+            load.snapshot.text = clean;
+            load.snapshot.digest = load.snapshot.compute_digest();
+        }
         let session = &self.session;
         let below = load
             .directory

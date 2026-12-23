@@ -495,6 +495,64 @@ fn a_file_that_the_gate_skips_is_reported_and_its_imports_are_not_followed() {
     assert_eq!(asked.into_inner(), [agents, claude, one, two]);
 }
 
+/// A name that was skipped is not one that the session has, also when the same
+/// load brought in the other file of that directory.
+#[test]
+fn a_skipped_instruction_file_is_loaded_once_it_can_be() {
+    let tmp = TempRoot::new();
+    tmp.write("AGENTS.md", "root\n");
+    let agents = tmp.write("sub/AGENTS.md", "sub agents\n");
+    let claude = tmp.write("sub/CLAUDE.md", "sub claude\n");
+    let loader = InstructionLoader::new(tmp.path());
+    let mut loads = vec![loader.load_at_start().unwrap()];
+    let gate = |file: &Candidate| {
+        if file.path == agents {
+            let reason = "not this one".into();
+            Verdict::Skip { reason }
+        } else {
+            Verdict::Load
+        }
+    };
+    let found = loader.load_reached(Path::new("sub"), &loads, &gate);
+    let found = found.unwrap().expect("new files");
+    assert_eq!(found.names, std::slice::from_ref(&claude));
+    loads.push(found);
+    // The same answer is not reported again.
+    let found = loader.load_reached(Path::new("sub"), &loads, &gate);
+    assert_eq!(found.unwrap(), None);
+    let found = reach(&loader, "sub", &loads).expect("the skipped file");
+    assert_eq!(paths(&found.snapshot), std::slice::from_ref(&agents));
+    loads.push(found);
+    assert_eq!(reach(&loader, "sub", &loads), None);
+}
+
+/// Whether an override is blank takes opening it, so the gate comes first. One
+/// that it skips replaces `AGENTS.md` like any other that cannot be read.
+#[test]
+fn an_override_that_the_gate_skips_is_not_opened_and_agents_md_stays_unused() {
+    let tmp = TempRoot::new();
+    let agents = tmp.write("sub/AGENTS.md", "sub agents\n");
+    let blank = tmp.write("sub/AGENTS.override.md", " \n");
+    let loader = InstructionLoader::new(tmp.path());
+    let start = [loader.load_at_start().unwrap()];
+    let found = reach(&loader, "sub", &start).expect("new files");
+    assert_eq!(paths(&found.snapshot), [agents]);
+    let gate = |file: &Candidate| {
+        assert_eq!(file.path, blank);
+        let reason = "not this one".into();
+        Verdict::Skip { reason }
+    };
+    let found = loader.load_reached(Path::new("sub"), &start, &gate);
+    let found = found.unwrap().expect("a skipped record");
+    assert!(found.snapshot.is_empty());
+    let skipped = SkippedFile {
+        path: blank.clone(),
+        scope: InstructionScope::Project,
+        reason: "not this one".into(),
+    };
+    assert_eq!(found.snapshot.skipped, [skipped]);
+}
+
 /// The names of a load are followed once, so an import that did not fit then
 /// does not come in when the same directory is reached again.
 #[test]

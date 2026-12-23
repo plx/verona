@@ -1278,8 +1278,8 @@ A session can load
 [more instruction files](configuration.md#instruction-files-in-other-directories)
 while it runs. Verona then logs one warning for each directory where it skips
 or cuts some, with the number of each. The session records which files they
-are and why, in the `snapshot.recorded` event that `instructions:` and the
-directory name as its source.
+are and why, in the `snapshot.recorded` event whose source is `instructions:`
+and the directory.
 
 `serve --stdio` reserves standard output for protocol frames. Unix socket
 disconnects can produce warnings before the first session starts. The

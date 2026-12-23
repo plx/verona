@@ -44,8 +44,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use verona_types::layout::GIT_MARKER;
 
-use crate::imports::{InstructionSettings, Precedence};
-use crate::layouts::{CLAUDE_PROJECT_FILES, HarnessHomes, HarnessSources};
+use crate::imports::InstructionSettings;
+use crate::layouts::{CLAUDE_PROJECT_FILES, HarnessHomes};
+use crate::snapshot::{FileGate, Verdict};
 
 /// The cross-tool instruction file name.
 pub const AGENTS_MD: &str = "AGENTS.md";
@@ -114,18 +115,17 @@ pub struct Discovery {
 
 impl Discovery {
     /// Finds the instruction files of the project directories `dirs`, in load
-    /// order. Later names for one file are kept among the roots.
-    pub(crate) fn in_dirs(dirs: &[PathBuf], settings: &InstructionSettings) -> Self {
+    /// order. Later names for one file are kept among the roots. `gate` decides
+    /// whether an override may be opened to see that it is blank.
+    pub(crate) fn in_dirs(
+        dirs: &[PathBuf],
+        settings: &InstructionSettings,
+        gate: &dyn FileGate,
+    ) -> Self {
         let mut seen = HashSet::new();
         let mut discovery = Self::default();
         for dir in dirs {
-            probe_project(
-                dir,
-                settings.precedence,
-                settings.sources,
-                &mut seen,
-                &mut discovery,
-            );
+            probe_project(dir, settings, gate, &mut seen, &mut discovery);
         }
         discovery
     }
@@ -233,12 +233,14 @@ impl SearchPlan {
         settings: &InstructionSettings,
         homes: &HarnessHomes,
     ) -> Discovery {
+        let every_file = |_: &Candidate| Verdict::Load;
         let mut seen = HashSet::new();
         let mut discovery = Discovery::default();
         for family in settings.precedence.file_names() {
             let user = match family {
                 AGENTS_MD if settings.sources.codex => {
-                    homes.codex.as_deref().map(|dir| (dir, agents_name(dir)))
+                    let codex = homes.codex.as_deref();
+                    codex.map(|dir| (dir, agents_name(dir, InstructionScope::User, &every_file)))
                 }
                 CLAUDE_MD if settings.sources.claude => {
                     homes.claude.as_deref().map(|dir| (dir, CLAUDE_MD))
@@ -270,13 +272,7 @@ impl SearchPlan {
             );
         }
         for dir in self.project_dirs() {
-            probe_project(
-                &dir,
-                settings.precedence,
-                settings.sources,
-                &mut seen,
-                &mut discovery,
-            );
+            probe_project(&dir, settings, &every_file, &mut seen, &mut discovery);
         }
         discovery
     }
@@ -373,15 +369,24 @@ fn probe(path: &Path) -> Probe {
 
 /// The name that takes the AGENTS position in `dir`.
 ///
-/// An override that cannot be inspected or read still takes it, because a
-/// session must not follow the `AGENTS.md` that the user replaced. The caller
-/// then finds the same problem in the override and reports it.
-fn agents_name(dir: &Path) -> &'static str {
+/// An override that cannot be inspected or read still takes it, and so does
+/// one that `gate` skips, because a session must not follow the `AGENTS.md`
+/// that the user replaced. The caller then finds the same problem in the
+/// override and reports it.
+fn agents_name(dir: &Path, scope: InstructionScope, gate: &dyn FileGate) -> &'static str {
     let path = dir.join("AGENTS.override.md");
     match probe(&path) {
         Probe::Absent => AGENTS_MD,
-        Probe::File(_) if matches!(is_blank(&path), Ok(true)) => AGENTS_MD,
-        Probe::File(_) | Probe::Skip(_) => "AGENTS.override.md",
+        Probe::File(_) => {
+            let file = Candidate { path, scope };
+            let opened = gate.verdict(&file) == Verdict::Load;
+            if opened && matches!(is_blank(&file.path), Ok(true)) {
+                AGENTS_MD
+            } else {
+                "AGENTS.override.md"
+            }
+        }
+        Probe::Skip(_) => "AGENTS.override.md",
     }
 }
 
@@ -402,16 +407,17 @@ fn is_blank(path: &Path) -> io::Result<bool> {
 
 fn probe_project(
     dir: &Path,
-    precedence: Precedence,
-    sources: HarnessSources,
+    settings: &InstructionSettings,
+    gate: &dyn FileGate,
     seen: &mut HashSet<PathBuf>,
     out: &mut Discovery,
 ) {
+    let sources = settings.sources;
     let mut names = Vec::new();
-    for family in precedence.file_names() {
+    for family in settings.precedence.file_names() {
         if family == AGENTS_MD {
             names.push(if sources.codex {
-                agents_name(dir)
+                agents_name(dir, InstructionScope::Project, gate)
             } else {
                 AGENTS_MD
             });

@@ -28,8 +28,11 @@ to `verona-instructions`.
   harness directories (`HarnessHomes::under`, `with_claude_dir` and
   `with_codex_dir`).
 - `InstructionLoader::load_reached` asks its `FileGate` before it opens each
-  new file, a discovered one or an import (`Reader::visit`, `src/imports.rs`).
-  A file that the gate skips is reported, and its imports are not followed.
+  new file, a discovered one or an import (`Reader::visit`, `src/imports.rs`),
+  and before it looks whether an override is blank (`agents_name`,
+  `src/discover.rs`). A file that the gate skips is reported, and its imports
+  are not followed.
 - A session loads nothing twice. What it has is known by the names and files
-  of its earlier `InstructionLoad`s, taken below the current project root. A
+  of its earlier `InstructionLoad`s, taken below the current project root. The
+  name of a skipped file is not among them, so the file is tried again. A
   change to the record still reads the ones in journals.
