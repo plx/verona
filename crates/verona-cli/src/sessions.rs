@@ -15,7 +15,7 @@ use verona_store::{
     catalog::{Catalog, CatalogFact, CatalogIndexer, ModelIndexer, SessionRecord},
     journal::{Journal, SqliteJournal},
     layout::{CATALOG_FILE, ProjectStore, SESSIONS_DIR, session_file},
-    projections::open_read_only,
+    projections::open_if_created,
     schema::StoreOptions,
 };
 use verona_types::escape::Escaped;
@@ -195,11 +195,14 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
     let catalog = project.join(CATALOG_FILE);
     let mut cached = BTreeMap::new();
     if catalog.try_exists()? {
-        let records = open_read_only(&catalog, &options)
+        let records = open_if_created(&catalog, &options)
             .map_err(anyhow::Error::from)
-            .and_then(|conn| Ok(Catalog::read_sessions(&conn)?))
+            // The catalog has no tables yet if another process is creating it
+            // or was killed while it did. It lists nothing then, and the scan
+            // below still finds every session.
+            .and_then(|conn| Ok(conn.as_ref().map(Catalog::read_sessions).transpose()?))
             .with_context(|| format!("reading the catalog in {}", project.display()))?;
-        cached.extend(records.into_iter().map(|r| (r.session_id, r)));
+        cached.extend(records.into_iter().flatten().map(|r| (r.session_id, r)));
     }
     for id in ProjectStore::session_ids_in(project)? {
         match read_current(project, id, cached.remove(&id), &options) {
