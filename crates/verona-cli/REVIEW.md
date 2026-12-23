@@ -68,6 +68,9 @@ settings, and what it runs and serves.
   `settings::sandbox` checks the launcher offline. Only startup runs
   `Sandbox::probe`. `settings::shell` reads login settings only on Unix
   without a sandbox, even if login capture is off.
+  `Checkout::load` (`src/run/setup.rs`), `config validate` and `doctor` check
+  the permission rules with `settings::validate_permissions`. A session gets
+  the rules that it returns, with the directories that it used.
   `check_credentials` takes the variable name from `BuiltinProvider::base_url_var`.
   `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.
   The report has one `server.<name>` check per merged declaration, preserves

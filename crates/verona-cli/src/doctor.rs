@@ -204,10 +204,10 @@ fn diagnose(args: &DoctorArgs) -> Report {
             report.add("workspace.trust", Status::Ok, trust, None);
             check_config(&mut report, &config, &host, &layout, &cwd);
             check_hooks(&mut report, &config, &host, &cwd);
-            if layouts::check(&mut report, &cwd, &layout, &config, &host).is_err() {
+            if let Err(err) = layouts::check(&mut report, &cwd, &layout, &config, &host) {
                 report.failed(
                     "layouts",
-                    "Cannot resolve instruction settings or filesystem roots.",
+                    without_value(&err),
                     "Check the working directory and [instructions] configuration.",
                 );
             }
@@ -321,20 +321,23 @@ fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) 
                 report.add("hooks", Status::Warning, warning, None);
             }
         }
-        Err(err) => {
-            // The hook loader's errors show a handler's name and no other
-            // settings value. The switch for Claude imports comes from an
-            // ordinary section, whose error can quote one.
-            let message = match err.downcast_ref::<ConfigError>() {
-                Some(ConfigError::Invalid { key, at, .. }) => invalid_setting(key, at.clone()),
-                _ => format!("{err:#}"),
-            };
-            report.failed(
-                "hooks",
-                message,
-                "Run verona config validate to check hook configuration.",
-            );
-        }
+        // The hook loader's errors show a handler's name and no other
+        // settings value.
+        Err(err) => report.failed(
+            "hooks",
+            without_value(&err),
+            "Run verona config validate to check hook configuration.",
+        ),
+    }
+}
+
+/// Shows an error with its causes. If it is about a setting in an ordinary
+/// section, such as the switch for Claude imports, its message can quote the
+/// value, so only the key and the location are shown.
+fn without_value(err: &anyhow::Error) -> String {
+    match err.downcast_ref::<ConfigError>() {
+        Some(ConfigError::Invalid { key, at, .. }) => invalid_setting(key, at.clone()),
+        _ => format!("{err:#}"),
     }
 }
 
