@@ -6,7 +6,7 @@
 //! writes past the limit.
 
 use super::*;
-use std::{fs, os::unix::process::ExitStatusExt, path::Path, sync::Arc};
+use std::{fs, io::ErrorKind, os::unix::process::ExitStatusExt, path::Path, sync::Arc};
 use verona_model::session::{ProjectBasis, SessionProjectAssigned};
 use verona_store::{
     catalog::ModelIndexer,
@@ -67,35 +67,56 @@ fn files(database: &Path) -> [Option<Vec<u8>>; 3] {
     ["", "-journal", "-wal"].map(|suffix| {
         let mut path = database.as_os_str().to_owned();
         path.push(suffix);
-        fs::read(path).ok()
+        match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => panic!("read a leftover {suffix:?}: {error}"),
+        }
     })
+}
+
+/// Kills creations at `blocks` until one leaves the files that `is_expected`
+/// describes, and returns its session and database.
+///
+/// Linux stops the thread that writes past the limit. On macOS the writer can
+/// go on for a moment after the signal. SQLite then undoes the transaction, and
+/// what is left is not what a kill at that write leaves.
+fn killed_after(
+    store: &ProjectStore,
+    blocks: u8,
+    is_expected: impl Fn([Option<usize>; 3]) -> bool,
+) -> (SessionId, PathBuf) {
+    let mut found = Vec::new();
+    for _ in 0..10 {
+        let session = SystemIdGen.next_id();
+        kill_creation(store, session, blocks);
+        let database = store.session_path(&session);
+        let lengths = files(&database).map(|file| file.map(|bytes| bytes.len()));
+        if is_expected(lengths) {
+            return (session, database);
+        }
+        found.push(lengths);
+    }
+    panic!("no kill at {blocks} blocks left the expected files, only {found:?}");
 }
 
 /// Kills the creation of four sessions, each one later than the one before,
 /// and returns their databases.
 fn interrupt_creations(store: &ProjectStore) -> [PathBuf; 4] {
-    let killed_after = |blocks| {
-        let session = SystemIdGen.next_id();
-        kill_creation(store, session, blocks);
-        (session, store.session_path(&session))
-    };
-    let (_, empty) = killed_after(0);
-    assert_eq!(files(&empty)[0].as_deref(), Some(&[][..]));
+    let (_, empty) = killed_after(store, 0, |[database, ..]| database == Some(0));
 
     // SQLite has begun the first page and still has its rollback journal.
-    let (_, first_page) = killed_after(1);
-    let [_, journal, _] = files(&first_page);
-    assert!(journal.is_some_and(|bytes| !bytes.is_empty()));
+    let (_, first_page) = killed_after(store, 1, |[_, journal, _]| {
+        journal.is_some_and(|length| length > 0)
+    });
 
-    let (_, no_tables) = killed_after(8);
-    let [database, journal, wal] = files(&no_tables);
-    assert_eq!(database.map(|bytes| bytes.len()), Some(4096));
-    assert_eq!((journal, wal), (None, Some(Vec::new())));
+    let header_only = [Some(4096), None, Some(0)];
+    let (_, no_tables) = killed_after(store, 8, |left| left == header_only);
 
     // A second process goes on with such a file and dies while it commits the
     // tables. A reader keeps the log's index in place, because the index is
     // larger than the limit.
-    let (session, half_migrated) = killed_after(8);
+    let (session, half_migrated) = killed_after(store, 8, |left| left == header_only);
     let reader = open_read_only(&half_migrated, &StoreOptions::default()).expect("open");
     let version = || -> i64 {
         reader
