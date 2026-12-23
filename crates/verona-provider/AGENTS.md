@@ -11,8 +11,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `from_http`, `malformed_stream`); adapters add only what they recognize.
 - Owns `HttpClient` and `BlockingHttpClient`
   (`crates/verona-provider/src/http.rs`), which build every `reqwest` client
-  but the sandbox proxy's. Use `HttpResponse::bytes_limited` or
-  `text_limited` with a byte cap for whole response bodies.
+  but the sandbox proxy's. `HttpClient::new` follows no redirect. Read
+  a whole body with `bytes_limited` or `text_limited`.
 
 ## Rules
 

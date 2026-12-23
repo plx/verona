@@ -7495,6 +7495,7 @@ dependencies = [
  "jiff 1.1.1",
  "lopdf",
  "proptest",
+ "reqwest",
  "rpassword",
  "serde",
  "serde_json",
@@ -7977,6 +7978,7 @@ dependencies = [
  "tokio-util",
  "verona-content",
  "verona-log",
+ "verona-testkit",
  "verona-tokens",
  "verona-types",
  "wiremock",
@@ -8043,6 +8045,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-compat",
  "verona-provider-openai",
+ "verona-testkit",
  "verona-types",
  "wiremock",
 ]
@@ -8065,6 +8068,7 @@ dependencies = [
  "verona-content",
  "verona-provider",
  "verona-provider-openai",
+ "verona-testkit",
  "verona-types",
  "wiremock",
 ]
@@ -8087,6 +8091,7 @@ dependencies = [
  "verona-content",
  "verona-model",
  "verona-provider",
+ "verona-testkit",
  "verona-types",
  "wiremock",
 ]

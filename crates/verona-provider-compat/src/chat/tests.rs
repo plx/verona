@@ -630,3 +630,11 @@ proptest! {
         prop_assert_eq!(result.blocks,vec![ContentBlock::text("🔎"),ToolCallBlock::new("x","probe",args).into()]);
     }
 }
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_a_custom_header_or_the_conversation() {
+    let headers = BTreeMap::from([("X-Gateway-Key".to_owned(), "fixture-header".to_owned())]);
+    let build = |base: &str| client(base).with_headers(&headers).expect("valid header");
+    let key = Credentials::ApiKey(Secret::new("fixture-key"));
+    verona_testkit::redirect::refused_by_adapter(build, &request(), &key).await;
+}

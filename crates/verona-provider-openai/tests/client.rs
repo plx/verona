@@ -481,3 +481,19 @@ fn registration_fingerprint_covers_session_account_and_deployment() {
             .as_ref()
     );
 }
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_conversation() {
+    let build = |base: &str| {
+        let http = HttpClient::new(HttpConfig {
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        })
+        .expect("create loopback HTTP client");
+        OpenAiClient::with_http(http)
+            .expect("build Responses client")
+            .with_base_url(base)
+            .expect("use mock API root")
+    };
+    verona_testkit::redirect::refused_by_adapter(build, &question("gpt-5"), &api_key()).await;
+}

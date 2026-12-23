@@ -425,3 +425,9 @@ proptest::proptest! {
         }
     }
 }
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_conversation() {
+    let key = Credentials::ApiKey(Secret::new("fixture-key"));
+    verona_testkit::redirect::refused_by_adapter(client, &question(), &key).await;
+}

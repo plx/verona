@@ -549,3 +549,9 @@ proptest! {
         prop_assert_eq!(prepared.model.as_str(),deployment);
     }
 }
+
+#[tokio::test]
+async fn a_redirect_never_receives_the_key_or_the_conversation() {
+    let build = |base: &str| azure(base, DEPLOYMENT);
+    verona_testkit::redirect::refused_by_adapter(build, &question(), &api_key()).await;
+}
