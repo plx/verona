@@ -2,7 +2,16 @@
 
 mod race;
 
-use std::{collections::BTreeMap, error::Error, fs, io, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fs, io,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
@@ -284,6 +293,7 @@ fn missing_capture_preserves_the_cut_and_records_a_failed_restore() {
 /// A backend that captures a tree and then fails, with the errors it is given.
 struct Failing {
     capture: fn() -> Result<Snapshot, CheckpointError>,
+    compare: fn() -> Result<Vec<CheckpointPath>, CheckpointError>,
     restore: fn() -> Result<(), CheckpointError>,
 }
 
@@ -297,7 +307,7 @@ impl CheckpointStore for Failing {
         _: &Snapshot,
         _: &Snapshot,
     ) -> Result<Vec<CheckpointPath>, CheckpointError> {
-        Ok(Vec::new())
+        (self.compare)()
     }
 
     fn restore(&self, _: &Snapshot) -> Result<(), CheckpointError> {
@@ -317,6 +327,7 @@ fn a_failed_restore_keeps_the_backend_error_and_journals_only_a_code() {
                 exclusions: "exclusions".into(),
             })
         },
+        compare: || Ok(Vec::new()),
         restore: || {
             Err(CheckpointError::Inspect {
                 path: "/private/drawing".into(),
@@ -387,6 +398,7 @@ fn a_failed_capture_logs_its_kind_and_never_its_text() {
         let mut s = project.start();
         let mut host = Checkpoints::new(Failing {
             capture,
+            compare: || Ok(Vec::new()),
             restore: || Ok(()),
         });
         let check = observe(ALL_EVENTS, "verona_core::checkpoints", "WARN");
@@ -403,17 +415,63 @@ fn a_failed_capture_logs_its_kind_and_never_its_text() {
     }
 }
 
+/// The notice says only that the paths are unavailable, so the log has the kind
+/// of the failure (#791).
+#[test]
+fn a_failed_comparison_logs_its_kind_and_leaves_the_paths_out_of_the_notice() {
+    use crate::diagnostics::tests::{ALL_EVENTS, observe};
+    let project = Project::new();
+    let mut s = project.start();
+    let mut host = Checkpoints::new(Failing {
+        capture: || {
+            static TREES: AtomicUsize = AtomicUsize::new(1);
+            Ok(Snapshot {
+                tree: TREES.fetch_add(1, Ordering::Relaxed).to_string(),
+                skipped: vec![],
+                exclusions: "exclusions".into(),
+            })
+        },
+        compare: || {
+            Err(CheckpointError::Inspect {
+                path: "/private/drawing".into(),
+                source: io::Error::from(io::ErrorKind::PermissionDenied),
+            })
+        },
+        restore: || Ok(()),
+    });
+    let cut = host.checkpoint(&mut s, None).unwrap();
+    work(&mut s);
+    host.files_may_have_changed();
+    let check = observe(ALL_EVENTS, "verona_core::checkpoints", "WARN");
+    let rewind = command(&s, &cut);
+    host.rewind(&mut s, rewind).unwrap();
+    let notice = notice(&s);
+    assert!(
+        notice.contains("The changed paths are unavailable."),
+        "{notice}"
+    );
+    assert!(!notice.contains("private"), "{notice}");
+    check(
+        &[json!({
+            "message": "workspace paths unavailable; leaving them out of the rewind notice",
+            "operation": "compare",
+            "failure": "Io(permission denied)",
+        })],
+        &["private", "drawing"],
+    );
+}
+
 #[test]
 fn an_evidence_failure_is_logged_apart_from_a_backend_failure() {
     let storing = EvidenceError::Store(io::Error::other("private").into());
     assert!(matches!(
-        CaptureFailure::from(&storing),
-        CaptureFailure::ObjectStore
+        EvidenceFailure::from(&storing),
+        EvidenceFailure::ObjectStore
     ));
     let encoding = EvidenceError::Encoding(serde_json::from_str::<Value>("{").unwrap_err());
     assert!(matches!(
-        CaptureFailure::from(&encoding),
-        CaptureFailure::Encoding
+        EvidenceFailure::from(&encoding),
+        EvidenceFailure::Encoding
     ));
 }
 

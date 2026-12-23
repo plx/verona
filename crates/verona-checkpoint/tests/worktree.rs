@@ -29,6 +29,7 @@ use verona_store::{
     layout::ProjectStore,
     sessions::{SessionError, SessionStart},
 };
+use verona_types::error::ErrorChain;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -302,6 +303,56 @@ fn failed_journal_creation_rolls_back_and_duplicate_session_keeps_its_checkout()
     ));
     assert_eq!(path(&store.load_session(id).unwrap()), root);
     remove(&store, id).unwrap();
+}
+
+/// If the journal cannot be read after a failed creation, the session may
+/// exist. Both failures are reported and the checkout stays (#791).
+#[test]
+fn a_journal_that_cannot_be_read_after_a_failed_creation_keeps_both_errors() {
+    let f = Fixture::new();
+    let store = f.open();
+    let id = SystemIdGen.next_id();
+    // Git runs this filter while it fills the new checkout, after the session's
+    // journal was seen to be empty and before the session is created.
+    git(
+        &f.checkout,
+        &[
+            "config",
+            "filter.damage.smudge",
+            &format!(
+                "cat && echo damaged > '{}'",
+                store.session_path(&id).display()
+            ),
+        ],
+    );
+    let info = f.checkout.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("attributes"), "shared filter=damage\n").unwrap();
+    let mut start = f.start();
+    start.config.push(ConfigApplied {
+        layer: ConfigLayer::Project,
+        values_ref: ObjectRef::of(b"absent"),
+        source: None,
+    });
+    let error = create_session(&store, &f.checkout, id, start).unwrap_err();
+    let WorktreeError::Uncertain { creation, source } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(matches!(creation, SessionError::Object(_)), "{creation:?}");
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        format!(
+            "session creation failed ({}), cannot tell whether the session exists, \
+             worktree retained: {}",
+            ErrorChain::new(creation),
+            ErrorChain::new(source)
+        )
+    );
+    let root = f.data.join("session-worktrees").join(id.to_string());
+    assert_eq!(
+        fs::read_to_string(root.join("shared")).unwrap(),
+        "committed"
+    );
 }
 
 #[test]

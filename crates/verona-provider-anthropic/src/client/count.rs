@@ -14,7 +14,7 @@ use verona_tokens::estimator::{
 use verona_provider::adapter::Credentials;
 use verona_provider::http::BodyError;
 use verona_provider::ratelimit::{QuotaScope, TokenBudget};
-use verona_types::ModelId;
+use verona_types::{ByteSize, ModelId};
 
 use super::AnthropicClient;
 use crate::error::map_http_error;
@@ -89,7 +89,7 @@ impl TokenEstimator for AnthropicEstimator<'_> {
                     .iter()
                     .map(|tool| serde_json::from_str(tool))
                     .collect::<Result<_, _>>()
-                    .map_err(backend_error)?,
+                    .map_err(failed("reading a tool definition"))?,
             );
         }
         let mut url = self.client.messages_url().clone();
@@ -105,10 +105,12 @@ impl TokenEstimator for AnthropicEstimator<'_> {
                 url,
                 &ANTHROPIC_ADAPTER,
                 &[("anthropic-version".into(), crate::wire::API_VERSION.into())],
-                serde_json::to_vec(&body).map_err(backend_error)?.into(),
+                serde_json::to_vec(&body)
+                    .map_err(failed("encoding the request"))?
+                    .into(),
                 self.credentials,
             )
-            .map_err(backend_error)?;
+            .map_err(failed("building the request"))?;
         // Anthropic gives token counting a request limit separate from Messages generation.
         let response = self
             .client
@@ -124,17 +126,22 @@ impl TokenEstimator for AnthropicEstimator<'_> {
             )
             .await
             .map_err(map_http_error)
-            .map_err(backend_error)?;
+            .map_err(failed("sending the request"))?;
         let bytes = response
             .bytes_limited(MAX_COUNT_RESPONSE_BYTES)
             .await
             .map_err(|error| match error {
-                BodyError::TooLarge { .. } => {
-                    backend_error(std::io::Error::other("count response exceeds 64 KiB"))
-                }
-                BodyError::Read(error) => backend_error(map_http_error(error)),
+                BodyError::TooLarge { .. } => EstimateError::Backend {
+                    message: format!(
+                        "the response exceeds {}",
+                        ByteSize::from_len(MAX_COUNT_RESPONSE_BYTES)
+                    ),
+                    source: None,
+                },
+                BodyError::Read(error) => failed("reading the response")(map_http_error(error)),
             })?;
-        let count: Count = serde_json::from_slice(&bytes).map_err(backend_error)?;
+        let count: Count =
+            serde_json::from_slice(&bytes).map_err(failed("decoding the response"))?;
         Ok(Some(TokenEstimate::new(
             count.input_tokens,
             Precision::Exact,
@@ -142,9 +149,13 @@ impl TokenEstimator for AnthropicEstimator<'_> {
     }
 }
 
-fn backend_error(error: impl std::error::Error + Send + Sync + 'static) -> EstimateError {
-    EstimateError::Backend {
-        message: error.to_string(),
-        source: Some(Box::new(error)),
+/// The error for a failed `step`. The cause stays out of the message, so a
+/// chain shows it once (#791).
+fn failed<E: std::error::Error + Send + Sync + 'static>(
+    step: &'static str,
+) -> impl FnOnce(E) -> EstimateError {
+    move |cause| EstimateError::Backend {
+        message: step.to_owned(),
+        source: Some(Box::new(cause)),
     }
 }
