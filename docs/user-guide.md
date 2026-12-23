@@ -1208,9 +1208,11 @@ could be a misspelled limit, such as `tools` or `maxTurns`. The warning's
 field, such as `Tools` or `MaxTurns`, says which limit is closest. Verona
 skips the profile, because its child could otherwise do more than the
 author intended. The log hides the file's path, so look for the field in
-the project's
-`.claude/agents/` and in the personal
+the project's `.claude/agents/` and in the personal
 [Claude directory](configuration.md#other-harness-layouts)'s `agents/`.
+Correct a misspelled `tools` or `disallowedTools`. Remove any other,
+because Verona cannot apply it and also skips a profile that spells it
+correctly.
 [Fields that could be a limit](../crates/verona-commands/README.md#claude-code-compatibility)
 
 A partial Claude import can report a skipped tool or a field that Verona

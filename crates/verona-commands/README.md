@@ -64,4 +64,4 @@ Claude Code ignores a field it does not recognize, so a misspelled limit limits 
 
 Ignoring case and punctuation, a field could be a limit if it is one typo away, such as `tolls`, `maxTurn` or `disalowed-tools`. A field whose name contains `tool` could be `tools`, or the deny list if it starts with `d`. So `tool` and `allowed-tools` reject a subagent, and `denied-tools` rejects either kind of file. In a command, `tools` and a misspelled `allowed-tools` only produce a warning. Without them, the command requests fewer tools.
 
-Verona rejects the file even if it also has a correct limit. Correct or remove the field to use the file. Any other unrecognized field, such as `color`, only produces a warning, because Claude Code adds new fields.
+Verona rejects the file even if it also has a correct limit. To use the file, remove the field. If you meant a subagent's `tools` or `disallowedTools`, you can correct it instead. The correct spelling of any other limit is rejected too. An unrecognized field that could not be a limit, such as `color`, only produces a warning, because Claude Code adds new fields.
