@@ -72,7 +72,9 @@ while (msg := receive()) is not None:
         text = doc.get("text") if method.endswith("didOpen") else params["contentChanges"][-1]["text"]
         errors = [
             {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 1}},
-             "severity": 1, "source": "fixture", "message": "type mismatch in edited file"}
+             "severity": 1, "source": "fixture", "message": "type mismatch in edited file",
+             # A URI may not hold these characters here either (#1433).
+             "codeDescription": {"href": "https://example.org/rules/[type]#a|b"}}
             for line, source in enumerate(text.splitlines()) if "bad_type" in source
         ]
         send(method="textDocument/publishDiagnostics",

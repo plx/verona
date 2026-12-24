@@ -62,6 +62,7 @@ struct Document {
 #[derive(Debug, Default)]
 struct Instance {
     client: Option<Client>,
+    // Each URI comes from `file_uri`, so a file has only one here.
     documents: BTreeMap<Uri, Document>,
 }
 

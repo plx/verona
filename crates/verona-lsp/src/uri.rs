@@ -2,8 +2,8 @@
 //!
 //! A URI may percent-encode any character of a path, with hexadecimal digits
 //! in either case, and servers differ in what they encode. So one file has
-//! many URIs. Verona writes one of them, and compares files by [`FileKey`],
-//! never by the text of a URI.
+//! many URIs. Verona writes one of them, and compares a URI that a server sent
+//! by its [`FileKey`], never by its text.
 
 use std::path::{Path, PathBuf};
 
@@ -77,7 +77,7 @@ pub(crate) fn accept(message: &mut Value) {
                 match (name.as_str(), value) {
                     ("data", _) => {}
                     (
-                        "uri" | "targetUri" | "oldUri" | "newUri" | "scopeUri",
+                        "uri" | "targetUri" | "oldUri" | "newUri" | "scopeUri" | "href",
                         Value::String(uri),
                     ) => {
                         if let Some(accepted) = accepted(uri) {
@@ -115,6 +115,7 @@ fn accepted(uri: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use lsp_types::WorkspaceEdit;
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -189,6 +190,8 @@ mod tests {
             "changes":{RAW:[{"newText":RAW}],"file:///w/%5bc.c":[]},
             // Brackets are allowed around an address.
             "location":{"uri":"http://[::1]/a"},
+            // The page that describes a diagnostic's code.
+            "codeDescription":{"href":"https://example.org/[a]#b|c"},
         }});
         accept(&mut message);
         assert_eq!(
@@ -198,11 +201,13 @@ mod tests {
                 "items":[{"targetUri":ENCODED},{"oldUri":ENCODED,"newUri":ENCODED},{"scopeUri":ENCODED}],
                 "changes":{ENCODED:[{"newText":RAW}],"file:///w/%5bc.c":[]},
                 "location":{"uri":"http://[::1]/a"},
+                "codeDescription":{"href":"https://example.org/%5Ba%5D#b%7Cc"},
             }})
         );
-        let both = json!({"changes":{RAW:[1],ENCODED:[2]}});
+        let both = json!({"changes":{RAW:[],ENCODED:[]}});
         let mut message = both.clone();
         accept(&mut message);
         assert_eq!(message, both);
+        assert!(serde_json::from_value::<WorkspaceEdit>(message).is_err());
     }
 }
