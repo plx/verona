@@ -1,0 +1,168 @@
+//! Why no provider can serve a role, in the words that a person reads (#1337).
+//!
+//! The host says why it could not register a provider. The command line and
+//! the clients of an engine then get the same reasons for the same failure.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use verona_roles::resolve::{ResolveError, Resolver, ResolverInput, SkipReason, Trace, TraceStep};
+use verona_types::error::ErrorChain;
+use verona_types::escape::Escaped;
+use verona_types::{ProviderId, RoleId};
+
+use super::{RoleError, RoleProviders, resolver_input};
+use crate::session::Session;
+
+/// Each provider that was tried for a role, or for a role it falls back to,
+/// with the reason it was skipped. `Display` gives all of them on one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unserved {
+    role: RoleId,
+    /// Each provider with the role it was tried for, in the order tried.
+    skipped: Vec<(RoleId, ProviderId, SkipReason)>,
+}
+
+impl Unserved {
+    /// Whether no provider was tried, because the priority order is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.skipped.is_empty()
+    }
+
+    /// The reasons, in the order that the providers were tried.
+    pub fn reasons(&self) -> impl Iterator<Item = &SkipReason> {
+        self.skipped.iter().map(|(_, _, reason)| reason)
+    }
+}
+
+impl fmt::Display for Unserved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reasons: Vec<_> = self
+            .skipped
+            .iter()
+            .map(|(role, provider, reason)| {
+                if *role == self.role {
+                    format!("{provider}: {reason}")
+                } else {
+                    format!("{provider} for role `{role}`: {reason}")
+                }
+            })
+            .collect();
+        write!(
+            f,
+            "no provider can serve role `{}` or its fallbacks: {}",
+            Escaped::line(&self.role),
+            Escaped::line(reasons.join("; "))
+        )
+    }
+}
+
+impl RoleProviders {
+    /// Says why each provider was skipped when nothing could serve `role`.
+    /// `trace` records that resolution of `input`.
+    #[must_use]
+    pub fn unserved(&self, input: &ResolverInput, role: &RoleId, trace: &Trace) -> Unserved {
+        let mut skipped: Vec<(RoleId, ProviderId, SkipReason)> = Vec::new();
+        for step in trace.steps() {
+            // A policy that ruled out the preferred model is why its
+            // substitute was tried, so its reason comes first.
+            let (TraceStep::Skip {
+                role: tried,
+                provider,
+                reason,
+            }
+            | TraceStep::Substitute {
+                role: tried,
+                provider,
+                reason,
+                ..
+            }) = step
+            else {
+                continue;
+            };
+            let reason = self
+                .skip_with_credentials(input, role, tried, provider)
+                .unwrap_or_else(|| reason.clone());
+            // A role and its fallback often share a reason, such as a missing
+            // key, so give it once.
+            if !skipped
+                .iter()
+                .any(|(_, p, seen)| p == provider && *seen == reason)
+            {
+                skipped.push((tried.clone(), provider.clone(), reason));
+            }
+        }
+        Unserved {
+            role: role.clone(),
+            skipped,
+        }
+    }
+
+    /// Why an unavailable `provider` would be skipped for `tried`, which is
+    /// `requested` or one of its fallbacks, even if it were available.
+    ///
+    /// The resolver checks availability first, so a missing key hides a
+    /// missing preference or an unsuitable model, which a key would not fix.
+    fn skip_with_credentials(
+        &self,
+        input: &ResolverInput,
+        requested: &RoleId,
+        tried: &RoleId,
+        provider: &ProviderId,
+    ) -> Option<SkipReason> {
+        self.unavailable(provider)?;
+        let only = BTreeSet::from([provider.clone()]);
+        let outcome = Resolver::new(input, &only, self).resolve(requested);
+        let trace = match &outcome {
+            Ok(choice) => &choice.trace,
+            Err(error) => error.trace(),
+        };
+        trace
+            .skipped()
+            .find(|&(role, skipped, _)| role == tried && skipped == provider)
+            .map(|(_, _, reason)| reason.clone())
+    }
+
+    /// The message of `error`, which a turn or a command of `session` met, for
+    /// a client. It gives the reason for each provider, and the host's
+    /// [advice](Self::advise_unavailable) if one of them is unavailable.
+    pub(crate) fn describe(&self, session: &Session, error: &RoleError) -> String {
+        let (message, unavailable) = match error {
+            RoleError::Resolve(ResolveError::Unresolved { role, trace }) => {
+                // The resolution that failed read these settings, so they
+                // load. If they ever do not, `error` still says what failed.
+                let input = session.settings().ok();
+                let input = input.and_then(|settings| resolver_input(&settings).ok());
+                let unserved = input.map(|input| self.unserved(&input, role, trace));
+                match unserved.filter(|unserved| !unserved.is_empty()) {
+                    Some(unserved) => (
+                        unserved.to_string(),
+                        unserved.skipped.iter().any(|(_, provider, reason)| {
+                            matches!(reason, SkipReason::Unavailable { .. })
+                                && self.unavailable(provider).is_some()
+                        }),
+                    ),
+                    None => (ErrorChain::new(error).to_string(), false),
+                }
+            }
+            RoleError::Resolve(ResolveError::OverrideRejected { provider, .. }) => (
+                ErrorChain::new(error).to_string(),
+                self.unavailable(provider).is_some(),
+            ),
+            RoleError::Resolve(
+                ResolveError::UnknownRole { .. } | ResolveError::FallbackCycle { .. },
+            )
+            | RoleError::Catalog(_)
+            | RoleError::Defaults(_)
+            | RoleError::Settings(_)
+            | RoleError::Config(_)
+            | RoleError::Definitions(_)
+            | RoleError::Parameter { .. } => (ErrorChain::new(error).to_string(), false),
+        };
+        match &self.advice {
+            Some(advice) if unavailable => format!("{message}; {advice}"),
+            _ => message,
+        }
+    }
+}

@@ -11,7 +11,7 @@ use verona_core::{
 };
 use verona_model::pressure::PressureThresholds;
 use verona_provider::{
-    adapter::Capabilities,
+    adapter::{AdapterInfo, Capabilities, LoweredRequest, SourceMap},
     request::{CanonicalRequest, RequestItem},
 };
 use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
@@ -55,9 +55,15 @@ fn repeated_fit_of_an_unchanged_request_reuses_the_entry_count() {
         family: TokenizerFamily::new("fixture"),
         calls: AtomicUsize::new(0),
     };
+    let lowered = LoweredRequest::new(
+        AdapterInfo::new("fixture", "1"),
+        request.model.clone(),
+        Vec::new(),
+        SourceMap::new(),
+    );
     let fit = ContextFit::new(&estimator, PressureThresholds::new(1000, 2000).unwrap());
     let measure = || {
-        fit.check_fit(path, &request, &Capabilities::default())
+        fit.check_fit(path, &request, &lowered, &Capabilities::default())
             .unwrap();
         fit.measurement().unwrap()
     };
@@ -73,20 +79,20 @@ fn repeated_fit_of_an_unchanged_request_reuses_the_entry_count() {
 
     let fit = fit.with_placement(NoHooks);
     request.items.push(request.items[0].clone());
-    fit.check_fit(path, &request, &Capabilities::default())
+    fit.check_fit(path, &request, &lowered, &Capabilities::default())
         .unwrap();
     assert!(fit.measurement().unwrap().estimated_tokens > first.estimated_tokens);
     assert_eq!(estimator.calls.load(Ordering::SeqCst), initial);
 
     // A projection can change while its entry identity stays the same.
     request.items[1].item = Item::text(Role::User, "a different rendering");
-    fit.check_fit(path, &request, &Capabilities::default())
+    fit.check_fit(path, &request, &lowered, &Capabilities::default())
         .unwrap();
     assert_eq!(estimator.calls.load(Ordering::SeqCst), initial + 1);
 
     let fresh = ContextFit::new(&estimator, PressureThresholds::new(1000, 2000).unwrap());
     fresh
-        .check_fit(path, &request, &Capabilities::default())
+        .check_fit(path, &request, &lowered, &Capabilities::default())
         .unwrap();
     assert_eq!(estimator.calls.load(Ordering::SeqCst), initial + 3);
     assert_eq!(fresh.measurement(), fit.measurement());
