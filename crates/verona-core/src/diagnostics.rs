@@ -368,6 +368,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// Observes what a provider request's retry schedule decides.
+    pub(crate) fn observe_retries() -> impl FnOnce(&[Value], &[&str]) {
+        const TARGET: &str = "verona_provider::retry";
+        observe("verona_provider::retry=debug", TARGET, "DEBUG")
+    }
+
+    /// The event of a schedule that gives up because no retry can succeed.
+    pub(crate) fn not_retryable(attempt: u32) -> Value {
+        json!({
+            "message": "attempt failed, giving up",
+            "attempt": attempt,
+            "reason": "NotRetryable",
+        })
+    }
+
     pub(crate) fn warning(edit: &str, failure: &str) -> Value {
         json!({
             "message": "could not collect language-server diagnostics",

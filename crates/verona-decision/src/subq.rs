@@ -343,8 +343,14 @@ impl SubqBackend {
                 () = cancel.cancelled() => Err(SubqFailure::Cancelled),
                 () = sleep_until(deadline) => Err(SubqFailure::Timeout),
                 result = self.send(body, &mut attempt) => match result {
-                    Ok(bytes) => wire::decode(&bytes, questions, evidence, self.key.expose_secret()),
-                    Err(Failed::Invalid) => Err(SubqFailure::InvalidResponse),
+                    Ok(bytes) => wire::decode(&bytes, questions, evidence, self.key.expose_secret())
+                        .inspect_err(|_| {
+                            schedule.give_up();
+                        }),
+                    Err(Failed::Invalid) => {
+                        schedule.give_up();
+                        Err(SubqFailure::InvalidResponse)
+                    }
                     Err(Failed::Send(error)) => {
                         attempt.status = error.status().map(|s| s.as_u16()).or(attempt.status);
                         if let Some(id) = error.request_id() {
@@ -352,9 +358,14 @@ impl SubqBackend {
                         }
                         let failure = classify(&error);
                         attempt.retry_after = error.retry_after();
-                        if matches!(failure, SubqFailure::RateLimited | SubqFailure::Overloaded |
+                        let decision = if matches!(failure, SubqFailure::RateLimited | SubqFailure::Overloaded |
                             SubqFailure::Http | SubqFailure::Transport | SubqFailure::Timeout)
-                            && let Ok((delay, _)) = schedule.after_failure(&error, false)
+                        {
+                            schedule.after_failure(&error, false)
+                        } else {
+                            Err(schedule.give_up())
+                        };
+                        if let Ok((delay, _)) = decision
                             && delay < deadline.saturating_duration_since(Instant::now())
                         {
                             attempt.retry_in = Some(delay);

@@ -163,19 +163,28 @@ impl StreamFailure {
         &self,
         schedule: &mut RetrySchedule<'_>,
     ) -> Result<(Duration, DelaySource), GiveUpReason> {
-        if let Some(error) = self.reason.provider_error() {
-            // Some adapters report decoded output on the error itself. In
-            // either case, replaying that output could duplicate streamed text
-            // or tool calls already seen by the client.
-            let delivered = self.partial.is_some()
-                || matches!(error, ProviderError::StreamInterrupted { decoded, .. } if **decoded != DecodedResponse::default());
-            if !delivered && crate::roles::HealthFailure::account_quota(error) {
-                return Err(GiveUpReason::NotRetryable);
-            }
-            schedule.after_failure(error, delivered)
-        } else {
-            Err(GiveUpReason::NotRetryable)
+        let Some(error) = self.reason.provider_error() else {
+            // The schedule logs that it gives up on a provider. A tool call's
+            // deadline and a withdrawn request say nothing about one.
+            let ours = matches!(
+                self.reason,
+                InvocationFailure::ToolTimeout | InvocationFailure::SearchWithdrawn
+            );
+            return Err(if ours {
+                GiveUpReason::NotRetryable
+            } else {
+                schedule.give_up()
+            });
+        };
+        // Some adapters report decoded output on the error itself. In
+        // either case, replaying that output could duplicate streamed text
+        // or tool calls already seen by the client.
+        let delivered = self.partial.is_some()
+            || matches!(error, ProviderError::StreamInterrupted { decoded, .. } if **decoded != DecodedResponse::default());
+        if !delivered && crate::roles::HealthFailure::account_quota(error) {
+            return Err(schedule.give_up());
         }
+        schedule.after_failure(error, delivered)
     }
 }
 

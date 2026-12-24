@@ -19,6 +19,8 @@ every adapter builds on.
   recognized code and safe parse diagnostics. Check that a malformed
   response cannot expose credentials or private input through its error.
 - Compare retry events with what `RetrySchedule::after_failure` returns.
+  A caller that stops on the provider's failure without asking it calls
+  `RetrySchedule::give_up`, so that the log has the decision (#1438).
   Check numeric attempts and nanosecond delays, the selected source and the
   reason for stopping.
   Keep errors and partial SSE data out of diagnostics.

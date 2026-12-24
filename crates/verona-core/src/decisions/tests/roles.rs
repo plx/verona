@@ -320,6 +320,37 @@ fn native_snap_registration_resolves_without_sending_a_request() {
 }
 
 #[tokio::test]
+async fn a_refused_or_unusable_snap_answer_logs_why_the_backend_gives_up() {
+    use crate::diagnostics::tests::{not_retryable, observe_retries};
+    use verona_decision::{question::DecisionState, subq::SubqFailure};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    const PRIVATE: &str = "synthetic-private";
+    let state = DecisionState::builder().section("Log", PRIVATE).build();
+    let questions = [DecisionQuestion::yes_no("Did it pass?").unwrap()];
+    for (status, failure) in [
+        (401, SubqFailure::Unauthorized),
+        (402, SubqFailure::InsufficientCredits),
+        (403, SubqFailure::Forbidden),
+        (200, SubqFailure::InvalidResponse),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(PRIVATE))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let backend = SubqBackend::for_replay(server.address().port()).unwrap();
+        let check = observe_retries();
+        let seen = backend
+            .evaluate(&state, &questions, &CancellationToken::new())
+            .await;
+        check(&[not_retryable(1)], &[PRIVATE]);
+        assert_eq!(seen.result, Err(failure));
+    }
+}
+
+#[tokio::test]
 async fn language_requires_unit_mass_and_keeps_the_original_wire_scores() {
     for (total, accepted) in [
         (0.999_999_999_f64.next_down(), false),

@@ -375,7 +375,16 @@ async fn a_withdrawn_retry_is_replaced_at_the_same_provider() {
     let script = Script::new().turn(busy()).turn(Turn::new().text("Done."));
     let (mut agent, provider) = hosted(script);
     let started = tokio::time::Instant::now();
+    let check = crate::diagnostics::tests::observe_retries();
     let stop = run_into_plan_mode(&mut agent, &provider).await.unwrap();
+    // The user withdrew the retry, so nobody gave up on the provider.
+    let retry = json!({
+        "message": "attempt failed, retry allowed",
+        "attempt": 1,
+        "delay": 3_000_000_000_u64,
+        "source": "RetryAfter",
+    });
+    check(&[retry], &["busy"]);
     assert_eq!(stop, LoopStop::EndTurn);
     // The new request keeps the wait that the provider asked for.
     assert!(started.elapsed() >= Duration::from_secs(3));
