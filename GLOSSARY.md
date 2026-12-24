@@ -348,7 +348,9 @@ The spec defines these. Their ids are in `verona_model::id`.
   tool's `limit` or a `ReadWindow`'s `count`, is a plain integer. Where a
   stored or model-facing form writes 0 for "no line", the field is an
   `Option<LineNumber>` and keeps writing 0 (`SpillPage` in
-  `crates/verona-context/src/spill.rs`).
+  `crates/verona-context/src/spill.rs`). A truncation that left out no line
+  is `ElidedLines::Empty` there, and keeps writing a last line one below its
+  first.
 - JSON Schema `maxLength` counts characters, so a limit that a tool's schema
   advertises with `maxLength` is checked in characters. `archive_search`
   (`crates/verona-context/src/archive.rs`) and `tool_search`

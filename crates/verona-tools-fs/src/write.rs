@@ -695,6 +695,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
     use verona_tools::context::test_operation_id;
     use verona_tools::meta::ConcurrencyClass;
+    use verona_types::LineNumber;
 
     use super::testing::{Workspace, with_one_blocking_thread};
     use super::*;
@@ -829,8 +830,14 @@ mod tests {
     async fn a_partly_read_file_is_not_replaced() {
         let ws = Workspace::new();
         ws.put("a.txt", "1\n2\n3\n");
-        ws.read_range("a.txt", ReadRange::Lines { first: 1, count: 2 })
-            .await;
+        ws.read_range(
+            "a.txt",
+            ReadRange::Lines {
+                first: LineNumber::FIRST,
+                count: 2,
+            },
+        )
+        .await;
         let error = write(&ws, "a.txt", "new\n").await.unwrap_err();
         assert!(
             error

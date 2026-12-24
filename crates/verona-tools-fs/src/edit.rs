@@ -44,7 +44,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::ByteSize;
+use verona_types::{ByteSize, LineNumber};
 
 use crate::detect::FileLimits;
 use crate::state::{FileStateTracker, StaleFile, WriteCheck};
@@ -118,8 +118,8 @@ pub enum NearMatch {
     /// The lines of `old_string` match lines of the file apart from
     /// indentation and trailing whitespace.
     Whitespace {
-        /// The line where the match starts, counted from 1.
-        line: usize,
+        /// The line where the match starts.
+        line: LineNumber,
     },
 }
 
@@ -462,7 +462,7 @@ fn strip_line_numbers(old: &str) -> Option<String> {
 
 /// The line where the lines of `old`, ignoring blank lines at either end,
 /// match lines of `text` apart from leading and trailing whitespace.
-fn whitespace_match(text: &str, old: &str) -> Option<usize> {
+fn whitespace_match(text: &str, old: &str) -> Option<LineNumber> {
     let wanted: Vec<&str> = old.lines().map(str::trim).collect();
     let first = wanted.iter().position(|line| !line.is_empty())?;
     let last = wanted.iter().rposition(|line| !line.is_empty())?;
@@ -471,7 +471,7 @@ fn whitespace_match(text: &str, old: &str) -> Option<usize> {
     lines
         .windows(wanted.len())
         .position(|window| window == wanted)
-        .map(|index| index + 1)
+        .map(|index| LineNumber::FIRST.saturating_add(index as u64))
 }
 
 /// `line 4`, `lines 4 and 9`, `lines 4, 9 and 30`, listing at most ten
@@ -1253,7 +1253,9 @@ mod tests {
         assert_eq!(
             error,
             EditError::NotFound {
-                near: Some(NearMatch::Whitespace { line: 2 })
+                near: Some(NearMatch::Whitespace {
+                    line: LineNumber::FIRST.saturating_add(1)
+                })
             }
         );
         assert!(error.to_string().contains("starts at line 2"), "{error}");
@@ -1516,8 +1518,14 @@ mod tests {
     async fn a_partial_read_is_enough_to_edit() {
         let ws = Workspace::new();
         ws.put("a.txt", "1\n2\n3\n");
-        ws.read_range("a.txt", ReadRange::Lines { first: 2, count: 1 })
-            .await;
+        ws.read_range(
+            "a.txt",
+            ReadRange::Lines {
+                first: LineNumber::FIRST.saturating_add(1),
+                count: 1,
+            },
+        )
+        .await;
         edit(
             &ws,
             json!({"path": "a.txt", "old_string": "2", "new_string": "two"}),

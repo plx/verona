@@ -12,6 +12,8 @@ to `verona-context`.
 - `ReadWindow` and `SpillPage` keep their JSON. Their lines are
   `LineNumber`s, an empty page's `first_line` and `last_line` are `None` and
   serialize as 0, and a window's `start` of 0 still reads as line 1.
+  `TruncationRecord` and the marker write `ElidedLines` as a first and a last
+  line, the last one below the first for an empty middle.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - A limit the model sees is enforced in the unit its schema advertises.
   `archive_search` and `tool_search` count characters, as `maxLength` does.
