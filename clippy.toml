@@ -102,8 +102,9 @@ disallowed-methods = [
 
     # Tokio runtimes and detached work (#909). A process has one runtime, which
     # crates/verona-cli/src/runtime.rs builds (#792). A spawned task or thread
-    # keeps running, and its panic goes unseen, once its handle is dropped, so
-    # something owns the handle or the site says why nothing needs to (#794).
+    # keeps running once its handle is dropped, and no code learns that it
+    # panicked, so something owns the handle or the site says why nothing needs
+    # to (#794).
     # Clippy resolves tokio::spawn to tokio::task::spawn, so one entry covers
     # both. It reports a spawn whose handle is owned too, and the reason there
     # names the owner. JoinSet::spawn, Handle::spawn, thread::Builder::spawn and

@@ -43,8 +43,8 @@ tracks the build, and each task issue names the crate and files it owns.
   The conventions test follows type aliases to find these. Only `verona-cli`
   uses `anyhow`, and `deny.toml` rejects it elsewhere.
 - Build a Tokio runtime only in `crates/verona-cli/src/runtime.rs`, and use
-  `#[tokio::test]` in a test. A test that cannot, such as one inside
-  `proptest!`, goes in
+  `#[tokio::test]` in a test. Code that can use neither, such as the script
+  worker or a test inside `proptest!`, goes in
   [R11's list](crates/verona-core/tests/conventions/rules/r11.rs) with its
   reason.
 - Something owns the handle of each spawned task or thread, such as a
