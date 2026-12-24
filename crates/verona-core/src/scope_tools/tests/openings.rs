@@ -399,7 +399,7 @@ async fn a_session_compacted_before_this_change_resumes_with_what_it_recorded() 
     assert_eq!(look(&mut resumed, &p, texts).await, [1, 1, 1]);
 }
 
-fn visible(item: &verona_provider::request::RequestItem) -> String {
+pub(super) fn visible(item: &verona_provider::request::RequestItem) -> String {
     serde_json::to_string(&item.item).unwrap()
 }
 
