@@ -63,6 +63,14 @@ type CommandResult = Result<(), ErrorInfo>;
 fn storage(error: impl std::error::Error) -> ErrorInfo {
     ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&error).to_string())
 }
+/// A failure to read a session's file. This adds the session's ID to the cause
+/// and not the file's path, because a client sees the message.
+fn unreadable(session: SessionId, error: &impl std::error::Error) -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorKind::Storage,
+        format!("reading session {session}: {}", ErrorChain::new(error)),
+    )
+}
 fn run_error(error: LoopError) -> ErrorInfo {
     match error {
         LoopError::Invocation { reason, .. } => crate::stream::failure_info(&reason),
@@ -440,13 +448,7 @@ impl Engine {
                 let _start = FileLock::new(file);
                 let mut existing = None;
                 for session in store.session_ids().map_err(storage)? {
-                    let unreadable = |error: ProjectionError| {
-                        let error = ErrorChain::new(&error);
-                        ErrorInfo::new(
-                            ErrorKind::Storage,
-                            format!("reading session {session}: {error}"),
-                        )
-                    };
+                    let unreadable = |error: ProjectionError| unreadable(session, &error);
                     let path = store.session_path(&session);
                     let Some(db) =
                         open_if_created(&path, &StoreOptions::default()).map_err(unreadable)?
@@ -486,7 +488,8 @@ impl Engine {
             }
             return Ok(handle);
         }
-        if env.journal.head(&id).map_err(storage)? == Seq::ZERO {
+        let head = env.journal.head(&id).map_err(|e| unreadable(id, &e))?;
+        if head == Seq::ZERO {
             return Err(ErrorInfo::new(
                 ErrorKind::UnknownSession,
                 format!("session {id} has no events"),
@@ -499,7 +502,7 @@ impl Engine {
             crate::session::SessionError::NotFound(_) => {
                 ErrorInfo::new(ErrorKind::UnknownSession, e.to_string())
             }
-            other => storage(other),
+            other => unreadable(id, &other),
         })?;
         if session.state().session.is_sealed() {
             return Err(invalid("the session is sealed"));
@@ -1271,7 +1274,7 @@ impl SessionHandle {
                     agent
                         .providers
                         .candidates_at(&settings, role, agent.session.env().clock.now())
-                        .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?;
+                        .map_err(|e| invalid(agent.providers.describe(&agent.session, &e)))?;
                 }
                 let setup = &agent.setup;
                 agent

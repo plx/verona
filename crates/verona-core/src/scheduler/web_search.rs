@@ -57,7 +57,7 @@ use super::ScheduleError;
 use crate::controls::read_object;
 use crate::inputs::{Incoming, ready_for_notice};
 use crate::r#loop::{AgentLoop, LoopError};
-use crate::prepare::{BuiltRequest, PrepareInput};
+use crate::prepare::{BuiltRequest, PrepareInput, omitted_blocks};
 use crate::roles::RoleProvider;
 use crate::scope_tools::materialize::StoreMaterializer;
 use crate::session::{EventDraft, Session};
@@ -208,8 +208,19 @@ impl AgentLoop {
         }
         let preamble = input.epoch.preamble_ref;
         let dropped = strip_bound(built, input.session_id);
-        let estimate =
-            self.input_estimate(&built.request, &choice.provider, &adapter, preamble, false)?;
+        // This estimate is only for the record. An adapter can refuse these
+        // items, for example while they end with a paused turn. The estimate
+        // then counts every block. If the next request is refused too, that
+        // failure is reported.
+        let omitted = omitted_blocks(&mut built.request, &*provider.adapter).unwrap_or_default();
+        let estimate = self.input_estimate(
+            &built.request,
+            &omitted,
+            &choice.provider,
+            &adapter,
+            preamble,
+            false,
+        )?;
         Ok(Some(ToolChange::Epoch(ChangedTools {
             cost: TransitionCost {
                 tokens_billed_again: estimate.estimated.get(),

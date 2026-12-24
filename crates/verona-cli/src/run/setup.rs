@@ -27,6 +27,7 @@ use verona_core::{
     prepare::{ModelConfig, RequestPreamble},
     roles::RoleProvider,
     scheduler::SchedulerConfig,
+    session::SessionError,
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
@@ -115,7 +116,8 @@ impl ServerError {
 
     fn session(error: &anyhow::Error) -> Self {
         let kind = match error.downcast_ref::<Unusable>() {
-            Some(Unusable::NotFound(_)) => ErrorKind::UnknownSession,
+            Some(Unusable::NotFound(_) | Unusable::NoEvents(_)) => ErrorKind::UnknownSession,
+            Some(Unusable::Unreadable { .. }) => ErrorKind::Storage,
             Some(Unusable::Sealed(_) | Unusable::OtherProject(_)) => ErrorKind::InvalidCommand,
             None => ErrorKind::Internal,
         };
@@ -387,8 +389,15 @@ impl Loaded {
             recorded,
             chat,
             aliases,
-            providers,
+            mut providers,
         } = self;
+        if matches!(checkout.launch, Launch::Server) {
+            // A turn can meet a missing key long after this load, and an open
+            // session keeps the providers that it has (#1337).
+            providers
+                .registry
+                .advise_unavailable("restart `verona serve` after you fix this");
+        }
         let selected = providers
             .registry
             .get(&selection.provider)
@@ -524,6 +533,23 @@ fn assemble(
         Some(recorded) => recorded.store.clone(),
         None => Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?),
     };
+    let mut scheduler = SchedulerConfig {
+        shell_sandbox,
+        file_tracker: Some(files),
+        diagnostics,
+        secrets,
+        ..permission_settings(
+            &config,
+            &host,
+            &cwd,
+            &layout,
+            settings::reads(rules, visibility),
+        )?
+    };
+    let instructions = Instructions::load(&cwd, &layout, instructions, &scheduler)?;
+    if instructions.nested {
+        scheduler.instructions = Some(instructions.loader.clone());
+    }
     // A session that already has a preamble replays that one. The children that
     // it starts are new sessions, so they need a current one (#1282).
     let prompts = Prompts::load(
@@ -547,16 +573,6 @@ fn assemble(
     let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
     let assignment = assignment(&paths, &cwd)?;
     let (opening, structured) = opening(recorded, &args, &selection.provider);
-    let scheduler = SchedulerConfig {
-        shell_sandbox,
-        file_tracker: Some(files),
-        diagnostics,
-        visibility,
-        instructions: prompts.later_instructions.clone(),
-        secrets,
-        rules,
-        ..permission_settings(&config, &host, &cwd, &layout)?
-    };
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
         let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude);
@@ -617,11 +633,14 @@ async fn shell_environment(
     }
 }
 
+/// Adds the settings for approvals and grants to `reads`, which say what the
+/// model may read.
 fn permission_settings(
     config: &verona_config::load::Config,
     host: &verona_config::load::Config,
     cwd: &Path,
     layout: &StorageLayout,
+    reads: SchedulerConfig,
 ) -> Result<SchedulerConfig> {
     Ok(SchedulerConfig {
         approval_shadow: verona_core::decisions::shadow::Config::local_rules(host)?,
@@ -630,12 +649,11 @@ fn permission_settings(
             &settings::config_root(cwd),
         )?,
         approval_files: Some(settings::approval_files(cwd, layout, config)?),
-        home: settings::permission_home(),
         // Interactive engines keep this config. Headless runs deny at once.
         approvals: verona_permissions::approval::ApprovalFlow::headless(
             verona_permissions::approval::ApprovalConfig::from_config(config)?,
         ),
-        ..SchedulerConfig::default()
+        ..reads
     })
 }
 
@@ -817,10 +835,14 @@ fn report_config_warnings(config: &verona_config::load::Config) {
 ///
 /// The reason for a skip is free text that can hold a path, so it is private
 /// like the path. `verona doctor` prints both.
-fn load_instructions(loader: &InstructionLoader) -> Result<InstructionLoad> {
+fn load_instructions(
+    loader: &InstructionLoader,
+    reads: &SchedulerConfig,
+    cwd: &Path,
+) -> Result<InstructionLoad> {
     static SKIPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static CUT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    let load = loader.load_at_start()?;
+    let load = settings::start_instructions(loader, reads, cwd)?;
     for file in &load.snapshot.skipped {
         // The snapshot has one record for each attempt to load a file, such
         // as finding it and then importing it.
@@ -847,11 +869,48 @@ fn load_instructions(loader: &InstructionLoader) -> Result<InstructionLoad> {
     Ok(load)
 }
 
+/// The instruction files that a new session starts with, and what found them.
+struct Instructions {
+    loader: InstructionLoader,
+    load: InstructionLoad,
+    /// Whether a session also loads the files that it reaches later.
+    nested: bool,
+}
+
+impl Instructions {
+    fn load(
+        cwd: &Path,
+        layout: &StorageLayout,
+        settings: verona_instructions::imports::InstructionSettings,
+        reads: &SchedulerConfig,
+    ) -> Result<Self> {
+        let nested = settings.nested;
+        let homes = settings::harness_homes();
+        let loader = settings::instruction_loader(cwd, layout, settings, homes);
+        let load = load_instructions(&loader, reads, cwd)?;
+        Ok(Self {
+            loader,
+            load,
+            nested,
+        })
+    }
+}
+
 /// Why a recorded session cannot be resumed here, whatever its model.
 #[derive(Debug, thiserror::Error)]
 enum Unusable {
     #[error("session {0} was not found in this project")]
     NotFound(SessionId),
+    #[error("session {0} has no events")]
+    NoEvents(SessionId),
+    /// Has the session's ID and not its file's path, because a client of
+    /// `verona serve` sees the message.
+    #[error("reading session {id}")]
+    Unreadable {
+        id: SessionId,
+        #[source]
+        source: SessionError,
+    },
     #[error("session {0} is sealed")]
     Sealed(SessionId),
     #[error("session {0} belongs to a different project")]
@@ -878,7 +937,10 @@ impl Recorded {
         );
         let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
         let env = verona_core::session::SessionEnv::new(store.clone(), store.objects().clone());
-        let session = verona_core::session::Session::open(env, id)?;
+        let session = verona_core::session::Session::open(env, id).map_err(|e| match e {
+            SessionError::NotFound(id) => Unusable::NoEvents(id),
+            source => Unusable::Unreadable { id, source },
+        })?;
         anyhow::ensure!(!session.state().session.is_sealed(), Unusable::Sealed(id));
         if let Some(assignment) = &session.state().session.project {
             anyhow::ensure!(
@@ -1081,9 +1143,6 @@ struct Prompts {
     store: Arc<ProjectStore>,
     skills: Discovery,
     instructions: Arc<InstructionLoad>,
-    /// Finds the instruction files for the directories that a session reaches
-    /// later, unless a setting turns that off.
-    later_instructions: Option<InstructionLoader>,
     editing: EditPolicy,
     web_search: Option<verona_tools_web::search::Registration>,
 }
@@ -1094,7 +1153,7 @@ impl Prompts {
         layout: &StorageLayout,
         config: &verona_config::load::Config,
         tools: ToolRegistry,
-        instructions: verona_instructions::imports::InstructionSettings,
+        instructions: Instructions,
         store: Arc<ProjectStore>,
         web_search: Option<verona_tools_web::search::Registration>,
     ) -> Result<Self> {
@@ -1104,9 +1163,8 @@ impl Prompts {
             date: prompt_date(store.clock().now())?,
             git: git_state(cwd),
         };
+        let Instructions { loader, load, .. } = instructions;
         let homes = settings::harness_homes();
-        let nested = instructions.nested;
-        let loader = settings::instruction_loader(cwd, layout, instructions, homes.clone());
         let skills =
             crate::skills::discover(layout, &loader.plan()?, &homes, &loader.harness_layouts()?);
         for problem in &skills.problems {
@@ -1126,8 +1184,7 @@ impl Prompts {
             environment,
             store,
             skills,
-            instructions: Arc::new(load_instructions(&loader)?),
-            later_instructions: nested.then_some(loader),
+            instructions: Arc::new(load),
             editing: config.section(&EDITING)?.unwrap_or_default(),
             web_search,
         })

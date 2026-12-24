@@ -197,7 +197,7 @@ impl Tool for Command {
             }
 
             Self::Retry => {
-                "Start a fresh attempt of the same goal. By default retry the current attempt from its opening. For an earlier closed attempt, give its handle and choose result to replace its visible result, or head to begin a fresh try here. An attempt keeps its handle through a compaction. Provide any lessons that should survive."
+                "Start a fresh attempt of the same goal. By default retry the current attempt from its opening. For an earlier closed attempt, give its handle and choose result to replace its visible result, or head to begin a fresh try here. A compaction can remove that result, and then only head works. An attempt keeps its handle through a compaction. Provide any lessons that should survive."
             }
             Self::Enter => {
                 "Open a nested attempt. Give its full goal, including success criteria. Optionally supply a shorter brief and a JSON Schema for the structured outcome."

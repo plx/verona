@@ -1000,7 +1000,6 @@ fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
     )
     .unwrap();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
-    let user = user.canonicalize().unwrap();
     let message = |path: PathBuf, state| format!("{} ({state})", path.display());
     let capped = "Limited by the instruction byte cap";
     let claude = "layouts.claude.instruction";
@@ -1035,7 +1034,8 @@ fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
             "warning",
             message(
                 project.join("../outside.md"),
-                "external import requires host authorization",
+                "external import requires host authorization: list the file in \
+                 `external_imports`, in your own [instructions] settings, to allow it",
             ),
         ),
         (other, "ok", message(user, capped)),
@@ -1219,7 +1219,9 @@ fn every_agent_file_that_is_skipped_or_imported_in_part_is_listed_without_its_va
     let mut expected = Vec::new();
     for [dir, name, header, reason] in AGENT_FILES {
         let path = format!("{dir}/agents/{name}.md");
-        write_agent(setup.root.join(&path), header);
+        // Give each agent a name of its own, so that no other one hides it.
+        let header = header.replace("name: fixture\n", &format!("name: claude-{name}\n"));
+        write_agent(setup.root.join(&path), &header);
         if !reason.is_empty() {
             expected.push(format!("/{path} ({reason})"));
         }
@@ -1257,7 +1259,9 @@ fn an_agent_file_outside_the_project_is_listed_and_not_read() {
     let mut expected = Vec::new();
     for dir in [".verona", ".claude"] {
         let agents = project.join(dir).join("agents");
-        fs::create_dir_all(agents.join("directory.md")).unwrap();
+        fs::create_dir_all(&agents).unwrap();
+        // A search for Claude Code's files would enter a real directory.
+        std::os::unix::fs::symlink(".", agents.join("directory.md")).unwrap();
         std::os::unix::fs::symlink(&outside, agents.join("link.md")).unwrap();
         for (file, reason) in [
             ("directory.md", "not a regular file"),
@@ -1358,6 +1362,33 @@ fn a_field_and_a_path_in_an_agent_check_cannot_control_the_terminal() {
     assert_eq!(messages, expected);
 }
 
+/// No session starts with settings that cannot say what the model may read, so
+/// nothing says which instruction files one would load.
+#[test]
+fn instruction_files_are_not_checked_without_usable_rules_or_ignore_files() {
+    let setup = Setup::new();
+    let project = setup.root.join("project").canonicalize().unwrap();
+    fs::write(project.join("CLAUDE.md"), "private prompt text").unwrap();
+    setup.user_file("permissions.deny = ['Edit(']");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(check(&checks, "permissions")["status"], "failed");
+    let state = "not checked, because the permission rules cannot be used";
+    let message = format!("{} ({state})", project.join("CLAUDE.md").display());
+    assert_eq!(
+        instruction_checks(&checks),
+        [["layouts.claude.instruction", "warning", message.as_str()]]
+    );
+
+    setup.user_file("visibility.ignore_files = ['private/value']");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let failed = check(&checks, "layouts")["message"].as_str().unwrap();
+    assert!(
+        failed.starts_with("Invalid value for visibility.ignore_files at "),
+        "{failed}"
+    );
+    assert!(!failed.contains("private/value"), "{failed}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn an_override_that_cannot_be_read_is_a_warning() {
@@ -1365,8 +1396,10 @@ fn an_override_that_cannot_be_read_is_a_warning() {
     let project = setup.root.join("project").canonicalize().unwrap();
     fs::write(project.join("AGENTS.md"), "replaced rules").unwrap();
     let path = project.join("AGENTS.override.md");
-    // A regular file that opens but cannot be read, even by root.
+    // A regular file that opens but cannot be read, even by root. The user
+    // allows it, because it is outside the project.
     std::os::unix::fs::symlink("/proc/self/mem", &path).unwrap();
+    setup.user_file("instructions.external_imports = ['/proc/self/mem']");
     let error = fs::read(&path).unwrap_err();
     // A second name for the same file gets its own warning.
     let alias = project.join("CLAUDE.md");

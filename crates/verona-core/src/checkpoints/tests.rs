@@ -1,6 +1,7 @@
 //! Journal, cold replay and failure paths using disposable project roots (#262).
 
 mod hidden;
+mod notice;
 mod race;
 
 use std::{
@@ -16,7 +17,7 @@ use std::{
 
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
-use verona_checkpoint::snapshot::{CheckpointPath, GitCheckpoints, Snapshot};
+use verona_checkpoint::snapshot::{GitCheckpoints, Snapshot};
 use verona_content::item::{Item, Role};
 use verona_model::{
     control::ApprovalMode,
@@ -77,7 +78,8 @@ impl Project {
 
     fn files(&self) -> Checkpoints<GitCheckpoints> {
         let backend = GitCheckpoints::open(&self.root, &self.dir.path().join("files")).unwrap();
-        Checkpoints::new(backend.with_untracked_limit(16))
+        let visibility = PathVisibility::default();
+        Checkpoints::new(backend.with_untracked_limit(16), visibility)
     }
 }
 
@@ -298,7 +300,17 @@ struct Failing {
     restore: fn() -> Result<(), CheckpointError>,
 }
 
+impl Failing {
+    fn host(self) -> Checkpoints<Self> {
+        Checkpoints::new(self, PathVisibility::default())
+    }
+}
+
 impl CheckpointStore for Failing {
+    fn root(&self) -> &Path {
+        Path::new("/")
+    }
+
     fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
         (self.capture)()
     }
@@ -320,7 +332,7 @@ impl CheckpointStore for Failing {
 fn a_failed_restore_keeps_the_backend_error_and_journals_only_a_code() {
     let project = Project::new();
     let mut s = project.start();
-    let mut host = Checkpoints::new(Failing {
+    let mut host = Failing {
         capture: || {
             Ok(Snapshot {
                 tree: "tree".into(),
@@ -335,7 +347,8 @@ fn a_failed_restore_keeps_the_backend_error_and_journals_only_a_code() {
                 source: io::Error::other("device not ready"),
             })
         },
-    });
+    }
+    .host();
     let cut = host.checkpoint(&mut s, None).unwrap();
     let error = host.restore(&mut s, cut.checkpoint.id).unwrap_err();
     let CheckpointsError::Restore { operation, .. } = error else {
@@ -397,11 +410,12 @@ fn a_failed_capture_logs_its_kind_and_never_its_text() {
     for (capture, failure) in cases {
         let project = Project::new();
         let mut s = project.start();
-        let mut host = Checkpoints::new(Failing {
+        let mut host = Failing {
             capture,
             compare: || Ok(Vec::new()),
             restore: || Ok(()),
-        });
+        }
+        .host();
         let check = observe(ALL_EVENTS, "verona_core::checkpoints", "WARN");
         let cut = host.checkpoint(&mut s, None).unwrap();
         assert!(cut.workspace_ref.is_none());
@@ -423,7 +437,7 @@ fn a_failed_comparison_logs_its_kind_and_leaves_the_paths_out_of_the_notice() {
     use crate::diagnostics::tests::{ALL_EVENTS, observe};
     let project = Project::new();
     let mut s = project.start();
-    let mut host = Checkpoints::new(Failing {
+    let mut host = Failing {
         capture: || {
             static TREES: AtomicUsize = AtomicUsize::new(1);
             Ok(Snapshot {
@@ -439,7 +453,8 @@ fn a_failed_comparison_logs_its_kind_and_leaves_the_paths_out_of_the_notice() {
             })
         },
         restore: || Ok(()),
-    });
+    }
+    .host();
     let cut = host.checkpoint(&mut s, None).unwrap();
     work(&mut s);
     host.files_may_have_changed();
@@ -688,7 +703,10 @@ fn bundle_replays_evidence_without_exporting_the_private_tree() {
     assert_eq!(skipped, ["large"]);
     fs::write(&file, "later").unwrap();
     let other = tempdir().unwrap();
-    let mut empty = Checkpoints::new(GitCheckpoints::open(&project.root, other.path()).unwrap());
+    let mut empty = Checkpoints::new(
+        GitCheckpoints::open(&project.root, other.path()).unwrap(),
+        PathVisibility::default(),
+    );
     assert!(matches!(
         empty.restore(&mut replayed, cut.checkpoint.id),
         Err(CheckpointsError::Restore { .. })

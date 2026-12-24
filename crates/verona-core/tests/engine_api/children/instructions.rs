@@ -2,6 +2,7 @@
 //! those that its parent has reached since (#797).
 use super::*;
 use verona_core::scheduler::SchedulerConfig;
+use verona_exec::env::Roots;
 use verona_instructions::InstructionLoader;
 use verona_tools_fs::{read::ReadTool, state::FileStateTracker};
 
@@ -25,9 +26,10 @@ async fn a_child_does_not_get_the_files_that_its_parent_reached() {
     let tool = ReadTool::new(Arc::new(FileStateTracker::new()));
     tools.register(ToolOrigin::Builtin, Arc::new(tool)).unwrap();
     let loader = InstructionLoader::new(&f.root);
-    let load = Arc::new(loader.load_at_start().unwrap());
+    let roots = Roots::new(f.root.canonicalize().unwrap()).unwrap();
+    let load = SchedulerConfig::default().load_instructions(&loader, &roots);
     let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools);
-    preamble.set_instructions(load);
+    preamble.set_instructions(Arc::new(load.unwrap()));
     let engine = f
         .builder_with_tools(provider.clone(), tools, false, &[], None)
         .preambles(move |_| Ok(preamble.clone()))

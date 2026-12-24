@@ -18,6 +18,7 @@ use verona_model::refs::EntryRef;
 use verona_model::state::SessionState;
 use verona_model::transition::{ContextTransition, TransitionClass};
 use verona_model::tree::Path;
+use verona_provider::adapter::{OmittedBlocks, SourceMap, Transformation};
 use verona_provider::request::Provenance;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_types::BilledTokens;
@@ -119,8 +120,17 @@ fn estimate(
         shared
     };
     let estimator = HeuristicEstimator::default();
+    // What the last request left out, the next one leaves out too.
+    let mut omitted = match input.reported_transformations_ref.zip(input.source_map_ref) {
+        Some((changes, map)) => {
+            let changes: Vec<Transformation> = read_object(s, changes)?;
+            let map: SourceMap = read_object(s, map)?;
+            OmittedBlocks::new(&changes, &map)
+        }
+        None => OmittedBlocks::default(),
+    };
     let mut billed_again = BilledTokens::ZERO;
-    for (index, (id, mut item)) in built
+    for (index, (id, item)) in built
         .item_entries
         .into_iter()
         .zip(built.request.items)
@@ -131,13 +141,18 @@ fn estimate(
             continue;
         }
         if carried || item.provenance == Provenance::Copy {
-            item.item.content.retain(|block| !block.is_provider_bound());
+            for (position, block) in item.item.content.iter().enumerate() {
+                if block.is_provider_bound() {
+                    omitted.insert(item.source.clone(), position);
+                }
+            }
         }
         // Each re-billed item adds its offline cost to the next request.
         // Calibration is additive, so that moves the billed count by the
         // same amount.
-        billed_again = billed_again
-            .saturating_add(RequestCosts::item_tokens(&item.item, &estimator).as_marginal_billed());
+        billed_again = billed_again.saturating_add(
+            RequestCosts::sent_tokens(&item, &omitted, &estimator).as_marginal_billed(),
+        );
     }
     cost.tokens_billed_again = billed_again.get();
     Ok(cost)

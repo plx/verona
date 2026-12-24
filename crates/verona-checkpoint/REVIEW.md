@@ -25,6 +25,8 @@ to `verona-checkpoint`.
   `Checkpoints::observe` (`crates/verona-core/src/checkpoints.rs`) logs a
   warning. If `changed_paths` or `skipped_paths` returns `None`,
   `Evidence::paths_error` has the cause and `Checkpoints::rewind` logs one.
+  Both lists go to the model, so they leave out each path that `VisiblePaths`
+  hides, judged by its exact name. A person may see `CheckpointStore`'s lists.
   `Snapshot.skipped` stores non-UTF-8 names as `{"bytes":"<hex>"}`.
   Skipped names stay exact, because `restore_files` protects them.
   ([spec](../../docs/spec/data-model.md))

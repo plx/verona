@@ -24,6 +24,12 @@ every adapter builds on.
   `RateLimited`, `Overloaded`, `Network` or `Server` from a rejected
   response passes the header on, unless its provider documents none, as for
   Bedrock. The PR lists each error whose retry class changes.
+- Lowering records each block that it leaves out whole as `OmittedBound` or
+  `Omitted` with the block's position, and maps each block that it sends with
+  its position. `LoweredRequest::omitted_blocks` (`src/adapter.rs`) reads
+  both, and verona-core's estimate leaves those blocks out. A sent block with
+  no mapping and a recorded omission, such as of its citations, would count
+  as zero.
 - What verona-core stores for each invocation still reads: the serde form
   of `AdapterInfo`, `SourceMap`, `Transformation`, and `DecodedResponse`
   with `Usage`, `StopReason` and `RawEvent`

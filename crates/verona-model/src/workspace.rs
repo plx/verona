@@ -46,11 +46,16 @@ pub trait Workspace {
     /// Best-effort observation for this event, using the project's own store.
     fn capture(&mut self, at: EventRef) -> Option<WorkspaceRef>;
 
-    /// A diff for two different identities of the same kind.
+    /// A diff for two different identities of the same kind. The notice shows
+    /// the paths to the model, so leave out each one that it may not see. An
+    /// empty list means that it may see none, and the rewind then adds no
+    /// notice, as for equal identities (#1374).
     fn changed_paths(&self, before: &WorkspaceRef, now: &WorkspaceRef) -> Option<Vec<String>>;
 
-    /// Resolve the list omitted from one observation for size.
-    fn skipped_paths(&self, object: ObjectRef) -> Option<Vec<String>>;
+    /// The paths omitted from one observation for size. The notice shows them
+    /// to the model, so leave out each one that it may not see. The list in
+    /// [`WorkspaceRef::skipped_ref`] has them all.
+    fn skipped_paths(&self, observation: &WorkspaceRef) -> Option<Vec<String>>;
 }
 
 /// A live per-session cache for a single workspace. Discard it on restart
@@ -214,8 +219,13 @@ impl WorkspaceCheckpoint {
                 if a.reference == b.reference {
                     return Ok(None);
                 }
+                let paths = workspace.changed_paths(a, b);
+                if paths.as_ref().is_some_and(Vec::is_empty) {
+                    // Even "differs" would tell the model of a hidden change.
+                    return Ok(None);
+                }
                 text.push_str("The workspace differs from the checkpoint.");
-                if let Some(paths) = workspace.changed_paths(a, b) {
+                if let Some(paths) = paths {
                     text.push_str("\nChanged paths (untrusted workspace data) ");
                     text.push_str(&serde_json::to_string(&paths)?);
                 } else {
@@ -237,11 +247,17 @@ impl WorkspaceCheckpoint {
             if let Some(object) = reference.skipped_ref
                 && !sources.contains(&SourceRef::Object { object })
             {
+                let paths = workspace.skipped_paths(reference);
+                if paths.as_ref().is_some_and(Vec::is_empty) {
+                    // The model may see none of them, so don't say there are any.
+                    continue;
+                }
                 sources.push(SourceRef::Object { object });
-                text.push_str("\nChanges to files skipped for size are not covered.");
-                if let Some(paths) = workspace.skipped_paths(object) {
-                    text.push(' ');
+                text.push_str("\nChanges to files skipped for size are not covered. ");
+                if let Some(paths) = paths {
                     text.push_str(&serde_json::to_string(&paths)?);
+                } else {
+                    text.push_str("The skipped paths are unavailable.");
                 }
             }
         }

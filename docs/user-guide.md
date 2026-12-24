@@ -390,7 +390,7 @@ Use the other scope tools when the next step changes the direction of the work.
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. If the handle is unknown, the refusal lists the open ones. A signal from the root attempt goes to the user. |
 | `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
-| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. Replacing a result is refused if the parent has done work since. Your own messages and the status messages that Verona adds do not count. The new attempt starts with what the scope opened with: its skill, or a command's manuals. It also sees the result contract that applies now, even if `scope_succeed` brought it. Permissions granted to the earlier attempt end with it. |
+| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. Replacing a result is refused if the parent has done work since. Your own messages and the status messages that Verona adds do not count. It is also refused if the result is no longer in the context, as after a compaction, and then only the fresh try at the head works. The new attempt starts with what the scope opened with: its skill, or a command's manuals. It also sees the result contract that applies now, even if `scope_succeed` brought it. Permissions granted to the earlier attempt end with it. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
 | `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
@@ -421,7 +421,7 @@ provider-reported token counts.
 
 During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
 
-Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. An open attempt’s handle then names its successor. Attempt-scoped grants expire at their original boundary.
+Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. Content that the request leaves out does not count. For example, the results of a hosted web search count only while a provider that can read them answers, not after the session changes to another provider. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. An open attempt’s handle then names its successor. Attempt-scoped grants expire at their original boundary.
 
 Each open scope then shows again what holds for it: its goal, its result contract and what it opened with, which is its skill or a command’s manuals. The goal comes with the attempt’s handle. It is the brief if the scope has one, and the latest goal if `scope_succeed` revised it. A manual that an outer scope already shows is not repeated. This text counts in the size of the new context. It takes at most half of the room that the carried inputs leave, so that the summary and new work fit too. Goals come first, then contracts, then manuals, and within each of these the innermost scope comes first. Verona leaves out whole what does not fit, and a short notice tells the model. A session compacted by an earlier version stays as it was until its next compaction or retry.
 
@@ -491,6 +491,10 @@ Headless runs discover named Markdown profiles in four locations. In precedence 
 
 The search for the project's profiles starts in the working directory and goes up to the root of the Git repository, or of the linked worktree. It reads `.verona/agents/` and `.claude/agents/` in each directory on the way. Outside a repository it reads only those in the working directory. If two `.claude/agents/` directories have a profile with the same name, the one closer to the working directory wins, [as in Claude Code](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope). The same holds for two `.verona/agents/` directories. A profile in any of the project's `.verona/agents/` directories wins over one in a `.claude/agents/` directory, even if that one is closer.
 
+For Claude Code's `agents/` directories, Verona also reads the subdirectories, [as Claude Code does](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope). The subdirectory is not part of the profile's name. If two files below one `agents/` directory have the same name, the one that is fewer levels down wins, and then the one whose path sorts first. Claude Code uses only one of them too, but does not document which. The search goes eight levels down and looks at no more than 10,000 files and directories below each `agents/` directory. It does not enter a linked directory. [`verona doctor`](#understand-startup-warnings) names each linked or deeper directory that it leaves out, and the directory where it stops at the limit of files. In `.verona/agents/`, and in `agents/` of the Verona user config, only the files directly in the directory count.
+
+If several paths lead to one file for Claude Code, Verona reads it once. `verona doctor` also names each profile that is not used, because another one has the same name.
+
 A child whose profile names no model runs on the model of its role, which is `child` unless the spawn or the profile says otherwise. A profile for Claude Code can [name a model in short](#the-model-of-a-claude-code-agent).
 
 A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. If its agent profile lists tools, the prompt describes only those, and the child can load no other tool. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model with the same tools share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
@@ -542,6 +546,8 @@ Engine clients reopen a session with `resume_session`. The engine acquires its w
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
 
 A process that is killed while it creates a session can leave a file in the project's `sessions` directory that holds no session yet. `verona run`, `verona usage`, `verona sessions list` and `verona inspect` pass over it, unless you select it with `--session`. The session had accepted nothing, so nothing is lost. Verona leaves the file in place, because another process may be creating a session there at that moment. If one of these commands looks through the sessions and cannot read a file for another reason, such as damage, it stops and names the session.
+
+If you select such an unfinished session with `verona inspect --session` or `verona sessions show`, the command says that the session has no events. For a file that it cannot read, it gives the reason. Both messages name the session and its file.
 
 Several Verona processes can start in a new project at the same moment. If one is killed while it creates `catalog.db`, the project's index of its sessions, the file can stay behind without contents. `verona sessions list`, `verona sessions resume --latest` and `verona inspect` then find the sessions through their own files, and the next `verona run` uses the index as usual.
 
@@ -797,6 +803,9 @@ The built-in file tools treat a matching path as off limits:
   change one.
 - Verona collects no diagnostics for an excluded file after an edit, and
   `lsp_diagnostics` refuses to report on one.
+- Verona does not load an excluded
+  [instruction file](configuration.md#which-instruction-files-a-session-may-load)
+  of the project.
 
 A listing ends with a notice when it left something out, so that the agent
 does not take it for complete:
@@ -892,9 +901,12 @@ workspace when the agent must not reach them at all.
 
 An embedding application passes one `PathVisibility` value to every tool,
 through `with_visibility` or the tool's configuration, and to the scheduler,
-in `SchedulerConfig::visibility`. File checkpoints have a list of ignore files
-of their own, which also holds only `.veronaignore` by default and applies only
-at the workspace root.
+in `SchedulerConfig::visibility`. One that takes file checkpoints also passes it
+to `Checkpoints::new`, so that
+[the notice after a rewind](workspace-references.md#using-a-session) names no
+excluded file. File checkpoints have a list of ignore files of their own, which
+also holds only `.veronaignore` by default and applies only at the workspace
+root.
 [What gets captured](../crates/verona-checkpoint/README.md#what-gets-captured)
 
 ## Changes to files you have read
@@ -977,7 +989,7 @@ The inspector reads an existing store using the same project identity and storag
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
 
-Each entry's estimate counts what the entry adds to a request. A scope result counts as the message, tool result or replayed trace that the model receives, or as the line that reports the closure when no result was stored. A tool result includes the notice that marks its output as untrusted. If no request can carry the recorded entries, the view counts the stored content of each entry instead and gives the reason, in JSON as `preparation_error`.
+Each entry's estimate counts what the entry adds to a request. A scope result counts as the message, tool result or replayed trace that the model receives, or as the line that reports the closure when no result was stored. A tool result includes the notice that marks its output as untrusted. Content that the last received request left out, such as the search results of another provider, counts as zero. If no request can carry the recorded entries, the view counts the stored content of each entry instead and gives the reason, in JSON as `preparation_error`.
 
 ### Preview a request from Rust
 
@@ -1163,7 +1175,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version"
 
 Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple same-user connections. Supply an existing parent directory. Each client initializes its own connection. A running turn continues when a socket client disconnects, and another client can subscribe, catch up, and answer a pending approval. Initialization and read-only replay work without provider credentials. The first request to open a writer loads the project's host configuration, registered commands, tools and configured provider credentials, and starts configured MCP servers. Opens that arrive while this runs wait for it and share its result. If it fails, they report the error, unless it is only about the session of another client, and the next open loads everything again, so you can fix the cause without restarting the server. Unless it can only resume sessions, as described next, a successful load is used until the server stops. Restart the server to reload it.
 
-A resumed session continues on the model, settings and catalog that it recorded, so it opens even if no provider can serve the [role](roles.md) `main` with your current configuration. A new session needs `main`. If no provider can serve it, the error gives the reason for each provider, and the next new session loads everything again. If a session cannot be resumed because its provider has no key, the error says which key it needs, and the next attempt loads everything again. Sessions that are open already keep running when the server loads again. While `main` works, the server does not load again, and such a session opens. Its next turn then fails unless the client chooses another model for it. [Wire methods and frame examples](protocol.md)
+A resumed session continues on the model, settings and catalog that it recorded, so it opens even if no provider can serve the [role](roles.md) `main` with your current configuration. A new session needs `main`. If no provider can serve it, the error gives the reason for each provider, and the next new session loads everything again. If a session cannot be resumed because its provider has no key, the error says which key it needs, and the next attempt loads everything again. Sessions that are open already keep running when the server loads again. While `main` works, the server does not load again, and such a session opens. Its next turn then fails unless the client chooses another model for it. The turn's error gives the same reason as `verona run`, such as the environment variable that holds the missing key. An open session does not find a key that you add later, so restart the server to use one. [Wire methods and frame examples](protocol.md)
 
 Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. It kills a credential helper that is still running. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
 
@@ -1250,11 +1262,22 @@ hides the spelling of a misspelled field, because it could be any text.
 The log hides the path of the profile too. Run `verona doctor` with the same
 `-C` and `-c` options to see it. A `layouts.agent` check gives the path of
 each file that Verona skips or imports in part, with the field or the line
-and the reason. It never prints a field's value:
+and the reason. The failure `NotSearched` stands for a directory of agents
+that is a link or is past a limit of
+[the search](#delegate-to-a-child-session). The check never prints the value
+of a field:
 
 ```text
 [warning] layouts.agent: /work/.claude/agents/review.md (skipped: unrecognized field maxTurn could be a misspelled maxTurns)
 [warning] layouts.agent: /work/.claude/agents/tests.md (imported in part: Verona does not use the field color)
+```
+
+One more line has no startup warning, because one file can replace another on
+purpose. It names a file that loads but is not used, and the file that is used
+instead:
+
+```text
+[ok] layouts.agent: /home/me/.claude/agents/review.md (not used: /work/.claude/agents/review.md has the same name)
 ```
 
 A session reads these files before you
@@ -1298,6 +1321,9 @@ Verona also logs each instruction file that a new session skips or cuts:
 
 - an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
   read
+- a file or import of the project that
+  [the `read` tool could not read without asking you](configuration.md#which-instruction-files-a-session-may-load),
+  such as a symbolic link to a file outside the project
 - an [`@` import](configuration.md#instruction-files-and-imports) that is
   missing, cyclic, too deep, too large or outside the allowed directories, or
   that starts with `~` when Verona has no home directory
@@ -1315,8 +1341,10 @@ loaded until it stops.
 
 The log gives the scope, `user` or `project`, and for a cut file its size and
 the bytes kept. It hides the path and the reason. Run `verona doctor` with
-the same `-C` and `-c` options to see both. An `@name` in the plain text of
-`CLAUDE.md` counts as an import. Write it in backticks if it is not one.
+the same `-C` and `-c` options to see both. For a file outside the project, it
+also says that you can allow it with `external_imports`. An `@name` in the
+plain text of `CLAUDE.md` counts as an import. Write it in backticks if it is
+not one.
 
 A session can load
 [more instruction files](configuration.md#instruction-files-in-other-directories)
