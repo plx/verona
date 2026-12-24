@@ -424,14 +424,13 @@ const ON_ANTHROPIC: &str = "
 
 /// Adds an MCP server to the checkout, which has to be trusted.
 fn add_mcp_server(project: &Project) {
-    add_large_mcp_server(project, 0);
+    add_mcp_fixture(project, "server.py", "legacy");
 }
 
-/// Like [`add_mcp_server`], with `extra` more tools: `n000`, `n001` and so on.
-fn add_large_mcp_server(project: &Project, extra: usize) {
-    let server =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
-    let server = json!({"command":"python3","args":[server,"legacy",extra.to_string()]});
+/// Adds the MCP server `script`, one of the fixtures of `verona-mcp`, in `mode`.
+fn add_mcp_fixture(project: &Project, script: &str, mode: &str) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures");
+    let server = json!({"command":"python3","args":[fixtures.join(script),mode]});
     project.write(
         ".mcp.json",
         json!({"mcpServers":{"local":server}}).to_string(),
@@ -1095,11 +1094,12 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
 async fn a_claude_agent_that_cannot_load_tools_gets_all_tools_of_a_large_server() {
     let project = Project::new(json!({"task":TASK,"agent":"worker"}), vec![]).await;
     project.git(&["init", "--quiet"]);
-    add_large_mcp_server(&project, 70);
+    // This server has 73 tools.
+    add_mcp_fixture(&project, "catalog.py", "large");
     let trust = project.command("trust").arg("--yes").output().await;
     assert!(trust.expect("trust").status.success());
     project.split("anthropic", "anthropic");
-    for (denial, count) in [("Edit", 64), ("tool_search", 74), ("call_tool", 74)] {
+    for (denial, count) in [("Edit", 64), ("tool_search", 73), ("call_tool", 73)] {
         project.restore();
         let agent =
             format!("---\nname: worker\ndescription: Work\ndisallowedTools: {denial}\n---\nWork.");
