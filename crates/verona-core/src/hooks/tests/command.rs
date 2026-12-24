@@ -101,3 +101,102 @@ async fn edited_arguments_still_need_permission_and_context_reaches_the_next_cal
         }
     }
 }
+
+/// Runs a turn with `first` at each point where a hook only observes. Then
+/// reopens the session, runs another turn with `second` and ends the session.
+/// Returns the state of each hook run and what the model was sent.
+#[cfg(unix)]
+async fn two_turns(
+    first: Arc<dyn Handler>,
+    second: Arc<dyn Handler>,
+) -> (Vec<OperationState>, Vec<Value>) {
+    let hooks = |handler: Arc<dyn Handler>| {
+        let mut hooks = Registry::default();
+        for point in [
+            Point::SessionStart,
+            Point::UserMessage,
+            Point::AfterTool,
+            Point::Stop,
+            Point::SessionEnd,
+        ] {
+            hooks.register(point, "report", handler.clone()).unwrap();
+        }
+        hooks
+    };
+    let trace = Arc::new(Trace::default());
+    let provider = Arc::new(ScriptedProvider::new(
+        Script::new()
+            .turn(call())
+            .turn(Turn::new().text("done"))
+            .turn(Turn::new().text("done again")),
+    ));
+    let setup = || {
+        let mut setup = setup(&trace, Script::new());
+        setup.adapter = provider.clone();
+        setup
+    };
+    let env = SessionEnv::new(
+        Arc::new(SqliteJournal::open_in_memory().unwrap()),
+        Arc::new(MemoryObjectStore::new()),
+    );
+    let session = Session::create(env.clone()).unwrap();
+    let id = session.id();
+    let mut agent = AgentLoop::start(session, setup()).unwrap();
+    agent.install_hooks(hooks(first)).await.unwrap();
+    for text in ["Check the fixture.", "Check it again."] {
+        agent.submit(&Item::text(Role::User, text)).unwrap();
+        let run = agent.run().await.unwrap();
+        assert_eq!(run.stop, LoopStop::EndTurn);
+        let before = agent.into_session();
+        let reopened = Session::open(env.clone(), id).unwrap();
+        assert_eq!(before.state(), reopened.state());
+        agent = AgentLoop::start(reopened, setup()).unwrap();
+        agent.install_hooks(hooks(second.clone())).await.unwrap();
+    }
+    agent.end_session().await.unwrap();
+    assert_eq!(*trace.calls.lock().unwrap(), [json!({"label":"original"})]);
+    provider.assert_finished();
+    let states = agent
+        .session()
+        .state()
+        .operations
+        .records()
+        .filter(|op| op.origin_invocation_id.is_none())
+        .map(|op| op.state)
+        .collect();
+    let requests = provider
+        .canonical_requests()
+        .iter()
+        .map(|request| {
+            let mut items = serde_json::to_value(&request.items).unwrap();
+            // Each session makes its own entry ids.
+            for item in items.as_array_mut().unwrap() {
+                assert!(item.as_object_mut().unwrap().remove("source").is_some());
+            }
+            items
+        })
+        .collect();
+    (states, requests)
+}
+
+/// Before #1366 the journal recorded such a run as completed, with the outcome
+/// `continue`. That is what a handler that only continues records.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_observer_changes_neither_the_turn_nor_how_an_old_session_resumes() {
+    let failing: Arc<dyn Handler> = Arc::new(
+        CommandHook::new(
+            CommandSpec::shell("echo Leave this out.; exit 1").timeout(Duration::from_secs(20)),
+        )
+        .unwrap(),
+    );
+    let (old, expected) = two_turns(Arc::new(Trace::default()), failing.clone()).await;
+    let (new, requests) = two_turns(failing.clone(), failing).await;
+    // The first turn has a hook run at the start, the message, the tool and
+    // the stop. The second has the message and the stop, and then the end.
+    let (completed, failed) = (OperationState::Completed, OperationState::Failed);
+    assert_eq!(old, [vec![completed; 4], vec![failed; 3]].concat());
+    assert_eq!(new, [failed; 7]);
+    assert_eq!(expected.len(), 3);
+    assert_eq!(requests, expected);
+}
