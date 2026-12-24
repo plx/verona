@@ -491,6 +491,8 @@ Headless runs discover named Markdown profiles in four locations. In precedence 
 
 The search for the project's profiles starts in the working directory and goes up to the root of the Git repository, or of the linked worktree. It reads `.verona/agents/` and `.claude/agents/` in each directory on the way. Outside a repository it reads only those in the working directory. If two `.claude/agents/` directories have a profile with the same name, the one closer to the working directory wins, [as in Claude Code](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope). The same holds for two `.verona/agents/` directories. A profile in any of the project's `.verona/agents/` directories wins over one in a `.claude/agents/` directory, even if that one is closer.
 
+A child whose profile names no model runs on the model of its role, which is `child` unless the spawn or the profile says otherwise. A profile for Claude Code can [name a model in short](#the-model-of-a-claude-code-agent).
+
 A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. If its agent profile lists tools, the prompt describes only those, and the child can load no other tool. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model with the same tools share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
 
 To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children. Each new session and each new child gets a copy of the engine's preamble. If a session or a child can start on another model than the one that the engine is set up for, pass a function that builds the preamble for a model to `EngineBuilder::preambles`. The function also gets the tool list of a child, so that the prompt can leave out the other tools.
@@ -506,6 +508,30 @@ Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtai
 If the last allowed turn produces a compaction handoff or calls a local tool, `join` and `child_wait` report the stop reason with empty final text. The handoff and any tool narration stay in the child's history. A final answer that reaches a budget limit still accompanies the stop reason.
 
 `EngineBuilder::child_limits` sets the maximum depth below a root and the number of distinct children a parent can start over its lifetime. The defaults are four levels and eight immediate children. Either cap can disable spawning when set to zero.
+
+### The model of a Claude Code agent
+
+A Claude Code agent file can have a `model` field. Verona reads the [values that Claude Code documents](https://code.claude.com/docs/en/sub-agents#choose-a-model):
+
+| `model` | The child runs on |
+| --- | --- |
+| `sonnet`, `opus`, `haiku` or `fable` | The newest Claude model of that family that is not deprecated. |
+| A full ID, such as `claude-sonnet-5-6` | That model. |
+| `inherit` | The model of its parent. |
+| No `model` field | The model of the [`child` role](roles.md#built-in-roles). |
+
+**Short names.** Verona looks for the newest model in [the model catalog in use](roles.md#which-catalog-is-in-use) and compares the release dates. So a name can mean another model after `verona models refresh` or an upgrade. A family that the catalog gains gets a name in the same way. To stay on one version, write its full ID. Claude Code differs here: if the parent runs on an older model of the family, it uses that one for the child. Verona still uses the newest.
+
+**`inherit` or no field.** With `inherit` the child runs on the provider and the model that asked for it, even if that is not a Claude model. If a child starts another child, the first child is the parent. The child takes only the model from its parent, not the effort. Without the field, Claude Code also uses the parent's model, but Verona uses the `child` role. By default that role has a mid-sized model, so the child of a session on Claude Opus 5.6 runs on Claude Sonnet 5.6. Write `model: inherit` to keep the parent's model.
+
+**The same rules as for a full ID.** A short name and a full ID always mean a model from Anthropic. If the model cannot run, the child fails and `child_wait` gives the parent the reason. Verona never uses another model or provider instead. This happens in these cases, among others:
+
+- You have not set up Anthropic. The agent stays in the list, but it cannot run.
+- Your [data policy](roles.md#data-retention) rules out the model. With `retention = "zero"`, `opus` fails as long as the newest Opus model needs data retention. Write the full ID of a model that needs none, or add the newest one to `zero_retention_models` if Anthropic has approved your organization for it.
+
+A child with `inherit` follows your current data policy too. A [cost limit](#set-spending-and-time-limits) counts the prices of the model that the child runs on, whichever way the file names it.
+
+**Other names.** Verona skips a file with any other name, such as `best`. `verona doctor` [lists the file](#understand-startup-warnings).
 
 ## Resume after a writer stops
 

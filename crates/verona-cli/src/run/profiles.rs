@@ -1,4 +1,4 @@
-//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276, #1370).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276, #1370, #1371).
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
@@ -163,22 +163,28 @@ pub(crate) fn left_out(message: &str) -> String {
     }
 }
 
-// Claude subagent profiles name Anthropic models by alias.
+/// The short model names that an agent file for Claude Code can use, and the
+/// Anthropic model that each one stands for in `catalog`.
+///
+/// The name of a model line, such as `sonnet`, stands for the newest model of
+/// the line. The catalog's own `aliases` win over that. A session treats the
+/// model like one that the file gives by its full ID, so nothing here checks
+/// the provider's credentials or its data policy.
+/// <https://code.claude.com/docs/en/sub-agents#choose-a-model>
 pub(crate) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
     let anthropic = BuiltinProvider::Anthropic.id();
-    catalog
-        .models()
-        .filter(|m| m.provider.as_str() == anthropic)
-        .flat_map(|model| {
-            model.aliases.iter().map(|name| {
-                (
-                    name.clone(),
-                    ModelPin {
-                        provider: anthropic.into(),
-                        model: model.id.clone(),
-                    },
-                )
-            })
+    let newest = catalog.newest_claude_models(anthropic).into_iter();
+    let declared = catalog
+        .provider_models(anthropic)
+        .flat_map(|model| model.aliases.iter().map(move |name| (name.as_str(), model)));
+    newest
+        .chain(declared)
+        .map(|(name, model)| {
+            let pin = ModelPin {
+                provider: model.provider.clone(),
+                model: model.id.clone(),
+            };
+            (name.to_owned(), pin)
         })
         .collect()
 }

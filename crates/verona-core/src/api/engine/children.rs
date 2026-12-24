@@ -198,7 +198,7 @@ impl SessionHandle {
     /// before running it or acknowledges it after the closure has finished.
     /// An idle writer runs it on a blocking thread, and a running writer in
     /// its turn.
-    async fn with_writer<T: Send + 'static>(
+    pub(super) async fn with_writer<T: Send + 'static>(
         &self,
         f: impl Fn(&mut Session) -> Result<T, ErrorInfo> + Send + Sync + 'static,
     ) -> Result<T, ErrorInfo> {
