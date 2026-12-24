@@ -113,17 +113,24 @@ async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
     let f = fixture();
     let config = grants(&f, REQUESTS, true);
     let server = provider(Vec::new()).await;
-    for (entry, valid) in [
+    let paths = "permissions.skill_grants requires unique absolute manifest paths without '..'";
+    for (entry, error) in [
         (
             "manifest='/x/SKILL.md'\nallow='Bash(printf approved)'",
-            true,
+            None,
         ),
-        ("manifest='SKILL.md'\nallow='Read'", false),
-        ("manifest='/x/../SKILL.md'\nallow='Read'", false),
-        ("manifest='/x/SKILL.md'\nallow='Read Unknown(*)'", false),
+        (
+            "manifest='SKILL.md'\nallow='Read'",
+            Some("key `permissions.skill_grants`: \"SKILL.md\" is not an absolute path"),
+        ),
+        ("manifest='/x/../SKILL.md'\nallow='Read'", Some(paths)),
+        (
+            "manifest='/x/SKILL.md'\nallow='Read Unknown(*)'",
+            Some("invalid permissions.skill_grants allow list"),
+        ),
         (
             "manifest='/x/SKILL.md'\nallow='Read'\n[[permissions.skill_grants]]\nmanifest='/x/SKILL.md'\nallow='Write'",
-            false,
+            Some(paths),
         ),
     ] {
         fs::write(&config, format!("[[permissions.skill_grants]]\n{entry}\n")).unwrap();
@@ -133,17 +140,11 @@ async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
             .output()
             .await
             .unwrap();
-        assert_eq!(out.status.success(), valid, "{entry}: {out:?}");
+        assert_eq!(out.status.success(), error.is_none(), "{entry}: {out:?}");
         let body: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(body["valid"], valid);
-        if !valid {
-            assert!(
-                body["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("permissions.skill_grants"),
-                "{body}"
-            );
+        assert_eq!(body["valid"], error.is_none());
+        if let Some(error) = error {
+            assert!(body["error"].as_str().unwrap().contains(error), "{body}");
         }
     }
 }

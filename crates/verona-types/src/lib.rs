@@ -140,7 +140,7 @@ pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 mod newtype;
 
 mod path;
-pub use path::NormalizedPath;
+pub use path::{AbsolutePath, NormalizedPath, NotAbsolute};
 
 mod permission;
 pub use permission::{ParsePermissionModeError, PermissionMode};

@@ -307,6 +307,89 @@ async fn the_files_of_the_project_and_those_that_the_host_lists_still_load() {
     assert_eq!(log.matches(SKIPPED).count(), 1, "{log}");
 }
 
+/// The user can list a file by its path from the home directory, as an import
+/// names it. The checkout can do neither: list a file, or have a link of its own
+/// stand for one that the user lists (#770).
+#[tokio::test]
+async fn an_entry_can_name_a_file_from_the_home_directory() {
+    let user = "verona/config/config.toml";
+    for (settings, loads) in [("project/.verona/config.toml", false), (user, true)] {
+        let checkout = Checkout::new();
+        checkout.write("user/notes/rules.md", "Home rules.");
+        checkout.write(
+            "project/CLAUDE.md",
+            &format!("{KEPT} @~/notes/rules.md @~/notes/other.md"),
+        );
+        checkout.write("user/notes/other.md", PRIVATE);
+        checkout.write(
+            settings,
+            "instructions.external_imports = ['~/notes/rules.md']",
+        );
+        let (_, system) = checkout.run(&[]).await;
+        assert_eq!(system.matches(KEPT).count(), 1, "{system}");
+        assert_eq!(system.contains("Home rules."), loads, "{system}");
+        assert!(!system.contains(PRIVATE), "{system}");
+        let skipped = checkout.doctor().await;
+        assert_eq!(skipped.len(), if loads { 1 } else { 2 }, "{skipped:?}");
+    }
+
+    // The home directory is the project.
+    let checkout = Checkout::at("user");
+    checkout.write("user/CLAUDE.md", &format!("{KEPT} @~/listed.md"));
+    checkout.link("../outside.md", "user/listed.md");
+    checkout.write(user, "instructions.external_imports = ['~/listed.md']");
+    let (_, system) = checkout.run(&[]).await;
+    assert_eq!(system.matches(KEPT).count(), 1, "{system}");
+    assert!(!system.contains(PRIVATE), "{system}");
+    assert_eq!(checkout.doctor().await.len(), 1);
+}
+
+/// An entry that names no file is an error that says which one it is, in place
+/// of a session that lacks a file which the settings list (#770).
+#[tokio::test]
+async fn a_relative_entry_stops_startup_and_doctor_names_it_too() {
+    for (file, layer) in [
+        ("verona/config/config.toml", "user"),
+        ("project/.verona/config.toml", "project"),
+    ] {
+        let checkout = Checkout::new();
+        checkout.write(
+            file,
+            "[instructions]\nexternal_imports = ['/rules.md', 'notes/rules.md']",
+        );
+        let file = checkout.base.join(file);
+        let at = format!("{}:2:1 ({layer} layer)", file.display());
+        let key = "instructions.external_imports";
+        let error = format!(
+            "{at}: key `{key}`: \"notes/rules.md\" is neither an absolute path nor `~/` followed by \
+             a path"
+        );
+        let server = provider().await;
+        for command in [["run", "Hello."], ["config", "validate"]] {
+            let [subcommand, argument] = command;
+            let mut command = checkout.command(&server.uri(), subcommand);
+            let output = command.arg(argument).output().await.unwrap();
+            assert!(!output.status.success(), "{output:?}");
+            let shown = String::from_utf8(output.stderr).unwrap();
+            assert!(shown.contains(&error), "{shown}");
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+        // The report leaves out the values of settings.
+        let mut doctor = checkout.command(&server.uri(), "doctor");
+        let output = doctor.arg("--json").output().await.unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut checks = report["checks"].as_array().unwrap().iter();
+        let layouts = checks.find(|check| check["name"] == "layouts").unwrap();
+        assert_eq!(layouts["status"], "failed");
+        assert_eq!(
+            layouts["message"],
+            format!("Invalid value for {key} at {at}.")
+        );
+    }
+}
+
 /// Many people keep these files elsewhere and link to them. The rules on what
 /// the model may read are not about them.
 #[tokio::test]

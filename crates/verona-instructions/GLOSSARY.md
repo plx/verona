@@ -31,9 +31,12 @@ Shared terms and the Types table are in the
   `CLAUDE.local.md`, followed up to `MAX_IMPORT_DEPTH` (4) hops
   (`crates/verona-instructions/src/imports.rs`). An imported file must lie
   under the project root, or for a user file under that file's directory,
-  unless `external_imports` lists it, and pass the file gate. An entry there
-  that is not absolute, such as `~/notes/rules.md`, is dropped without an error;
-  #770 validates the entries when settings load.
+  unless `external_imports` lists it, and pass the file gate.
+- **External import**: `ExternalImport`
+  (`crates/verona-instructions/src/imports.rs`), an entry of
+  `instructions.external_imports`: an absolute path, or `~/` and a path from
+  the home directory. `InstructionLoader::external_imports` returns the files
+  that the entries name, with `~` expanded.
 - **Cap**: the limit on file content in the snapshot text,
   `DEFAULT_CAP_BYTES` (32 KiB) unless set, in bytes; headers do not count
   (`crates/verona-instructions/src/snapshot.rs`). The closest files are cut

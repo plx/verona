@@ -50,8 +50,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Use `KeyPath` for configuration keys. Parse `-c` once with
   `Override::parse` and pass the result to `Loader::overrides`.
-- Project id and key are `String` until #784. #770 adds `ConfigRoot` and
-  `AbsolutePath`.
+- Project id and key are `String` until #784. #770 adds `ConfigRoot`.
 
 ## Tests
 

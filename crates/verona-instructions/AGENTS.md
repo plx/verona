@@ -16,8 +16,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - An import loads only from under its importing file's root, unless
   `external_imports`, which only the host sets, lists the file.
 - Report every file or setting you cannot use as a `SkippedFile` with its
-  reason. Today `imports::read` drops `external_imports` entries that are
-  not absolute or do not canonicalize (#770).
+  reason. Today `imports::read` drops `external_imports` entries that do not
+  canonicalize (#770).
 - Discovery walks the working directory's path components and never
   traverses the file system.
 - The cap counts content bytes and cuts the closest files first, on a UTF-8
@@ -35,8 +35,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - File and snapshot digests are `verona_types::Blake3Digest`, serialized
-  with `verona_types::digest::prefixed`. `external_imports` is
-  `Vec<PathBuf>` until #770 adds `AbsolutePath`.
+  with `verona_types::digest::prefixed`.
+- An entry of `external_imports` is an `ExternalImport`
+  (`crates/verona-instructions/src/imports.rs`): a
+  `verona_types::AbsolutePath`, or `~/` and a path. Expand `~` with the home
+  directory in `HarnessHomes` alone, for an entry as for an import.
 
 ## Tests
 

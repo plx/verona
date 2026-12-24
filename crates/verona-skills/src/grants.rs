@@ -26,6 +26,7 @@ use verona_permissions::{
     claude::{ImportError, skill_allowances},
     rule::{Layer, Rule, RuleSet},
 };
+use verona_types::AbsolutePath;
 
 #[derive(Deserialize, Default)]
 struct Permissions {
@@ -36,7 +37,7 @@ struct Permissions {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Approval {
-    manifest: PathBuf,
+    manifest: AbsolutePath,
     allow: String,
 }
 
@@ -58,7 +59,7 @@ pub enum SkillGrantsError {
 /// authorizes nothing. Host ceilings do not themselves add standing rules.
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
-    ceilings: BTreeMap<PathBuf, Vec<Rule>>,
+    ceilings: BTreeMap<AbsolutePath, Vec<Rule>>,
     untrusted_workspace: Option<PathBuf>,
 }
 
@@ -93,10 +94,8 @@ impl Policy {
             .unwrap_or_default();
         let mut ceilings = BTreeMap::new();
         for Approval { manifest, allow } in permissions.skill_grants {
-            if !manifest.is_absolute()
-                || manifest
-                    .components()
-                    .any(|part| part == Component::ParentDir)
+            let mut parts = manifest.as_path().components();
+            if parts.any(|part| part == Component::ParentDir)
                 || ceilings
                     .insert(manifest, skill_allowances(&allow)?)
                     .is_some()
@@ -116,7 +115,7 @@ impl Policy {
         {
             return None;
         }
-        self.ceilings.get(&skill.path).map(Vec::as_slice)
+        self.ceilings.get(skill.path.as_path()).map(Vec::as_slice)
     }
 
     /// Whether the host pre-approved any rules for this installed source.

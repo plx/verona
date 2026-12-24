@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::Deserialize;
+use verona_types::AbsolutePath;
 
 use crate::discover::Discovery;
 use crate::{
@@ -17,6 +18,10 @@ use crate::{
 /// Why an import outside its importing file's root is skipped.
 const EXTERNAL: &str = "external import requires host authorization: list the file in \
      `external_imports`, in your own [instructions] settings, to allow it";
+
+/// Why an entry of `external_imports` allows no file.
+const NO_HOME: &str =
+    "an entry of `external_imports`, in the [instructions] settings, needs a home directory";
 
 /// Maximum number of import edges from a discovered CLAUDE.md.
 pub const MAX_IMPORT_DEPTH: usize = 4;
@@ -53,8 +58,78 @@ pub struct InstructionSettings {
     /// Whether a session also loads the files that apply to a directory it
     /// reaches later (#797). The host reads this. The loader does not.
     pub nested: bool,
-    /// Individual absolute files the host permits outside the importing scope.
-    pub external_imports: Vec<PathBuf>,
+    /// Individual files the host permits outside the importing scope.
+    pub external_imports: Vec<ExternalImport>,
+}
+
+/// One entry of [`InstructionSettings::external_imports`]: an absolute path, or
+/// `~/` and a path from the home directory. No other entry can be made, so a
+/// relative path is an error of the settings that hold it.
+///
+/// ```
+/// use std::path::PathBuf;
+/// use verona_instructions::imports::ExternalImport;
+///
+/// for entry in ["/home/me/notes/rules.md", "~/notes/rules.md"] {
+///     assert!(ExternalImport::try_from(PathBuf::from(entry)).is_ok());
+/// }
+/// let refused = ExternalImport::try_from(PathBuf::from("notes/rules.md"));
+/// assert_eq!(
+///     refused.unwrap_err().to_string(),
+///     r#""notes/rules.md" is neither an absolute path nor `~/` followed by a path"#
+/// );
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "PathBuf")]
+pub struct ExternalImport(Place);
+
+/// Where the path of an [`ExternalImport`] starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Place {
+    Absolute(AbsolutePath),
+    /// The part after `~/`. It is relative and not empty.
+    Home(PathBuf),
+}
+
+/// A path that is not an [`ExternalImport`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is neither an absolute path nor `~/` followed by a path")]
+pub struct InvalidExternalImport(PathBuf);
+
+impl TryFrom<PathBuf> for ExternalImport {
+    type Error = InvalidExternalImport;
+
+    fn try_from(entry: PathBuf) -> Result<Self, Self::Error> {
+        let place = if let Ok(rest) = entry.strip_prefix("~") {
+            let names_something = !rest.as_os_str().is_empty();
+            names_something.then(|| Place::Home(rest.to_owned()))
+        } else {
+            // The error below says what an entry can be, and names it too.
+            let absolute = AbsolutePath::try_from(entry.clone()).ok();
+            absolute.map(Place::Absolute)
+        };
+        place.map(Self).ok_or(InvalidExternalImport(entry))
+    }
+}
+
+impl ExternalImport {
+    /// The file that the entry names. `None` for an entry with `~/` when the
+    /// host has no home directory. A relative `home` is none, because it would
+    /// name a file below whatever directory the process runs in.
+    fn path(&self, home: Option<&Path>) -> Option<AbsolutePath> {
+        match &self.0 {
+            Place::Absolute(path) => Some(path.clone()),
+            Place::Home(rest) => AbsolutePath::try_from(home?.join(rest)).ok(),
+        }
+    }
+
+    /// The entry as the host wrote it.
+    fn as_written(&self) -> PathBuf {
+        match &self.0 {
+            Place::Absolute(path) => path.as_path().to_owned(),
+            Place::Home(rest) => Path::new("~").join(rest),
+        }
+    }
 }
 
 impl Default for InstructionSettings {
@@ -69,26 +144,38 @@ impl Default for InstructionSettings {
 }
 
 impl InstructionSettings {
+    /// The files that `external_imports` names, as absolute paths. An entry
+    /// that needs a home directory is left out if there is none.
+    pub(crate) fn listed(&self, home: Option<&Path>) -> impl Iterator<Item = AbsolutePath> {
+        let entries = self.external_imports.iter();
+        entries.filter_map(move |entry| entry.path(home))
+    }
+
     /// The files in `external_imports` that are there, by their resolved
     /// paths.
-    fn external_files(&self) -> BTreeSet<PathBuf> {
-        self.listed()
-            .filter_map(|p| p.canonicalize().ok())
+    fn external_files(&self, home: Option<&Path>) -> BTreeSet<PathBuf> {
+        self.listed(home)
+            .filter_map(|path| path.as_path().canonicalize().ok())
             .collect()
     }
 
-    /// The entries of `external_imports` that count, which are the absolute
-    /// ones.
-    pub(crate) fn listed(&self) -> impl Iterator<Item = &Path> {
-        let listed = self.external_imports.iter().map(PathBuf::as_path);
-        listed.filter(|path| path.is_absolute())
+    /// The entries of `external_imports` that [`listed`](Self::listed) leaves
+    /// out.
+    fn unusable(&self, home: Option<&Path>) -> impl Iterator<Item = SkippedFile> {
+        let entries = self.external_imports.iter();
+        let unusable = entries.filter(move |entry| entry.path(home).is_none());
+        unusable.map(|entry| SkippedFile {
+            path: entry.as_written(),
+            scope: InstructionScope::User,
+            reason: NO_HOME.into(),
+        })
     }
 }
 
 /// Reads the discovered files and expands their `@` imports. A leading `~`
-/// in an import expands to `home`, the host's home directory; with no home,
-/// such an import is skipped. `gate` decides about each file before it is
-/// opened, and cleans its text.
+/// in an import or in `external_imports` expands to `home`, the host's home
+/// directory; with no home, such an import or entry is skipped. `gate` decides
+/// about each file before it is opened, and cleans its text.
 pub(crate) fn read(
     plan: &SearchPlan,
     discovery: Discovery,
@@ -106,16 +193,18 @@ pub(crate) fn read(
         .rev()
         .filter_map(|(i, c)| Some((c.path.canonicalize().ok()?, (i, c))))
         .collect();
+    let mut skipped = discovery.skipped;
+    skipped.extend(settings.unusable(home));
     let mut reader = Reader {
         direct,
         excluded,
         loaded: HashMap::new(),
         active: Vec::new(),
         expanded: HashMap::new(),
-        external: settings.external_files(),
+        external: settings.external_files(home),
         home: home.map(Path::to_owned),
         groups: vec![Vec::new(); discovery.roots.len()],
-        skipped: discovery.skipped,
+        skipped,
         import_budget: cap,
         gate,
     };

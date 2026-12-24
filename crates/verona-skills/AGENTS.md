@@ -33,7 +33,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Skill names are `SkillName` (`crates/verona-skills/src/skill.rs`);
   `Manual.name` in `verona-model` stays a `String`. `skill_grants`
-  manifest paths are `PathBuf` until #770.
+  manifest paths are `verona_types::AbsolutePath`.
 
 ## Tests
 

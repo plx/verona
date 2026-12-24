@@ -825,7 +825,7 @@ fn external_files_require_host_authorization_after_symlink_resolution() {
     assert!(!denied.text.contains("Allowed fixture"));
     let allowed = loader
         .with_settings(InstructionSettings {
-            external_imports: vec![approved],
+            external_imports: vec![approved.try_into().unwrap()],
             ..InstructionSettings::default()
         })
         .load()
@@ -842,7 +842,7 @@ fn home_imports_expand_against_the_host_supplied_home_only() {
     tmp.write("repo/CLAUDE.md", "@~/notes/rules.md");
     let rules = tmp.write("home/notes/rules.md", "Home rules fixture");
     let settings = InstructionSettings {
-        external_imports: vec![rules.clone()],
+        external_imports: vec![rules.clone().try_into().unwrap()],
         ..InstructionSettings::default()
     };
     let loader = InstructionLoader::new(tmp.path().join("repo")).with_settings(settings);
@@ -865,6 +865,90 @@ fn home_imports_expand_against_the_host_supplied_home_only() {
     assert!(with.contains(&rules));
     assert!(with.text.contains("Home rules fixture"));
     assert_eq!(with.skipped, []);
+}
+
+/// An entry with `~/` allows the same file as its absolute path does, however
+/// the file is imported.
+#[test]
+fn an_external_import_below_the_home_directory_allows_the_file_there() {
+    use verona_instructions::{imports::InstructionSettings, layouts::HarnessHomes};
+    let tmp = TempRoot::new();
+    let rules = tmp.write("home/notes/rules.md", "Home rules fixture");
+    tmp.write("home/notes/other.md", "Private fixture");
+    for (dir, import) in [
+        ("tilde", "~/notes/rules.md".to_owned()),
+        ("absolute", rules.display().to_string()),
+    ] {
+        let text = format!("@{import} @~/notes/other.md");
+        let root = tmp.write(&format!("{dir}/CLAUDE.md"), &text);
+        let entry = PathBuf::from("~/notes/rules.md");
+        let settings = InstructionSettings {
+            external_imports: vec![entry.clone().try_into().unwrap()],
+            ..InstructionSettings::default()
+        };
+        let loader = InstructionLoader::new(root.parent().unwrap()).with_settings(settings);
+        let home = tmp.path().join("home");
+        let with = loader.clone().with_harness_homes(HarnessHomes::under(home));
+        assert_eq!(with.external_imports().count(), 1);
+        let with = with.load().unwrap();
+        assert_eq!(paths(&with), [root.clone(), rules.clone()], "{dir}");
+        assert_eq!(with.skipped.len(), 1, "{dir}: {:?}", with.skipped);
+
+        // Without a home directory, the entry is reported and allows nothing. A
+        // relative one is none.
+        let relative = HarnessHomes::under("home");
+        for without in [loader.clone(), loader.with_harness_homes(relative)] {
+            assert_eq!(without.external_imports().count(), 0);
+            let start = [without.load_at_start(&every_file).unwrap()];
+            assert_eq!(paths(&start[0].snapshot), std::slice::from_ref(&root));
+            let unusable = SkippedFile {
+                path: entry.clone(),
+                scope: InstructionScope::User,
+                reason: "an entry of `external_imports`, in the [instructions] settings, needs a \
+                         home directory"
+                    .into(),
+            };
+            let skipped = &start[0].snapshot.skipped;
+            let reports = skipped.iter().filter(|file| **file == unusable);
+            assert_eq!(reports.count(), 1, "{dir}: {skipped:?}");
+            // A later load does not say it again.
+            assert_eq!(reach(&without, "new.rs", &start), None);
+        }
+    }
+}
+
+#[test]
+fn an_external_import_is_an_absolute_path_or_starts_with_the_home_directory() {
+    use verona_instructions::imports::InstructionSettings;
+    let settings = |entry: &str| {
+        serde_json::from_value::<InstructionSettings>(serde_json::json!({
+            "external_imports": ["/notes/rules.md", entry],
+        }))
+    };
+    for entry in [
+        "/rules.md",
+        "~/rules.md",
+        "~/notes/rules.md",
+        "~/../rules.md",
+    ] {
+        let read = settings(entry).unwrap().external_imports;
+        assert_eq!(read[1], PathBuf::from(entry).try_into().unwrap());
+    }
+    for entry in [
+        "rules.md",
+        "./rules.md",
+        "../rules.md",
+        "~me/rules.md",
+        "$HOME/rules.md",
+        "~",
+        "~/",
+        "",
+    ] {
+        assert_eq!(
+            settings(entry).unwrap_err().to_string(),
+            format!("{entry:?} is neither an absolute path nor `~/` followed by a path")
+        );
+    }
 }
 
 #[test]
@@ -941,7 +1025,7 @@ fn a_shared_import_rechecks_descendants_in_each_scope() {
     let snapshot = InstructionLoader::new(tmp.path().join("project"))
         .with_user_dir(tmp.path().join("user"))
         .with_settings(InstructionSettings {
-            external_imports: vec![shared.clone()],
+            external_imports: vec![shared.clone().try_into().unwrap()],
             ..InstructionSettings::default()
         })
         .load()
