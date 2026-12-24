@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use verona_core::session::{EventDraft, Session};
 use verona_model::{
     apply::Payload,
-    invocation::{InvocationProgress, InvocationProgressed, WireDialect},
-    refs::ActorRef,
+    invocation::{InvocationInput, InvocationProgress, InvocationProgressed, WireDialect},
+    refs::{ActorRef, EntryRef, SourceRef},
 };
 use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
 
@@ -50,6 +50,11 @@ pub(super) fn answered(
     input.model_config_ref = s
         .put_json(&json!({"model": model}))
         .expect("store model settings");
+    complete(s, input, (read, written))
+}
+
+/// Records that `input` was answered and returns its id.
+fn complete(s: &mut Session, input: InvocationInput, (read, written): (u64, u64)) -> String {
     let invocation_id = input.invocation_id;
     let output_ref = s
         .put_json(&json!({"usage":{"cache_read_tokens":read,"cache_write_tokens":written}}))
@@ -170,4 +175,63 @@ fn the_adapter_id_selects_only_requests_recorded_without_a_dialect() {
             [json!(new), json!(model), json!("hit"), json!("/system/0")],
         ]
     );
+}
+
+#[test]
+fn each_kind_of_request_is_compared_with_the_last_one_of_its_kind() {
+    let fixture = Fixture::new();
+    let mut s = session(&fixture);
+    let model = "claude-haiku-5-5";
+    let entry = EntryRef {
+        session_id: s.id(),
+        entry_id: s.next_id(),
+    };
+    let instruction = s.put_json(&"Summarize.").expect("store instruction");
+    // The first source of the conversation, a page summary, a handoff and a
+    // request that this version does not know.
+    let kinds = [
+        ("Rules", SourceRef::Entry { entry }),
+        (
+            "Answer from the page",
+            SourceRef::Operation {
+                operation_id: s.next_id(),
+            },
+        ),
+        (
+            "Write a handoff",
+            SourceRef::Object {
+                object: instruction,
+            },
+        ),
+        (
+            "Something new",
+            SourceRef::External {
+                locator: "fixture".into(),
+                digest: None,
+            },
+        ),
+    ];
+    let mut send = |usage| {
+        for (system, source) in &kinds {
+            let mut body = first_party_body(model);
+            body["system"][0]["text"] = json!(system);
+            let mut input = diffs::input(&mut s, body.to_string().as_bytes(), None);
+            input.adapter_id = "anthropic".into();
+            input.model_config_ref = s
+                .put_json(&json!({"model": model}))
+                .expect("store model settings");
+            input.included_source_refs = vec![source.clone()];
+            complete(&mut s, input, usage);
+        }
+    };
+    send((0, 5000));
+    send((0, 0));
+
+    let rows = report(&fixture)
+        .into_iter()
+        .map(|[_, _, status, through]| (status, through));
+    let first = (json!("no_known_prefix"), Value::Null);
+    let second = (json!("expected_miss"), json!("/system/0"));
+    let expected = [first, second].map(|row| vec![row; kinds.len()]).concat();
+    assert_eq!(rows.collect::<Vec<_>>(), expected);
 }

@@ -45,6 +45,9 @@ Shared terms and the Types table are in the
   `ObjectRef` before using it, so replay reads it and never recomputes it:
   a prepared request (`PreparedInvocation`), its `FrozenModelConfig`
   (`crates/verona-core/src/prepare.rs`), a check's command.
+- **Request kind**: `RequestKind` (`crates/verona-core/src/prepare.rs`), what
+  a recorded request was made for: the conversation, the summary of a fetched
+  page or the handoff of a compaction. Its first source tells, not its role.
 - **Transport attempt and fallback**: one send of a frozen request's exact
   bytes under the provider's `RetryPolicy` is a `TransportAttempt`, numbered
   from 1 (`crates/verona-core/src/retry.rs`); retries keep the invocation. A

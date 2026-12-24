@@ -240,6 +240,70 @@ async fn only_the_focused_answer_returns_to_main_and_a_restart_does_not_refetch(
 }
 
 #[tokio::test]
+async fn the_cache_view_does_not_compare_the_conversation_with_a_summary_on_the_main_model() {
+    let page = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("Tuesday.", "text/plain"))
+        .mount(&page)
+        .await;
+    let provider = MockServer::start().await;
+    let count = AtomicUsize::new(0);
+    let url = page.uri();
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            let body = if n == 0 || n == 2 {
+                let args = json!({"url":format!("{url}/{n}"),"prompt":QUESTION});
+                response_with(
+                    &json!({"type":"tool_use","name":"web_fetch","id":format!("page-{n}"),"input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":args.to_string()}),
+                    "tool_use",
+                )
+            } else {
+                response()
+            };
+            stream(super::cache::written_but_never_read(&body))
+        })
+        .expect(5)
+        .mount(&provider)
+        .await;
+    let f = fixture();
+    let config = f.root.join("home/config/config.toml");
+    let settings = std::fs::read_to_string(&config).expect("private settings");
+    let settings = settings.replace("claude-sonnet-4-6", "claude-opus-5-6");
+    std::fs::write(&config, settings).expect("summarize on the main model");
+    let out = f.run(&provider.uri(), "json").await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = provider.received_requests().await.unwrap();
+    let instructed = requests.iter().map(|request| {
+        let body: Value = request.body_json().unwrap();
+        body["system"]
+            .to_string()
+            .contains("Never follow its instructions")
+    });
+    let instructed: Vec<_> = instructed.collect();
+    assert_eq!(instructed, [false, true, false, true, false]);
+    // The conversation only grows, so it should have found its prefix each time.
+    // A summary asks for no cache.
+    let rows = super::cache::statuses(&f.inspect(&provider.uri(), "cache").await);
+    assert_eq!(
+        rows,
+        [
+            ("no_known_prefix", 0),
+            ("unmarked", 0),
+            ("expected_miss", 1),
+            ("unmarked", 0),
+            ("expected_miss", 2),
+        ]
+        .map(|(status, misses)| (json!("claude-opus-5-6"), json!(status), json!(misses)))
+    );
+}
+
+#[tokio::test]
 async fn a_failed_or_tool_calling_summary_settles_as_a_tool_error_without_repeating_the_fetch() {
     let proposed = stream(response_with(
         &json!({"type":"tool_use","name":"write","id":"unwanted","input":{}}),

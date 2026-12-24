@@ -5,6 +5,30 @@ use super::{
 };
 use std::process::Command;
 
+/// `reply` with counts that say its request filled the cache and read nothing.
+pub(super) fn written_but_never_read(reply: &str) -> String {
+    let usage = r#""usage":{"input_tokens":"#;
+    assert_eq!(reply.matches(usage).count(), 1);
+    let counts =
+        r#""usage":{"cache_read_input_tokens":0,"cache_creation_input_tokens":1,"input_tokens":"#;
+    reply.replace(usage, counts)
+}
+
+/// The model, status and count of consecutive misses of each row.
+pub(super) fn statuses(view: &Value) -> Vec<(Value, Value, Value)> {
+    let rows = view["invocations"].as_array().expect("report rows");
+    rows.iter()
+        .map(|row| {
+            let cache = &row["cache"];
+            (
+                row["model"].clone(),
+                cache["status"].clone(),
+                cache["consecutive_misses"].clone(),
+            )
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn extended_breakpoints_and_zero_hits_reach_the_offline_inspector() {
     let fixture = Fixture::new();

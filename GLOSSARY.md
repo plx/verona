@@ -983,8 +983,9 @@ defined once, in its module docs.
   and turn, fixtures and test clock, simulation, borrowed sources.
 - [`verona-core`](crates/verona-core/GLOSSARY.md): engine, writer, handle
   and reader, session environment, frontier, run and loop stop, iteration
-  and budget, freeze, transport attempt, batch and barrier, steering, scope
-  tools, after-edit check, reconciliation, child session, transcript.
+  and budget, freeze, request kind, transport attempt, batch and barrier,
+  steering, scope tools, after-edit check, reconciliation, child session,
+  transcript.
 - [`verona-cli`](crates/verona-cli/GLOSSARY.md): exit code, run status,
   headless, serve modes, host settings, built-in provider, Chat Completions
   registration, profile, log level.

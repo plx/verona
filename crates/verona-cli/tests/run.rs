@@ -150,15 +150,19 @@ impl Fixture {
     }
     /// What `verona inspect context` shows for the latest session.
     async fn context(&self, url: &str) -> Value {
+        self.inspect(url, "context").await
+    }
+    /// What a view of `verona inspect` shows for the latest session.
+    async fn inspect(&self, url: &str, view: &str) -> Value {
         let mut command = self.subcommand(url, "inspect");
-        let shown = command.args(["context", "--json"]).output().await;
-        let shown = shown.expect("inspect the context");
+        let shown = command.args([view, "--json"]).output().await;
+        let shown = shown.expect("inspect the session");
         assert!(
             shown.status.success(),
             "{}",
             String::from_utf8_lossy(&shown.stderr)
         );
-        serde_json::from_slice(&shown.stdout).expect("context as JSON")
+        serde_json::from_slice(&shown.stdout).expect("view as JSON")
     }
     async fn run(&self, url: &str, format: &str) -> Output {
         let mut child = self

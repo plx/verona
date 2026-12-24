@@ -562,7 +562,7 @@ anthropic_ttl = "1h"
 
 Run `verona inspect cache` to see reported cache reads and writes in session order. Add `--session ID` to select a session or `--json` for structured output. The inspector compares the frozen wire bodies and reports a JSON pointer for the first different block. It flags repeated zero reads when a previously written prefix appears reusable. Missing counters stay unknown, and the report contains positions and counts without prompt text.
 
-The report covers every request recorded in the Anthropic Messages format, including Claude on Amazon Bedrock and Vertex AI. Verona compares requests only when they use the same provider, model and beta flags. Sessions from before Verona recorded the format list only requests sent through the `anthropic` provider.
+The report covers every request recorded in the Anthropic Messages format, including Claude on Amazon Bedrock and Vertex AI. Verona compares requests only when they use the same provider, model and beta flags. The summary of a fetched page and the handoff of a compaction are billed too, so the report lists them. Each is compared only with earlier requests of its own kind, never with the conversation. Sessions from before Verona recorded the format list only requests sent through the `anthropic` provider.
 
 ## Remembered approvals
 
