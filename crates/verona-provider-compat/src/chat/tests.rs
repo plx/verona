@@ -219,8 +219,10 @@ fn search(provider: &str) -> [ContentBlock; 2] {
 #[test]
 fn another_providers_search_leaves_its_text_and_calls_and_no_empty_message() {
     let chat = client("https://example.test/v1");
+    // Another provider's label is not sent, and is no omission (#1268).
     let cited = json!({"type":"text","text":"All systems are up.",
-        "citations":[{"target":{"kind":"url","url":"https://example.org/status"}}]});
+        "citations":[{"target":{"kind":"url","url":"https://example.org/status"}}],
+        "native":{"provider":"openai","value":{"phase":"final_answer"}}});
     let mut answer = search("anthropic").to_vec();
     answer.push(serde_json::from_value(cited).unwrap());
     answer.push(ToolCallBlock::new("id", "probe", json!({})).into());

@@ -15,7 +15,7 @@ use verona_exec::process::ProcessError;
 use verona_provider::http::HttpError;
 use verona_types::InvalidEndpoint;
 
-use crate::HandlerNameError;
+use crate::{HandlerNameError, Point};
 
 /// A handler that this crate provides. Displayed as the noun in its errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,10 +156,18 @@ pub enum HandlerError {
     /// The command's stdout is not text.
     #[error("command hook stdout is not UTF-8")]
     Stdout(#[source] Utf8Error),
-    /// A pre-tool command exited with a code other than 0 or 2 and did not
-    /// refuse the call.
-    #[error("pre-tool command hook exited unsuccessfully")]
-    ExitCode(i32),
+    /// A command exited with a code other than 0 or 2. Before a tool call it
+    /// did not refuse the call. At another point it gave no JSON reply.
+    #[error(
+        "{}command hook exited unsuccessfully",
+        if *point == Point::BeforeTool { "pre-tool " } else { "" }
+    )]
+    ExitCode {
+        /// Where the command ran.
+        point: Point,
+        /// The code that it exited with.
+        code: i32,
+    },
     /// The command's stdout is not a JSON reply.
     #[error("invalid command hook JSON")]
     CommandReply(#[source] JsonError),

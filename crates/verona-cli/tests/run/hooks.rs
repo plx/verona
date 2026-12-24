@@ -54,9 +54,8 @@ async fn resume(f: &Fixture, url: &str, id: &str) {
 }
 
 // The error recorded for each failed hook in every session of the fixture's
-// project. A command hook that exits 1 without JSON output, as Python does on
-// a failed `assert`, counts as failed only before a tool call. Elsewhere the
-// hook completes and this list leaves it out.
+// project. That includes a command hook that exits 1 without JSON output, as
+// Python does on a failed `assert`.
 fn hook_failures(f: &Fixture) -> Vec<String> {
     let store = project_store(f);
     let mut failures = Vec::new();
@@ -296,6 +295,63 @@ async fn matching_command_can_block_an_allowed_tool_even_under_continue_policy()
     let failure =
         r#"hook:claude.project.PreToolUse.1.0: "pre-tool command hook exited unsuccessfully""#;
     assert_eq!(hook_failures(&f), [failure, failure]);
+}
+
+// The shell reports a missing program only by its exit status, so without the
+// warning nobody would learn that the hook does nothing (#1366).
+#[tokio::test]
+async fn a_hook_whose_program_is_missing_warns_and_the_run_and_a_resume_go_on() {
+    let f = Fixture::new();
+    let server = serve(2).await;
+    let url = server.uri();
+    put(
+        &f,
+        "home/config/config.toml",
+        r#"
+        [[hooks.handlers]]
+        name = "misspelled"
+        point = "user_message"
+        type = "command"
+        command = "verona-fixture-missing-hook --check"
+        timeout_secs = 20
+    "#,
+    );
+    put(
+        &f,
+        "user/.claude/settings.json",
+        json!({"hooks":{"Stop":[{"hooks":[
+            {"type":"command","command":"echo fixture-note; exit 1"},
+            {"type":"command","command":"echo '{}'; exit 1"}
+        ]}]}})
+        .to_string(),
+    );
+    let run = success(f.command(&url).args(["Test hooks", "-o", "json"])).await;
+    let log = String::from_utf8_lossy(&run.stderr);
+    let warnings: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("a hook failed"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{log}");
+    for (line, hook, failure) in [
+        (warnings[0], "misspelled", "exited with status 127"),
+        (warnings[1], "claude.user.Stop.0.0", "exited with status 1"),
+    ] {
+        assert!(line.contains(hook) && line.contains(failure), "{line}");
+    }
+    assert!(!log.contains("verona-fixture-missing-hook"), "{log}");
+    assert!(!log.contains("fixture-note"), "{log}");
+    let result: Value = serde_json::from_slice(&run.stdout).expect("run JSON");
+    resume(&f, &url, result["session"].as_str().expect("session ID")).await;
+    // Nothing that a failed hook printed reaches the model.
+    for request in server.received_requests().await.unwrap() {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains("fixture-note"), "{body}");
+    }
+    let turn = [
+        r#"hook:misspelled: "command hook exited unsuccessfully""#,
+        r#"hook:claude.user.Stop.0.0: "command hook exited unsuccessfully""#,
+    ];
+    assert_eq!(hook_failures(&f), [turn, turn].concat());
 }
 
 #[tokio::test]

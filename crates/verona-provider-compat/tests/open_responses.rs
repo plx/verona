@@ -10,7 +10,10 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_content::{
-    block::{ContentBlock, ImageBlock, MediaSource, OpaqueBlock, ProviderBinding, ToolResultBlock},
+    block::{
+        ContentBlock, ImageBlock, MediaSource, NativePayload, OpaqueBlock, ProviderBinding,
+        TextBlock, ToolResultBlock,
+    },
     item::{Item, Role},
 };
 use verona_provider::{
@@ -97,7 +100,7 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
     assert_eq!(dialect, WireDialect::Responses);
     assert_eq!(dialect.extras_key(&client.info().id).as_str(), "lab");
     let frozen = client.lower(&request).unwrap();
-    assert_eq!(frozen.adapter.version, "open-responses-v2");
+    assert_eq!(frozen.adapter.version, "open-responses-v3");
     assert_eq!(frozen.unaccounted_sources(&request).len(), 0);
     let wire = body(&frozen);
     assert_eq!(wire["store"], false);
@@ -367,13 +370,40 @@ async fn phase_tagged_history_preserves_native_boundaries_without_duplicating_vi
     let answer = send(&lab, lab.lower(&request).unwrap(), Credentials::None)
         .await
         .unwrap();
+    let labeled = |phase: &str, text: &str| -> ContentBlock {
+        TextBlock {
+            native: Some(NativePayload {
+                provider: "lab".into(),
+                value: json!({"phase":phase}),
+            }),
+            ..TextBlock::new(text)
+        }
+        .into()
+    };
     assert_eq!(
         answer.blocks,
         [
-            ContentBlock::text("Looking."),
-            ContentBlock::text("Found it.")
+            labeled("commentary", "Looking."),
+            labeled("final_answer", "Found it.")
         ]
     );
+    // The engine sends the blocks back, each in a message with its phase.
+    let mut next = request.clone();
+    next.items
+        .push(RequestItem::new("answer", Item::assistant(answer.blocks)));
+    let wire = body(&lab.lower(&next).unwrap());
+    let sent = |phase: &str, text: &str| {
+        json!({"type":"message","role":"assistant","phase":phase,
+            "content":[{"type":"output_text","text":text}]})
+    };
+    assert_eq!(
+        wire["input"].as_array().unwrap()[1..],
+        [
+            sent("commentary", "Looking."),
+            sent("final_answer", "Found it.")
+        ]
+    );
+    // A host can still replay the original messages instead.
     assert_eq!(answer.passthrough.len(), 1);
     let terminal = &answer.passthrough[0];
     assert_eq!(terminal.provider.as_str(), "lab");

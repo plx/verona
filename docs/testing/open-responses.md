@@ -30,10 +30,11 @@ A provider name scopes extras, limits and native replay. Use a different
 name when changing deployments. The client reports the Responses wire
 dialect, so the engine builds each request with the Responses conversation
 rules, as it does for OpenAI. Provider-bound items are omitted on copy
-or transfer. Phase labels have no canonical text field. For labeled
-assistant history the client preserves the terminal event alongside the
-visible text. A host can replay the original messages as provider-bound
-opaque items in place of the corresponding text. See the
+or transfer. Text keeps the `phase` label of its message, and later requests
+send it back to the same provider name. A different provider gets the text
+alone. For labeled assistant history the client also passes on the terminal
+event. A host can replay the original messages as provider-bound opaque
+items in place of the corresponding text. See the
 [round-trip tests](../../crates/verona-provider-compat/tests/open_responses.rs).
 
 ## Sequential calls from Rust
