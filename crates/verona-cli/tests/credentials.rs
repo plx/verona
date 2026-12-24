@@ -2,7 +2,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests run the verona binary as a child process"
+    reason = "the tests run the verona binary as a child process, and the thread that plays a failing session bus ends with the test process"
 )]
 
 use std::process::{Command, Output};

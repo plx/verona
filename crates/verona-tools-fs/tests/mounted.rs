@@ -3,7 +3,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the opt-in guest tests read their worker paths and Docker image from the environment"
+    reason = "the opt-in guest tests read their worker paths and Docker image from the environment, and check_cancellation awaits its task"
 )]
 
 use std::{

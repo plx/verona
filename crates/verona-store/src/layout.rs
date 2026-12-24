@@ -849,6 +849,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the two waiting opens, and recv_timeout bounds its wait for the other"
+    )]
     fn a_first_open_that_waits_stalls_only_its_own_session() {
         use std::sync::mpsc;
         use std::time::Duration;
@@ -899,6 +903,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test joins each thread")]
     fn a_failed_first_open_keeps_the_gate_for_the_callers_queued_on_it() {
         use std::sync::Weak;
         use std::thread::JoinHandle;

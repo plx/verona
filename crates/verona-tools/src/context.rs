@@ -375,6 +375,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the thread that cancels"
+    )]
     fn cancelled_future_wakes_when_another_thread_cancels() {
         let token = CancellationToken::new();
         let remote = token.clone();

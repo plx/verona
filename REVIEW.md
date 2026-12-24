@@ -139,6 +139,13 @@ before they ask for review.
   Check other callers separately. [clippy.toml](clippy.toml) bans `File::lock`
   and `File::lock_shared`, so each `#[expect]` for them says what keeps the
   wait off a worker.
+- The reason on each `#[expect]` for `tokio::spawn` or `std::thread::spawn`
+  is true of the code: it names what awaits, joins or aborts the work, or why
+  nothing needs to. ([AGENTS.md](AGENTS.md#working-agreement),
+  [clippy.toml](clippy.toml))
+- A new entry in [R11's list](crates/verona-core/tests/conventions/rules/r11.rs)
+  of code that builds a Tokio runtime says why `#[tokio::test]` or
+  `crates/verona-cli/src/runtime.rs` cannot serve there.
 
 ## Paths
 

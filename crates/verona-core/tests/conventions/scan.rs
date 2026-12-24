@@ -17,7 +17,9 @@
 //!   returns, and every type that implements `Error` by hand, which R8 looks
 //!   at (#739, #1185);
 //! - what the public functions return, with the type aliases and imports that
-//!   say what those types are, which R10 looks at ([`returns`], #790).
+//!   say what those types are, which R10 looks at ([`returns`], #790);
+//! - every path to a constructor of Tokio's runtime builder, which R11 looks
+//!   at (#909).
 //!
 //! [`ledger`] records migrations before the definition checks skip deprecated
 //! items. Literals in attributes, such as doc comments, serde
@@ -40,7 +42,7 @@ use syn::{
     TypeParamBound, Visibility,
 };
 
-use crate::rules::r7;
+use crate::rules::{r7, r11};
 
 /// A file as the rules see it.
 #[derive(Debug, Clone, Copy)]
@@ -298,6 +300,35 @@ pub(crate) struct ErrorImpl {
     pub(crate) test: bool,
 }
 
+/// A written path to a constructor of `tokio::runtime::Builder`, which R11
+/// looks at.
+#[derive(Debug, Clone)]
+pub(crate) struct RuntimeBuilder {
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    /// The items around it, as for a [`Def`].
+    pub(crate) scope: String,
+    pub(crate) test: bool,
+    /// The path as written, such as `Builder::new_multi_thread`.
+    pub(crate) name: String,
+}
+
+impl RuntimeBuilder {
+    /// The builder that a written path names, from every path in a file:
+    /// the scan for R9 also reads the tokens of a macro that is not a list
+    /// of expressions, such as `proptest!`.
+    fn from_site(site: &logging::Site) -> Option<Self> {
+        let constructor = site.name.rsplit("::").next()?;
+        (site.kind == "path" && r11::CONSTRUCTORS.contains(&constructor)).then(|| Self {
+            path: site.path.clone(),
+            line: site.line,
+            scope: site.scope.clone(),
+            test: site.test,
+            name: site.name.clone(),
+        })
+    }
+}
+
 /// What the scanned files contribute to the rules.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
@@ -315,6 +346,7 @@ pub(crate) struct Facts {
     pub(crate) bindings: Vec<Binding>,
     pub(crate) error_messages: Vec<ErrorMessage>,
     pub(crate) error_impls: Vec<ErrorImpl>,
+    pub(crate) runtime_builders: Vec<RuntimeBuilder>,
     pub(crate) signatures: returns::Signatures,
     /// Each crate's workspace dependencies, from its manifest rather than
     /// its files: normal and build dependencies, target-specific ones
@@ -363,6 +395,11 @@ impl Facts {
             .extend(other.error_impls.into_iter().map(|mut e| {
                 e.test |= file_is_test;
                 e
+            }));
+        self.runtime_builders
+            .extend(other.runtime_builders.into_iter().map(|mut b| {
+                b.test |= file_is_test;
+                b
             }));
         if !file_is_test {
             self.signatures.extend(other.signatures);
@@ -621,6 +658,9 @@ pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
         facts: Facts::default(),
     };
     scan.visit_file(ast);
+    // R9 keeps only its own candidates, so take the runtimes first.
+    let builders = scan.facts.logging.iter();
+    scan.facts.runtime_builders = builders.filter_map(RuntimeBuilder::from_site).collect();
     logging::retain_candidates(&mut scan.facts.logging);
     scan.facts
 }

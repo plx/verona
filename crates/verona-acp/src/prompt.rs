@@ -455,6 +455,10 @@ mod tests {
     }
 
     impl Harness {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Harness keeps the handle, and end() awaits it"
+        )]
         fn start() -> Self {
             let session = SequentialIdGen::new().next_id::<SessionId>();
             let (approvals, feed) = mpsc::unbounded_channel();

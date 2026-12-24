@@ -17,6 +17,10 @@ pub(super) async fn run(commands: Commands, cancel: CancelSignal<'_>) -> EnvResu
     // The caller can abandon the future at any await. The owner keeps running
     // on the runtime and treats a dropped sender just like cancellation.
     let (stop, stopped) = oneshot::channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the owner has to finish the guest's teardown after its caller is dropped"
+    )]
     let mut owner = tokio::spawn(lifecycle(commands, stopped));
     let joined = tokio::select! {
         result = &mut owner => result,

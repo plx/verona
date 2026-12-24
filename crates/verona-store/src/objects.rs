@@ -995,6 +995,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test joins every thread")]
     fn racing_puts_agree_on_the_first_metadata() {
         for _ in 0..20 {
             let dir = tempfile::tempdir().unwrap();
@@ -1021,6 +1022,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test joins every thread")]
     fn stores_are_usable_across_threads() {
         let dir = tempfile::tempdir().unwrap();
         let store: Arc<dyn ObjectStore> = Arc::new(FsObjectStore::open(dir.path()).unwrap());
