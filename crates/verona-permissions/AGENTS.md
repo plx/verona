@@ -44,9 +44,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Use `verona_types::PermissionMode`, `ApprovalId`, `ApprovalRequest`,
-  `ApprovalSource`, `RememberedRule`, `RememberScope`, `CheckedPath` and,
-  for the MCP description id, `McpDescriptionId`.
+- Use `verona_types::{PermissionMode, ApprovalId, McpDescriptionId}`,
+  `ApprovalRequest`, `ApprovalSource`, `RememberedRule`, `RememberScope` and
+  `CheckedPath`.
 
 ## Tests
 

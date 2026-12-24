@@ -84,7 +84,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
-use verona_types::Blake3Digest;
+use verona_types::{ApprovalId, Blake3Digest};
 
 /// Why a string did not parse as an id, policy id, or object reference.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -375,6 +375,26 @@ define_id! {
     /// A durable artifact or defined runtime capability that an outcome
     /// exports (spec 9.5). Added by #353.
     ExportId, "exp";
+}
+
+/// The id of every approval request about an operation: the operation id's
+/// text.
+///
+/// This is the one place that makes an approval id from an operation. The
+/// engine uses it to ask, the sandbox to match an answer to its operation,
+/// and ACP to show an approval and its tool call as one.
+///
+/// ```
+/// use verona_model::id::{IdGen, OperationId, SequentialIdGen};
+/// use verona_types::ApprovalId;
+///
+/// let operation: OperationId = SequentialIdGen::new().next_id();
+/// assert_eq!(ApprovalId::from(operation).as_str(), operation.to_string());
+/// ```
+impl From<OperationId> for ApprovalId {
+    fn from(operation: OperationId) -> Self {
+        Self::new(operation.to_string())
+    }
 }
 
 /// A source of fresh ids.

@@ -40,7 +40,7 @@ fn a_retry_must_be_separate_from_the_worker_and_workspace() {
 
 fn answer(operation: OperationId, source: ApprovalSource) -> ApprovalOutcome {
     ApprovalOutcome {
-        id: operation.to_string().into(),
+        id: operation.into(),
         decision: ApprovalDecision::AllowOnce,
         source,
         remembered: None,

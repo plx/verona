@@ -1626,7 +1626,7 @@ impl AgentLoop {
             Effect::Allow => return Ok((None, None)),
             Effect::Ask => {}
         }
-        let request = ApprovalRequest::new(id.to_string(), info, args, decision, matcher);
+        let request = ApprovalRequest::new(id, info, args, decision, matcher);
         let outcome = self
             .steering
             .wait(

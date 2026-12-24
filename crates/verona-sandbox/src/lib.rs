@@ -26,7 +26,7 @@ use verona_exec::{
 };
 use verona_model::id::OperationId;
 use verona_permissions::approval::ApprovalOutcome;
-use verona_types::PermissionMode;
+use verona_types::{ApprovalId, PermissionMode};
 
 /// A host rule for one exact domain on a single sandboxed command (#239).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -328,11 +328,11 @@ impl Sandbox {
     }
 }
 
-/// Whether `answer` is the approval for `operation`. The engine asks with
-/// the operation's text as the approval id, so an answer to any other
-/// question, including one for another operation, grants nothing.
+/// Whether `answer` is the approval for `operation`. The engine makes the
+/// approval id from the operation, so an answer to any other question,
+/// including one for another operation, grants nothing.
 fn answers(answer: &ApprovalOutcome, operation: OperationId) -> bool {
-    answer.id.as_str() == operation.to_string()
+    answer.id == ApprovalId::from(operation)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

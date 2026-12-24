@@ -25,7 +25,7 @@ crate's words. The engine side is in the
 - **ACP tool call id**: the `toolCallId` of a session update is the Verona
   operation id's text for a started call (`crates/verona-acp/src/events.rs`)
   and the approval id's text for a permission request
-  (`crates/verona-acp/src/prompt.rs`). The engine mints the approval id from
+  (`crates/verona-acp/src/prompt.rs`). The engine makes the approval id from
   the operation id, so both name one call. It is never the provider's
   [tool call id](../../GLOSSARY.md#tool-call-ids).
 - **Tool kind**: ACP's `kind` of a tool call. `tool_kind`
@@ -50,7 +50,7 @@ crate's words. The engine side is in the
   attached.
 - **Command and request ids**: every command goes out as a `ClientCommand`
   whose id is `acp/` followed by a fresh `verona_model::id::CommandId`
-  (`command`, `crates/verona-acp/src/lib.rs`), and each permission request
+  (`acp_command_id`, `crates/verona-acp/src/lib.rs`), and each permission request
   has the JSON-RPC id `permission/` followed by another (`Peer::permission`,
   `crates/verona-acp/src/wire.rs`). Neither is the `cmd_` id the engine
   puts on its own events.

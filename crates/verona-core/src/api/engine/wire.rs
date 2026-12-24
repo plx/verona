@@ -173,7 +173,7 @@ fn approval_feed(
                 .borrow_and_update()
                 .iter()
                 .map(|question| PendingApproval {
-                    approval: question.id.as_str().into(),
+                    approval: question.id.clone(),
                     tool: question.tool.clone(),
                     summary: question.summary.clone(),
                     explanation: question.explanation.clone(),

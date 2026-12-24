@@ -109,6 +109,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_config::{load::Config, schema::PERMISSIONS};
+use verona_types::ApprovalId;
 
 use crate::matcher::{Decision, Matcher, Reason, ToolInfo};
 use crate::rule::{
@@ -118,44 +119,6 @@ use crate::rule::{
 /// The longest an [`ApprovalRequest::summary`] of generic arguments gets, in
 /// characters, before it is cut short. Commands and paths are never cut.
 pub const MAX_SUMMARY_CHARS: usize = 200;
-
-/// Identifies one approval request, usually the id of the tool call it is
-/// about.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ApprovalId(String);
-
-impl ApprovalId {
-    /// An id from any string.
-    #[must_use]
-    pub fn new(id: impl Into<String>) -> Self {
-        ApprovalId(id.into())
-    }
-
-    /// The id as a string.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for ApprovalId {
-    fn from(id: String) -> Self {
-        ApprovalId(id)
-    }
-}
-
-impl From<&str> for ApprovalId {
-    fn from(id: &str) -> Self {
-        ApprovalId(id.to_owned())
-    }
-}
-
-impl fmt::Display for ApprovalId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
 
 /// The question a client shows a person about one tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

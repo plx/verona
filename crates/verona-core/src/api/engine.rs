@@ -48,7 +48,7 @@ use verona_model::{
 use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
 use verona_prompt::notices::Notice;
 use verona_protocol::{
-    command::{ClientCommand, Command, CommandId},
+    command::{ClientCommand, ClientCommandId, Command},
     event::{ErrorInfo, ErrorKind, Rejection},
 };
 use verona_store::{
@@ -806,7 +806,7 @@ impl Engine {
     }
 }
 
-fn record_resume(session: &mut Session, id: &CommandId) -> CommandResult {
+fn record_resume(session: &mut Session, id: &ClientCommandId) -> CommandResult {
     session
         .with_command(id, |s| {
             s.commit(vec![EventDraft::new(
@@ -824,7 +824,7 @@ fn record_resume(session: &mut Session, id: &CommandId) -> CommandResult {
 #[derive(Debug, Default)]
 struct Receipts {
     through: Seq,
-    commands: BTreeSet<CommandId>,
+    commands: BTreeSet<ClientCommandId>,
 }
 
 impl Receipts {
@@ -835,7 +835,7 @@ impl Receipts {
     fn contains(
         seen: &Mutex<Self>,
         reader: &SessionReader,
-        id: &CommandId,
+        id: &ClientCommandId,
     ) -> Result<bool, ErrorInfo> {
         let after = {
             let seen = lock(seen);
@@ -1017,7 +1017,7 @@ impl SessionHandle {
 
     /// Records a client's resume of this already open session. It commits, so
     /// the open calls it on its blocking thread.
-    fn resume(&self, id: &CommandId) -> CommandResult {
+    fn resume(&self, id: &ClientCommandId) -> CommandResult {
         if self.received(id)? {
             return Ok(());
         }
@@ -1030,7 +1030,7 @@ impl SessionHandle {
 
     /// Whether the journal has this command already. This reads the journal,
     /// so it runs on a blocking thread.
-    fn received(&self, id: &CommandId) -> Result<bool, ErrorInfo> {
+    fn received(&self, id: &ClientCommandId) -> Result<bool, ErrorInfo> {
         Receipts::contains(&self.inner.received, &self.inner.reader, id)
     }
 
@@ -1110,7 +1110,7 @@ impl SessionHandle {
         {
             self.inner
                 .approvals
-                .answer(approval.as_str(), answer)
+                .answer(&approval, answer)
                 .map_err(|e| ErrorInfo::new(ErrorKind::UnknownApproval, e))?;
             lock(&self.inner.received).commands.insert(command.id);
             return Ok(());
@@ -1165,7 +1165,7 @@ impl SessionHandle {
     /// for that turn to end, so this does not wait for its place. While no
     /// turn runs, it waits for the commands in front, and interrupts the turn
     /// that one of them starts.
-    async fn interrupt(&self, id: CommandId, place: &Place) -> CommandResult {
+    async fn interrupt(&self, id: ClientCommandId, place: &Place) -> CommandResult {
         let mut phase = self.inner.phase.subscribe();
         loop {
             let current = tokio::select! {
@@ -1220,11 +1220,7 @@ impl SessionHandle {
             _ = cancelled.wait_for(|cancel| *cancel) => return Ok(false),
             input = ready => input?,
         };
-        let id = CommandId::from(
-            SystemIdGen
-                .next_id::<verona_model::id::CommandId>()
-                .to_string(),
-        );
+        let id = engine_command_id();
         self.dispatch(&id, Action::Message(Arc::new(input))).await?;
         Ok(true)
     }
@@ -1238,17 +1234,13 @@ impl SessionHandle {
     ///
     /// Returns the rejection when the writer cannot record the notice.
     pub async fn notify(&self, notice: Notice) -> Result<(), ErrorInfo> {
-        let id = CommandId::from(
-            SystemIdGen
-                .next_id::<verona_model::id::CommandId>()
-                .to_string(),
-        );
+        let id = engine_command_id();
         let input = Incoming::notice(notice)
             .map_err(|e| ErrorInfo::new(ErrorKind::Internal, ErrorChain::new(&e).to_string()))?;
         self.dispatch(&id, Action::Message(Arc::new(input))).await
     }
 
-    async fn dispatch(&self, command_id: &CommandId, action: Action) -> CommandResult {
+    async fn dispatch(&self, command_id: &ClientCommandId, action: Action) -> CommandResult {
         let action = Arc::new(action);
         loop {
             let mut phase = self.inner.phase.subscribe();
@@ -1344,7 +1336,7 @@ impl SessionHandle {
 
     fn dispatch_idle(
         &self,
-        id: &CommandId,
+        id: &ClientCommandId,
         action: &Action,
     ) -> Result<Option<Steering>, ErrorInfo> {
         let mut writer = self.inner.writer.blocking_lock();
@@ -1411,16 +1403,24 @@ impl SessionHandle {
     }
 }
 
+/// A fresh client command id for input that no client command carries: a
+/// host's notice or an interruptible prompt. It is the text of a generated
+/// `verona_model::id::CommandId`.
+fn engine_command_id() -> ClientCommandId {
+    let id: verona_model::id::CommandId = SystemIdGen.next_id();
+    ClientCommandId::new(id.to_string())
+}
+
 /// The callers waiting on each command a session is applying, by command
 /// ID. A retry of a command that is still being applied waits for the same
 /// answer instead of starting a second driver.
 #[derive(Debug, Default)]
-struct Submissions(Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>);
+struct Submissions(Mutex<BTreeMap<ClientCommandId, Vec<oneshot::Sender<CommandResult>>>>);
 
 impl Submissions {
     /// Add `reply` to the callers waiting on `id`. Returns true if no driver
     /// is applying `id` yet, in which case the caller must start one.
-    fn wait(&self, id: &CommandId, reply: oneshot::Sender<CommandResult>) -> bool {
+    fn wait(&self, id: &ClientCommandId, reply: oneshot::Sender<CommandResult>) -> bool {
         let mut waiting = lock(&self.0);
         if let Some(replies) = waiting.get_mut(id) {
             replies.push(reply);
@@ -1433,7 +1433,7 @@ impl Submissions {
 
     /// Send `result` to every caller waiting on `id`. A later submission of
     /// `id` starts a new driver.
-    fn answer(&self, id: &CommandId, result: &CommandResult) {
+    fn answer(&self, id: &ClientCommandId, result: &CommandResult) {
         let replies = lock(&self.0).remove(id).unwrap_or_default();
         for reply in replies {
             let _ = reply.send(result.clone());
@@ -1450,11 +1450,11 @@ impl Submissions {
 struct SubmitGuard {
     submissions: Arc<Submissions>,
     // Taken once the waiters are answered.
-    id: Option<CommandId>,
+    id: Option<ClientCommandId>,
 }
 
 impl SubmitGuard {
-    fn new(submissions: Arc<Submissions>, id: CommandId) -> Self {
+    fn new(submissions: Arc<Submissions>, id: ClientCommandId) -> Self {
         Self {
             submissions,
             id: Some(id),
@@ -1489,6 +1489,20 @@ enum Action {
 }
 
 #[cfg(test)]
+mod command_id_tests {
+    use super::*;
+
+    #[test]
+    fn an_engine_command_id_is_the_text_of_a_fresh_model_command_id() {
+        let ids = [engine_command_id(), engine_command_id()];
+        for id in &ids {
+            assert!(id.as_str().parse::<verona_model::id::CommandId>().is_ok());
+        }
+        assert_ne!(ids[0], ids[1]);
+    }
+}
+
+#[cfg(test)]
 mod submit_guard_tests {
     use super::*;
 
@@ -1502,7 +1516,7 @@ mod submit_guard_tests {
     #[test]
     fn a_dropped_guard_answers_every_waiter_with_an_internal_error() {
         let submissions = Arc::new(Submissions::default());
-        let id = CommandId::from("command/1");
+        let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
         let guard = SubmitGuard::new(submissions.clone(), id.clone());
@@ -1526,7 +1540,7 @@ mod submit_guard_tests {
     #[test]
     fn an_answered_guard_sends_the_result_to_every_waiter() {
         let submissions = Arc::new(Submissions::default());
-        let id = CommandId::from("command/1");
+        let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
         let guard = SubmitGuard::new(submissions.clone(), id.clone());
@@ -1548,7 +1562,7 @@ mod submit_guard_tests {
     )]
     async fn a_driver_that_panics_answers_its_waiters() {
         let submissions = Arc::new(Submissions::default());
-        let id = CommandId::from("command/1");
+        let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
         let guard = SubmitGuard::new(submissions, id);

@@ -1,10 +1,11 @@
 //! The commands a client sends. Owned by #96: Client event model.
 //!
 //! A [`ClientCommand`] pairs a [`Command`] with a client-chosen
-//! [`CommandId`]. The engine deduplicates a command submitted twice under the
-//! same id (spec 3.2), and names the id on the durable events the command
-//! causes, or on a [`Rejection`](crate::event::Rejection) if it does not carry
-//! the command out, so a client can match its commands to their effects.
+//! [`ClientCommandId`]. The engine deduplicates a command submitted twice
+//! under the same id (spec 3.2), and names the id on the durable events the
+//! command causes, or on a [`Rejection`](crate::event::Rejection) if it does
+//! not carry the command out, so a client can match its commands to their
+//! effects.
 //!
 //! Commands that change the session are recorded as events before they take
 //! effect (spec 3.1): a [`Command::SetControl`] shows up as a
@@ -46,15 +47,18 @@ use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
 use verona_types::{LineNumber, MediaType, ModelId, ProviderId, RoleId};
 
-use crate::event::ApprovalId;
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
+use crate::event::{ApprovalId, ApprovalIdSchema};
 
 verona_types::string_id! {
     /// A client-chosen id for one command, unique among that client's
     /// commands. Any string will do; a UUID is a good choice.
-    #[cfg_attr(test, derive(ts_rs::TS))]
+    // The schema and the TypeScript bindings keep the name `CommandId`, which
+    // clients already use. It is not the generated `verona_model::id::CommandId`.
+    #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CommandId"))]
     #[derive(JsonSchema)]
-    pub struct CommandId(String);
+    #[schemars(rename = "CommandId")]
+    pub struct ClientCommandId(String);
 }
 
 /// One command from a client.
@@ -62,7 +66,7 @@ verona_types::string_id! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClientCommand {
     /// The command's id. Submitting the same id again does nothing more.
-    pub id: CommandId,
+    pub id: ClientCommandId,
     /// What to do.
     pub command: Command,
 }
@@ -70,7 +74,7 @@ pub struct ClientCommand {
 impl ClientCommand {
     /// A command with the given id.
     #[must_use]
-    pub fn new(id: impl Into<CommandId>, command: Command) -> Self {
+    pub fn new(id: impl Into<ClientCommandId>, command: Command) -> Self {
         Self {
             id: id.into(),
             command,
@@ -147,6 +151,8 @@ pub enum Command {
         #[schemars(with = "SessionIdSchema")]
         session: SessionId,
         /// The request being answered.
+        #[cfg_attr(test, ts(as = "ApprovalIdSchema"))]
+        #[schemars(with = "ApprovalIdSchema")]
         approval: ApprovalId,
         /// The answer.
         answer: ApprovalAnswer,

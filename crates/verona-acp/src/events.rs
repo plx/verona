@@ -14,14 +14,15 @@ use verona_protocol::{
         ToolContent, ToolOutput,
     },
 };
-use verona_types::{BlockIndex, MediaType, RoleId};
+use verona_types::{ApprovalId, BlockIndex, MediaType, RoleId};
 
 /// Maintains the last durable cursor and the text already displayed for a live invocation.
 #[derive(Default)]
 pub(crate) struct Events {
     pub(crate) after: Seq,
     preview: BTreeMap<(InvocationId, BlockIndex), String>,
-    tools: BTreeSet<String>,
+    // The tool calls on show, each by the approval id that its operation gives.
+    tools: BTreeSet<ApprovalId>,
     // Internal invocations and completed live replies emit no further text.
     silent: BTreeSet<InvocationId>,
     previews_paused: bool,
@@ -37,7 +38,7 @@ impl Events {
         &mut self,
         question: &verona_protocol::wire::PendingApproval,
     ) -> Option<Value> {
-        let id = question.approval.as_str().to_owned();
+        let id = question.approval.clone();
         self.tools.insert(id.clone()).then(|| {
             json!({
                 "sessionUpdate":"tool_call", "toolCallId":id, "title":question.summary,
@@ -143,7 +144,7 @@ impl Events {
                 arguments,
                 ..
             } => {
-                let id = operation.to_string();
+                let id = ApprovalId::from(*operation);
                 let update = if self.tools.insert(id.clone()) {
                     "tool_call"
                 } else {
@@ -159,7 +160,7 @@ impl Events {
                 status,
                 result,
             } => {
-                self.tools.remove(&operation.to_string());
+                self.tools.remove(&ApprovalId::from(*operation));
                 let (content, locations) = tool_content(cwd, result);
                 let state = if matches!(status, ToolCallStatus::Succeeded) {
                     "completed"
@@ -323,12 +324,13 @@ mod tests {
     use super::*;
     use futures::executor::block_on;
     use proptest::prelude::*;
-    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::id::{IdGen, OperationId, SequentialIdGen};
     use verona_model::refs::Timestamp;
     use verona_protocol::command::LineRange;
     use verona_protocol::event::{
         DurableEvent, EphemeralEvent, ErrorKind, FileDiff, InvocationOutcome, StopReason, Usage,
     };
+    use verona_protocol::wire::PendingApproval;
 
     fn text(updates: Vec<Value>) -> String {
         updates
@@ -440,6 +442,52 @@ mod tests {
             let replay = render(&mut loaded, &start, true) + &render(&mut loaded, &finish, true);
             prop_assert_eq!(replay, expected);
             prop_assert_eq!((live.after, loaded.after), (Seq::new(9), Seq::new(9)));
+        }
+    }
+
+    #[test]
+    fn a_pending_approval_and_the_call_it_allows_are_one_tool_call() {
+        let ids = SequentialIdGen::new();
+        let operation: OperationId = ids.next_id();
+        let cwd = Path::new("/project");
+        let mut events = Events::default();
+        let question = PendingApproval {
+            approval: operation.into(),
+            tool: "shell".into(),
+            summary: "make".into(),
+            explanation: "Shell commands ask first.".into(),
+            suggested_rule: None,
+        };
+        let asked = events.pending(&question).expect("a new tool call");
+        assert_eq!(asked["sessionUpdate"], "tool_call");
+        assert_eq!(asked["toolCallId"], operation.to_string());
+        assert_eq!(events.pending(&question), None);
+
+        let started = events.durable(
+            &Durable::ToolCallStarted {
+                operation,
+                invocation: ids.next_id(),
+                call: "toolu_01".into(),
+                tool: "shell".into(),
+                arguments: json!({"command": "make"}),
+            },
+            cwd,
+            false,
+        );
+        let finished = events.durable(
+            &Durable::ToolCallFinished {
+                operation,
+                status: ToolCallStatus::Succeeded,
+                result: ToolOutput::text("done"),
+            },
+            cwd,
+            false,
+        );
+        for (update, status) in [(started, "in_progress"), (finished, "completed")] {
+            assert_eq!(update.len(), 1);
+            assert_eq!(update[0]["sessionUpdate"], "tool_call_update");
+            assert_eq!(update[0]["toolCallId"], asked["toolCallId"]);
+            assert_eq!(update[0]["status"], status);
         }
     }
 
