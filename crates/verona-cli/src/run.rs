@@ -14,7 +14,7 @@ use verona_model::id::{
 };
 use verona_protocol::{
     command::{ClientCommand, Command, Control, InputPart},
-    event::{ClientEvent, Durable, ErrorInfo, OutputPart, Rejection},
+    event::{ClientEvent, Durable, Ephemeral, ErrorInfo, OutputPart, Rejection},
 };
 use verona_types::escape::Escaped;
 
@@ -441,6 +441,8 @@ fn reply_text(output: &[OutputPart]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Writes the event as a line of stream JSON. In the other formats it keeps
+/// the candidate for the final reply and shows a live notice to the person.
 fn render_event(
     event: &ClientEvent,
     format: OutputFormat,
@@ -465,6 +467,13 @@ fn render_event(
             }
             _ => {}
         }
+    } else if let ClientEvent::Ephemeral(event) = event
+        && let Ephemeral::Notice(notice) = &event.event
+    {
+        // `eprintln!` would panic in the middle of the turn if nobody reads
+        // standard error any more. The turn does not need the notice.
+        let text = Escaped::line(&notice.text);
+        let _ = writeln!(std::io::stderr(), "verona run: {text}");
     }
     Ok(())
 }
