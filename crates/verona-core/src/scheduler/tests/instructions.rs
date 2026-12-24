@@ -8,6 +8,7 @@ use verona_config::{
     schema::Schema,
 };
 use verona_instructions::imports::{InstructionSettings, Precedence};
+use verona_instructions::layouts::HarnessHomes;
 use verona_instructions::{InstructionLoad, InstructionLoader, InstructionScope, SkippedFile};
 use verona_model::apply::AnyEvent;
 use verona_model::entry::Retention;
@@ -447,7 +448,7 @@ async fn a_file_that_read_may_not_show_without_asking_is_not_loaded() {
         ("imports/file.rs", ""),
     ])
     .settings(InstructionSettings {
-        external_imports: vec![listed],
+        external_imports: vec![listed.try_into().unwrap()],
         ..InstructionSettings::default()
     });
     let link = |target: &Path, path: &str| {
@@ -637,16 +638,28 @@ fn an_external_import_loads_unless_a_link_of_the_checkout_leads_to_it() {
     let checkout = Checkout::new(&[("CLAUDE.md", "Root rules. @listed.md")]);
     let link = checkout.root.join("listed.md");
     std::os::unix::fs::symlink(&notes, &link).unwrap();
-    for (entry, loads) in [(link, false), (notes, true)] {
-        let loader = checkout.loader.clone().with_settings(InstructionSettings {
-            external_imports: vec![entry],
+    // The home directory can be the project, or have links that lead there.
+    let aside = outside.join("aside.md");
+    std::os::unix::fs::symlink(&link, &aside).unwrap();
+    for (entry, home, loads) in [
+        (link, None, false),
+        (aside, None, false),
+        (notes, None, true),
+        ("~/listed.md".into(), Some(&checkout.root), false),
+        ("~/aside.md".into(), Some(&outside), false),
+        ("~/notes.key".into(), Some(&outside), true),
+    ] {
+        let homes = home.map_or_default(HarnessHomes::under);
+        let loader = checkout.loader.clone().with_harness_homes(homes);
+        let loader = loader.with_settings(InstructionSettings {
+            external_imports: vec![entry.clone().try_into().unwrap()],
             ..InstructionSettings::default()
         });
         let roots = Roots::new(&checkout.root).unwrap();
         let load = SchedulerConfig::default().load_instructions(&loader, &roots);
         let snapshot = load.unwrap().snapshot;
         assert!(snapshot.text.contains("Root rules."), "{snapshot:?}");
-        assert_eq!(snapshot.text.contains("Outside rules."), loads);
+        assert_eq!(snapshot.text.contains("Outside rules."), loads, "{entry:?}");
         assert_eq!(snapshot.skipped.is_empty(), loads, "{snapshot:?}");
     }
 }

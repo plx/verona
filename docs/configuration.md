@@ -910,7 +910,7 @@ A variable that a provider's `credentials.<provider>.env` list names holds a key
 Log levels cannot change a value's privacy or enable raw content logging.
 See [Add a diagnostic](logging.md) for the field policy and checks.
 
-Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, `~` in key file paths is not expanded, and `@~/` instruction imports are skipped. `verona doctor` reports the home directory it found.
+Verona finds your home directory one way for the default storage roots, `~` in permission rules, key file paths and `instructions.external_imports`, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, `~` in key file paths is not expanded, and `@~/` instruction imports and `~/` entries of `instructions.external_imports` are skipped. `verona doctor` reports the home directory it found.
 
 Verona reads a few other variables once, when it starts: `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for the other harnesses' directories, `SHELL` for the shell that runs commands, `PATH` to find language servers, and `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `GEMINI_BASE_URL` for provider endpoints. An empty value counts as unset, so an empty base-URL variable selects the provider's default endpoint. A relative `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `SHELL` is ignored, as a relative `HOME` is, and so is each relative entry in `PATH`. These rules decide only how Verona uses the values. They do not change the environment that commands inherit. [Environment snapshot](../crates/verona-config/src/env_snapshot.rs)
 
@@ -1110,10 +1110,10 @@ Verona reads user instructions first, then project instructions from the reposit
 [instructions]
 precedence = "agents_last"
 nested = true
-external_imports = ["/absolute/path/to/personal-instructions.md"]
+external_imports = ["~/notes/personal-instructions.md"]
 ```
 
-In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports when Verona has no [home directory](#environment-and-storage). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
+In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports and `~/` entries of `external_imports` when Verona has no [home directory](#environment-and-storage). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
@@ -1136,11 +1136,17 @@ When a session starts below the project root, the whole project counts as readab
 
 **Files that you list.** `external_imports` allows single files outside the project, for imports and for links. Only [host settings](#host-only-sections) count. A listed file loads whatever the `read` tool may do, as your own files do. An entry that leads through a link in the project allows nothing, because the checkout could point the link at another file.
 
+An entry is an absolute path, or `~/` followed by a path from your home directory. `~` means the same [home directory](#environment-and-storage) as in an `@~/` import, so `~/notes/rules.md` allows the file that `@~/notes/rules.md` names. Any other entry, such as a relative path, is a configuration error. No session starts until you correct it, even if it is in a project file, whose entries allow nothing. The error names the file and the entry:
+
+```text
+verona run: /home/me/.config/verona/config.toml:2:1 (user layer): key `instructions.external_imports`: "notes/rules.md" is neither an absolute path nor `~/` followed by a path
+```
+
 If the `AGENTS.md` of a project links to a file outside it, sessions start without that file until you list the target:
 
 ```toml
 [instructions]
-external_imports = ["/home/me/shared/AGENTS.md"]
+external_imports = ["~/shared/AGENTS.md"]
 ```
 
 Verona replaces the credentials that it knows in the text, as it does in the result of a tool. It [logs a warning](user-guide.md#understand-startup-warnings) for each file that it leaves out. `verona doctor` names the file and says why. A session that has recorded its prompt keeps it when you resume it.

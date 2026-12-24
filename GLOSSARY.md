@@ -385,6 +385,12 @@ Given and resolved paths are `PathBuf` or `&Path`.
 
 - **Given path**: the path as a tool argument or a user wrote it, relative
   or absolute.
+- **Absolute path**: a path that does not depend on a working directory, an
+  `AbsolutePath` (`crates/verona-types/src/path.rs`). It keeps the spelling it
+  was written with and is not canonical. A setting that holds it, such as a
+  manifest in `permissions.skill_grants`, refuses a relative path where the
+  setting is read. An entry of `instructions.external_imports` holds it too,
+  or a path that starts with `~/`.
 - **Normalized path**: a path whose `.` and `..` components were removed
   from its spelling, without touching the file system. Building a
   `NormalizedPath` (`crates/verona-types/src/path.rs`) does it, for `Roots`
@@ -1086,6 +1092,7 @@ by line, so every row keeps this format:
 | Filter for the paths the model may see | `PathVisibility` | `crates/verona-tools-fs/src/visibility.rs` |  |  |  |
 | Walk over the symbolic links in a path | `LinkWalk` | `crates/verona-types/src/links.rs` |  |  |  |
 | One path that resolving a path passes through | `Hop` | `crates/verona-types/src/links.rs` |  |  |  |
+| Absolute path, as it was written | `AbsolutePath` | `crates/verona-types/src/path.rs` |  | the path itself |  |
 | Lexically normalized path | `NormalizedPath` | `crates/verona-types/src/path.rs` |  |  |  |
 | Markdown file split into YAML front matter and body | `FrontMatter` | `crates/verona-types/src/front_matter.rs` |  |  |  |
 | BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |

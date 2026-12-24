@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use verona_types::{Blake3Digest, ByteSize};
+use verona_types::{AbsolutePath, Blake3Digest, ByteSize};
 
 use crate::discover::{
     Candidate, DiscoverError, Discovery, InstructionScope, SearchPlan, SkippedFile,
@@ -389,8 +389,9 @@ impl InstructionLoader {
     }
 
     /// Include the supplied host-level Claude and Codex instruction roots.
-    /// The home directory in `homes` is also where a leading `~` in an `@`
-    /// import points; without one, such imports are skipped.
+    /// The home directory in `homes` is also where a leading `~` points, in an
+    /// `@` import and in `external_imports`; without one, such imports and
+    /// entries are skipped.
     #[must_use]
     pub fn with_harness_homes(mut self, homes: crate::layouts::HarnessHomes) -> Self {
         self.harness_homes = homes;
@@ -481,10 +482,12 @@ impl InstructionLoader {
     }
 
     /// The files outside the project that the host lets an instruction file
-    /// lead to, as the host names them. An entry that is not absolute counts
-    /// for nothing and is left out.
-    pub fn external_imports(&self) -> impl Iterator<Item = &Path> {
-        self.import_settings.listed()
+    /// lead to, as the host names them, with `~` expanded. Without a home
+    /// directory, an entry that starts with `~` names no file and is left out.
+    /// A load reports it as skipped.
+    pub fn external_imports(&self) -> impl Iterator<Item = AbsolutePath> {
+        let home = self.harness_homes.home.as_deref();
+        self.import_settings.listed(home)
     }
 
     /// Loads the instruction files that apply to `path`, a file or directory

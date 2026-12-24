@@ -8,11 +8,14 @@ to `verona-instructions`.
   is listed in `external_imports` (`Reader::visit`, `src/imports.rs`).
   Only the host sets `external_imports`: the CLI takes it from the host
   layers (`instruction_settings`, `crates/verona-cli/src/settings.rs`).
+  `ExternalImport` refuses an entry that is neither absolute nor `~/` and a
+  path, so a bad one is an error of the settings and never a silent loss.
   ([GLOSSARY.md](GLOSSARY.md))
 - A file or setting that cannot be used is reported, as discovery and imports
   report a `SkippedFile` with its reason: a cycle, the depth limit, the byte
-  budget, a read error. Today `read` drops `external_imports` entries that are
-  not absolute or do not canonicalize, without a word (#770).
+  budget, a read error, no home directory for an entry with `~/`. Today `read`
+  drops `external_imports` entries that do not canonicalize, without a word
+  (#770).
 - Discovery walks the components of the resolved working directory and
   never traverses the file system, so a symlink loop cannot make it spin.
   A looped, dangling or non-regular file is skipped, and two names for one

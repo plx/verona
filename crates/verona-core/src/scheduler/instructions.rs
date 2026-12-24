@@ -212,6 +212,7 @@ impl Access {
             // An entry that cannot be resolved names no file. Neither does one
             // whose way leads through a link in the project, because the
             // checkout can point that link at any file.
+            let entry = entry.as_path();
             let (file, _) = resolve(entry).ok()?;
             let entered = first_inside(entry, &project).ok()?;
             entered.is_none_or(|name| name == file).then_some(file)

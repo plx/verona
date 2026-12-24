@@ -1430,8 +1430,9 @@ fn an_override_that_cannot_be_read_is_a_warning() {
 
 #[cfg(unix)]
 #[test]
-fn a_home_import_without_a_home_directory_is_a_warning() {
+fn a_home_path_without_a_home_directory_is_a_warning() {
     let setup = Setup::new();
+    setup.user_file("instructions.external_imports = ['~/listed.md']");
     let project = setup.root.join("project").canonicalize().unwrap();
     let path = project.join("CLAUDE.md");
     fs::write(&path, "Read @~/notes.md.").unwrap();
@@ -1445,6 +1446,12 @@ fn a_home_import_without_a_home_directory_is_a_warning() {
         instruction_checks(&checks),
         [
             ["layouts.claude.instruction", "ok", loaded.as_str()],
+            [
+                "layouts.instruction",
+                "warning",
+                "~/listed.md (an entry of `external_imports`, in the [instructions] settings, \
+                 needs a home directory)"
+            ],
             [
                 "layouts.instruction",
                 "warning",
