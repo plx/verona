@@ -25,6 +25,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 verona-content = { workspace = true }
 verona-types = { workspace = true }
+verona-tools = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

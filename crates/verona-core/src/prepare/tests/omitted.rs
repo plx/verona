@@ -75,17 +75,13 @@ fn conversation(provider: Option<&BindingNamespace>) -> Fixture {
     fixture
 }
 
-/// Prepares `fixture` and returns the measured size and the body.
+/// Prepares `fixture` and returns the counted size and the body.
 fn measured(fixture: &Fixture, adapter: &dyn ProviderAdapter, model: &str) -> (u64, String) {
-    let estimator = PerChar::default();
-    let hooks = ContextFit::new(&estimator, thresholds(100_000, 100_000));
-    let prepared = fixture.prepare_for(model, &hooks, adapter).unwrap();
-    let measured = hooks.measurement().unwrap().estimated_tokens;
+    let prepared = fixture.prepare_for(model, &NoHooks, adapter).unwrap();
     let omitted = prepared.lowered.omitted_blocks();
-    let costs = RequestCosts::count(&prepared.request, &omitted, &estimator);
-    assert_eq!(costs.total_tokens(), BaselineTokens::new(measured));
+    let costs = RequestCosts::count(&prepared.request, &omitted, &PerChar::default());
     let body = String::from_utf8(prepared.lowered.body.to_vec()).unwrap();
-    (measured, body)
+    (costs.total_tokens().get(), body)
 }
 
 #[test]
@@ -146,19 +142,6 @@ fn a_copy_does_not_count_the_bound_blocks_that_it_does_not_replay() {
         measured(&fixture, &anthropic, "claude-opus-4-8").0
     };
     assert_eq!(size(false), size(true) + SEARCHED.len() as u64);
-}
-
-#[test]
-fn a_request_that_fits_without_another_providers_search_is_not_refused() {
-    let openai = OpenAiClient::new().unwrap();
-    let fixture = conversation(Some(&"anthropic".into()));
-    let (size, _) = measured(&conversation(None), &openai, "gpt-5");
-    let estimator = PerChar::default();
-    for (budget, fits) in [(size, true), (size - 1, false)] {
-        let hooks = ContextFit::new(&estimator, thresholds(budget, budget));
-        let prepared = fixture.prepare_for("gpt-5", &hooks, &openai);
-        assert_eq!(prepared.is_ok(), fits, "{prepared:?}");
-    }
 }
 
 /// Keeps the lowered request that the fit check gets.

@@ -155,21 +155,19 @@ pub struct ShellTool {
     default_timeout: Duration,
     max_timeout: Duration,
     output_limit: ByteSize,
-    kill_grace: Duration,
     env: Vec<(OsString, OsString)>,
     description: String,
     egress: bool,
 }
 
 impl ShellTool {
-    /// A shell tool with the default timeouts, output cap and kill grace.
+    /// A shell tool with the default timeouts and output cap.
     #[must_use]
     pub fn new() -> Self {
         Self {
             default_timeout: DEFAULT_TIMEOUT,
             max_timeout: DEFAULT_MAX_TIMEOUT,
             output_limit: DEFAULT_OUTPUT_LIMIT,
-            kill_grace: DEFAULT_KILL_GRACE,
             env: Vec::new(),
             description: String::new(),
             egress: false,
@@ -434,7 +432,7 @@ impl Tool for ShellTool {
         let timeout = args.timeout_ms.map_or(self.default_timeout, Duration::from);
         spec = spec
             .timeout(timeout)
-            .kill_grace(self.kill_grace)
+            .kill_grace(DEFAULT_KILL_GRACE)
             .capture(CaptureMode::Combined)
             .limit(OutputLimit::new(
                 self.output_limit.to_usize().unwrap_or(usize::MAX),

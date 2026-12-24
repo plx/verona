@@ -9,8 +9,9 @@ use async_trait::async_trait;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use verona_model::id::{IdGen, OperationId, SequentialIdGen};
 use verona_tools::{
-    context::{ToolContext, test_operation_id},
+    context::ToolContext,
     meta::ToolMeta,
     registry::{ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
@@ -90,7 +91,7 @@ async fn qualified_names_dispatch_to_the_correct_session_source_and_preserve_hos
         .attach_source(second.clone(), SourceTrust::Untrusted, client)
         .await
         .expect("client");
-    let operation = test_operation_id(42);
+    let operation: OperationId = SequentialIdGen::new().next_id();
     let context = ToolContext::new(operation);
     for (name, expected, trust) in [
         ("plugin__search", "plugin", SourceTrust::Trusted),
@@ -304,7 +305,7 @@ async fn an_attached_source_cannot_replace_an_independent_tool() {
         registry.refresh_source(&fixed).await.expect("fixed"),
         SourceUpdate::Unchanged
     );
-    let operation = test_operation_id(1);
+    let operation: OperationId = SequentialIdGen::new().next_id();
     assert_eq!(
         registry
             .call(

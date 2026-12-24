@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -19,9 +19,7 @@ use verona_provider::http::{
 use verona_provider::ratelimit::{
     Limits, QuotaScope, RateLimitError, RateLimitKey, RateLimits, TokenBudget,
 };
-use verona_provider::retry::{
-    AttemptOutcome, AttemptRecord, DelaySource, GiveUpReason, RetryPolicy, Retryable,
-};
+use verona_provider::retry::{DelaySource, GiveUpReason, RetryPolicy, Retryable};
 use verona_types::time::{ManualClock, Timestamp};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -42,31 +40,6 @@ enum Seen {
         status: Option<u16>,
         reason: GiveUpReason,
     },
-}
-
-fn recorder(log: &Mutex<Vec<Seen>>) -> impl FnMut(&AttemptRecord<'_, HttpError>) + '_ {
-    |record| {
-        let seen = match &record.outcome {
-            AttemptOutcome::Succeeded => Seen::Ok(record.attempt),
-            AttemptOutcome::Retrying {
-                error,
-                delay,
-                source,
-            } => Seen::Retry {
-                attempt: record.attempt,
-                status: error.status().map(|s| s.as_u16()),
-                timeout: matches!(error, HttpError::FirstByteTimeout { .. }),
-                delay: *delay,
-                source: *source,
-            },
-            AttemptOutcome::GaveUp { error, reason } => Seen::GaveUp {
-                attempt: record.attempt,
-                status: error.status().map(|s| s.as_u16()),
-                reason: *reason,
-            },
-        };
-        log.lock().expect("log lock").push(seen);
-    }
 }
 
 fn client(config: HttpConfig) -> HttpClient {
@@ -97,24 +70,56 @@ async fn respond(server: &MockServer, times: u64, response: ResponseTemplate) {
         .await;
 }
 
-async fn call(client: &HttpClient, url: &str, log: &Mutex<Vec<Seen>>) -> Result<String, HttpError> {
-    policy()
-        .run(
-            |_attempt| async {
-                let response = client.send(client.post(url).body("{}")).await?;
-                response
-                    .text_limited(1024)
-                    .await
-                    .map_err(|error| match error {
-                        BodyError::Read(error) => error,
-                        BodyError::TooLarge { limit } => {
-                            panic!("test bodies stay within {limit} bytes")
-                        }
-                    })
-            },
-            recorder(log),
-        )
+async fn send(client: &HttpClient, url: &str) -> Result<String, HttpError> {
+    let response = client.send(client.post(url).body("{}")).await?;
+    response
+        .text_limited(1024)
         .await
+        .map_err(|error| match error {
+            BodyError::Read(error) => error,
+            BodyError::TooLarge { limit } => {
+                panic!("test bodies stay within {limit} bytes")
+            }
+        })
+}
+
+/// Sends until the policy's schedule stops, as the engine does, and records
+/// each attempt in `log`.
+async fn call(client: &HttpClient, url: &str, log: &mut Vec<Seen>) -> Result<String, HttpError> {
+    let policy = policy();
+    let mut schedule = policy.schedule();
+    let mut attempt = 1;
+    loop {
+        let error = match send(client, url).await {
+            Ok(body) => {
+                log.push(Seen::Ok(attempt));
+                return Ok(body);
+            }
+            Err(error) => error,
+        };
+        let status = error.status().map(|s| s.as_u16());
+        match schedule.after_failure(&error, false) {
+            Ok((delay, source)) => {
+                log.push(Seen::Retry {
+                    attempt,
+                    status,
+                    timeout: matches!(error, HttpError::FirstByteTimeout { .. }),
+                    delay,
+                    source,
+                });
+                tokio::time::sleep(delay).await;
+                attempt += 1;
+            }
+            Err(reason) => {
+                log.push(Seen::GaveUp {
+                    attempt,
+                    status,
+                    reason,
+                });
+                return Err(error);
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -137,9 +142,9 @@ async fn rate_limit_honors_retry_after() {
 
     let client = client(HttpConfig::default());
     let url = format!("{}/v1/messages", server.uri());
-    let log = Mutex::new(Vec::new());
+    let mut log = Vec::new();
     let started = std::time::Instant::now();
-    let body = call(&client, &url, &log)
+    let body = call(&client, &url, &mut log)
         .await
         .expect("second attempt succeeds");
 
@@ -149,7 +154,7 @@ async fn rate_limit_honors_retry_after() {
         "waited for retry-after"
     );
     assert_eq!(
-        *log.lock().expect("log lock"),
+        log,
         [
             Seen::Retry {
                 attempt: 1,
@@ -277,14 +282,14 @@ async fn overloaded_and_unavailable_back_off() {
 
     let client = client(HttpConfig::default());
     let url = format!("{}/v1/messages", server.uri());
-    let log = Mutex::new(Vec::new());
-    let body = call(&client, &url, &log)
+    let mut log = Vec::new();
+    let body = call(&client, &url, &mut log)
         .await
         .expect("third attempt succeeds");
 
     assert_eq!(body, "done");
     assert_eq!(
-        *log.lock().expect("log lock"),
+        log,
         [
             Seen::Retry {
                 attempt: 1,
@@ -330,14 +335,14 @@ async fn first_byte_timeout_is_retried() {
         ..HttpConfig::default()
     });
     let url = format!("{}/v1/messages", server.uri());
-    let log = Mutex::new(Vec::new());
-    let body = call(&client, &url, &log)
+    let mut log = Vec::new();
+    let body = call(&client, &url, &mut log)
         .await
         .expect("second attempt succeeds");
 
     assert_eq!(body, "done");
     assert_eq!(
-        *log.lock().expect("log lock"),
+        log,
         [
             Seen::Retry {
                 attempt: 1,
@@ -365,8 +370,8 @@ async fn client_errors_are_not_retried() {
 
     let client = client(HttpConfig::default());
     let url = format!("{}/v1/messages", server.uri());
-    let log = Mutex::new(Vec::new());
-    let error = call(&client, &url, &log).await.expect_err("400 fails");
+    let mut log = Vec::new();
+    let error = call(&client, &url, &mut log).await.expect_err("400 fails");
 
     assert_eq!(error.request_id(), Some(&"req_bad".into()));
     let HttpError::Status(status) = &error else {
@@ -374,7 +379,7 @@ async fn client_errors_are_not_retried() {
     };
     assert_eq!(status.body, r#"{"error":"bad request"}"#);
     assert_eq!(
-        *log.lock().expect("log lock"),
+        log,
         [Seen::GaveUp {
             attempt: 1,
             status: Some(400),

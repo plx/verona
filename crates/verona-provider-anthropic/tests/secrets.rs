@@ -109,17 +109,19 @@ async fn rejected(
         jitter: false,
         ..RetryPolicy::default()
     };
-    policy
-        .run(
-            |_| async {
-                let mut events = collect(client, request.clone(), bearer.clone()).await;
-                assert_eq!(events.len(), 1);
-                events.pop().expect("one error")
-            },
-            (),
-        )
-        .await
-        .expect_err("the server refuses the bearer")
+    let mut schedule = policy.schedule();
+    loop {
+        let mut events = collect(client, request.clone(), bearer.clone()).await;
+        assert_eq!(events.len(), 1);
+        let error = events
+            .pop()
+            .expect("one error")
+            .expect_err("the server refuses the bearer");
+        let Ok((delay, _)) = schedule.after_failure(&error, false) else {
+            return error;
+        };
+        tokio::time::sleep(delay).await;
+    }
 }
 
 /// Collects everything `tracing` writes, for the no-secrets test.
@@ -311,7 +313,7 @@ fn check_diagnostics(logs: &str) {
     assert_eq!(
         by_target["verona_provider::retry"],
         [
-            json!({"message":"attempt failed, retrying", "attempt":1, "delay":1_000_000, "source":"Backoff"}),
+            json!({"message":"attempt failed, retry allowed", "attempt":1, "delay":1_000_000, "source":"Backoff"}),
             json!({"message":"attempt failed, giving up", "attempt":2, "reason":"NotRetryable"}),
         ]
     );

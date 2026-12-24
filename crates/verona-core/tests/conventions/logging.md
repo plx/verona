@@ -103,7 +103,7 @@ remove. Preserve the level, useful distinctions and non-diagnostic behavior.
 
 | Owner | Site | Events and old fields |
 | --- | --- | --- |
-| #1068 | `provider/retry.rs`, `RetryPolicy::run` | Three DEBUG events. Success, retry and give-up have a numeric attempt. Delay, source and reason use Debug. |
+| #1068 | `provider/retry.rs`, retry loop | Three DEBUG events. Success, retry and give-up have a numeric attempt. Delay, source and reason use Debug. |
 | #1068 | `provider/sse.rs`, `SseStream::poll_next` | One DEBUG message for an incomplete final event. |
 | #1068 | `provider-anthropic/client.rs`, `AnthropicClient::stream` | Three DEBUG events. Sending includes model and URL, failure includes model and error, response start includes model and request ID. An absent ID is an empty string. |
 | #1069 | `exec/shell_tool.rs`, `ShellTool::call` | One DEBUG event with operation ID, description and timeout. |

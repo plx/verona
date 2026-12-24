@@ -7,9 +7,9 @@ use verona_tokens::{
     estimator::{TokenEstimate, TokenizerFamily},
 };
 
-/// One bounded cache per live agent or fit checker. Never save this in a
-/// session snapshot. Only the family and actual bytes of each text fragment
-/// determine its tokenization, even if a projection keeps the same entry id.
+/// One bounded cache per live agent. Never save this in a session snapshot.
+/// Only the family and actual bytes of each text fragment determine its
+/// tokenization, even if a projection keeps the same entry id.
 #[derive(Debug)]
 pub(crate) struct RequestCounter(CountCache);
 
@@ -77,7 +77,41 @@ mod tests {
     use verona_content::item::{Item, Role};
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_provider::request::{RequestItem, SystemBlock};
-    use verona_tokens::{estimator::EstimatorRegistry, heuristic::HeuristicEstimator};
+    use verona_tokens::{
+        estimator::EstimatorRegistry, heuristic::HeuristicEstimator, testing::PerChar,
+    };
+
+    /// A miss is a text that the estimator had to count.
+    #[test]
+    fn repeated_measurements_of_an_unchanged_request_reuse_the_entry_count() {
+        let estimator = PerChar::default();
+        let omitted = OmittedBlocks::default();
+        let counter = RequestCounter::default();
+        let mut request = CanonicalRequest::new("fixture-model");
+        request.items.push(RequestItem::new(
+            entry_source(SequentialIdGen::new().next_id()),
+            Item::text(Role::User, "synthetic fixture text"),
+        ));
+
+        let first = counter.measure(&request, &omitted, &estimator);
+        assert_eq!(counter.stats().misses, 1);
+        assert_eq!(counter.measure(&request, &omitted, &estimator), first);
+        assert_eq!(counter.stats().misses, 1, "the entry was counted again");
+
+        request.items.push(request.items[0].clone());
+        let copied = counter.measure(&request, &omitted, &estimator);
+        assert!(copied.total_tokens() > first.total_tokens());
+        assert_eq!(counter.stats().misses, 1, "the copy was counted again");
+
+        // A projection can change while its entry identity stays the same.
+        request.items[1].item = Item::text(Role::User, "a different rendering");
+        let changed = counter.measure(&request, &omitted, &estimator);
+        assert_eq!(counter.stats().misses, 2, "the change was not counted");
+
+        let fresh = RequestCounter::default();
+        assert_eq!(fresh.measure(&request, &omitted, &estimator), changed);
+        assert_eq!(fresh.stats().misses, 2, "a fresh counter counts everything");
+    }
 
     #[test]
     fn heuristic_is_direct_and_the_least_recent_tokenization_is_evicted() {

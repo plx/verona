@@ -30,6 +30,14 @@ fn responses(log: &str) -> Vec<Value> {
         .collect()
 }
 
+/// What the engine's retry schedule decided, in order.
+fn decisions(log: &str) -> Vec<Value> {
+    records(log)
+        .filter(|e| e["target"] == "verona_provider::retry")
+        .map(|mut e| e["fields"].take())
+        .collect()
+}
+
 #[tokio::test]
 async fn retries_share_a_tag_but_resume_starts_fresh_and_keeps_error_detail_out_of_logs() {
     let fixture = Fixture::new();
@@ -84,6 +92,12 @@ async fn retries_share_a_tag_but_resume_starts_fresh_and_keeps_error_detail_out_
     let tag = limited["request_id"].as_str().unwrap();
     assert!(tag.starts_with("tag:"));
     assert_eq!(success["request_id"], tag);
+    assert_eq!(
+        decisions(&retry),
+        [json!({
+            "message": "attempt failed, retry allowed", "attempt": 1, "delay": 0, "source": "RetryAfter"
+        })]
+    );
 
     let resumed = capture(
         fixture.subcommand(&url, "sessions").args([
@@ -118,6 +132,10 @@ async fn retries_share_a_tag_but_resume_starts_fresh_and_keeps_error_detail_out_
     };
     assert_eq!(denied["status"], 401);
     assert_eq!(denied["kind"], "auth");
+    assert_eq!(
+        decisions(&failure),
+        [json!({"message": "attempt failed, giving up", "attempt": 1, "reason": "NotRetryable"})]
+    );
     let next = denied["request_id"].as_str().unwrap();
     assert!(next.starts_with("tag:"));
     assert_ne!(next, tag);
