@@ -556,6 +556,15 @@ async fn a_client_hears_why_a_session_cannot_be_read() {
             place(&|path| symlink(&socket, path)),
             "unable to open database file",
         ),
+        // SQLite would wait for a writer before it opens a named pipe.
+        (
+            place(&|path| {
+                let made = std::process::Command::new("mkfifo").arg(path).status()?;
+                assert!(made.success(), "mkfifo failed");
+                Ok(())
+            }),
+            "unable to open database file",
+        ),
         // The system cannot say what is behind a link to itself.
         (
             place(&|path| symlink(path, path)),

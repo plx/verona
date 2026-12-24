@@ -58,11 +58,22 @@ fn an_opener_gives_the_reason_without_the_path() {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test helper that ends at once, and no crate here makes a pipe on macOS"
+)]
+fn mkfifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
+#[cfg(unix)]
 #[test]
 fn only_a_missing_file_means_that_a_session_was_never_created() {
     use std::{
         error::Error,
-        fs, io,
+        fs::{self, File},
+        io,
         os::unix::{fs::symlink, net::UnixListener},
         sync::Arc,
     };
@@ -96,7 +107,13 @@ fn only_a_missing_file_means_that_a_session_was_never_created() {
     let bound = dir.path().join("socket");
     let _listener = UnixListener::bind(&bound).unwrap();
     let socket = |path: &Path| symlink(&bound, path).unwrap();
-    let unreadable: [&dyn Fn(&Path); 3] = [&link_to_itself, &directory, &socket];
+    // A test must not hang if the store opens the pipe. This keeps a writer,
+    // which is what SQLite would wait for.
+    let pipe = dir.path().join("pipe");
+    mkfifo(&pipe);
+    let _writer = File::options().read(true).write(true).open(&pipe).unwrap();
+    let named_pipe = |path: &Path| symlink(&pipe, path).unwrap();
+    let unreadable: [&dyn Fn(&Path); 4] = [&link_to_itself, &directory, &socket, &named_pipe];
     for place in unreadable {
         let session: SessionId = SystemIdGen.next_id();
         let path = store.session_path(&session);
@@ -117,6 +134,10 @@ fn only_a_missing_file_means_that_a_session_was_never_created() {
         // Only the link to itself cannot be checked. The error then has the
         // system's own error as its source.
         let refused = fs::metadata(&path).err();
+        if refused.is_none() {
+            let reason = ": Error code 14: unable to open database file";
+            assert!(shown.ends_with(reason), "{shown}");
+        }
         assert_eq!(refused.is_some(), matches!(error, JournalError::Check(_)));
         let source = error.source().and_then(|e| e.downcast_ref::<io::Error>());
         assert_eq!(
