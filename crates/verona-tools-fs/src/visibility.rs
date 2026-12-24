@@ -173,6 +173,14 @@ impl PathVisibility {
         Self::from_ignore_files(Vec::new())
     }
 
+    /// Whether this hides nothing at all, as [`everything`](Self::everything)
+    /// does. The path of a link that loops may be shown then too, so ask before
+    /// you follow the links for [`exclusion_of`](Self::exclusion_of).
+    #[must_use]
+    pub const fn hides_nothing(&self) -> bool {
+        self.ignore_files.is_empty()
+    }
+
     /// Refuses a hidden path that a tool was handed.
     ///
     /// The tools that read or change one file ask as soon as they have
@@ -275,7 +283,7 @@ impl PathVisibility {
     /// Whether nothing in `env` is hidden, whatever its path, because no
     /// ignore file is listed or none can be read there.
     fn hides_nothing_in(&self, env: &dyn Environment) -> bool {
-        self.ignore_files.is_empty() || !env.has_host_files()
+        self.hides_nothing() || !env.has_host_files()
     }
 
     /// How a path is hidden whose links the caller has followed already, or

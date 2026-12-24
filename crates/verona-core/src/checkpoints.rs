@@ -419,6 +419,9 @@ impl<S: CheckpointStore> Checkpoints<S> {
 /// to its file, as they do.
 impl<S: CheckpointStore> VisiblePaths for Checkpoints<S> {
     fn shows(&self, path: &CheckpointPath) -> Result<bool, EvidenceError> {
+        if self.visibility.hides_nothing() {
+            return Ok(true);
+        }
         let root = self.files.root();
         let roots = Roots::new(root).map_err(|error| CheckpointError::Backend(error.into()))?;
         let Ok(hops) = link_hops(root, &root.join(path)) else {

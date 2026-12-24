@@ -150,3 +150,14 @@ fn a_notice_leaves_out_a_path_that_leads_to_a_hidden_file() {
         "{text}"
     );
 }
+
+/// With no ignore files, the file tools check no link, so a loop hides nothing.
+#[cfg(unix)]
+#[test]
+fn a_filter_that_hides_nothing_leaves_every_path_in_the_notice() {
+    let looped = |project: &Project| {
+        std::os::unix::fs::symlink("loop", project.root.join("loop")).unwrap();
+    };
+    let text = rewind_with(PathVisibility::everything(), |_| {}, looped).unwrap();
+    assert!(text.contains(r#"[\"loop\"]"#), "{text}");
+}
