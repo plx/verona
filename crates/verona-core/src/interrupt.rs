@@ -13,7 +13,7 @@ use verona_model::apply::Payload;
 use verona_model::control::{CancellationRequested, CancellationTarget};
 use verona_model::id::{InvocationId, MessageId};
 use verona_model::refs::{ActorRef, EventRef};
-use verona_protocol::command::{CommandId, Control};
+use verona_protocol::command::{ClientCommandId, Control};
 
 use crate::controls::SettingsError;
 use crate::r#loop::AgentLoop;
@@ -52,7 +52,7 @@ enum Action {
 
 #[derive(Debug)]
 struct Command {
-    id: Option<CommandId>,
+    id: Option<ClientCommandId>,
     action: Action,
 }
 
@@ -70,7 +70,7 @@ impl Steering {
     pub async fn send(
         &self,
         item: Item,
-        id: Option<CommandId>,
+        id: Option<ClientCommandId>,
     ) -> Result<MessageId, SteeringError> {
         self.send_input(
             std::sync::Arc::new(crate::inputs::Incoming::plain(item)),
@@ -82,7 +82,7 @@ impl Steering {
     pub(crate) async fn send_input(
         &self,
         input: std::sync::Arc<crate::inputs::Incoming>,
-        id: Option<CommandId>,
+        id: Option<ClientCommandId>,
     ) -> Result<MessageId, SteeringError> {
         self.request(id, |reply| Action::Message(input, reply))
             .await
@@ -94,7 +94,7 @@ impl Steering {
     /// # Errors
     ///
     /// If the run ended or the request could not be committed.
-    pub async fn interrupt(&self, id: Option<CommandId>) -> Result<EventRef, SteeringError> {
+    pub async fn interrupt(&self, id: Option<ClientCommandId>) -> Result<EventRef, SteeringError> {
         self.request(id, Action::Interrupt).await
     }
 
@@ -106,7 +106,7 @@ impl Steering {
     pub async fn set_control(
         &self,
         control: Control,
-        id: Option<CommandId>,
+        id: Option<ClientCommandId>,
     ) -> Result<EventRef, SteeringError> {
         self.request(id, |reply| Action::SetControl(control, reply))
             .await
@@ -131,7 +131,7 @@ impl Steering {
 
     async fn request<T>(
         &self,
-        id: Option<CommandId>,
+        id: Option<ClientCommandId>,
         action: impl FnOnce(Reply<T>) -> Action,
     ) -> Result<T, SteeringError> {
         let (reply, response) = oneshot::channel();

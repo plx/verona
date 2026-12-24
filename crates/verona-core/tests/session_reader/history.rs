@@ -344,7 +344,7 @@ fn invisible_transitions_need_no_objects_but_visible_messages_require_their_own(
     s.receive_user_message(&Item::text(Role::User, "Earlier"))
         .unwrap();
     let mid = s.head();
-    let id = s.with_command(&CommandId::from("editor/α:2"), |s| {
+    let id = s.with_command(&ClientCommandId::from("editor/α:2"), |s| {
         s.receive_user_message(&Item::text(Role::User, "Selected"))
             .unwrap()
     });
@@ -372,7 +372,7 @@ fn invisible_transitions_need_no_objects_but_visible_messages_require_their_own(
     };
     assert_eq!(event.seq, receipt);
     assert_eq!(event.id, reader.events(mid, receipt).unwrap()[0].id);
-    assert_eq!(event.command, Some(CommandId::from("editor/α:2")));
+    assert_eq!(event.command, Some(ClientCommandId::from("editor/α:2")));
     assert!(matches!(
         reader.transcript(from, through),
         Err(ApiError::Object(ObjectError::NotFound(_)))

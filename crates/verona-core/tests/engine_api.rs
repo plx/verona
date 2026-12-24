@@ -738,7 +738,7 @@ async fn an_approval_answer_reaches_the_active_writer_and_a_late_client_sees_the
         "answer-1",
         Command::AnswerApproval {
             session: handle.id(),
-            approval: questions[0].id.as_str().into(),
+            approval: questions[0].id.clone(),
             answer: ApprovalAnswer::Deny {
                 message: Some("No".into()),
             },
@@ -1186,7 +1186,7 @@ async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
                 format!("answer-{i}"),
                 Command::AnswerApproval {
                     session: handle.id(),
-                    approval: question.id.as_str().into(),
+                    approval: question.id.clone(),
                     answer: ApprovalAnswer::AllowOnce,
                 },
             ))

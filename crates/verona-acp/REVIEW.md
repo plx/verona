@@ -38,10 +38,11 @@ Agent Client Protocol adapter between an editor and a served project.
   tool result for the editor gets its own arm. Protocol enums keep
   `#[non_exhaustive]`, so the arms stay.
 - A permission request's `toolCallId` is the approval id, and a started call's
-  is the operation id. They name one call only because verona-core builds every
-  approval id from the operation id's text, so a new approval site does the
-  same. Today each site writes that by hand, and ACP keys `Events.tools` by
-  `String` (#780). ([GLOSSARY.md](GLOSSARY.md))
+  is the operation id. They name one call only because verona-core makes every
+  approval id with `From<OperationId>`, and `Events.tools` uses the same
+  conversion. A new approval site does too
+  (`a_pending_approval_and_the_call_it_allows_are_one_tool_call`).
+  ([GLOSSARY.md](GLOSSARY.md))
 - A tool call's ACP `kind` comes from metadata the tool declares. Today
   [`tool_kind`](src/events.rs) still looks up built-in names (#766).
 - `just acp-conformance` passes for a change to ACP behavior. It runs in

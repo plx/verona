@@ -85,6 +85,9 @@
 //! for secrets: both derive `Debug`, and both display the value. Use
 //! [`secret::Secret`] for a credential.
 
+mod approval;
+pub use approval::ApprovalId;
+
 mod byte_size;
 pub use byte_size::{ApproximateByteSize, ByteSize};
 

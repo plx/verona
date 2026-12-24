@@ -26,10 +26,9 @@ to `verona-sandbox`.
   neither remembered nor a fallback. Plan mode gets the read profile and no
   egress, bypass never widens the writable root, and a proxy and a retry grant
   never combine. Invalid settings or a failed probe are errors
-  (`Settings::open`), never an unconfined shell. An answer is matched to its
-  operation by `OperationId`, not by string equality. Today `bind_egress` and
-  `approved_retry` compare the answer's id with the operation id's text
-  (#780).
+  (`Settings::open`), never an unconfined shell. `answers` (`src/lib.rs`)
+  matches an answer to its operation with `ApprovalId::from`, not by comparing
+  strings, for both `bind_egress` and `approved_retry`.
 - The workspace root and the retry directory are pinned by canonical path,
   device and inode, and the worker checks them again before and after it
   installs the policy. The worker path is absolute and outside the workspace.

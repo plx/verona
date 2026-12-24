@@ -66,7 +66,7 @@ use verona_model::id::{OperationId, Seq, SessionId};
 use crate::{
     command::{COMMANDS, ClientCommand, CommandMethod, Interaction},
     event::{
-        ApprovalId, ClientEvent, ErrorInfo, Rejection,
+        ApprovalId, ApprovalIdSchema, ClientEvent, ErrorInfo, Rejection,
         model_schema::{OperationIdSchema, SeqSchema, SessionIdSchema},
     },
 };
@@ -176,6 +176,8 @@ pub struct Subscribe {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PendingApproval {
     /// ID to pass to `session/answer_approval`.
+    #[cfg_attr(test, ts(as = "ApprovalIdSchema"))]
+    #[schemars(with = "ApprovalIdSchema")]
     pub approval: ApprovalId,
     /// Full tool name.
     pub tool: String,

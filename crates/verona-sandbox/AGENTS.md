@@ -22,9 +22,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   offline and require `Sandbox::probe` at startup (`Settings::open` does
   both). Never fall back to an unconfined shell after either step fails.
 - `Ask` egress and a write retry need a live `AllowOnce` answer for this
-  operation that is neither remembered nor a fallback. Today
-  `bind_egress` and `approved_retry` compare the answer's id with the
-  operation id's text (#780).
+  operation that is neither remembered nor a fallback. Match an answer to
+  its operation only with `answers` (`crates/verona-sandbox/src/lib.rs`).
 - Plan mode gets the read profile and no egress, bypass never widens the
   writable root, and a proxy and a retry grant never combine.
 - Change the worker arguments (`--verona-nono-v2-*`) in `Sandbox::bind`,
@@ -42,8 +41,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- The operation id is `verona_model`'s `OperationId`, and its match with
-  `ApprovalOutcome.id` compares text until #780. A domain is an exact
+- The operation id is `verona_model`'s `OperationId`, which converts to the
+  `verona_types::ApprovalId` of `ApprovalOutcome.id`. A domain is an exact
   lowercase `String` that `valid_domain` checks; check every new domain
   input the same way.
 

@@ -25,7 +25,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   workers and outside `std::sync::Mutex` guards. From async code, read a
   session through `SessionReader::offload`.
 - Take the times and ids the journal records from `SessionEnv`. Today
-  `SessionHandle::notify` and `send_interruptible_prompt` mint client
+  `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).
 - Choose adapter behavior from what the adapter declares, such as
   `ProviderAdapter::dialect`, never from its id. Take a recorded
@@ -49,9 +49,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
   An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
   ids (`SessionEnv::for_project`).
-- The client's command id is `verona-protocol`'s `CommandId`, imported as
-  `ClientCommandId`, and `Approvals` keys approvals by `String`. #780 types
-  both.
+- The client's command id is `verona-protocol`'s `ClientCommandId`. Make an
+  `ApprovalId` with `From<OperationId>`, never from text.
 - Use `BilledTokens` and `Millis` in `Quota`.
 
 ## Tests

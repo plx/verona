@@ -52,7 +52,7 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::session::SessionCreated;
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
-use verona_protocol::command::CommandId as ClientCommandId;
+use verona_protocol::command::ClientCommandId;
 use verona_store::journal::{Journal, JournalError};
 use verona_store::layout::ProjectStore;
 use verona_store::objects::{ObjectError, ObjectStore};
@@ -268,6 +268,12 @@ impl SessionError {
         matches!(self, Self::HeadMoved { .. })
     }
 }
+
+/// The envelope's extension field for the client's own command id. The
+/// generated `command_id` stands next to it (spec 3.2).
+/// [`Session::with_command`] stamps both on each commit, and a repeated
+/// command is found through this one.
+pub(crate) const CLIENT_COMMAND_ID: &str = "client_command_id";
 
 /// One session: the single writer of its journal, and the state derived
 /// from it (spec 3.1, 14.1).
@@ -527,7 +533,7 @@ impl Session {
             let mut extensions = Map::new();
             let command_id = self.command.as_ref().map(|(model, client)| {
                 extensions.insert(
-                    "client_command_id".into(),
+                    CLIENT_COMMAND_ID.into(),
                     serde_json::Value::String(client.as_str().to_owned()),
                 );
                 *model
