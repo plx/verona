@@ -151,7 +151,9 @@ fn stop_replies_respect_explicit_termination_and_pass_feedback() {
     );
 }
 
-/// What interpreters write when the script does not exist.
+/// What `python3`, `dash` and `perl` write when the script does not exist, and
+/// one text in capitals. The line of `perl` is cut before its second text, so
+/// that each text also counts alone.
 const MISSING: [&str; 4] = [
     "python3: can't open file '/hooks/stop.py': [Errno 2] No such file or directory",
     "sh: 0: cannot open stop.sh: No such file",
@@ -194,7 +196,8 @@ fn a_stop_command_that_refuses_with_exit_2_asks_for_a_turn() {
     }
 }
 
-/// Claude Code has the exception only where exit 2 asks for more work.
+/// Of these events, Claude Code has the exception only at `UserPromptSubmit`,
+/// for the hook of a plugin. There the run already fails.
 #[test]
 fn exit_2_without_a_script_keeps_its_meaning_at_the_other_events() {
     for stderr in MISSING {
