@@ -77,8 +77,9 @@ Shared terms and the Types table are in the
   `crates/verona-core/src/api/engine/children.rs`), with its own journal and
   writer, run as `ChildRole.role` (default `child`) within `ChildLimits`.
   `EngineBuilder::preambles` builds its preamble for the model that it starts
-  on, as for every new session. Messages between the two are journaled on both
-  sides under one `MessageId`.
+  on, as for every new session, and for the tools on its list. The engine adds
+  `tool_search` and `call_tool` if a tool on the list is deferred. Messages
+  between the two are journaled on both sides under one `MessageId`.
 - **Transcript**: `SessionReader::transcript`
   (`crates/verona-core/src/api/transcript.rs`), the client's durable events
   rebuilt from journal events and immutable objects alone, through the

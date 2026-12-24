@@ -27,6 +27,16 @@ use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
 use verona_types::secret::Secret;
 
+#[test]
+fn the_guidance_names_only_declared_scope_tools() {
+    assert_eq!(scope_guidance(|_| true), SCOPE_GUIDANCE);
+    assert_eq!(
+        scope_guidance(|name| ["scope_finish", "scope_retry", "scope_fold"].contains(&name)),
+        "Use scope_finish to close the current attempt and tell the parent what it needs to continue. A rejected finish leaves the attempt open so you can revise it. Use scope_retry for another try at the same goal."
+    );
+    assert_eq!(scope_guidance(|name| name == "scope_note"), "");
+}
+
 struct Read;
 #[async_trait]
 impl Tool for Read {

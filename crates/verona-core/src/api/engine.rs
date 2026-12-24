@@ -187,8 +187,13 @@ impl EngineBuilder {
     /// outage, the model is the fallback that can serve the session, or without
     /// one the model that serves it after the outage. A session that no provider
     /// can serve at all gets the preamble of the setup. Return equal preambles
-    /// for sessions on one model, so that they share a cached prefix. If the
-    /// setup has scope tools, call [`RequestPreamble::declare_scope_tools`].
+    /// for sessions on one model with the same [`NewSession::tools`], so that
+    /// they share a cached prefix. If the setup has scope tools, call
+    /// [`RequestPreamble::declare_scope_tools`].
+    ///
+    /// The preamble can defer a tool that a child is limited to. The child then
+    /// also gets `tool_search` and `call_tool`, which reach no tool outside its
+    /// limit (#1330).
     ///
     /// `build` runs on a blocking thread. Its error is the reason that the
     /// session could not start.

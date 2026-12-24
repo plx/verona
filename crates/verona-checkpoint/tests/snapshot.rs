@@ -29,7 +29,7 @@ use verona_model::{
     workspace::{Workspace, WorkspaceHistory, WorkspaceRef},
 };
 use verona_store::objects::{MemoryObjectStore, ObjectError, ObjectStore};
-use verona_types::{IgnoreFileName, MediaType, error::ErrorChain};
+use verona_types::{IgnoreFileName, MediaType, NormalizedPath, error::ErrorChain};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -918,4 +918,223 @@ fn a_restore_with_other_ignore_files_keeps_what_the_capture_excluded() {
     assert!(store.restore(&saved).is_err());
     assert_eq!(p.read("file"), b"after");
     assert_eq!(p.read("added"), b"after");
+}
+
+/// The paths that `store` captures now, without the ignore files.
+fn captured(store: &GitCheckpoints, empty: &Snapshot) -> Vec<String> {
+    let saved = store.snapshot().unwrap();
+    let paths = store.changed_paths(empty, &saved).unwrap();
+    let names = paths.iter().map(|path| path.to_str().unwrap().to_owned());
+    names.filter(|path| !path.contains("ignore")).collect()
+}
+
+/// A checkpoint leaves out what the file tools hide, also when the case or the
+/// composition of the name differs, for tracked and untracked files alike.
+#[test]
+fn patterns_ignore_case_where_the_host_does() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    let empty = p.store().snapshot().unwrap();
+    p.write(
+        ".veronaignore",
+        "Secrets/\n*.PEM\n!Public.pem\n/sub/\u{e9}tude\n[[:upper:]]1\n",
+    );
+    p.write(".other-ignore", "PRIVATE\n");
+    for tracked in ["secrets/tracked", "public.pem"] {
+        p.write(tracked, "x");
+    }
+    git(&p.root, &["add", "."]);
+    for name in ["secrets/deep/new", "server.pem", "a1", "private", "plain"] {
+        p.write(name, "x");
+    }
+    p.write("sub/E\u{301}tude", "x");
+    let store = p.store().with_ignore_files(vec![
+        IgnoreFileName::default(),
+        IgnoreFileName::new(".other-ignore").unwrap(),
+    ]);
+    assert_eq!(
+        captured(&store.clone().case_insensitive(true), &empty),
+        ["plain", "public.pem"]
+    );
+    if p.root.join(".VERONAIGNORE").exists() {
+        // A volume that ignores case decides what the option leaves open.
+        return;
+    }
+    assert_eq!(
+        captured(&store.case_insensitive(false), &empty),
+        [
+            "a1",
+            "plain",
+            "private",
+            "public.pem",
+            "secrets/deep/new",
+            "secrets/tracked",
+            "server.pem",
+            "sub/E\u{301}tude",
+        ]
+    );
+}
+
+/// Folding turns `ß` into `ss`, which is in no range that holds `ß`, and it
+/// can turn a range around.
+#[test]
+fn ignoring_case_captures_nothing_that_the_pattern_excludes_as_written() {
+    for (pattern, name) in [
+        ("[\u{c0}-\u{df}]*.txt", "\u{df}.txt"),
+        ("[\u{c0}-\u{17f}]*.txt", "\u{17f}.txt"),
+        ("[!a-z]*.txt", "\u{df}.txt"),
+    ] {
+        for ignores_case in [false, true] {
+            let p = Project::new();
+            let store = p.store().case_insensitive(ignores_case);
+            let empty = store.snapshot().unwrap();
+            p.write(".veronaignore", format!("{pattern}\n"));
+            p.write(name, "x");
+            p.write("plain", "x");
+            assert_eq!(captured(&store, &empty), ["plain"], "{pattern}");
+        }
+    }
+}
+
+/// `[ſ-À]` is the wrong way round, and folding would turn it right.
+#[test]
+fn an_invalid_pattern_fails_the_capture_and_names_its_line() {
+    for ignores_case in [false, true] {
+        let p = Project::new();
+        p.write(".veronaignore", "fine\n[\u{17f}-\u{c0}]*.txt\n");
+        let store = p.store().case_insensitive(ignores_case);
+        let error = store.snapshot().unwrap_err();
+        assert!(
+            matches!(&error, CheckpointError::IgnoreRules { name, .. } if name == ".veronaignore"),
+            "{error:?}"
+        );
+        let chain = ErrorChain::new(&error).to_string();
+        assert!(
+            chain.starts_with(
+                "reading checkpoint ignore rules in .veronaignore: line 2 is not a valid pattern: "
+            ),
+            "{chain}"
+        );
+    }
+}
+
+/// A workspace that finds its ignore file under another case ignores case,
+/// whatever the host does by default. Two names for one file look the same as
+/// that, and two files do not.
+#[cfg(unix)]
+#[test]
+fn patterns_ignore_case_where_the_workspace_does() {
+    for same_file in [true, false] {
+        let p = Project::new();
+        let store = p.store().case_insensitive(false);
+        let empty = store.snapshot().unwrap();
+        p.write(".veronaignore", "Secrets/\n.VERONAIGNORE\n");
+        let other = p.root.join(".VERONAIGNORE");
+        if other.exists() {
+            // A volume that ignores case, where there can be only one.
+            return;
+        }
+        if same_file {
+            fs::hard_link(p.root.join(".veronaignore"), other).unwrap();
+        } else {
+            fs::write(other, "").unwrap();
+        }
+        p.write("secrets/key", "x");
+        p.write("plain", "x");
+        let expected: &[&str] = if same_file {
+            &["plain"]
+        } else {
+            &["plain", "secrets/key"]
+        };
+        assert_eq!(captured(&store, &empty), expected);
+    }
+}
+
+/// Earlier versions captured a file whose case differs from its pattern, as a
+/// store does that matches case. The rest of such a checkpoint is restored.
+#[test]
+fn an_earlier_checkpoint_restores_all_but_the_files_that_are_hidden_now() {
+    let p = Project::new();
+    p.write(".veronaignore", "Secrets/\n");
+    for name in ["secrets/changed", "secrets/removed", "file"] {
+        p.write(name, "before");
+    }
+    if p.root.join(".VERONAIGNORE").exists() {
+        // Only an earlier version takes such a checkpoint on this volume. The
+        // pattern here is then as the capture sees it.
+        p.write(".veronaignore", "");
+    }
+    let saved = p.store().case_insensitive(false).snapshot().unwrap();
+    p.write(".veronaignore", "Secrets/\n");
+    p.write("secrets/changed", "after");
+    fs::remove_file(p.root.join("secrets/removed")).unwrap();
+    for name in ["secrets/added", "file", "added"] {
+        p.write(name, "after");
+    }
+    let store = p.store().case_insensitive(true);
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("file"), b"before");
+    assert!(!p.root.join("added").exists());
+    // Nothing below the hidden directory is replaced, created or removed.
+    assert_eq!(p.read("secrets/changed"), b"after");
+    assert!(!p.root.join("secrets/removed").exists());
+    assert_eq!(p.read("secrets/added"), b"after");
+
+    // A file that is excluded as written still stops the restore, since the
+    // rules changed after the capture.
+    p.write(".veronaignore", "Secrets/\nfile\n");
+    p.write("file", "after");
+    let error = store.restore(&saved).unwrap_err();
+    assert!(
+        matches!(&error, CheckpointError::Obstructed { path } if path == Path::new("file")),
+        "{error:?}"
+    );
+    assert_eq!(p.read("file"), b"after");
+}
+
+/// The default on a real disk. CI runs this on macOS, where Git lists a
+/// tracked file as its index spells it and the disk has another case.
+#[test]
+fn a_checkpoint_follows_the_case_rule_of_the_disk() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    let empty = p.store().snapshot().unwrap();
+    p.write(".veronaignore", "Vault/\n*.key\n!KEEP.key\n\u{c9}tude\n");
+    for name in ["VAULT/tracked", "Plain"] {
+        p.write(name, "before");
+    }
+    git(&p.root, &["add", "."]);
+    // By way of another name, since the two are one directory on some disks.
+    fs::rename(p.root.join("VAULT"), p.root.join("moving")).unwrap();
+    fs::rename(p.root.join("moving"), p.root.join("vault")).unwrap();
+    for name in ["vault/new", "some.key", "keep.key", "e\u{301}tude"] {
+        p.write(name, "before");
+    }
+    let disk_ignores_case = p.root.join("VAULT").exists();
+    let ignores_case = disk_ignores_case || NormalizedPath::HOST_IGNORES_CASE;
+    let store = p.store();
+    let paths = captured(&store, &empty);
+    if !ignores_case {
+        // On a disk that tells case apart, `vault` is another directory.
+        assert_eq!(
+            paths,
+            ["Plain", "e\u{301}tude", "vault/new", "vault/tracked"]
+        );
+        return;
+    }
+    assert_eq!(paths, ["Plain", "keep.key"]);
+
+    let saved = store.snapshot().unwrap();
+    for name in ["Plain", "keep.key", "vault/tracked", "vault/new"] {
+        p.write(name, "after");
+    }
+    store.restore(&saved).unwrap();
+    for (name, expected) in [
+        ("Plain", "before"),
+        ("keep.key", "before"),
+        ("vault/tracked", "after"),
+        ("vault/new", "after"),
+    ] {
+        assert_eq!(p.read(name), expected.as_bytes(), "{name}");
+    }
 }
