@@ -76,8 +76,9 @@
 //!   an error: the suggestions that `read` makes, and the diagnostics after an
 //!   edit.
 //! - [`PathVisibility::exclusion_of`] is for a caller that has followed the
-//!   links already, with the path policy in `verona-permissions`: the `lsp`
-//!   tool.
+//!   links already: the `lsp` tool, with the path policy in
+//!   `verona-permissions`, and the notice after a rewind, which names changed
+//!   files (`verona-core`, #1374).
 //! - [`PathVisibility::reason_to_refuse`] is for the scheduler in
 //!   `verona-core`, which refuses a call that names a hidden path before it
 //!   asks anyone to approve it (#873).
@@ -170,6 +171,14 @@ impl PathVisibility {
     #[must_use]
     pub const fn everything() -> Self {
         Self::from_ignore_files(Vec::new())
+    }
+
+    /// Whether this hides nothing at all, as [`everything`](Self::everything)
+    /// does. The path of a link that loops may be shown then too, so ask before
+    /// you follow the links for [`exclusion_of`](Self::exclusion_of).
+    #[must_use]
+    pub const fn hides_nothing(&self) -> bool {
+        self.ignore_files.is_empty()
     }
 
     /// Refuses a hidden path that a tool was handed.
@@ -274,7 +283,7 @@ impl PathVisibility {
     /// Whether nothing in `env` is hidden, whatever its path, because no
     /// ignore file is listed or none can be read there.
     fn hides_nothing_in(&self, env: &dyn Environment) -> bool {
-        self.ignore_files.is_empty() || !env.has_host_files()
+        self.hides_nothing() || !env.has_host_files()
     }
 
     /// How a path is hidden whose links the caller has followed already, or

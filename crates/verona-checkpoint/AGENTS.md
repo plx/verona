@@ -30,6 +30,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `tree::relative` and the decoding of `Snapshot.skipped` both check.
 - Keep the cause of a failed capture in `Evidence::capture_error`, and of a
   missing path list in `Evidence::paths_error`, so `verona-core` can log it.
+- Pass each path that `Evidence` gives the model through `VisiblePaths`.
 - Return `Ok(None)` from `git::inspect` (`crates/verona-checkpoint/src/git.rs`)
   only when discovery finds no repository. Return any other failure as the
   `InspectError` variant for its step, with the Git error as its source.

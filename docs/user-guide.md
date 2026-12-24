@@ -895,9 +895,12 @@ workspace when the agent must not reach them at all.
 
 An embedding application passes one `PathVisibility` value to every tool,
 through `with_visibility` or the tool's configuration, and to the scheduler,
-in `SchedulerConfig::visibility`. File checkpoints have a list of ignore files
-of their own, which also holds only `.veronaignore` by default and applies only
-at the workspace root.
+in `SchedulerConfig::visibility`. One that takes file checkpoints also passes it
+to `Checkpoints::new`, so that
+[the notice after a rewind](workspace-references.md#using-a-session) names no
+excluded file. File checkpoints have a list of ignore files of their own, which
+also holds only `.veronaignore` by default and applies only at the workspace
+root.
 [What gets captured](../crates/verona-checkpoint/README.md#what-gets-captured)
 
 ## Changes to files you have read

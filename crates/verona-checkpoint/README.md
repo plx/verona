@@ -121,7 +121,9 @@ Such a checkpoint still restores. A file that one of these versions would have
 captured stays as it is: `restore` neither replaces nor recreates it, and
 restores all the others. It does the same if you add the patterns after the
 capture. A list of changes since such a checkpoint names the file, because only
-one of the two trees has it.
+one of the two trees has it. The list is for a person. The
+[notice for the model](../../docs/workspace-references.md#using-a-session)
+leaves the file out.
 
 With a pattern such as `*/` in an ignore file, earlier versions left out the
 files at the workspace root. `restore` leaves alone those that were there at the
