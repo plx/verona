@@ -157,7 +157,7 @@ async fn resource(web: &MockServer, revoked: Arc<AtomicBool>, rejected: Arc<Atom
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a plain blocking client plays the browser"
+    reason = "a plain blocking client plays the browser, on a thread whose requests are bounded by LIMIT"
 )]
 fn browser(prompts: Arc<AtomicUsize>) -> impl Fn(&Url) -> Result<(), OAuthError> {
     move |url| {

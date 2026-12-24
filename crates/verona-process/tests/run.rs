@@ -2,7 +2,7 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests build the std commands that verona_process::run takes, and check for perl with a short run"
+    reason = "the tests build the std commands that verona_process::run takes, check for perl with a short run, and join the thread that runs a command"
 )]
 
 use std::path::Path;

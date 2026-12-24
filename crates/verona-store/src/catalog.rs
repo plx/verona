@@ -1054,6 +1054,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the two writers, and recv_timeout bounds its wait for the read"
+    )]
     fn an_update_waiting_for_another_connection_leaves_this_catalog_usable() {
         use std::sync::{Arc, mpsc};
 

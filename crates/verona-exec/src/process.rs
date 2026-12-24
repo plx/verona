@@ -498,6 +498,10 @@ pub async fn run(
     // A process that left the tree could hold stdin open without reading
     // it, so the feeder is aborted however `run` ends, including when its
     // future is dropped.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "AbortOnDropHandle owns the feeder"
+    )]
     let stdin_task = match (&spec.stdin, child.stdin().take()) {
         (Stdin::Bytes(bytes), Some(pipe)) => Some(AbortOnDropHandle::new(tokio::spawn(
             feed_stdin(pipe, bytes.clone()),
@@ -505,6 +509,10 @@ pub async fn run(
         _ => None,
     };
     let (stop_capture, stop) = oneshot::channel();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`run` awaits the pump, which also stops when `stop_capture` is dropped with `run`"
+    )]
     let mut capture = tokio::spawn(output::pump(
         child.stdout().take(),
         child.stderr().take(),
@@ -767,6 +775,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the command")]
     async fn cancel_with_a_channel() {
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
         let spec = CommandSpec::program("sleep", ["30"]);

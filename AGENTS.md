@@ -42,6 +42,14 @@ tracks the build, and each task issue names the crate and files it owns.
   `thiserror` type, never `Result<_, String>` or `Result<_, &'static str>`.
   The conventions test follows type aliases to find these. Only `verona-cli`
   uses `anyhow`, and `deny.toml` rejects it elsewhere.
+- Build a Tokio runtime only in `crates/verona-cli/src/runtime.rs`, and use
+  `#[tokio::test]` in a test. Code that can use neither, such as the script
+  worker or a test inside `proptest!`, goes in
+  [R11's list](crates/verona-core/tests/conventions/rules/r11.rs) with its
+  reason.
+- Something owns the handle of each spawned task or thread, such as a
+  `JoinSet` or an `AbortOnDropHandle`. The `#[expect]` on the spawn names the
+  owner or says why detaching is correct.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.

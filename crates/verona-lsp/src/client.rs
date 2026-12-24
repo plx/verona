@@ -169,6 +169,7 @@ impl Client {
         let (activity, _) = watch::channel(Activity::default());
         let tx = connection.clone();
         let status = activity.clone();
+        #[expect(clippy::disallowed_methods, reason = "held in an AbortOnDropHandle")]
         let writer = tokio::spawn(async move {
             // `tx` keeps the queue open, so only a failed write ends this task.
             // Record the failure before dropping `outgoing`, so that a sender
@@ -181,6 +182,7 @@ impl Client {
         let rx = connection.clone();
         let status = activity.clone();
         let folders = options.folders.clone();
+        #[expect(clippy::disallowed_methods, reason = "held in an AbortOnDropHandle")]
         let reader = tokio::spawn(async move {
             let mut input = BufReader::new(stdout);
             let reason = loop {

@@ -40,7 +40,7 @@ fn fields(bytes: &[u8]) -> BTreeMap<String, String> {
 #[tokio::test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "a plain blocking client plays the browser"
+    reason = "a plain blocking client plays the browser, on a thread that the test joins"
 )]
 async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() {
     let server = MockServer::start().await;
@@ -406,7 +406,7 @@ async fn rejected_refresh_preserves_grant_and_omits_server_text_from_errors() {
 #[tokio::test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "a plain blocking client plays the browser"
+    reason = "a plain blocking client plays the browser, on a thread that the test joins"
 )]
 async fn a_state_bound_denial_does_not_exchange_or_store_a_bearer_token() {
     let issuer = MockServer::start().await;

@@ -143,6 +143,10 @@ impl Connection {
         };
         let cancel = service.cancellation_token();
         let subscription_closed = service.cancellation_token();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Connection holds the handle, and dropping it cancels the service, which ends the monitor"
+        )]
         let monitor = tokio::spawn(async move {
             let notifications = async {
                 if let Some(mut subscription) = subscription {

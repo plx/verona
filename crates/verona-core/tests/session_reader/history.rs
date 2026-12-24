@@ -241,6 +241,7 @@ impl Journal for Advancing {
         clippy::unwrap_in_result,
         reason = "a test double fails the test instead of returning an error to the code under test"
     )]
+    #[expect(clippy::disallowed_methods, reason = "the function joins the thread")]
     fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
         let env = self.0.clone();
         let id = *session;

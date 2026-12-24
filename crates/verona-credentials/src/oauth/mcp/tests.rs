@@ -85,7 +85,7 @@ fn advertised_target(base: &str) -> Target {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a plain blocking client plays the browser"
+    reason = "a plain blocking client plays the browser, on a thread that the caller joins"
 )]
 fn callback(url: &Url, expected_client: &str, issuer: Option<&str>) -> thread::JoinHandle<u16> {
     let args = form(url.query().unwrap().as_bytes());
