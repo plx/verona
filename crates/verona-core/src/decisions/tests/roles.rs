@@ -328,15 +328,18 @@ async fn a_refused_or_unusable_snap_answer_logs_why_the_backend_gives_up() {
     const PRIVATE: &str = "synthetic-private";
     let state = DecisionState::builder().section("Log", PRIVATE).build();
     let questions = [DecisionQuestion::yes_no("Did it pass?").unwrap()];
-    for (status, failure) in [
-        (401, SubqFailure::Unauthorized),
-        (402, SubqFailure::InsufficientCredits),
-        (403, SubqFailure::Forbidden),
-        (200, SubqFailure::InvalidResponse),
+    // The backend stops reading a reply that is over its limit.
+    let oversized = PRIVATE.repeat(1 << 18);
+    for (status, body, failure) in [
+        (401, PRIVATE, SubqFailure::Unauthorized),
+        (402, PRIVATE, SubqFailure::InsufficientCredits),
+        (403, PRIVATE, SubqFailure::Forbidden),
+        (200, PRIVATE, SubqFailure::InvalidResponse),
+        (200, &oversized, SubqFailure::InvalidResponse),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).set_body_string(PRIVATE))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
             .expect(1)
             .mount(&server)
             .await;
