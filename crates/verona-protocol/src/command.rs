@@ -384,10 +384,10 @@ impl From<LineRange> for verona_types::LineRange {
     }
 }
 
-/// The wire form of a [`LineRange`], before it is checked. It also gives the
+/// The two integers that a [`LineRange`] serializes as. They also give the
 /// schema and the TypeScript type.
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline)]
 struct LineRangeFields {
@@ -410,7 +410,14 @@ impl From<LineRange> for LineRangeFields {
 
 impl<'de> Deserialize<'de> for LineRange {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let LineRangeFields { start, end } = LineRangeFields::deserialize(deserializer)?;
+        /// The unchecked wire form.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Unchecked {
+            start: u64,
+            end: u64,
+        }
+        let Unchecked { start, end } = Unchecked::deserialize(deserializer)?;
         Self::new(start, end).ok_or_else(|| {
             serde::de::Error::custom(format_args!(
                 "line range {start}-{end} must start at line 1 or later and not end before it starts"
@@ -932,6 +939,18 @@ mod tests {
         }
         let extra = json!({"start": 1, "end": 2, "column": 4});
         assert!(serde_json::from_value::<LineRange>(extra).is_err());
+        // An invalid-params reply sends these texts to the client.
+        for (lines, message) in [
+            (
+                json!(5),
+                "invalid type: integer `5`, expected struct Unchecked",
+            ),
+            (json!({"start": 1}), "missing field `end`"),
+        ] {
+            let part = json!({"kind": "attachment_path", "path": "a.rs", "lines": lines});
+            let error = serde_json::from_value::<InputPart>(part).unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[test]
