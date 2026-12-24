@@ -29,6 +29,7 @@ verona-prompt = { workspace = true }
 verona-script = { workspace = true }
 verona-skills = { workspace = true }
 verona-hooks = { workspace = true }
+verona-instructions = { workspace = true }
 verona-context = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-fs = { workspace = true }

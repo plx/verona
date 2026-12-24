@@ -68,7 +68,7 @@ async fn resource_server(issuer: &str) -> MockServer {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "a plain blocking client reads the fixture server's metadata"
+    reason = "a plain blocking client reads the fixture server's small metadata document whole"
 )]
 fn advertised_target(base: &str) -> Target {
     let metadata: serde_json::Value =

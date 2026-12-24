@@ -1,11 +1,11 @@
 # Scoped Agent Harness: Core Data Model
-## Draft 0.3, revision 6: 16 December 2026
+## Draft 0.3, revision 7: 23 December 2026
 
 **Status:** Accepted as the basis for implementation on 10 December 2026. Type declarations and operations below are illustrative interfaces, not an implemented library. This draft supersedes 0.2. Changes from here on are made by editing this file, with the reason recorded in the change that makes them.
 
 ## 0. What changed since 0.2
 
-Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. Revision 5 fills gaps that the first implementation found: the stored form of an event (3.2), payloads for the session events (3.8), cancellation requests and the operation events (12.1, 12.2), the transfer of an operation to another session (12.2), and message presentation as a derived fact (12.3). Revision 6 records the wire dialect an invocation input was lowered in, so that replay chooses conversation rules by format and not by adapter ID (13.1). The list of changes from 0.1 to 0.2 is in draft 0.2.
+Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. Revision 5 fills gaps that the first implementation found: the stored form of an event (3.2), payloads for the session events (3.8), cancellation requests and the operation events (12.1, 12.2), the transfer of an operation to another session (12.2), and message presentation as a derived fact (12.3). Revision 6 records the wire dialect an invocation input was lowered in, so that replay chooses conversation rules by format and not by adapter ID (13.1). Revision 7 says how the message that shows the facts of a finishing decision is recorded (7), and that a retry in place of a result does not count it as work of the parent (8.5). The list of changes from 0.1 to 0.2 is in draft 0.2.
 
 - **Decided:** answered in discussion.
 - **Trial:** adopted as the starting point, with a named fallback if it goes badly (18.3).
@@ -746,6 +746,8 @@ The mode can be set separately for each kind of decision: tool permissions, life
 
 **The finishing decision.** Whether to keep going, prune and keep going, continue as a fresh attempt, or finish is one decision. It is better made with the facts in view: the current pressure tier (10.1) and the operations still outstanding under the attempt (12.2). The harness supplies both when it invites or receives such a proposal, and `informed_by` records what was shown. When to prefer each option is a question for experiments (18.3).
 
+The harness shows these facts in a **scope status message**, and adds a newer one when they change. The message is a `content` entry with the attempt as its `origin_attempt_id`. Its first source is the fixed object that marks it as a status message. Its second is an object with an `informed_by` record, and the outstanding operations follow. That record leaves out `pressure`: the message states only the tier, and the invocation that shows it names the measurement in `included_source_refs` (13.1). A reader recognizes the message by its sources, which a model cannot set, and not by its text.
+
 **Justification.** For enter and succeed, the verdict answers one question: is this goal justified by the goal beneath it? For a tool action under review, the question is the same with the action in place of the goal. Two details matter for a reviewing policy.
 
 - The stack beneath the root is authored by the model. An unjustified goal can make an unjustified action look reasonable. Reviewing pushes, and not only actions, closes that gap: each goal must chain back to a goal the user set.
@@ -925,6 +927,8 @@ Putting the lesson before `open(A2)` instead would leave it outside the region r
 Carry can intentionally remain parent-visible, but that should be an explicit choice.
 
 `retry_of` is a provenance relationship, not a placement instruction. If the parent has already progressed beyond A1's returned result, retrying at A1's old position is a rewind of that intervening parent work. Require an explicit checkpoint and show that rewind in history. A new attempt later in the context can share the same purpose without deleting anything.
+
+Some entries after the result are not such work: what the retry carries (4.6), the model output that asks for the retry, and a scope status message (7), which the harness writes and not the parent. A retry in place of the result removes the status message, because it describes the parent, and the harness adds one for the new attempt. Any other entry there still needs the rewind, even next to a status message.
 
 ### 8.6 Rewind and retroactive fold
 

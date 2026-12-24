@@ -2,11 +2,10 @@
 
 use verona_content::item::{Item, Role};
 use verona_model::apply::Payload;
-use verona_model::entry::EntryBody;
 use verona_model::id::{AttemptId, InvocationId, ObjectRef};
 use verona_model::invocation::InvocationInput;
 use verona_model::pressure::{PressureMeasured, PressureTier};
-use verona_model::proposal::InformedBy;
+use verona_model::proposal::{InformedBy, ScopeStatus};
 use verona_model::refs::{ActorRef, SourceRef};
 use verona_model::transition::{Append, NewEntry, append};
 use verona_model::tree::Path;
@@ -16,30 +15,12 @@ use crate::controls::read_object;
 use crate::r#loop::LoopError;
 use crate::session::{EventDraft, Session};
 
-const NOTICE_SOURCE: &[u8] = b"Verona scope finishing decision inputs v1";
 const PRESSURE_SOURCE: &[u8] = b"Verona scope finishing pressure v1";
 
-fn latest(path: &Path, attempt: AttemptId) -> Option<(ObjectRef, ObjectRef)> {
-    let marker = ObjectRef::of(NOTICE_SOURCE);
-    path.iter_rev().find_map(|entry| {
-        let EntryBody::Content {
-            content_ref,
-            source_refs,
-            origin_attempt_id: Some(origin),
-            ..
-        } = &entry.body
-        else {
-            return None;
-        };
-        match source_refs.as_slice() {
-            [
-                SourceRef::Object { object: tag },
-                SourceRef::Object { object: inputs },
-                ..,
-            ] if *origin == attempt && *tag == marker => Some((*content_ref, *inputs)),
-            _ => None,
-        }
-    })
+fn latest(path: &Path, attempt: AttemptId) -> Option<ScopeStatus> {
+    path.iter_rev()
+        .filter_map(|entry| ScopeStatus::of(&entry.body))
+        .find(|status| status.attempt_id == attempt)
 }
 
 /// Stage an entry only when the visible facts change. The request, including
@@ -82,21 +63,15 @@ pub(crate) fn notice(
     );
     let content_ref = session.put_json(&item)?;
     let path = state.context.head().ok_or(LoopError::NoEpoch)?;
-    if !refresh && latest(path, top.attempt_id).is_some_and(|(content, _)| content == content_ref) {
+    if !refresh && latest(path, top.attempt_id).is_some_and(|s| s.content_ref == content_ref) {
         return Ok(None);
     }
-    let reference = session.put_json(&inputs)?;
-    let marker = session.put(&verona_types::MediaType::TEXT_UTF8, NOTICE_SOURCE)?;
-    let mut sources = vec![
-        SourceRef::Object { object: marker },
-        SourceRef::Object { object: reference },
-    ];
-    sources.extend(
-        inputs
-            .outstanding_operations
-            .into_iter()
-            .map(|operation_id| SourceRef::Operation { operation_id }),
-    );
+    let status = ScopeStatus {
+        attempt_id: top.attempt_id,
+        content_ref,
+        informed_by_ref: session.put_json(&inputs)?,
+    };
+    session.put(&verona_types::MediaType::TEXT_UTF8, ScopeStatus::MARKER)?;
     let id = session.next_id();
     let tx = append(
         state,
@@ -105,12 +80,7 @@ pub(crate) fn notice(
             revision_id: session.next_id(),
             added: vec![NewEntry::new(
                 session.next_id(),
-                EntryBody::Content {
-                    content_ref,
-                    source_refs: sources,
-                    origin_attempt_id: Some(top.attempt_id),
-                    protocol_group_id: None,
-                },
+                status.into_body(inputs.outstanding_operations),
             )],
             defined_by: session.event_ref(id),
         },
@@ -172,10 +142,10 @@ pub(crate) fn shown_inputs(
         .context
         .revision(record.input.context_revision_id)
         .and_then(|revision| state.context.tree()?.path_to(revision.head));
-    let Some((_, object)) = snapshot.as_ref().and_then(|path| latest(path, attempt)) else {
+    let Some(status) = snapshot.as_ref().and_then(|path| latest(path, attempt)) else {
         return Ok(None);
     };
-    let mut facts: InformedBy = read_object(s, object)?;
+    let mut facts: InformedBy = read_object(s, status.informed_by_ref)?;
     // Older inputs carried their evidence only on the context entry.
     if let [
         ..,
