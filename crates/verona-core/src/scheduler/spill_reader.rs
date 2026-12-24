@@ -21,7 +21,7 @@ use crate::session::Session;
 use verona_store::objects::ObjectError;
 use verona_types::error::ErrorChain;
 
-pub(super) const NAME: &str = "read_spill";
+pub(crate) const NAME: &str = "read_spill";
 const PAGE_BYTES: usize = 32 * 1024;
 const SOURCE: PreambleSource<'static> = PreambleSource::Builtin("read_spill");
 

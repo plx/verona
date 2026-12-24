@@ -1,4 +1,4 @@
-//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276, #1371).
+//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276, #1328, #1371).
 
 mod arguments;
 mod discovery;
@@ -19,11 +19,17 @@ use thiserror::Error;
 use verona_types::FrontMatter;
 
 /// Host information for resolving tool complements, MCP server selections and model names.
-/// Populate this with the host's available tools and the models that short names stand for.
+/// Populate this with every tool that a child session can have and the models
+/// that short names stand for.
 #[derive(Debug, Default)]
 pub struct Sources {
-    /// Available Verona tool names used when importing a deny-list without an allow-list.
+    /// The Verona tools that the host registers. A deny-list without an
+    /// allow-list allows these and [`Self::engine_tools`], except the denied ones.
     pub tools: BTreeSet<String>,
+    /// The tools that the engine adds itself. The importer maps a Claude Code
+    /// name, `Agent`, only to the child tools, so a deny-list can also use the
+    /// Verona names of these tools (#1328).
+    pub engine_tools: BTreeSet<String>,
     /// The models that this host resolves short names to, such as `sonnet`.
     /// [`agent()`] looks here first. A name that is not here can still be a full
     /// Claude model ID or `inherit`. Any other name refuses the profile.
@@ -317,10 +323,12 @@ pub fn agent(
     let mut allowed = allow
         .map(|r| tools::names("tools", &r, sources, &mut warnings))
         .transpose()?;
-    if let Some(deny) = deny {
-        let denied = tools::names("disallowedTools", &deny, sources, &mut warnings)?;
+    let denied = deny
+        .map(|r| tools::names("disallowedTools", &r, sources, &mut warnings))
+        .transpose()?;
+    if let Some(denied) = &denied {
         allowed
-            .get_or_insert_with(|| sources.tools.clone())
+            .get_or_insert_with(|| &sources.tools | &sources.engine_tools)
             .retain(|t| !denied.contains(t));
     }
     Ok(Imported {
@@ -333,6 +341,7 @@ pub fn agent(
                 inherit_overrides: true,
                 tools: allowed,
             },
+            denied_tools: denied.unwrap_or_default(),
             prompt: body.to_owned(),
             reference: command::definition_ref(format!("claude/agents/{filename}.md"), source)?,
         },

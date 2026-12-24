@@ -36,8 +36,8 @@ use verona_protocol::{
     command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
-use verona_provider::request::ToolLoad;
 use verona_store::objects::ObjectStore;
+use verona_tools::registry::ToolRegistry;
 use verona_types::RoleId;
 
 /// Maximum nested depth and immediate children in a project engine.
@@ -104,6 +104,20 @@ impl Profile {
             tools: agent.metadata.tools.clone(),
         }
     }
+}
+
+/// The tools that `agent` limits a new child to: the ones on its list, and the
+/// two for loading a deferred tool if the list only leaves them out (#1330).
+///
+/// One that the agent denies stays out (#1328). The child's task records the
+/// limit, so the denial also holds for the child's own children. `host` has the
+/// host's tools. One of those with the same name stays out too.
+pub(super) fn limit(agent: &Agent, host: &ToolRegistry) -> Option<BTreeSet<String>> {
+    let mut tools = agent.metadata.tools.clone()?;
+    let loaders = tool_search::NAMES.into_iter();
+    let added = loaders.filter(|name| !agent.denied_tools.contains(*name) && !host.contains(name));
+    tools.extend(added.map(str::to_owned));
+    Some(tools)
 }
 
 /// The agent name a child's task records, as a bare JSON string.
@@ -391,6 +405,7 @@ fn reserve(
     task: &str,
     selection: &ChildRole,
     profile: Option<&Profile>,
+    tools: Option<BTreeSet<String>>,
     limits: ChildLimits,
 ) -> Result<Reservation, ErrorInfo> {
     if let Some(prior) = s.state().outbox.get(task_id) {
@@ -431,10 +446,7 @@ fn reserve(
         selection: Some(selection.clone()),
         verona_child_tools: Policy {
             profile: profile.cloned(),
-            tools: intersect_tools(
-                stored_policy(s).map_err(storage)?.tools,
-                profile.and_then(|p| p.tools.clone()),
-            ),
+            tools: intersect_tools(stored_policy(s).map_err(storage)?.tools, tools),
         },
         overrides: if selection.inherit_overrides {
             settings.overrides
@@ -551,14 +563,23 @@ pub(crate) fn apply_child_profile(
         {
             registry.unregister(&name);
         }
-        // A listed tool can be deferred. The child can then load it, even if its
-        // list leaves out the tools for that. They reach only the definitions
-        // that stay deferred, so no tool that the list leaves out (#1330).
+        // A listed tool can be deferred. The child then loads it with the two
+        // tools that `limit` adds. They reach only the definitions that stay
+        // deferred, so no tool that the list leaves out (#1330). A new child
+        // without a deferred tool gets one only if its agent lists it. A
+        // recorded preamble says which of them the child has, because a limit
+        // from before #1328 can lack them.
         let deferred = setup.preamble.deferred_tools().definitions();
-        if deferred.iter().any(|tool| tools.contains(&tool.name)) {
-            let loaders = [ToolLoad::SEARCH, tool_search::DISPATCH];
-            let installed = |name: &&str| tool_search::installed(&setup.preamble.base, name);
-            tools.extend(loaders.into_iter().filter(installed).map(str::to_owned));
+        let deferred = deferred.iter().any(|tool| tools.contains(&tool.name));
+        let listed = task.profile.as_ref().and_then(|p| p.tools.as_ref());
+        for name in tool_search::NAMES {
+            if tool_search::installed(&setup.preamble.base, name) {
+                if s.epoch().is_some() {
+                    tools.insert(name.to_owned());
+                } else if !deferred && !listed.is_some_and(|listed| listed.contains(name)) {
+                    tools.remove(name);
+                }
+            }
         }
         setup.preamble.retain_tools(|name| tools.contains(name));
         // A recorded preamble keeps its bytes.
@@ -658,7 +679,7 @@ impl Engine {
         task: MessageId,
         text: String,
         selection: ChildRole,
-        profile: Option<Profile>,
+        agent: Option<&Agent>,
     ) -> Result<ChildSession, ErrorInfo> {
         if !lock(&self.sessions)
             .get(&parent.id())
@@ -667,8 +688,13 @@ impl Engine {
             return Err(invalid("parent belongs to another engine"));
         }
         let limits = self.builder.child_limits;
+        let profile = agent.map(Profile::of);
+        let tools = agent.and_then(|agent| limit(agent, &self.builder.setup.tools));
         let reserved = parent
-            .with_writer(move |s| reserve(s, task, &text, &selection, profile.as_ref(), limits))
+            .with_writer(move |s| {
+                let (profile, tools) = (profile.as_ref(), tools.clone());
+                reserve(s, task, &text, &selection, profile, tools, limits)
+            })
             .await?;
         let child = self.open_child(reserved).await?;
         child

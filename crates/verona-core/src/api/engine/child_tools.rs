@@ -1,9 +1,5 @@
 //! Model-facing tools for detached task delegation (#291, #1371).
-use super::{
-    Engine, SessionHandle,
-    children::{ChildRole, Profile},
-    invalid, lock, storage,
-};
+use super::{Engine, SessionHandle, children::ChildRole, invalid, lock, storage};
 use crate::{
     api::transcript::frozen_identity, controls::ModelOverride, r#loop::LoopSetup,
     prepare::RequestPreamble, session::Session,
@@ -25,6 +21,10 @@ use verona_tools::{
 };
 use verona_types::RoleId;
 
+pub(super) const SPAWN: &str = "child_spawn";
+pub(super) const SEND: &str = "child_send";
+pub(super) const WAIT: &str = "child_wait";
+
 #[derive(Debug, Clone, Copy)]
 enum Action {
     Spawn,
@@ -35,9 +35,9 @@ enum Action {
 impl Action {
     const fn name(self) -> &'static str {
         match self {
-            Self::Spawn => "child_spawn",
-            Self::Send => "child_send",
-            Self::Wait => "child_wait",
+            Self::Spawn => SPAWN,
+            Self::Send => SEND,
+            Self::Wait => WAIT,
         }
     }
 }
@@ -262,10 +262,9 @@ impl ChildTool {
                 if let Some(role) = role {
                     selection.role = role;
                 }
-                let profile = agent.map(Profile::of);
                 let child = self
                     .engine
-                    .spawn_profile(parent, id, task, selection, profile)
+                    .spawn_profile(parent, id, task, selection, agent)
                     .await?;
                 Ok(Some(json!({"task_id":id,"session_id":child.handle().id()})))
             }
