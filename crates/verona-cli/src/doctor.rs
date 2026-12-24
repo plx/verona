@@ -208,7 +208,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
                 report.failed(
                     "layouts",
                     without_value(&err),
-                    "Check the working directory and [instructions] configuration.",
+                    "Check the working directory and the [instructions] and [visibility] settings.",
                 );
             }
         }

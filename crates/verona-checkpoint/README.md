@@ -54,6 +54,14 @@ Put the first two files at the workspace root. Both use Git ignore pattern
 syntax. For example, include `build/` in `.worktreeinclude` and exclude
 `build/cache/` in `.veronaignore`. Checkpoints read only these root files.
 
+The two files treat a `!` pattern for something in a directory differently. In
+an ignore file, an excluded directory excludes everything in it, whatever a `!`
+pattern says, as it does [for the file tools](../../docs/configuration.md#ignore-files).
+With `secrets/` and `!*.md`, `secrets/notes.md` is left out. In
+`.worktreeinclude`, the pattern for the deepest name decides: `build/` and
+`!build/cache/` include `build` without its cache. A pattern for directories,
+such as `*/`, never matches the workspace root in either file.
+
 The patterns in an ignore file ignore letter case
 [where those of the file tools do](../../docs/configuration.md#ignore-files):
 on macOS and Windows, and in a workspace on a disk that ignores case. So
@@ -100,13 +108,30 @@ the way stops restoration before edits begin. A later filesystem error can
 leave a multi-file restore partially applied. Capture while writers are idle
 to obtain a consistent view across files.
 
-Earlier versions matched ignore files with regard to case on every system. So
-on macOS and Windows, their checkpoints can hold `secrets/key` although
-`Secrets/` is in `.veronaignore`. Such a checkpoint still restores. A file in
-it that is excluded now only because case is ignored stays as it is: `restore`
-neither replaces nor recreates it, and restores all the others. It does the
-same if you add the pattern after the capture. A list of changes since such a
-checkpoint names the file, because only one of the two trees has it.
+Checkpoints from earlier versions can hold files that are excluded now, for two
+reasons:
+
+- Case counted on every system. On macOS and Windows, such a checkpoint can
+  hold `secrets/key` although `Secrets/` is in `.veronaignore`.
+- A `!` pattern brought a file back from an excluded directory. Such a
+  checkpoint can hold `secrets/notes.md` although `.veronaignore` has `secrets/`
+  and `!*.md`.
+
+Such a checkpoint still restores. A file that one of these versions would have
+captured stays as it is: `restore` neither replaces nor recreates it, and
+restores all the others. It does the same if you add the patterns after the
+capture. A list of changes since such a checkpoint names the file, because only
+one of the two trees has it. The list is for a person. The
+[notice for the model](../../docs/workspace-references.md#using-a-session)
+leaves the file out.
+
+With a pattern such as `*/` in an ignore file, earlier versions left out the
+files at the workspace root. `restore` leaves alone those that were there at the
+capture. It removes those added since, as it does for any checkpoint.
+
+With a pattern such as `*/` in `.worktreeinclude`, earlier versions also
+captured the files at the workspace root that Git ignores. A checkpoint that
+holds such a file still restores it.
 
 See [workspace references in the data model](../../docs/spec/data-model.md#87-what-these-operations-do-not-roll-back).
 

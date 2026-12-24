@@ -12,6 +12,7 @@ mod file_changes;
 mod handoff;
 mod instructions;
 mod progress;
+mod reads;
 mod redact;
 mod refusal;
 mod scripts;
@@ -24,6 +25,7 @@ mod web_summary;
 
 mod patch;
 
+pub use instructions::InstructionError;
 pub(crate) use instructions::record_start;
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::{NAME as READ_SPILL, install_spill_reader};
@@ -40,6 +42,7 @@ use serde_json::Value;
 use verona_content::block::{ToolCallBlock, ToolResultBlock};
 use verona_content::item::Item;
 use verona_context::spill::{SpillError, SpillPolicy, SpilledResult, Spiller, TruncationRecord};
+use verona_exec::env::Roots;
 use verona_exec::shell_tool::SharedEnvironment;
 use verona_lsp::symbols::{AuthorizedFile, NAME as LSP};
 use verona_model::apply::Payload;
@@ -152,6 +155,21 @@ impl Default for SchedulerConfig {
             spill: SpillPolicy::default(),
             scope_checkpoints: Vec::new(),
         }
+    }
+}
+
+impl SchedulerConfig {
+    /// The path policy for an environment with `roots`: the custom one, or one
+    /// that is derived from them.
+    fn path_policy(&self, roots: &Roots) -> Result<Arc<PathPolicy>, PathPolicyError> {
+        if let Some(paths) = &self.paths {
+            return Ok(paths.clone());
+        }
+        let mut builder = PathPolicy::builder(roots.primary());
+        for root in roots.additional() {
+            builder = builder.allow_root(root, RootAccess::ReadWrite);
+        }
+        Ok(Arc::new(builder.build()?))
     }
 }
 
@@ -1083,11 +1101,7 @@ impl AgentLoop {
         let Some(env) = self.shared_environment() else {
             return Ok(None);
         };
-        let mut builder = PathPolicy::builder(env.roots().primary());
-        for root in env.roots().additional() {
-            builder = builder.allow_root(root, RootAccess::ReadWrite);
-        }
-        Ok(Some(Arc::new(builder.build()?)))
+        self.scheduler.path_policy(env.roots()).map(Some)
     }
 
     async fn authorize<'a>(

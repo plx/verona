@@ -6,7 +6,9 @@ use verona_model::epoch::Epoch;
 use verona_model::id::{EntryId, EpochId, ObjectRef, RevisionId, Seq};
 use verona_model::invocation::InvocationInput;
 use verona_model::state::SessionState;
-use verona_provider::adapter::{LoweredRequest, ProviderAdapter};
+use verona_provider::adapter::{
+    LoweredRequest, OmittedBlocks, ProviderAdapter, SourceMap, Transformation,
+};
 use verona_store::objects::ObjectStore;
 use verona_tokens::estimator::TokenEstimator;
 use verona_types::BaselineTokens;
@@ -133,11 +135,16 @@ impl SessionReader {
 /// Messages rules and each tool's default definition. Media counts as
 /// recorded, before preparation converts any that an adapter cannot send.
 ///
+/// A block that the adapter left out of the request of `latest` costs
+/// nothing, such as the search results of another provider. An entry that
+/// this request did not hold yet counts in full.
+///
 /// # Errors
 ///
 /// [`PreviewError::NoContext`] when `state` has no live path,
-/// [`PreviewError::Read`] when the epoch's preamble cannot be read, and
-/// [`PreviewError::Prepare`] when no request can carry the path.
+/// [`PreviewError::Read`] when the epoch's preamble or the changes recorded
+/// with `latest` cannot be read, and [`PreviewError::Prepare`] when no request
+/// can carry the path.
 pub fn entry_costs(
     store: &dyn ObjectStore,
     state: &SessionState,
@@ -150,9 +157,15 @@ pub fn entry_costs(
     let mut materializer = StoreMaterializer::new(store).with_state(state);
     // An empty model name matches no tool family.
     let mut config = &ModelConfig::new("");
+    let mut omitted = OmittedBlocks::default();
     if let Some((input, settings)) = latest {
         materializer = materializer.with_dialect(recorded_dialect(input));
         config = settings;
+        if let Some((changes, map)) = input.reported_transformations_ref.zip(input.source_map_ref) {
+            let changes: Vec<Transformation> = read_object(store, changes)?;
+            let map: SourceMap = read_object(store, map)?;
+            omitted = OmittedBlocks::new(&changes, &map);
+        }
     }
     let view = RequestView {
         session_id: epoch.session_id,
@@ -170,7 +183,7 @@ pub fn entry_costs(
         let tokens = items
             .by_ref()
             .take(through - counted)
-            .map(|item| RequestCosts::item_tokens(&item.item, estimator))
+            .map(|item| RequestCosts::sent_tokens(item, &omitted, estimator))
             .sum();
         costs.insert(entry.id(), tokens);
         counted = through;

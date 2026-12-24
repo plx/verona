@@ -72,6 +72,9 @@ settings, and what it runs and serves.
   the permission rules with `settings::validate_permissions`. A session gets
   the rules that it returns, with the directories that it used.
   `check_credentials` takes the variable name from `BuiltinProvider::base_url_var`.
+  Startup and `doctor` find the instruction files of a new session with
+  `settings::start_instructions` and the settings from `settings::reads`, so
+  that both leave out the same ones.
   `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.
   The report has one `server.<name>` check per merged declaration, preserves
   checkout approval warnings and never starts a server or prints its values.

@@ -196,6 +196,7 @@ impl AgentLoop {
         };
         let estimate = self.input_estimate(
             &prepared.request,
+            &prepared.lowered.omitted_blocks(),
             &choice.provider,
             &provider.adapter.info(),
             prepared.input.preamble_ref,
