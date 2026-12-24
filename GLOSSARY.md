@@ -385,9 +385,10 @@ Given and resolved paths are `PathBuf` or `&Path`.
   or absolute.
 - **Absolute path**: a path that does not depend on a working directory, an
   `AbsolutePath` (`crates/verona-types/src/path.rs`). It keeps the spelling it
-  was written with and is not canonical. `instructions.external_imports` and
-  the manifests in `permissions.skill_grants` hold it, so a relative path is an
-  error where the setting is read.
+  was written with and is not canonical. A setting that holds it, such as a
+  manifest in `permissions.skill_grants`, refuses a relative path where the
+  setting is read. An entry of `instructions.external_imports` holds it too,
+  or a path that starts with `~/`.
 - **Normalized path**: a path whose `.` and `..` components were removed
   from its spelling, without touching the file system. Building a
   `NormalizedPath` (`crates/verona-types/src/path.rs`) does it, for `Roots`
