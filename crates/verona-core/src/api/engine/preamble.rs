@@ -1,8 +1,8 @@
-//! The preamble of a new session, for the model that it starts on (#1294, #1329).
+//! The preamble of a new session, for the model that it starts on (#1294, #1329, #1330).
 
 use super::{children::InitialTask, storage};
 use crate::{r#loop::Starting, prepare::RequestPreamble};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use verona_protocol::event::ErrorInfo;
 use verona_roles::resolve::Resolution;
 use verona_types::time::Timestamp;
@@ -13,11 +13,11 @@ use verona_types::time::Timestamp;
 pub struct NewSession<'a> {
     /// The model that the session starts on.
     pub model: &'a Resolution,
-    /// Whether the session can load a tool that its preamble defers, on any
-    /// model. It needs `tool_search`, and on some models `call_tool`. A child
-    /// can lack them, because of the tool list of its agent profile or of a
-    /// parent's.
-    pub loads_deferred_tools: bool,
+    /// The only tools that the session may use, or `None` without a limit. A
+    /// child has a limit if its agent profile or a parent's lists tools. The
+    /// engine removes the definitions of other tools from the preamble, but it
+    /// cannot see where the host's system prompt describes one (#1330).
+    pub tools: Option<&'a BTreeSet<String>>,
 }
 
 type BuildPreamble = dyn Fn(NewSession<'_>) -> Result<RequestPreamble, ErrorInfo> + Send + Sync;
@@ -61,7 +61,7 @@ impl Preambles {
         };
         (self.0)(NewSession {
             model: &candidates.primary,
-            loads_deferred_tools: task.is_none_or(InitialTask::loads_deferred_tools),
+            tools: task.and_then(InitialTask::tools),
         })
         .map(Some)
     }

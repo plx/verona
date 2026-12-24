@@ -202,15 +202,16 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
-On macOS and Windows, the patterns in the files that `visibility.ignore_files`
-names ignore letter case, as
-[protected paths](platforms.md#platform-dependent-behavior) do. `secrets/` then
-hides `SECRETS/key.txt`, and `!Public.pem` shows `public.pem`. A letter such as
-`é` is the same whether it is one character or an `e` with an accent after it.
-Elsewhere case counts, unless the ignore file is in a directory that ignores
-case, such as one on a mounted Windows drive. Where a name on the disk can be
-reached by yet another spelling, the name on the disk counts too. For
-`checkpoints.ignore_files`, case counts on every system.
+On macOS and Windows, the patterns in the files that either list names ignore
+letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
+`secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
+`public.pem`. A letter such as `é` is the same whether it is one character or
+an `e` with an accent after it. Elsewhere case counts, unless the ignore file
+is in a directory that ignores case, such as one on a mounted Windows drive.
+For the paths that the model names, the name on the disk counts too, in case
+the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
+always counted, can hold files that are excluded now. A restore
+[leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then
@@ -1274,7 +1275,7 @@ agents = true
 
 For skills, each switch applies to both project and user directories. Native Verona skills stay enabled. The first valid manifest for each name wins in [skill discovery order](../crates/verona-skills/README.md#discovery-order).
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. A `layouts.agent` check names each [agent file](user-guide.md#understand-startup-warnings), native or for Claude Code, that a new session would skip or import only in part. If `instructions.sources.claude` is off, one such check says that the files for Claude Code are not checked. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
 
 Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. A non-boolean flag fails the check for a native or project declaration and produces a warning for Claude’s state file. Doctor also identifies project servers awaiting checkout approval. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
 

@@ -461,14 +461,13 @@ instructions or allocate a larger serving window. All this also holds for a
 session that a client starts [on such a model](protocol.md).
 
 For a new [child session](user-guide.md#delegate-to-a-child-session), the
-window of its own model counts, not the window of its parent's model. There is
-one exception. If the tool list of its agent profile leaves out `tool_search`
-or `call_tool`, the child cannot load a tool. Verona then keeps the tools on
-the list inline, as for a larger window, unless the model that a new session
-starts on has such a small window too. For `verona serve`, that is the model of
-a session whose client chose none. In that case the child does not get the
-tools that Verona holds back. Add `tool_search` and `call_tool` to the list to
-let the child load them.
+window of its own model counts, not the window of its parent's model. If its
+agent profile lists tools, the prompt describes only the tools on the list. On
+such a small window, Verona holds back the same tools as above. If one of them
+is on the list, the child also gets `tool_search` and `call_tool`, even if the
+list leaves these two out. It can load only the tools on the list. For example,
+a child with `tools: [read, grep]` starts with `read`, `tool_search` and
+`call_tool`, and can load `grep`.
 
 A profile can derive a missing call ID from a stable response ID and a call
 index. Ollama also accepts a single complete call without an index. LM Studio

@@ -90,9 +90,9 @@ async fn only_standalone_terminal_logging_warns_even_when_quiet() {
 }
 
 pub(super) const PROFILE_WARNINGS: [&str; 3] = [
-    "skipping invalid child agent profile",
-    "skipping invalid Claude subagent",
-    "partially imported Claude subagent",
+    "skipping invalid child agent profile; run `verona doctor` for details",
+    "skipping invalid Claude subagent; run `verona doctor` for details",
+    "partially imported Claude subagent; run `verona doctor` for details",
 ];
 
 pub(super) fn profile_fixture() -> Fixture {
@@ -329,7 +329,7 @@ async fn a_misspelled_limit_skips_the_agent_and_another_unused_field_only_warns(
     let expected = AGENT_KEYS.iter().enumerate().map(|(index, (_, field))| {
         if index < MISSPELLED {
             json!({
-                "message": "skipping invalid Claude subagent",
+                "message": "skipping invalid Claude subagent; run `verona doctor` for details",
                 "source": "Claude",
                 "path": hidden,
                 "field": field,
@@ -341,7 +341,7 @@ async fn a_misspelled_limit_skips_the_agent_and_another_unused_field_only_warns(
                 documented => documented.to_owned(),
             };
             json!({
-                "message": "partially imported Claude subagent",
+                "message": "partially imported Claude subagent; run `verona doctor` for details",
                 "source": "Claude",
                 "path": hidden,
                 "field": field,

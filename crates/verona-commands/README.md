@@ -39,7 +39,7 @@ Inspect the changed code and explain any findings with file locations.
 
 A profile defaults to the `child` role. Set `model: {provider: acme, model: fast}` to pin its role to a model on a registered provider. Parent role pins otherwise carry over. Set `inherit_overrides: false` to resolve from ordinary provider preferences. `Agent::resolve` provides the resulting choice and selection trace without sending a model request.
 
-Tool names are exact. Omitting `tools` permits tools the host offers, while `tools: []` selects an empty tool set. The allow-list can narrow the tools the host already permits. `discover::discover_agents` lists each valid profile, its path and origin, and reports individual rejected files.
+Tool names are exact. Omitting `tools` permits tools the host offers, while `tools: []` selects an empty tool set. The allow-list can narrow the tools the host already permits. The prompt of the child describes only the tools on the list. On a [small local model](../../docs/roles.md#local-server-profiles), the child in the example starts with `read` and loads `grep` when it needs it. Verona adds `tool_search` and `call_tool` for that, so you don't have to list them. `discover::discover_agents` lists each valid profile, its path and origin, and reports individual rejected files. An error's message can quote the file. `Cause::without_values` gives the reason without the value of any field.
 
 ## List and invoke commands
 

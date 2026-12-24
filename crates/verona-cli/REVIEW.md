@@ -75,6 +75,10 @@ settings, and what it runs and serves.
   `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.
   The report has one `server.<name>` check per merged declaration, preserves
   checkout approval warnings and never starts a server or prints its values.
+  `agents::check` (`src/doctor/agents.rs`) finds agent files with the
+  function that startup uses, `profiles::discover`
+  (`src/run/profiles.rs`), so each file in a startup warning has a check. It
+  prints a field's name and never its value.
 - A process builds at most one Tokio runtime through the
   [CLI runtime](src/runtime.rs). Every entry point uses `build` and
   `claim`. Nothing inside the runtime blocks on async work with
@@ -93,11 +97,13 @@ settings, and what it runs and serves.
   session for the same reason. Each new session gets a preamble for the model that
   it starts on (`session_preamble`). That can be another model for a child, or
   when a client of `verona serve` starts a session with a model or role control.
-  `Prompts::load` reads what the preambles have in common, once for each command.
-  A file, Git or clock read in `Prompts::preamble` would give two sessions on one
-  model different prompts, and the provider's cache would miss. The contract of
-  `--output-schema` goes to `EngineBuilder::output_contract` and not into the
-  setup, so no child gets it. ([tests](tests/run/child_setup.rs))
+  The prompt of a child with a tool list describes only the tools on that list.
+  `Prompts::load` reads what the preambles have in common, once for each
+  command. A file, Git or clock read in `Prompts::preamble` would give two
+  sessions on one model with the same tools different prompts, and the
+  provider's cache would miss. The contract of `--output-schema` goes to
+  `EngineBuilder::output_contract` and not into the setup, so no child gets
+  it. ([tests](tests/run/child_setup.rs))
 - `verona serve` keeps one engine (`BuildCell`, `src/serve.rs`). If no provider
   can serve `main`, that engine is set up for a recorded session and must never
   start a new one, or resume one that recorded no model: it would run on the

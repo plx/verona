@@ -146,7 +146,7 @@ impl From<&CheckpointError> for EvidenceFailure {
             | CheckpointError::Git(_)
             | CheckpointError::Path(_)
             | CheckpointError::IgnoreFile { .. }
-            | CheckpointError::IgnoreRules(_)
+            | CheckpointError::IgnoreRules { .. }
             | CheckpointError::UnsupportedFile { .. }
             | CheckpointError::IncompleteExclusions
             | CheckpointError::Tree(_)
