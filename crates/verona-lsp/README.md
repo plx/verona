@@ -2,7 +2,7 @@
 
 `verona_lsp::client::Client` starts a host-configured language server over stdio. Supply its command, built with `verona_exec::process::long_lived_command`, and its workspace folders, settings and request deadline. The server runs in its own process group, and dropping the client kills the group, including any process the server started. The client answers server configuration, workspace-folder and work-progress requests while other requests are pending. Headless sessions decline server-initiated workspace edits.
 
-Use `open`, `replace` and `close` to synchronize a document. Full-sync servers receive the full text. Incremental servers receive a range covering the previous text in UTF-16 positions. Typed requests use `verona_lsp::protocol`. Dropping a pending request future or reaching its deadline sends a cancellation for that request’s ID. Graceful shutdown sends the protocol’s shutdown request and exit notification and waits for the process.
+Use `open`, `replace` and `close` to synchronize a document. Full-sync servers receive the full text. Incremental servers receive a range covering the previous text in UTF-16 positions. A document is known by the file that its URI names, not by the text of the URI, because servers differ in which characters they encode. A server may also leave `[`, `]` and `|` as they are, which a URI does not allow. Typed requests use `verona_lsp::protocol`. Dropping a pending request future or reaching its deadline sends a cancellation for that request’s ID. Graceful shutdown sends the protocol’s shutdown request and exit notification and waits for the process.
 
 When the connection ends, pending requests and later calls that need it return `ClientError::Closed`. Its source is a `CloseReason`, the first failure that ended the connection. It tells apart a server that closed its output, one that broke the protocol, and a pipe that could not be read or written. A server that exits closes its output, but a write to it can fail first.
 
@@ -73,7 +73,7 @@ When the server cannot answer, or Verona cannot find out which server handles th
 - For `timeout`, check whether the server is still indexing the workspace, then ask again.
 - For `request_rejected`, check whether the server supports the operation. It answered with an error.
 - For `path_unresolved`, check that the user who runs Verona may search each directory above the file, and that no link on the way loops.
-- For `path_unsupported`, rename the file or directory if you can. Verona cannot yet name a path with `[`, `]` or `|` in it to a server.
+- For `path_unsupported`, try another name for the file or its directory. Verona could not write the path as a URI, which is how it names a file to a server. No path on Linux or macOS is known to cause this.
 
 If Verona cannot read the source file, it logs `could not read the source file of a symbol query` instead. The `failure` field is `file_metadata` when Verona could not look the file up, before or after it read it, and `file_read` when it could not open or read it. Check that the user who runs Verona may read the file. Verona logs nothing for a file that is missing, too large or not UTF-8.
 

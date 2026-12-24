@@ -21,6 +21,12 @@ to `verona-lsp`.
   location that cannot be resolved may be hidden, so it is left out the same
   way.
   `AuthorizedFile::new` takes only a `CheckedPath`. ([GLOSSARY.md](GLOSSARY.md))
+- One file has many URIs, and a server can send any of them. Only
+  `src/uri.rs` turns a path into a URI or back. A URI that a server sent is
+  compared by its `FileKey`, never by its text, and a location is checked by
+  the path that its URI names (`Scope::visible`). A new message field that
+  holds a URI is added to `uri::accept`, or one `[` in it loses the whole
+  message.
 - LSP positions use zero-based lines and UTF-16 columns. The tool and edit
   diagnostics display both from 1. Conversions go through `src/position.rs`.
   Code actions include overlapping diagnostics and points inside the

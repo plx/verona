@@ -206,13 +206,36 @@ fn only_a_file_outside_the_roots_or_without_a_language_is_not_handled() {
     ] {
         assert_eq!(manager.handles(&path).unwrap(), expected, "{path:?}");
     }
-    // The URI parser takes no brackets in a path, though a server could.
-    let bracketed = space.root.join("[id].txt");
-    let handled = manager.handles(&bracketed);
+}
+
+/// `Url` leaves `[`, `]` and `|` in a path, where a URI may not hold them (#1433).
+#[tokio::test]
+async fn a_server_learns_of_a_root_and_a_file_with_brackets_or_a_bar_and_reopens_the_file() {
+    let space = Workspace::new();
+    let root = space.root.join("[w]|x");
+    fs::create_dir(&root).unwrap();
+    let file = root.join("[id]|x.txt");
+    let mut manager = Manager::new(registry(definition()), [root]).unwrap();
+    assert!(manager.handles(&file).unwrap());
+    manager.open(&file, "first".into()).await.unwrap();
+    manager.replace(&file, "second".into()).await.unwrap();
+    let failure = manager.client(&file).await.unwrap();
+    let failure = failure.request::<Probe>(json!("disconnect")).await;
+    assert!(failure.is_err());
+    let after = probe(&mut manager, &file, "snapshot").await;
+    let folder = &after["responses"]["folders"]["result"][0]["uri"];
     assert!(
-        matches!(&handled, Err(ManagerError::Uri(path)) if *path == bracketed),
-        "{handled:?}"
+        folder.as_str().unwrap().ends_with("/%5Bw%5D%7Cx"),
+        "{after}"
     );
+    let events = after["events"].as_array().unwrap();
+    let opened = events.iter().find(|e| e[0] == "textDocument/didOpen");
+    let opened = &opened.expect("the file is open again")[1];
+    let uri = opened["uri"].as_str().unwrap();
+    assert!(uri.ends_with("/%5Bw%5D%7Cx/%5Bid%5D%7Cx.txt"), "{uri}");
+    assert_eq!(opened["text"], "second");
+    manager.close(&file).unwrap();
+    manager.shutdown().await.unwrap();
 }
 
 #[tokio::test]

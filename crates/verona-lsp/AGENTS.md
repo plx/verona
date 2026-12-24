@@ -28,6 +28,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   display. LSP counts from 0 and output from 1, with UTF-16 columns.
   Use `diagnostic_intersects` for code actions. The model names a symbol,
   never a position.
+- Use `crates/verona-lsp/src/uri.rs` to write or read a file's URI. Compare
+  a URI that a server sent by its `FileKey`, never by its text, since servers
+  spell one file differently.
 - Leave a server's `settings` and arguments out of `Debug`. `Config::section`
   keeps rejected values and `-c` arguments out of `[lsp]` errors.
 - Model-facing limits fail whole, never return part of a result.

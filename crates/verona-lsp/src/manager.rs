@@ -7,12 +7,12 @@ use std::time::Duration;
 use lsp_types::{Uri, WorkspaceFolder};
 use thiserror::Error;
 use tokio::time::timeout;
-use url::Url;
 use verona_exec::process::{self, CommandSpec, ProcessError};
 use verona_permissions::paths::{self, PathViolation};
 
 use crate::client::{Client, ClientError, ClientOptions};
 use crate::registry::{Definition, Registry, RegistryError, locate};
+use crate::uri;
 
 /// Registry, path or server failures during a managed operation.
 #[derive(Debug, Error)]
@@ -62,6 +62,7 @@ struct Document {
 #[derive(Debug, Default)]
 struct Instance {
     client: Option<Client>,
+    // Each URI comes from `file_uri`, so a file has only one here.
     documents: BTreeMap<Uri, Document>,
 }
 
@@ -182,7 +183,7 @@ impl Manager {
             .client
             .as_mut()
             .ok_or(ClientError::Closed(None))?
-            .open(route.uri.clone(), &route.language, text.clone())?;
+            .open(&route.uri, &route.language, text.clone())?;
         instance.documents.insert(
             route.uri.clone(),
             Document {
@@ -341,10 +342,7 @@ impl Manager {
 }
 
 fn file_uri(path: &Path) -> Result<Uri, ManagerError> {
-    Url::from_file_path(path)
-        .ok()
-        .and_then(|url| url.as_str().parse().ok())
-        .ok_or_else(|| ManagerError::Uri(path.to_owned()))
+    uri::from_path(path).ok_or_else(|| ManagerError::Uri(path.to_owned()))
 }
 
 async fn executable(
@@ -388,4 +386,15 @@ async fn executable(
         }
     }
     locate(&def.command, search).ok_or_else(|| RegistryError::Missing(def.command.clone()).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_that_no_uri_can_name_is_a_failure() {
+        let path = Path::new("relative.txt");
+        assert!(matches!(file_uri(path), Err(ManagerError::Uri(named)) if named == path));
+    }
 }

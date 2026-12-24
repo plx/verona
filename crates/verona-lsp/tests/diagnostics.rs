@@ -3,10 +3,13 @@
 
 #![cfg(test)]
 
+mod spelling;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use spelling::{NAME, SPELLINGS};
 use tempfile::TempDir;
 use verona_lsp::diagnostics::{CollectionError, EditDiagnostics};
 use verona_lsp::registry::Registry;
@@ -282,4 +285,30 @@ async fn the_same_fixture_reports_new_diagnostics_when_it_publishes() {
         .expect("settled report");
     assert_eq!(report.messages, ["2:1 error: type mismatch in edited file"]);
     assert_eq!(report.omitted, 0);
+}
+
+/// A URI may not hold `[`, `]` or `|`, and servers differ in what they encode
+/// (#1433).
+#[tokio::test]
+async fn a_path_with_brackets_or_a_bar_gets_its_diagnostics_in_every_spelling() {
+    for spelling in SPELLINGS {
+        let (_dir, root) = workspace();
+        let args = [&[SERVER, "--edit-diagnostics"], spelling].concat();
+        let mut feedback = feedback(&root, "python3", &args, 5000);
+        let folder = root.join(NAME);
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join(format!("{NAME}.diag"));
+        fs::write(&file, "bad_type old\n").unwrap();
+        let baseline = feedback.before(file.clone()).await.unwrap();
+        let baseline = baseline.expect("settled baseline");
+        fs::write(&file, "bad_type old\nbad_type new\n").unwrap();
+        let report = feedback.after(baseline).await.unwrap();
+        let report = report.expect("settled report");
+        assert_eq!(report.path, file);
+        assert_eq!(
+            report.messages,
+            ["2:1 error: type mismatch in edited file"],
+            "{spelling:?}"
+        );
+    }
 }
