@@ -1000,7 +1000,6 @@ fn every_instruction_file_a_session_would_skip_or_cut_is_listed_once() {
     )
     .unwrap();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
-    let user = user.canonicalize().unwrap();
     let message = |path: PathBuf, state| format!("{} ({state})", path.display());
     let capped = "Limited by the instruction byte cap";
     let claude = "layouts.claude.instruction";

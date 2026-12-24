@@ -2,11 +2,12 @@
 
 #![cfg(test)]
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use verona_instructions::{
-    Candidate, InstructionFile, InstructionLoad, InstructionLoader, InstructionScope,
+    Candidate, FileGate, InstructionFile, InstructionLoad, InstructionLoader, InstructionScope,
     InstructionSnapshot, LoadError, SkippedFile, Truncation, Verdict, digest_bytes,
 };
 use verona_types::ByteSize;
@@ -251,6 +252,32 @@ fn the_cap_cuts_on_a_character_boundary() {
     assert!(snapshot.text.contains("éé\n<!-- truncated"));
 }
 
+/// A part of a word that must go could not be found any more after the cut.
+#[test]
+fn the_text_is_cleaned_before_the_cap_cuts_it() {
+    struct Clean;
+    impl FileGate for Clean {
+        fn verdict(&self, _: &Candidate) -> Verdict {
+            Verdict::Load
+        }
+        fn clean<'a>(&self, text: &'a str) -> Cow<'a, str> {
+            text.replace("password", "***").into()
+        }
+    }
+
+    let tmp = TempRoot::new();
+    let text = "1234 password 5678";
+    tmp.write("AGENTS.md", text);
+    let loader = InstructionLoader::new(tmp.path()).with_cap_bytes(10);
+    let snapshot = loader.load_at_start(&Clean).unwrap().snapshot;
+    let end = "-->\n1234 *** 5\n<!-- truncated: included 10 of 13 bytes -->\n";
+    assert!(snapshot.text.ends_with(end), "{}", snapshot.text);
+    assert_eq!(snapshot.digest, snapshot.compute_digest());
+    // The record is about the file as it is.
+    assert_eq!(snapshot.files[0].digest, digest_bytes(text.as_bytes()));
+    assert_eq!(snapshot.files[0].size, 18);
+}
+
 #[test]
 fn stored_truncation_and_snapshot_keep_their_bytes() {
     let file = Candidate {
@@ -258,8 +285,12 @@ fn stored_truncation_and_snapshot_keep_their_bytes() {
         scope: InstructionScope::Project,
         importer: None,
     };
-    let snapshot =
-        InstructionSnapshot::assemble(vec![(file, "ééé".as_bytes().to_vec())], vec![], 5);
+    let snapshot = InstructionSnapshot::assemble(
+        vec![(file, "ééé".as_bytes().to_vec())],
+        vec![],
+        5,
+        &every_file,
+    );
     // Captured before the limit types changed in #939.
     let stored = r#"{"files":[{"path":"AGENTS.md","scope":"project","digest":"blake3:18f4885772e8bf39c511f9ecb6f9b7a183f7375b26a6161f9735f575a5b53d2c","size":6,"included_bytes":4,"truncated":true}],"skipped":[],"text":"<!-- source: AGENTS.md (project) -->\néé\n<!-- truncated: included 4 of 6 bytes -->\n","cap_bytes":5,"truncation":{"cap_bytes":5,"requested_bytes":6,"included_bytes":4,"omitted_bytes":2},"digest":"blake3:1840c91b7d360660dc4bdbd2bac1a7802e2551bb7b8d1e2b70675a309bda7cad"}"#;
     let decoded: InstructionSnapshot = serde_json::from_str(stored).unwrap();

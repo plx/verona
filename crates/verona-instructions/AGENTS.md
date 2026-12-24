@@ -21,7 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Discovery walks the working directory's path components and never
   traverses the file system.
 - The cap counts content bytes and cuts the closest files first, on a UTF-8
-  boundary. No import is read past the remaining budget.
+  boundary, after `FileGate::clean` had the whole text. No import is read past
+  the remaining budget.
 - A change to what the snapshot digest covers or how it is encoded
   changes `SNAPSHOT_DIGEST_DOMAIN`. The encoding writes each file's digest
   in the `blake3:` form.

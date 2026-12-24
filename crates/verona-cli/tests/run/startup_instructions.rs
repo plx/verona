@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::process::Command;
 use verona_core::session::{Session, SessionEnv};
-use verona_instructions::InstructionLoad;
+use verona_instructions::{DEFAULT_CAP_BYTES, InstructionLoad};
 use verona_model::event::EventKind;
 use verona_model::id::{ObjectRef, Seq};
 use verona_store::{journal::Journal as _, objects::ObjectStore as _};
@@ -402,17 +402,26 @@ async fn a_checkout_cannot_make_one_of_its_files_count_as_the_users() {
 }
 
 /// A `CLAUDE.md` that quotes a credential that Verona knows does not send it or
-/// store it.
+/// store it, and no part of it if the size cap cuts it in two.
 #[tokio::test]
 async fn a_known_credential_is_taken_out_of_the_text() {
-    let checkout = Checkout::new();
     // The provider's key in every fixture.
-    checkout.write("project/CLAUDE.md", "Use fixture-only-key here.");
-    let (output, system) = checkout.run(&[]).await;
-    assert!(system.contains("Use [REDACTED] here."), "{system}");
-    assert_storage_scrubbed(&checkout.base.join("verona"), b"fixture-only-key");
-    let snapshot = checkout.recorded(&output).snapshot;
-    assert_eq!(snapshot.digest, snapshot.compute_digest());
+    let key = "fixture-only-key";
+    let part = "fixture-only";
+    let before = usize::try_from(DEFAULT_CAP_BYTES).unwrap() - part.len();
+    for (text, sent) in [
+        (format!("Use {key} here."), "Use [REDACTED] here."),
+        (format!("{}{key}", ".".repeat(before)), "..[REDACTED]"),
+    ] {
+        let checkout = Checkout::new();
+        checkout.write("project/CLAUDE.md", &text);
+        let (output, system) = checkout.run(&[]).await;
+        assert!(system.contains(sent), "{system}");
+        assert!(!system.contains(part), "{system}");
+        assert_storage_scrubbed(&checkout.base.join("verona"), part.as_bytes());
+        let snapshot = checkout.recorded(&output).snapshot;
+        assert_eq!(snapshot.digest, snapshot.compute_digest());
+    }
 }
 
 #[tokio::test]

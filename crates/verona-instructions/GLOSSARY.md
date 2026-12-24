@@ -60,6 +60,6 @@ Shared terms and the Types table are in the
   `verona-core` makes when a file tool reaches a directory
   (`crates/verona-core/src/scheduler/instructions.rs`).
 - **File gate**: `FileGate` (`crates/verona-instructions/src/snapshot.rs`),
-  which decides about each file before a load opens it, with a `Verdict`. The
-  gate of a session is `Access`
+  which decides about each file before a load opens it, with a `Verdict`, and
+  takes known credentials out of its text. The gate of a session is `Access`
   (`crates/verona-core/src/scheduler/instructions.rs`).

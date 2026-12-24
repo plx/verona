@@ -31,7 +31,7 @@
 //!   lies in the project. So nothing in a checkout passes for the user's when
 //!   the project is the home directory, for example.
 //! - Known credentials are taken out of the text, as they are out of what a
-//!   tool returns.
+//!   tool returns, before the size cap can cut one in two.
 //!
 //! # Later loads
 //!
@@ -61,8 +61,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use verona_exec::env::{EnvError, Roots};
 use verona_instructions::{
-    Candidate, FileGate, InstructionLoad, InstructionLoader, InstructionScope, InstructionSnapshot,
-    LoadError, Verdict,
+    Candidate, FileGate, InstructionLoad, InstructionLoader, InstructionScope, LoadError, Verdict,
 };
 use verona_model::apply::Payload;
 use verona_model::capability::{self, Manual};
@@ -162,9 +161,7 @@ impl SchedulerConfig {
         roots: &Roots,
     ) -> Result<InstructionLoad, InstructionError> {
         let access = Access::new(self, &self.rules, loader, roots, When::Start)?;
-        let mut load = loader.load_at_start(&access)?;
-        redact(&self.secrets, &mut load.snapshot);
-        Ok(load)
+        Ok(loader.load_at_start(&access)?)
     }
 }
 
@@ -187,6 +184,9 @@ struct Access {
     project: PathBuf,
     /// The files that the host lists, by their resolved paths.
     listed: Vec<PathBuf>,
+    when: When,
+    /// The known credentials, which the text goes without.
+    secrets: Arc<SecretList>,
 }
 
 impl Access {
@@ -225,6 +225,8 @@ impl Access {
             roots,
             project,
             listed,
+            when,
+            secrets: config.secrets.clone(),
         })
     }
 
@@ -295,16 +297,17 @@ impl FileGate for Access {
             Ok(Some(name)) => self.refusal(&name),
             Err(violation) => Some(NotUnasked::Path(violation).reason()),
         };
-        refusal.map_or(Verdict::Load, |reason| Verdict::Skip { reason })
+        match (refusal, self.when) {
+            (Some(reason), _) => Verdict::Skip { reason },
+            (None, When::Start) => Verdict::Load,
+            (None, When::Reached) => decide(file),
+        }
     }
-}
 
-/// Takes the known credentials out of the text of a load. What `read` returns
-/// goes through `redact::result`, and this text does not.
-fn redact(secrets: &SecretList, snapshot: &mut InstructionSnapshot) {
-    if let Cow::Owned(clean) = secrets.redact(&snapshot.text) {
-        snapshot.text = clean;
-        snapshot.digest = snapshot.compute_digest();
+    /// Takes out the known credentials. What `read` returns goes through
+    /// `redact::result`, and this text does not.
+    fn clean<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        self.secrets.redact(text)
     }
 }
 
@@ -446,14 +449,10 @@ impl AgentLoop {
         let Some(mut loads) = loads_in_context(&self.session)? else {
             return Ok(());
         };
-        let gate = move |file: &Candidate| match access.verdict(file) {
-            Verdict::Load => decide(file),
-            skip @ Verdict::Skip { .. } => skip,
-        };
         let found = blocking::run("the instruction files", move || {
             let known = loads.len();
             for path in reached {
-                loads.extend(loader.load_reached(&path, &loads, &gate)?);
+                loads.extend(loader.load_reached(&path, &loads, &access)?);
             }
             Ok::<_, LoadError>(loads.split_off(known))
         });
@@ -491,8 +490,7 @@ impl AgentLoop {
     }
 
     /// Commits a later load: its snapshot, and the entry that shows its text.
-    fn record_reached(&mut self, mut load: InstructionLoad) -> Result<(), LoopError> {
-        redact(&self.scheduler.secrets, &mut load.snapshot);
+    fn record_reached(&mut self, load: InstructionLoad) -> Result<(), LoopError> {
         let session = &self.session;
         let below = load
             .directory

@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::Deserialize;
 
+use crate::discover::Discovery;
 use crate::{
-    AGENTS_MD, CLAUDE_MD, Candidate, Discovery, FileGate, InstructionScope, InstructionSnapshot,
-    SearchPlan, SkippedFile, Verdict,
+    AGENTS_MD, CLAUDE_MD, Candidate, FileGate, InstructionScope, InstructionSnapshot, SearchPlan,
+    SkippedFile, Verdict,
 };
 
 /// Why an import outside its importing file's root is skipped.
@@ -87,7 +88,7 @@ impl InstructionSettings {
 /// Reads the discovered files and expands their `@` imports. A leading `~`
 /// in an import expands to `home`, the host's home directory; with no home,
 /// such an import is skipped. `gate` decides about each file before it is
-/// opened.
+/// opened, and cleans its text.
 pub(crate) fn read(
     plan: &SearchPlan,
     discovery: Discovery,
@@ -142,6 +143,7 @@ pub(crate) fn read(
             .collect(),
         reader.skipped,
         cap,
+        gate,
     )
 }
 

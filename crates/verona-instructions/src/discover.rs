@@ -37,7 +37,6 @@
 //! link, or not a regular file is recorded as skipped. Two names that
 //! resolve to the same file are loaded once, under the first name found.
 
-use std::collections::HashSet;
 use std::io::{self, BufRead};
 use std::path::{Component, Path, PathBuf};
 
@@ -121,13 +120,12 @@ pub struct SkippedFile {
 }
 
 /// The result of discovery: files to load, in order, and files skipped.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Discovery {
-    /// Each directly discovered spelling retains its own import scope even
-    /// when another discovery root already supplied the same physical bytes.
+#[derive(Debug, Default)]
+pub(crate) struct Discovery {
+    /// Files to load, in load order. Each directly discovered spelling retains
+    /// its own import scope even when another discovery root already supplied
+    /// the same physical bytes.
     pub(crate) roots: Vec<Candidate>,
-    /// Files to load, in load order.
-    pub(crate) files: Vec<Candidate>,
     /// Instruction file names that exist but cannot be loaded.
     pub(crate) skipped: Vec<SkippedFile>,
 }
@@ -141,24 +139,11 @@ impl Discovery {
         settings: &InstructionSettings,
         gate: &dyn FileGate,
     ) -> Self {
-        let mut seen = HashSet::new();
         let mut discovery = Self::default();
         for dir in dirs {
-            probe_project(dir, settings, gate, &mut seen, &mut discovery);
+            probe_project(dir, settings, gate, &mut discovery);
         }
         discovery
-    }
-
-    /// Files to load, in load order.
-    #[must_use]
-    pub fn files(&self) -> &[Candidate] {
-        &self.files
-    }
-
-    /// Instruction file names that exist but cannot be loaded.
-    #[must_use]
-    pub fn skipped(&self) -> &[SkippedFile] {
-        &self.skipped
     }
 }
 
@@ -248,7 +233,6 @@ impl SearchPlan {
         homes: &HarnessHomes,
         gate: &dyn FileGate,
     ) -> Discovery {
-        let mut seen = HashSet::new();
         let mut discovery = Discovery::default();
         for family in settings.precedence.file_names() {
             let user = match family {
@@ -262,13 +246,7 @@ impl SearchPlan {
                 _ => None,
             };
             if let Some((dir, name)) = user {
-                probe_names(
-                    dir,
-                    InstructionScope::User,
-                    [name],
-                    &mut seen,
-                    &mut discovery,
-                );
+                probe_names(dir, InstructionScope::User, [name], &mut discovery);
             }
         }
         if let Some(user_dir) = &self.user_dir {
@@ -277,16 +255,10 @@ impl SearchPlan {
                 .file_names()
                 .into_iter()
                 .filter(|n| *n != CLAUDE_MD || settings.sources.claude);
-            probe_names(
-                user_dir,
-                InstructionScope::User,
-                names,
-                &mut seen,
-                &mut discovery,
-            );
+            probe_names(user_dir, InstructionScope::User, names, &mut discovery);
         }
         for dir in self.project_dirs() {
-            probe_project(&dir, settings, gate, &mut seen, &mut discovery);
+            probe_project(&dir, settings, gate, &mut discovery);
         }
         discovery
     }
@@ -359,14 +331,14 @@ fn resolve_lenient(path: &Path) -> Result<PathBuf, DiscoverError> {
 /// What a probe of one instruction file name found.
 enum Probe {
     Absent,
-    File(PathBuf),
+    File,
     Skip(String),
 }
 
 fn probe(path: &Path) -> Probe {
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => match std::fs::canonicalize(path) {
-            Ok(resolved) => Probe::File(resolved),
+            Ok(_) => Probe::File,
             Err(err) => Probe::Skip(err.to_string()),
         },
         Ok(_) => Probe::Skip("not a regular file".to_owned()),
@@ -391,7 +363,7 @@ fn agents_name(dir: &Path, scope: InstructionScope, gate: &dyn FileGate) -> &'st
     let path = dir.join("AGENTS.override.md");
     match probe(&path) {
         Probe::Absent => AGENTS_MD,
-        Probe::File(_) => {
+        Probe::File => {
             let file = Candidate::found(path, scope);
             let opened = gate.verdict(&file) == Verdict::Load;
             if opened && matches!(is_blank(&file.path), Ok(true)) {
@@ -423,7 +395,6 @@ fn probe_project(
     dir: &Path,
     settings: &InstructionSettings,
     gate: &dyn FileGate,
-    seen: &mut HashSet<PathBuf>,
     out: &mut Discovery,
 ) {
     let sources = settings.sources;
@@ -447,28 +418,21 @@ fn probe_project(
             );
         }
     }
-    probe_names(dir, InstructionScope::Project, names, seen, out);
+    probe_names(dir, InstructionScope::Project, names, out);
 }
 
-/// Record every root traversal but keep one content candidate per canonical path.
+/// Records every name that is there, also a second one for the same file.
 fn probe_names(
     dir: &Path,
     scope: InstructionScope,
     names: impl IntoIterator<Item = &'static str>,
-    seen: &mut HashSet<PathBuf>,
     out: &mut Discovery,
 ) {
     for name in names {
         let path = dir.join(name);
         match probe(&path) {
             Probe::Absent => {}
-            Probe::File(resolved) => {
-                let root = Candidate::found(path, scope);
-                out.roots.push(root.clone());
-                if seen.insert(resolved) {
-                    out.files.push(root);
-                }
-            }
+            Probe::File => out.roots.push(Candidate::found(path, scope)),
             Probe::Skip(reason) => out.skipped.push(SkippedFile {
                 path,
                 scope,

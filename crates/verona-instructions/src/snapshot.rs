@@ -12,6 +12,8 @@
 //! The cut falls on a UTF-8 character boundary. Every discovered file is
 //! still listed, with its full digest and size and a truncation flag, and
 //! the snapshot carries a [`Truncation`] record whenever anything was cut.
+//! The text of a file goes through [`FileGate::clean`] before the cap counts
+//! and cuts it.
 //!
 //! # Text layout
 //!
@@ -30,6 +32,7 @@
 //! those values, so the same files at the same paths always give the same
 //! digest.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -105,12 +108,14 @@ impl InstructionSnapshot {
     /// Builds a snapshot from already-read contents, in order, applying the
     /// cap and computing every digest.
     ///
-    /// Each entry is a discovered file and its raw bytes.
+    /// Each entry is a discovered file and its raw bytes. `gate` cleans the
+    /// text.
     #[must_use]
     pub fn assemble(
         contents: Vec<(Candidate, Vec<u8>)>,
         skipped: Vec<SkippedFile>,
         cap_bytes: u64,
+        gate: &dyn FileGate,
     ) -> Self {
         let mut files = Vec::with_capacity(contents.len());
         let mut sections = Vec::new();
@@ -121,6 +126,7 @@ impl InstructionSnapshot {
 
         for (candidate, bytes) in contents {
             let decoded = String::from_utf8_lossy(&bytes);
+            let decoded = gate.clean(&decoded);
             let full_len = ByteSize::from_len(decoded.len()).get();
             requested = requested.saturating_add(full_len);
             let take = decoded.floor_char_boundary(remaining.to_usize().unwrap_or(usize::MAX));
@@ -131,11 +137,12 @@ impl InstructionSnapshot {
             let truncated = included_bytes < full_len;
 
             if !included.is_empty() {
-                let mut section = format!(
-                    "<!-- source: {} ({}) -->\n{included}",
+                let header = format!(
+                    "<!-- source: {} ({}) -->",
                     candidate.path.display(),
                     candidate.scope.as_str(),
                 );
+                let mut section = format!("{}\n{included}", gate.clean(&header));
                 if !section.ends_with('\n') {
                     section.push('\n');
                 }
@@ -244,6 +251,16 @@ pub trait FileGate {
     /// alone. It neither shows a skipped file nor follows its imports. Text
     /// that is loaded already can get another name without a question.
     fn verdict(&self, file: &Candidate) -> Verdict;
+
+    /// The text of a file that loads, without what must not leave the host,
+    /// such as a known credential.
+    ///
+    /// The loader asks for the whole text, before the cap cuts it, because a
+    /// part of a credential could not be recognized. By default the text stays
+    /// as it is.
+    fn clean<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        Cow::Borrowed(text)
+    }
 }
 
 impl<F: Fn(&Candidate) -> Verdict> FileGate for F {

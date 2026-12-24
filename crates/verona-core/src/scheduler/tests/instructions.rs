@@ -12,7 +12,7 @@ use verona_instructions::{InstructionLoad, InstructionLoader, InstructionScope, 
 use verona_model::apply::AnyEvent;
 use verona_model::entry::Retention;
 use verona_model::id::{IdGen, SystemIdGen};
-use verona_permissions::rule::ArgPattern;
+use verona_permissions::rule::{ArgPattern, ExampleCall};
 use verona_provider::adapter::AdapterInfo;
 use verona_script::{fixture::MemoryRuntime, tools::RUN};
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
@@ -577,6 +577,34 @@ fn a_start_below_the_project_root_reads_the_project_by_the_rules_of_both() {
     let skipped: Vec<_> = snapshot.skipped.iter().map(|file| &file.path).collect();
     let expected = ["hidden.md", "denied/a.md", "sub/denied/b.md"].map(|path| project.join(path));
     assert_eq!(skipped, expected.iter().collect::<Vec<_>>());
+}
+
+/// An example in a rule is about the session's own directory. It stops no
+/// session because it does not hold at the project root.
+#[test]
+fn a_rule_with_an_example_that_holds_only_below_the_project_root_stops_no_start() {
+    let checkout = Checkout::new(&[
+        ("denied/AGENTS.md", "Secret rules."),
+        ("CLAUDE.md", "Root rules. @denied/AGENTS.md"),
+        ("sub/AGENTS.md", "Sub rules."),
+    ]);
+    let above = checkout.root.join("denied/AGENTS.md");
+    let checkout = checkout.below("sub");
+    let mut deny = Rule::deny(ToolSelector::name("read"));
+    deny = deny.with_arg(ArgPattern::workspace_path("denied/**"));
+    deny.examples.not_matches.push(ExampleCall {
+        tool: "read".into(),
+        args: json!({"path": above}),
+        command_arg: None,
+        path_args: vec!["path".into()],
+    });
+    let config = SchedulerConfig {
+        rules: RuleSet::new().with(Layer::User, deny),
+        ..SchedulerConfig::default()
+    };
+    let snapshot = checkout.start_load(&config).snapshot;
+    assert_eq!(snapshot.files.len(), 2, "{snapshot:?}");
+    assert_eq!(snapshot.skipped.len(), 1, "{snapshot:?}");
 }
 
 /// The model can write a `CLAUDE.md` in its working directory and then reach

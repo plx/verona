@@ -13,6 +13,7 @@ use super::{
     PermissionMode, Refusal, RuleSet, ToolInfo, decide_paths, require_utf8, stricter,
 };
 use verona_permissions::paths::PathViolation;
+use verona_permissions::rule::{Layer, RuleExamples};
 
 /// What the `read` tool may read without asking anyone.
 pub(super) struct UnaskedReads {
@@ -59,20 +60,22 @@ impl UnaskedReads {
         project: Option<&Path>,
         observations: Observations,
     ) -> Result<Self, MatcherError> {
-        let workspace = paths.workspace();
-        let project = project.filter(|project| *project != workspace);
-        let places = std::iter::once(workspace).chain(project).map(|root| {
+        let place = |root: &Path, rules: &RuleSet| {
             let bases = PathBases {
                 workspace: Some(root.to_path_buf()),
                 home: home.map(Path::to_path_buf),
             };
             let matcher = Matcher::new(rules, bases)?.with_observations(observations);
-            Ok(Place {
+            Ok::<_, MatcherError>(Place {
                 root: root.to_path_buf(),
                 matcher,
             })
-        });
-        let places = places.collect::<Result<_, MatcherError>>()?;
+        };
+        let workspace = paths.workspace();
+        let mut places = vec![place(workspace, rules)?];
+        if let Some(project) = project.filter(|project| *project != workspace) {
+            places.push(place(project, &without_examples(rules))?);
+        }
         Ok(Self { paths, places })
     }
 
@@ -89,6 +92,21 @@ impl UnaskedReads {
         }
         Ok(checked)
     }
+}
+
+/// The rules without their examples. An example is about the session's own
+/// workspace, where it has just been checked, and need not hold in another
+/// directory.
+fn without_examples(rules: &RuleSet) -> RuleSet {
+    let mut rules = rules.clone();
+    for layer in Layer::ALL {
+        let mut own = rules.layer(layer).to_vec();
+        for rule in &mut own {
+            rule.examples = RuleExamples::default();
+        }
+        rules.replace_layer(layer, own);
+    }
+    rules
 }
 
 impl Place {

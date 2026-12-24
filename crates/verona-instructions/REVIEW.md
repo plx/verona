@@ -18,9 +18,10 @@ to `verona-instructions`.
   A looped, dangling or non-regular file is skipped, and two names for one
   file load once (module docs of `src/discover.rs`).
 - The cap counts bytes of file content, not headers, and cuts on a UTF-8
-  boundary, closest files first. An import is never read past the
-  remaining budget (`Reader::bytes`). Every discovered file stays listed
-  with its full digest, size and truncation flag.
+  boundary, closest files first. It cuts what `FileGate::clean` returned for
+  the whole text, so that no part of a credential is left. An import is never
+  read past the remaining budget (`Reader::bytes`). Every discovered file stays
+  listed with its full digest, size and truncation flag.
 - The snapshot digest depends only on the cap, the file and skipped
   records and the text. A change to what it covers or how it is encoded
   changes `SNAPSHOT_DIGEST_DOMAIN` (`src/snapshot.rs`).
