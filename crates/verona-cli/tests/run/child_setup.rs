@@ -15,11 +15,11 @@ use std::{collections::BTreeMap, path::Path};
 use tokio::process::Command;
 
 /// The prompt that has a parent start a child and wait for it.
-const DELEGATE: &str = "Delegate the task.";
+pub(super) const DELEGATE: &str = "Delegate the task.";
 /// The task of a child that starts a child of its own.
 const NEST: &str = "Delegate the rest.";
 /// The task of the child that a test looks at.
-const TASK: &str = "Check the setup.";
+pub(super) const TASK: &str = "Check the setup.";
 /// The start of the instruction that `--output-schema` adds.
 const INSTRUCTION: &str = "Your final response must be one JSON value";
 /// The answer of a session that is not asked for JSON.
@@ -27,10 +27,10 @@ const DONE: &str = "Done.";
 /// The answer to a request to correct [`DONE`].
 const CORRECTED: &str = r#"{"count":42}"#;
 
-type Call = (&'static str, Value);
+pub(super) type Call = (&'static str, Value);
 
-#[derive(Clone, Copy, PartialEq)]
-enum Wire {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Wire {
     Anthropic,
     OpenAi,
     /// Chat Completions, which local servers use.
@@ -38,10 +38,10 @@ enum Wire {
 }
 
 /// A request that a session sent.
-struct Sent {
-    wire: Wire,
+pub(super) struct Sent {
+    pub(super) wire: Wire,
     text: String,
-    body: Value,
+    pub(super) body: Value,
 }
 
 impl Sent {
@@ -83,12 +83,12 @@ impl Sent {
     }
 
     /// Whether the child with [`TASK`] sent it.
-    fn is_child(&self) -> bool {
+    pub(super) fn is_child(&self) -> bool {
         self.mentions(TASK) > 0 && self.mentions(DELEGATE) + self.mentions(NEST) == 0
     }
 
     /// The result of each tool call so far, and whether it is an error.
-    fn results(&self) -> Vec<(String, bool)> {
+    pub(super) fn results(&self) -> Vec<(String, bool)> {
         let items = self.conversation().iter();
         match self.wire {
             Wire::Anthropic => {}
@@ -268,7 +268,7 @@ async fn provider(spawn: Value, steps: Vec<Call>) -> MockServer {
 
 /// The commands that can start a child.
 #[derive(Debug, Clone, Copy)]
-enum Start<'a> {
+pub(super) enum Start<'a> {
     Run,
     /// `verona run` with these arguments.
     With(&'a [&'a str]),
@@ -277,20 +277,23 @@ enum Start<'a> {
     Serve(&'a str, usize),
 }
 
-struct Project {
-    fixture: Fixture,
+pub(super) struct Project {
+    pub(super) fixture: Fixture,
     server: MockServer,
+    /// Leave out the key for Anthropic.
+    pub(super) without_anthropic: bool,
 }
 
 impl Project {
-    async fn new(spawn: Value, steps: Vec<Call>) -> Self {
+    pub(super) async fn new(spawn: Value, steps: Vec<Call>) -> Self {
         Self {
             fixture: Fixture::new(),
             server: provider(spawn, steps).await,
+            without_anthropic: false,
         }
     }
 
-    fn write(&self, file: &str, text: impl AsRef<[u8]>) {
+    pub(super) fn write(&self, file: &str, text: impl AsRef<[u8]>) {
         let file = self.fixture.root.join(file);
         std::fs::create_dir_all(file.parent().expect("a directory")).expect("create directory");
         std::fs::write(file, text).expect("write fixture");
@@ -303,12 +306,15 @@ impl Project {
             .env("SHELL", "/bin/sh")
             .env("OPENAI_API_KEY", "fixture-only-key")
             .env("OPENAI_BASE_URL", format!("{url}/v1"));
+        if self.without_anthropic {
+            command.env_remove("ANTHROPIC_API_KEY");
+        }
         command
     }
 
     /// Has a session answer `prompt`. Returns its id and what it and its
     /// children sent.
-    async fn send(&self, start: Start<'_>, prompt: &str) -> (String, Vec<Sent>) {
+    pub(super) async fn send(&self, start: Start<'_>, prompt: &str) -> (String, Vec<Sent>) {
         let earlier = self.sent().await.len();
         let session = match start {
             Start::Run | Start::With(_) => {

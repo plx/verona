@@ -1,4 +1,5 @@
-//! Which agent file wins when several have one name (#1370).
+//! Which agent file wins when several have one name (#1370), and the models that
+//! short names stand for (#1371).
 
 use super::*;
 use std::fs;
@@ -48,5 +49,35 @@ fn the_closest_file_of_one_kind_wins_and_any_verona_file_beats_a_claude_one() {
     ] {
         expected.insert(0, place.to_owned());
         assert_eq!(add(&agents, place), expected);
+    }
+}
+
+#[test]
+fn a_short_name_gives_the_same_pin_as_a_full_id_and_an_override_file_can_choose_it() {
+    use verona_catalog::overrides::{Overrides, bundled_with_overrides};
+    let pin = |overrides: &str, name: &str| {
+        let overrides = Overrides::from_json(overrides).unwrap();
+        let sources = Sources {
+            models: aliases(&bundled_with_overrides(&overrides).unwrap()),
+            ..Sources::default()
+        };
+        let text = format!("---\nname: a\ndescription: Test.\nmodel: {name}\n---\nWork.");
+        let agent = claude::agent(Path::new("a.md"), &text, &sources);
+        agent.map(|imported| imported.value.metadata.model).ok()
+    };
+    let same = |overrides: &str, name: &str, id: &str| {
+        let found = pin(overrides, name);
+        assert!(matches!(found, Some(Some(_))), "{name}");
+        assert_eq!(found, pin("{}", id), "{name}");
+    };
+    same("{}", "opus", "claude-opus-5-6");
+    let chosen = r#"{"anthropic":{"models":{"claude-opus-5-5":{"aliases":["opus","mine"]}}}}"#;
+    same(chosen, "opus", "claude-opus-5-5");
+    same(chosen, "mine", "claude-opus-5-5");
+    same(chosen, "sonnet", "claude-sonnet-5-6");
+    // Only a Claude model of Anthropic has a short name.
+    let other = r#"{"openai":{"models":{"gpt-5":{"aliases":["mine"]}}}}"#;
+    for name in ["mine", "gpt", "gpt-5"] {
+        assert_eq!(pin(other, name), None, "{name}");
     }
 }

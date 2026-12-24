@@ -1113,8 +1113,20 @@ const AGENT_FILES: &[[&str; 4]] = &[
     // The test saves a catalog with this alias.
     [
         "project/.claude",
+        "a-alias",
+        "name: fixture\ndescription: Test\nmodel: fixture-alias",
+        "",
+    ],
+    [
+        "project/.claude",
         "a-good",
         "name: fixture\ndescription: Test\nmodel: sonnet\ntools: Read, Grep",
+        "",
+    ],
+    [
+        "project/.claude",
+        "a-inherit",
+        "name: fixture\ndescription: Test\nmodel: inherit",
         "",
     ],
     [
@@ -1133,6 +1145,13 @@ const AGENT_FILES: &[[&str; 4]] = &[
         "project/.claude",
         "d-model",
         "name: fixture\ndescription: Test\nmodel: private-value",
+        "skipped: the field model names a model that Verona does not know",
+    ],
+    // Claude Code has this name for a session and not for an agent.
+    [
+        "project/.claude",
+        "d-session-model",
+        "name: fixture\ndescription: Test\nmodel: best",
         "skipped: the field model names a model that Verona does not know",
     ],
     [
@@ -1190,7 +1209,8 @@ const AGENT_FILES: &[[&str; 4]] = &[
 fn every_agent_file_that_is_skipped_or_imported_in_part_is_listed_without_its_values() {
     let setup = Setup::new();
     let mut feed: Value = serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
-    feed["anthropic"]["models"]["claude-sonnet-5-6"]["aliases"] = serde_json::json!(["sonnet"]);
+    feed["anthropic"]["models"]["claude-sonnet-5-6"]["aliases"] =
+        serde_json::json!(["fixture-alias"]);
     saved_catalog::save(
         &setup.root.join("store"),
         &feed.to_string(),
