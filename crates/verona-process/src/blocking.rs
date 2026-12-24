@@ -18,7 +18,7 @@ use process_wrap::std::{ChildWrapper, CommandWrap};
 use crate::running::process_id;
 use crate::running::{RUNS, Running, Runs};
 #[cfg(unix)]
-use crate::tree::stop_group;
+use crate::tree::begin_kill;
 
 /// How long capture keeps reading after the process tree has ended. Pipes
 /// normally close at once; this bounds the wait when a process that left the
@@ -174,7 +174,7 @@ fn end(mut child: Box<dyn ChildWrapper>, running: Running<'_>) -> io::Result<Exi
     // Kill whether or not the main process exited on its own, so a background
     // job stops and closes the pipes it holds. An empty tree is not an error.
     #[cfg(unix)]
-    stop_group(running.group());
+    begin_kill(running.group());
     let _ = child.start_kill();
     // The tree is killed, so `stop_runs` need not see it any more.
     drop(running);
@@ -240,16 +240,7 @@ fn wait_until(main: &mut dyn ChildWrapper, deadline: Option<Instant>) -> io::Res
 /// being reused while [`Runs`] can still signal the group.
 #[cfg(unix)]
 fn has_exited(main: &dyn ChildWrapper, block: bool) -> io::Result<bool> {
-    use rustix::process::{WaitId, WaitIdOptions, waitid};
-
-    let main = WaitId::Pid(process_id(main)?);
-    let mut options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-    options.set(WaitIdOptions::NOHANG, !block);
-    let status = rustix::io::retry_on_intr(|| waitid(main.clone(), options))?;
-    // Go's `os` package found that Darwin's `waitid` also returns for a
-    // stopped process, although only an exit was asked for
-    // (https://go.dev/issue/19314), so check what happened.
-    Ok(status.is_some_and(|status| status.exited() || status.killed() || status.dumped()))
+    crate::tree::has_exited(process_id(main)?, block)
 }
 
 /// Whether `main` has exited. With `block` this waits until it has.
