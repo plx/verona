@@ -107,11 +107,13 @@ impl Candidate {
     }
 }
 
-/// An instruction file name that exists but could not be used.
+/// An instruction file, an import or an entry of `external_imports` that could
+/// not be used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedFile {
     /// The path that was probed. An import from `~` without a home directory
-    /// has none, so this is the import as written.
+    /// has none, so this is the import as written. An entry of
+    /// `external_imports` is always as written.
     pub path: PathBuf,
     /// Where the file would have come from.
     pub scope: InstructionScope,

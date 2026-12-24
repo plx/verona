@@ -29,7 +29,9 @@
 //!   a link, as long as the checkout has no say in where it leads. A file of
 //!   the user counts as one of the checkout from the first name on the way that
 //!   lies in the project. So nothing in a checkout passes for the user's when
-//!   the project is the home directory, for example.
+//!   the project is the home directory, for example. An entry of
+//!   `external_imports` that leads through a link in the project allows
+//!   nothing. It is reported as skipped, as one that cannot be resolved is.
 //! - Known credentials are taken out of the text, as they are out of what a
 //!   tool returns, before the size cap can cut one in two.
 //!
@@ -81,6 +83,7 @@ use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolResult;
 use verona_tools_fs::visibility::PathVisibility;
 use verona_tools_patch::tool::PatchAccess;
+use verona_types::AbsolutePath;
 
 use super::reads::{NotUnasked, UnaskedReads};
 use super::{AgentLoop, Arc, LSP, LoopError, Pending, ScheduleError, SchedulerConfig, ToolInfo};
@@ -182,7 +185,9 @@ struct Access {
     roots: Roots,
     /// The resolved project root.
     project: PathBuf,
-    /// The files that the host lists, by their resolved paths.
+    /// The files that the host lists, by their resolved paths, there or not. An
+    /// entry that leads through a link in the project is not among them
+    /// ([`listed_file`]).
     listed: Vec<PathBuf>,
     when: When,
     /// The known credentials, which the text goes without.
@@ -208,15 +213,10 @@ impl Access {
             }
             When::Reached => (None, Observations::Present),
         };
-        let listed = loader.external_imports().filter_map(|entry| {
-            // An entry that cannot be resolved names no file. Neither does one
-            // whose way leads through a link in the project, because the
-            // checkout can point that link at any file.
-            let entry = entry.as_path();
-            let (file, _) = resolve(entry).ok()?;
-            let entered = first_inside(entry, &project).ok()?;
-            entered.is_none_or(|name| name == file).then_some(file)
-        });
+        // The loader asks for the verdict on each entry, and reports why one
+        // allows nothing.
+        let entries = loader.external_imports();
+        let listed = entries.filter_map(|entry| listed_file(&entry, &project).ok());
         let listed = listed.collect();
         let home = config.home.as_deref();
         let reads = UnaskedReads::new(rules, home, Arc::new(paths), also, observations)?;
@@ -303,10 +303,40 @@ impl FileGate for Access {
         }
     }
 
+    fn entry_verdict(&self, entry: &AbsolutePath) -> Verdict {
+        match listed_file(entry, &self.project) {
+            Ok(_) => Verdict::Load,
+            Err(reason) => Verdict::Skip { reason },
+        }
+    }
+
     /// Takes out the known credentials. What `read` returns goes through
     /// `redact::result`, and this text does not.
     fn clean<'a>(&self, text: &'a str) -> Cow<'a, str> {
         self.secrets.redact(text)
+    }
+}
+
+/// The resolved path that `entry`, one of the `external_imports` of the host,
+/// names, whether or not a file is there. Otherwise why it names none, for a
+/// person to read.
+///
+/// An entry whose way leads through a link in the project names nothing,
+/// because the checkout can point that link at any file.
+fn listed_file(entry: &AbsolutePath, project: &Path) -> Result<PathBuf, String> {
+    let entry = entry.as_path();
+    let way = resolve(entry).and_then(|(file, _)| Ok((file, first_inside(entry, project)?)));
+    let (file, entered) = way.map_err(|violation| {
+        let reason = NotUnasked::Path(violation).reason();
+        format!("the way there cannot be followed: {reason}")
+    })?;
+    match entered {
+        Some(name) if name != file => Err(format!(
+            "`{}` is in the project and leads on through a symbolic link, which the project can \
+             point at any file. List the file by a path that uses no link in the project.",
+            name.display()
+        )),
+        _ => Ok(file),
     }
 }
 

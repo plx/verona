@@ -629,7 +629,8 @@ async fn a_later_load_imports_nothing_from_above_the_working_directory() {
 
 /// The host names one file with an entry in `external_imports`, also one that
 /// `read` may not show. If a link in the checkout is on the way, the checkout
-/// says which file it is, so such an entry names nothing.
+/// says which file it is, so such an entry names nothing. The load reports it
+/// (#1428).
 #[cfg(unix)]
 #[test]
 fn an_external_import_loads_unless_a_link_of_the_checkout_leads_to_it() {
@@ -664,6 +665,89 @@ fn an_external_import_loads_unless_a_link_of_the_checkout_leads_to_it() {
         assert!(snapshot.text.contains("Root rules."), "{snapshot:?}");
         assert_eq!(snapshot.text.contains("Outside rules."), loads, "{entry:?}");
         assert_eq!(snapshot.skipped.is_empty(), loads, "{snapshot:?}");
+        let reports: Vec<_> = snapshot
+            .skipped
+            .iter()
+            .filter(|file| file.scope == InstructionScope::User)
+            .map(|file| (&file.path, file.reason.clone()))
+            .collect();
+        let reason = format!(
+            "an entry of `external_imports`, in the [instructions] settings, allows nothing, \
+             because `{}` is in the project and leads on through a symbolic link, which the \
+             project can point at any file. List the file by a path that uses no link in the \
+             project.",
+            checkout.root.join("listed.md").display()
+        );
+        let expected = (!loads).then_some((&entry, reason));
+        assert_eq!(reports, Vec::from_iter(expected), "{entry:?}");
+    }
+}
+
+/// An entry whose way cannot be followed is reported once, with the reason of
+/// the check that every path goes through.
+#[cfg(unix)]
+#[test]
+fn an_external_import_whose_way_cannot_be_followed_is_reported() {
+    let outside = tempfile::tempdir().unwrap();
+    let looped = outside.path().join("loop.md");
+    std::os::unix::fs::symlink("loop.md", &looped).unwrap();
+    let below = outside.path().join("rules.md/below.md");
+    std::fs::write(outside.path().join("rules.md"), "Outside rules.").unwrap();
+    let entries = [looped, below];
+    let checkout = Checkout::new(&[]).settings(InstructionSettings {
+        external_imports: entries
+            .iter()
+            .map(|entry| entry.clone().try_into().unwrap())
+            .collect(),
+        ..InstructionSettings::default()
+    });
+    let skipped = checkout
+        .start_load(&SchedulerConfig::default())
+        .snapshot
+        .skipped;
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    for ((file, entry), cause) in skipped.iter().zip(&entries).zip([
+        "has too many levels of symbolic links",
+        "Not a directory (os error 20)",
+    ]) {
+        assert_eq!(file.path, *entry);
+        let start = "an entry of `external_imports`, in the [instructions] settings, allows \
+                     nothing, because the way there cannot be followed: ";
+        assert!(file.reason.starts_with(start), "{}", file.reason);
+        assert!(file.reason.ends_with(cause), "{}", file.reason);
+    }
+}
+
+/// An entry that leads through a link in the project does not allow the file to
+/// anyone, so also not to an import in a file of the user.
+#[cfg(unix)]
+#[test]
+fn an_external_import_through_a_link_of_the_checkout_allows_no_file_of_the_user_either() {
+    let outside = tempfile::tempdir().unwrap();
+    let outside = std::fs::canonicalize(outside.path()).unwrap();
+    let notes = outside.join("notes.md");
+    std::fs::write(&notes, "Outside rules.").unwrap();
+    std::fs::create_dir_all(outside.join("home/.claude")).unwrap();
+    let text = format!("User rules. @{}", notes.display());
+    std::fs::write(outside.join("home/.claude/CLAUDE.md"), text).unwrap();
+    for loads in [false, true] {
+        let mut checkout = Checkout::new(&[]);
+        let link = checkout.root.join("listed.md");
+        std::os::unix::fs::symlink(&notes, &link).unwrap();
+        let entry = if loads { notes.clone() } else { link };
+        let homes = HarnessHomes::under(outside.join("home"));
+        checkout.loader = checkout.loader.with_harness_homes(homes);
+        let checkout = checkout.settings(InstructionSettings {
+            external_imports: vec![entry.try_into().unwrap()],
+            ..InstructionSettings::default()
+        });
+        let snapshot = checkout.start_load(&SchedulerConfig::default()).snapshot;
+        assert!(snapshot.text.contains("User rules."), "{snapshot:?}");
+        assert_eq!(
+            snapshot.text.contains("Outside rules."),
+            loads,
+            "{snapshot:?}"
+        );
     }
 }
 

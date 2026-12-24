@@ -1146,7 +1146,7 @@ nested = true
 external_imports = ["~/notes/personal-instructions.md"]
 ```
 
-In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports and `~/` entries of `external_imports` when Verona has no [home directory](#environment-and-storage). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
+In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports when Verona has no [home directory](#environment-and-storage), and the entries of `external_imports` that [allow nothing](#which-instruction-files-a-session-may-load). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
@@ -1167,13 +1167,22 @@ When a session starts below the project root, the whole project counts as readab
 
 **Your own files.** The files in your Verona, Claude and Codex directories load without this check, with their imports, and you can keep them as symbolic links. Verona makes one exception. If a file of yours is in the project, or a link to it leads through the project, the checkout can change it, so it counts as a file of the project. That is so when your home directory is itself the project, or when your files are links into the repository of dotfiles that you work in.
 
-**Files that you list.** `external_imports` allows single files outside the project, for imports and for links. Only [host settings](#host-only-sections) count. A listed file loads whatever the `read` tool may do, as your own files do. An entry that leads through a link in the project allows nothing, because the checkout could point the link at another file.
+**Files that you list.** `external_imports` allows single files outside the project, for imports and for links. Only [host settings](#host-only-sections) count. A listed file loads whatever the `read` tool may do, as your own files do.
 
 An entry is an absolute path, or `~/` followed by a path from your home directory. `~` means the same [home directory](#environment-and-storage) as in an `@~/` import, so `~/notes/rules.md` allows the file that `@~/notes/rules.md` names. Any other entry, such as a relative path, is a configuration error. No session starts until you correct it, even if it is in a project file, whose entries allow nothing. The error names the file and the entry:
 
 ```text
 verona run: /home/me/.config/verona/config.toml:2:1 (user layer): key `instructions.external_imports`: "notes/rules.md" is neither an absolute path nor `~/` followed by a path
 ```
+
+An entry allows nothing in these cases:
+
+- it cannot be resolved, for example because the file does not exist or the entry has a typing mistake
+- it leads to a directory, because an entry allows one file and not the files in a directory
+- it leads through a symbolic link in the project, because the checkout could point the link at another file
+- it starts with `~/` and Verona has no [home directory](#environment-and-storage)
+
+This is not an error, because a file can be missing on only one of your machines. The session starts without the file. Verona [logs a warning](user-guide.md#understand-startup-warnings), and `verona doctor` names the entry and says why.
 
 If the `AGENTS.md` of a project links to a file outside it, sessions start without that file until you list the target:
 

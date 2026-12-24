@@ -917,6 +917,168 @@ fn an_external_import_below_the_home_directory_allows_the_file_there() {
     }
 }
 
+/// A listed file can be missing because of a typing mistake, or on one of
+/// several machines. The load goes on without it and says so, once.
+#[test]
+fn an_external_import_that_cannot_be_resolved_is_reported_and_allows_nothing() {
+    use verona_instructions::{imports::InstructionSettings, layouts::HarnessHomes};
+    let tmp = TempRoot::new();
+    let good = tmp.write("home/good.md", "Good rules");
+    let rules = tmp.write("home/rules.md", "Unlisted rules");
+    let root = tmp.write("repo/CLAUDE.md", "@~/good.md @~/rules.md @~/late.md");
+    let entries = [
+        PathBuf::from("~/rulse.md"),
+        PathBuf::from("~/late.md"),
+        rules.join("below.md"),
+        good.clone(),
+    ];
+    let settings = InstructionSettings {
+        external_imports: entries
+            .iter()
+            .map(|entry| entry.clone().try_into().unwrap())
+            .collect(),
+        ..InstructionSettings::default()
+    };
+    let home = tmp.path().join("home");
+    let loader = InstructionLoader::new(root.parent().unwrap())
+        .with_settings(settings)
+        .with_harness_homes(HarnessHomes::under(&home));
+    let report = |entry: &Path, file: &Path| SkippedFile {
+        path: entry.to_owned(),
+        scope: InstructionScope::User,
+        reason: format!(
+            "an entry of `external_imports`, in the [instructions] settings, allows nothing, \
+             because it cannot be resolved: {}. Correct the entry if it should name another file.",
+            fs::metadata(file).unwrap_err()
+        ),
+    };
+    let missing = report(&entries[0], &home.join("rulse.md"));
+    let late = report(&entries[1], &home.join("late.md"));
+    let below = report(&entries[2], &entries[2]);
+    assert_ne!(missing.reason, below.reason);
+
+    let start = [loader.load_at_start(&every_file).unwrap()];
+    let snapshot = &start[0].snapshot;
+    assert_eq!(paths(snapshot), [root.clone(), good.clone()]);
+    // The imports of the two files come first.
+    let (imports, reports) = snapshot.skipped.split_at(2);
+    assert!(imports[0].reason.contains("authorization"), "{imports:?}");
+    assert_eq!(imports[1].path, home.join("late.md"));
+    assert_eq!(reports, [missing.clone(), late, below.clone()]);
+    // A later load does not say it again.
+    assert_eq!(reach(&loader, "new.rs", &start), None);
+
+    // The entry counts once the file is there.
+    let late = tmp.write("home/late.md", "Late rules");
+    let snapshot = loader.load().unwrap();
+    assert_eq!(paths(&snapshot), [root, good, late]);
+    assert_eq!(snapshot.skipped[1..], [missing, below]);
+}
+
+/// An entry allows one file. One for a directory allows none of the files in it,
+/// so it is reported too, also when a link leads to the directory.
+#[cfg(unix)]
+#[test]
+fn an_external_import_of_a_directory_is_reported_and_allows_no_file_in_it() {
+    use verona_instructions::imports::InstructionSettings;
+    let tmp = TempRoot::new();
+    let rules = tmp.write("notes/rules.md", "Outside rules");
+    let root = tmp.write("repo/CLAUDE.md", &format!("@{}", rules.display()));
+    let directory = tmp.path().join("notes");
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink("notes", &link).unwrap();
+    let load = |entries: &[&PathBuf]| {
+        let settings = InstructionSettings {
+            external_imports: entries
+                .iter()
+                .map(|entry| (*entry).clone().try_into().unwrap())
+                .collect(),
+            ..InstructionSettings::default()
+        };
+        let loader = InstructionLoader::new(root.parent().unwrap()).with_settings(settings);
+        loader.load().unwrap()
+    };
+    let snapshot = load(&[&directory, &link]);
+    assert_eq!(paths(&snapshot), std::slice::from_ref(&root));
+    let reports = [directory, link].map(|path| SkippedFile {
+        path,
+        scope: InstructionScope::User,
+        reason: "an entry of `external_imports`, in the [instructions] settings, allows nothing, \
+                 because it leads to a directory. List each file by its own path."
+            .into(),
+    });
+    assert!(snapshot.skipped[0].reason.contains("authorization"));
+    assert_eq!(snapshot.skipped[1..], reports);
+
+    let snapshot = load(&[&rules]);
+    assert_eq!(paths(&snapshot), [root.clone(), rules]);
+    assert_eq!(snapshot.skipped, []);
+}
+
+/// The gate can refuse an entry, which then allows nothing. The report is about
+/// the entry, also when an instruction file has the same path.
+#[cfg(unix)]
+#[test]
+fn an_external_import_that_the_gate_skips_is_reported_and_allows_nothing() {
+    use verona_instructions::{imports::InstructionSettings, layouts::HarnessHomes};
+    use verona_types::AbsolutePath;
+
+    /// Refuses the entries that name something in this directory.
+    struct Outside(PathBuf);
+    impl FileGate for Outside {
+        fn verdict(&self, _: &Candidate) -> Verdict {
+            Verdict::Load
+        }
+
+        fn entry_verdict(&self, entry: &AbsolutePath) -> Verdict {
+            if entry.as_path().starts_with(&self.0) {
+                let reason = "this gate says so".into();
+                Verdict::Skip { reason }
+            } else {
+                Verdict::Load
+            }
+        }
+    }
+
+    let tmp = TempRoot::new();
+    tmp.write("rules.md", "Outside rules");
+    let agents = tmp.write("repo/AGENTS.md", "@listed.md");
+    let repo = agents.parent().unwrap();
+    let claude = repo.join("CLAUDE.md");
+    std::os::unix::fs::symlink("AGENTS.md", &claude).unwrap();
+    std::os::unix::fs::symlink("../rules.md", repo.join("listed.md")).unwrap();
+    let entries = [
+        claude.clone(),
+        "~/repo/listed.md".into(),
+        "~/repo/none.md".into(),
+    ];
+    let settings = InstructionSettings {
+        external_imports: entries
+            .iter()
+            .map(|entry| entry.clone().try_into().unwrap())
+            .collect(),
+        ..InstructionSettings::default()
+    };
+    let loader = InstructionLoader::new(repo)
+        .with_settings(settings)
+        .with_harness_homes(HarnessHomes::under(tmp.path()));
+    let load = loader.load_at_start(&Outside(repo.to_owned())).unwrap();
+    assert_eq!(paths(&load.snapshot), std::slice::from_ref(&agents));
+    let skipped = &load.snapshot.skipped;
+    assert_eq!(skipped[0].path, repo.join("listed.md"));
+    assert!(skipped[0].reason.contains("authorization"), "{skipped:?}");
+    let reports = entries.map(|path| SkippedFile {
+        path,
+        scope: InstructionScope::User,
+        reason: "an entry of `external_imports`, in the [instructions] settings, allows nothing, \
+                 because this gate says so"
+            .into(),
+    });
+    assert_eq!(skipped[1..], reports);
+    // The load followed both names of the project's file.
+    assert_eq!(load.names, [agents, claude]);
+}
+
 #[test]
 fn an_external_import_is_an_absolute_path_or_starts_with_the_home_directory() {
     use verona_instructions::imports::InstructionSettings;

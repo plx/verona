@@ -19,9 +19,8 @@ use crate::{
 const EXTERNAL: &str = "external import requires host authorization: list the file in \
      `external_imports`, in your own [instructions] settings, to allow it";
 
-/// Why an entry of `external_imports` allows no file.
-const NO_HOME: &str =
-    "an entry of `external_imports`, in the [instructions] settings, needs a home directory";
+/// Starts the reason why an entry of `external_imports` allows no file.
+const ENTRY: &str = "an entry of `external_imports`, in the [instructions] settings,";
 
 /// Maximum number of import edges from a discovered CLAUDE.md.
 pub const MAX_IMPORT_DEPTH: usize = 4;
@@ -123,6 +122,29 @@ impl ExternalImport {
         }
     }
 
+    /// The resolved path of the file that the entry allows, or why it allows
+    /// none. `gate` is asked first, because its reason holds whether or not the
+    /// file is there.
+    fn file(&self, home: Option<&Path>, gate: &dyn FileGate) -> Result<PathBuf, String> {
+        let path = self.path(home).ok_or("needs a home directory")?;
+        if let Verdict::Skip { reason } = gate.entry_verdict(&path) {
+            return Err(format!("allows nothing, because {reason}"));
+        }
+        let file = path.as_path().canonicalize().map_err(|error| {
+            format!(
+                "allows nothing, because it cannot be resolved: {error}. Correct the entry if it \
+                 should name another file."
+            )
+        })?;
+        // `Reader::visit` looks for the exact path of an import, so a directory
+        // would allow none of the files in it.
+        if file.is_dir() {
+            let reason = "it leads to a directory. List each file by its own path.";
+            return Err(format!("allows nothing, because {reason}"));
+        }
+        Ok(file)
+    }
+
     /// The entry as the host wrote it.
     fn as_written(&self) -> PathBuf {
         match &self.0 {
@@ -151,35 +173,44 @@ impl InstructionSettings {
         entries.filter_map(move |entry| entry.path(home))
     }
 
-    /// The files in `external_imports` that are there, by their resolved
-    /// paths.
-    fn external_files(&self, home: Option<&Path>) -> BTreeSet<PathBuf> {
-        self.listed(home)
-            .filter_map(|path| path.as_path().canonicalize().ok())
-            .collect()
-    }
-
-    /// The entries of `external_imports` that [`listed`](Self::listed) leaves
-    /// out.
-    fn unusable(&self, home: Option<&Path>) -> impl Iterator<Item = SkippedFile> {
-        let entries = self.external_imports.iter();
-        let unusable = entries.filter(move |entry| entry.path(home).is_none());
-        unusable.map(|entry| SkippedFile {
-            path: entry.as_written(),
-            scope: InstructionScope::User,
-            reason: NO_HOME.into(),
-        })
+    /// What the entries of `external_imports` allow now. `gate` can refuse one.
+    pub(crate) fn external_files(&self, home: Option<&Path>, gate: &dyn FileGate) -> ExternalFiles {
+        let mut external = ExternalFiles::default();
+        for entry in &self.external_imports {
+            match entry.file(home, gate) {
+                Ok(file) => {
+                    external.allowed.insert(file);
+                }
+                Err(reason) => external.unusable.push(SkippedFile {
+                    path: entry.as_written(),
+                    scope: InstructionScope::User,
+                    reason: format!("{ENTRY} {reason}"),
+                }),
+            }
+        }
+        external
     }
 }
 
+/// What the entries of [`InstructionSettings::external_imports`] come to for
+/// one load.
+#[derive(Default)]
+pub(crate) struct ExternalFiles {
+    /// The files that they allow, by their resolved paths.
+    allowed: BTreeSet<PathBuf>,
+    /// The entries that allow nothing. The load reports them as skipped.
+    pub(crate) unusable: Vec<SkippedFile>,
+}
+
 /// Reads the discovered files and expands their `@` imports. A leading `~`
-/// in an import or in `external_imports` expands to `home`, the host's home
-/// directory; with no home, such an import or entry is skipped. `gate` decides
-/// about each file before it is opened, and cleans its text.
+/// in an import expands to `home`, the host's home directory; with no home, such
+/// an import is skipped. `external` is what the entries of `external_imports`
+/// allow. `gate` decides about each file before it is opened, and cleans its
+/// text.
 pub(crate) fn read(
     plan: &SearchPlan,
     discovery: Discovery,
-    settings: &InstructionSettings,
+    external: ExternalFiles,
     home: Option<&Path>,
     excluded: HashSet<PathBuf>,
     cap: u64,
@@ -193,18 +224,16 @@ pub(crate) fn read(
         .rev()
         .filter_map(|(i, c)| Some((c.path.canonicalize().ok()?, (i, c))))
         .collect();
-    let mut skipped = discovery.skipped;
-    skipped.extend(settings.unusable(home));
     let mut reader = Reader {
         direct,
         excluded,
         loaded: HashMap::new(),
         active: Vec::new(),
         expanded: HashMap::new(),
-        external: settings.external_files(home),
+        external: external.allowed,
         home: home.map(Path::to_owned),
         groups: vec![Vec::new(); discovery.roots.len()],
-        skipped,
+        skipped: discovery.skipped,
         import_budget: cap,
         gate,
     };
@@ -222,6 +251,9 @@ pub(crate) fn read(
         };
         reader.visit(file, i, expand, 0, root.as_deref());
     }
+    // An entry can have the path of an instruction file. A reader who looks for
+    // that file finds what became of it first.
+    reader.skipped.extend(external.unusable);
     InstructionSnapshot::assemble(
         reader
             .groups
