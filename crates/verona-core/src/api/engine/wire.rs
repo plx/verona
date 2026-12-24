@@ -83,7 +83,10 @@ impl Engine {
             other => super::unreadable(id, &other),
         };
         let path = project_dir.join(verona_store::layout::session_file(&id));
-        if !path.try_exists().map_err(|e| super::unreadable(id, &e))? {
+        let exists = path
+            .try_exists()
+            .map_err(|e| super::unreadable(id, &verona_store::journal::JournalError::Check(e)))?;
+        if !exists {
             return Err(ErrorInfo::new(
                 ErrorKind::UnknownSession,
                 format!("session {id} was not found"),

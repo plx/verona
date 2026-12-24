@@ -8,7 +8,13 @@
 //! writes past the limit.
 
 use super::*;
-use std::{fs, io::ErrorKind, os::unix::process::ExitStatusExt, path::Path, sync::Arc};
+use std::{
+    fs,
+    io::ErrorKind,
+    os::unix::{fs::symlink, net::UnixListener, process::ExitStatusExt},
+    path::Path,
+    sync::Arc,
+};
 use verona_model::{
     id::{InvocationId, RevisionId},
     session::{ProjectBasis, SessionProjectAssigned},
@@ -325,16 +331,23 @@ async fn commands_do_without_a_catalog_whose_creation_was_killed() {
 #[tokio::test]
 async fn commands_name_a_session_that_they_cannot_read() {
     let (fixture, server, store) = project_with_a_session().await;
-    let unreadable: [fn(&Path); 2] = [
-        |path| fs::write(path, "not a database").expect("write a file"),
+    let sockets = tempfile::tempdir().expect("create a directory");
+    let socket = sockets.path().join("socket");
+    let _listener = UnixListener::bind(&socket).expect("bind a socket");
+    let unreadable: [&dyn Fn(&Path); 4] = [
+        &|path| fs::write(path, "not a database").expect("write a file"),
         // Like an interrupted creation, a newer version can lack the `events`
         // table.
-        |path| {
+        &|path| {
             let version = latest_version() + 1;
             rusqlite::Connection::open(path)
                 .and_then(|conn| conn.execute_batch(&format!("PRAGMA user_version = {version}")))
                 .expect("write a newer database");
         },
+        // The system refuses to open a socket, for root too.
+        &|path| symlink(&socket, path).expect("link to the socket"),
+        // It cannot say what is behind a link to itself.
+        &|path| symlink(path, path).expect("write a link"),
     ];
     for write in unreadable {
         let session: SessionId = SystemIdGen.next_id();
@@ -349,6 +362,9 @@ async fn commands_name_a_session_that_they_cannot_read() {
         }
         for error in errors_for(&fixture, &server, session, &database).await {
             assert!(!error.contains("has no events"), "{error}");
+            // Only the command names the file, and the store does not.
+            let path = database.display().to_string();
+            assert_eq!(error.matches(&path).count(), 1, "{error}");
         }
         fs::remove_file(database).expect("remove the database");
     }

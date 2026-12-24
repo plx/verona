@@ -1,6 +1,6 @@
 //! A server resumes a session on what the session recorded, also while no
 //! provider can serve a new one (#1283, #1337). It also says why it cannot
-//! read one (#1347).
+//! read one (#1347, #1400).
 
 use super::{
     BufReader, Child, ChildStdin, ChildStdout, Client, DEADLINE, Fixture, Mock, MockServer,
@@ -8,7 +8,11 @@ use super::{
 };
 use crate::{project_store, responses_reply, saved_catalog};
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    os::unix::{fs::symlink, net::UnixListener},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use verona_catalog::snapshot::{SNAPSHOT_CHANGED, SNAPSHOT_JSON};
 use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
 use verona_store::journal::Journal;
@@ -500,19 +504,26 @@ async fn a_resume_that_waits_for_the_build_of_a_new_session_does_not_get_its_err
     server.stop().await;
 }
 
-/// Checks what a client hears that names an unfinished or a damaged session.
-async fn refuses_unreadable_sessions(server: &mut Server, unfinished: &str, damaged: &str) {
+/// Checks what a client hears that names an unfinished session, and one of
+/// each session in `unreadable`, which comes with the reason.
+async fn refuses_unreadable_sessions(
+    server: &mut Server,
+    unfinished: &str,
+    unreadable: &[(String, &str)],
+) {
     for method in ["session/subscribe", "session/resume_session"] {
         let reply = server.request(method, json!({"session":unfinished})).await;
         let message = refused(&reply, "unknown_session");
         assert_eq!(message, format!("session {unfinished} has no events"));
 
-        let reply = server.request(method, json!({"session":damaged})).await;
-        let message = refused(&reply, "storage");
-        let reading = format!("reading session {damaged}: ");
-        assert!(message.starts_with(&reading), "{message}");
-        assert!(message.contains("file is not a database"), "{message}");
-        assert!(!message.contains('/'), "{message}");
+        for (session, reason) in unreadable {
+            let reply = server.request(method, json!({"session":session})).await;
+            let message = refused(&reply, "storage");
+            let reading = format!("reading session {session}: ");
+            assert!(message.starts_with(&reading), "{message}");
+            assert!(message.contains(reason), "{message}");
+            assert!(!message.contains('/'), "{message}");
+        }
     }
 }
 
@@ -521,11 +532,40 @@ async fn a_client_hears_why_a_session_cannot_be_read() {
     let project = Project::new().await;
     let session = project.record(&[]).await;
     let store = project_store(&project.fixture);
-    let [unfinished, damaged] = ["", "not a database"].map(|contents| {
+    let place = |write: &dyn Fn(&Path) -> std::io::Result<()>| {
         let id = SystemIdGen.next_id::<SessionId>();
-        std::fs::write(store.session_path(&id), contents).expect("write a session file");
+        write(&store.session_path(&id)).expect("write a session file");
         id.to_string()
-    });
+    };
+    let unfinished = place(&|path| std::fs::write(path, ""));
+    // The system refuses to open a socket, for root too.
+    let sockets = tempfile::tempdir().expect("create a directory");
+    let socket = sockets.path().join("socket");
+    let _listener = UnixListener::bind(&socket).expect("bind a socket");
+    let unreadable = [
+        (
+            place(&|path| std::fs::write(path, "not a database")),
+            "file is not a database",
+        ),
+        (
+            place(&|path| symlink(&socket, path)),
+            "unable to open database file",
+        ),
+        // SQLite would wait for a writer before it opens a named pipe.
+        (
+            place(&|path| {
+                let made = std::process::Command::new("mkfifo").arg(path).status()?;
+                assert!(made.success(), "mkfifo failed");
+                Ok(())
+            }),
+            "unable to open database file",
+        ),
+        // The system cannot say what is behind a link to itself.
+        (
+            place(&|path| symlink(path, path)),
+            "cannot check whether the session's file exists: ",
+        ),
+    ];
     drop(store);
 
     // No engine is built at first. The one that resumes `session` cannot serve
@@ -533,15 +573,15 @@ async fn a_client_hears_why_a_session_cannot_be_read() {
     project.configure("['anthropic', 'google']", "");
     project.catalog(false);
     let mut server = project.serve().await;
-    refuses_unreadable_sessions(&mut server, &unfinished, &damaged).await;
+    refuses_unreadable_sessions(&mut server, &unfinished, &unreadable).await;
     assert_eq!(opened(&server.resume(&session).await), session);
-    refuses_unreadable_sessions(&mut server, &unfinished, &damaged).await;
+    refuses_unreadable_sessions(&mut server, &unfinished, &unreadable).await;
     server.stop().await;
 
     // This engine opens every session itself.
     project.catalog(true);
     let mut server = project.serve().await;
-    refuses_unreadable_sessions(&mut server, &unfinished, &damaged).await;
+    refuses_unreadable_sessions(&mut server, &unfinished, &unreadable).await;
     assert_eq!(opened(&server.resume(&session).await), session);
     server.stop().await;
 }

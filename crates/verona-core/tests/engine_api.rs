@@ -1410,6 +1410,34 @@ async fn a_client_can_tell_an_unfinished_session_from_a_damaged_one() {
         "{message}"
     );
 
+    // The system refuses to open a socket, for root too, and cannot say what
+    // is behind a link to itself.
+    #[cfg(unix)]
+    {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+
+        let sockets = tempfile::tempdir().unwrap();
+        let socket = sockets.path().join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let [refusing, looping] = std::array::from_fn(|_| SystemIdGen.next_id::<SessionId>());
+        symlink(&socket, store.session_path(&refusing)).unwrap();
+        let link = store.session_path(&looping);
+        symlink(&link, &link).unwrap();
+        for (session, reason) in [
+            (refusing, "unable to open database file"),
+            (looping, "cannot check whether the session's file exists: "),
+        ] {
+            let (kind, message) = refused(&engine, session).await;
+            assert_eq!(kind, ErrorKind::Storage, "{message}");
+            assert!(
+                message.starts_with(&format!("reading session {session}: ")),
+                "{message}"
+            );
+            assert!(message.contains(reason), "{message}");
+            assert!(!message.contains('/'), "{message}");
+        }
+    }
+
     // If one event is damaged, the subscription opens and its feed fails.
     let session = SystemIdGen.next_id::<SessionId>();
     let event = NewEvent {

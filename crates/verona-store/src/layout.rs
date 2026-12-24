@@ -333,7 +333,8 @@ impl ProjectStore {
     /// The journal of one session if it was ever created. Unlike
     /// [`ProjectStore::session`], this never creates a file. Nor does it
     /// migrate one in which no session was created yet, because that is left
-    /// to the process that creates it.
+    /// to the process that creates it. A file that cannot be checked or read
+    /// is an error, because it may hold a session.
     fn existing_session(
         &self,
         session: &SessionId,
@@ -342,7 +343,9 @@ impl ProjectStore {
             return Ok(Some(Arc::clone(journal)));
         }
         let path = self.session_path(session);
-        if !path.is_file() || schema::open_if_created(&path, &self.options)?.is_none() {
+        if !path.try_exists().map_err(JournalError::Check)?
+            || schema::open_if_created(&path, &self.options)?.is_none()
+        {
             return Ok(None);
         }
         self.session(session).map(Some)
