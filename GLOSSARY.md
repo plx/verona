@@ -940,8 +940,9 @@ defined once, in its module docs.
 - [`verona-sandbox`](crates/verona-sandbox/GLOSSARY.md): worker, sandbox,
   binding, network rule, egress, write grant and retry, approval match.
 - [`verona-checkpoint`](crates/verona-checkpoint/GLOSSARY.md): file
-  checkpoint, checkpoint database, tree, covered, skipped and excluded
-  files, workspace evidence, session worktree, Git summary.
+  checkpoint, checkpoint database, Git object id, tree, file mode, covered,
+  skipped and excluded files, workspace evidence, session worktree, Git
+  summary.
 - [`verona-config`](crates/verona-config/GLOSSARY.md): layer, provenance,
   key path, section, ignore file list, profile, workspace trust, storage
   roots, project identity, project source, path boundary, project root.
@@ -1087,6 +1088,7 @@ by line, so every row keeps this format:
 | Patterns in one ignore file | `IgnorePatterns` | `crates/verona-config/src/ignore_patterns.rs` |  | in memory only |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
+| Id of a Git object | `GitOid` | `crates/verona-checkpoint/src/oid.rs` |  | 40 or 64 lowercase hex digits |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
 | Filter for the paths the model may see | `PathVisibility` | `crates/verona-tools-fs/src/visibility.rs` |  |  |  |

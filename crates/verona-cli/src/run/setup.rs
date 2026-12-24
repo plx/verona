@@ -1322,7 +1322,7 @@ fn git_state(cwd: &Path) -> GitFacts {
     let diff_summary = uncommitted_changes.then(|| state.to_string());
     GitFacts::Repository(GitState {
         branch: state.branch,
-        commit: state.commit,
+        commit: state.commit.map(|id| id.to_string()),
         uncommitted_changes,
         diff_summary,
     })

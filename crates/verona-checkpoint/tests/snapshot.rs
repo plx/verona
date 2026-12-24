@@ -125,10 +125,11 @@ fn raw_worktree_edits_round_trip_without_changing_any_project_git_file() {
     let before = contents(&p.root);
     let saved = p.store().snapshot().unwrap();
     assert_eq!(contents(&p.root), before);
-    assert_eq!(saved.tree.len(), 40);
+    let tree = saved.tree.to_string();
+    assert_eq!(tree.len(), 40);
     assert_eq!(saved.skipped, Vec::<PathBuf>::new());
     let database = p.data.join("file-checkpoints.git");
-    assert_eq!(git(&database, &["cat-file", "-t", &saved.tree]), "tree");
+    assert_eq!(git(&database, &["cat-file", "-t", &tree]), "tree");
     assert_eq!(git(&database, &["for-each-ref"]), "");
     assert!(!database.join("index").exists());
     p.write("a", "edited");
@@ -268,7 +269,7 @@ fn exclusions_survive_missing_rules_and_identical_covered_trees() {
     fs::remove_file(p.root.join(".git/info/exclude")).unwrap();
     p.write("added", "later");
     let mut missing = saved.clone();
-    missing.exclusions = "a".repeat(40);
+    missing.exclusions = "a".repeat(40).parse().unwrap();
     assert!(p.store().restore(&missing).is_err());
     assert_eq!(p.read("added"), b"later");
     p.store().restore(&saved).unwrap();
@@ -367,7 +368,7 @@ fn failures_leave_additions_and_excluded_files_in_place() {
     p.write("extra", "new");
     let before = contents(&p.root);
     let mut missing = saved.clone();
-    missing.tree = "a".repeat(40);
+    missing.tree = "a".repeat(40).parse().unwrap();
     let error = store.restore(&missing).unwrap_err();
     assert!(matches!(error, CheckpointError::Objects(_)), "{error:?}");
     let error = store.restore(&saved).unwrap_err();
@@ -471,14 +472,18 @@ fn concurrent_first_captures_share_objects_and_have_independent_indexes() {
     assert!(!p.data.join("file-checkpoints.git/index").exists());
 }
 
+/// The ids that Git gives a tree and a blob with nothing in them.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
 #[test]
 fn utf8_skipped_names_keep_their_original_json() {
     let saved = Snapshot {
-        tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+        tree: EMPTY_TREE.parse().unwrap(),
         skipped: ["large", "dir/résumé.pdf"]
             .map(|name| CheckpointPath::new(name).unwrap())
             .to_vec(),
-        exclusions: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391".into(),
+        exclusions: EMPTY_BLOB.parse().unwrap(),
     };
     // Descriptors recorded before names gained a byte form read the same.
     let json = concat!(
@@ -490,11 +495,52 @@ fn utf8_skipped_names_keep_their_original_json() {
     assert_eq!(serde_json::from_str::<Snapshot>(json).unwrap(), saved);
 }
 
+/// These bytes are from before #783, when both ids were strings and each mode a
+/// number. Stored descriptors must keep them, and still restore.
+#[cfg(unix)]
+#[test]
+fn a_capture_keeps_the_stored_bytes_of_earlier_versions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::new();
+    p.write(".veronaignore", "private\n");
+    p.write("private", "local");
+    p.write("dir/plain", "plain\n");
+    p.write("script", "#!/bin/sh\n");
+    p.write("large", vec![b'x'; 65]);
+    let script = p.root.join("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("dir/plain", p.root.join("link")).unwrap();
+    let json = concat!(
+        r#"{"tree":"5d10a28cdfda204e70f4778a65a0ba9f4dfaee56","#,
+        r#""skipped":["large"],"#,
+        r#""exclusions":"f5966a41762764bf8d4afaf8c3a274c7f9c8f498"}"#,
+    );
+    let store = p.store().with_untracked_limit(64);
+    let saved = store.snapshot().unwrap();
+    assert_eq!(serde_json::to_string(&saved).unwrap(), json);
+
+    let stored: Snapshot = serde_json::from_str(json).unwrap();
+    assert_eq!(stored, saved);
+    assert_eq!(serde_json::to_string(&stored).unwrap(), json);
+    for name in ["dir/plain", "script", "link"] {
+        fs::remove_file(p.root.join(name)).unwrap();
+    }
+    p.write("link", "a file now");
+    store.restore(&stored).unwrap();
+    assert_eq!(p.read("dir/plain"), b"plain\n");
+    assert_eq!(p.read("script"), b"#!/bin/sh\n");
+    let mode = fs::metadata(&script).unwrap().permissions().mode();
+    assert_eq!(mode & 0o100, 0o100);
+    let link = fs::read_link(p.root.join("link")).unwrap();
+    assert_eq!(link, Path::new("dir/plain"));
+}
+
 #[test]
 fn skipped_names_accept_only_well_formed_bytes() {
     let read = |skipped: &str| {
         serde_json::from_str::<Snapshot>(&format!(
-            r#"{{"tree":"t","skipped":[{skipped}],"exclusions":"e"}}"#
+            r#"{{"tree":"{EMPTY_TREE}","skipped":[{skipped}],"exclusions":"{EMPTY_BLOB}"}}"#
         ))
         .map(|snapshot| snapshot.skipped)
     };
@@ -519,10 +565,32 @@ fn skipped_names_accept_only_well_formed_bytes() {
 }
 
 #[test]
+fn a_stored_snapshot_must_name_git_objects() {
+    let read = |tree: &str, exclusions: &str| {
+        serde_json::from_str::<Snapshot>(&format!(
+            r#"{{"tree":"{tree}","skipped":[],"exclusions":"{exclusions}"}}"#
+        ))
+    };
+    assert!(read(EMPTY_TREE, EMPTY_BLOB).is_ok());
+    for (tree, exclusions) in [
+        ("main", EMPTY_BLOB),
+        (EMPTY_TREE, "main"),
+        ("", EMPTY_BLOB),
+        (EMPTY_TREE, ""),
+    ] {
+        let error = read(tree, exclusions).unwrap_err().to_string();
+        assert!(
+            error.starts_with("expected a full Git object id: "),
+            "{tree}, {exclusions}: {error}"
+        );
+    }
+}
+
+#[test]
 fn stored_skipped_names_must_stay_inside_the_workspace() {
     let read = |skipped: &str| {
         serde_json::from_str::<Snapshot>(&format!(
-            r#"{{"tree":"t","skipped":[{skipped}],"exclusions":"e"}}"#
+            r#"{{"tree":"{EMPTY_TREE}","skipped":[{skipped}],"exclusions":"{EMPTY_BLOB}"}}"#
         ))
     };
     // A restore joins each skipped name onto the workspace root, so a stored

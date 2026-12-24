@@ -43,10 +43,12 @@ use std::{
 use verona_config::ignore_patterns::{IgnorePatterns, ignores_case_in};
 use verona_types::{IgnoreFileName, layout::GIT_MARKER};
 
-use super::{CheckpointError, CheckpointPath, Files, GitCheckpoints, metadata, tree};
+use super::{
+    CheckpointError, CheckpointPath, Files, GitCheckpoints, metadata, tree, tree::FileMode,
+};
 
 pub(super) struct Selection {
-    pub(super) files: BTreeMap<CheckpointPath, u32>,
+    pub(super) files: BTreeMap<CheckpointPath, FileMode>,
     pub(super) skipped: Vec<CheckpointPath>,
     pub(super) excluded: BTreeSet<CheckpointPath>,
     /// What the ignore files excluded from `files`. A restore asks this and
@@ -247,16 +249,16 @@ fn names(path: &Path) -> impl Iterator<Item = (&Path, bool)> {
         .map(|(above, name)| (name, above > 0))
 }
 
-fn mode(meta: &fs::Metadata) -> u32 {
+fn mode(meta: &fs::Metadata) -> FileMode {
     if meta.is_symlink() {
-        return tree::SYMLINK;
+        return FileMode::Symlink;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o100 != 0 {
-            return tree::EXECUTABLE;
+            return FileMode::Executable;
         }
     }
-    tree::REGULAR
+    FileMode::Regular
 }

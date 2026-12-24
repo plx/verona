@@ -171,7 +171,7 @@ impl<'a> Evidence<'a> {
         let reference = WorkspaceRef {
             id: self.id,
             kind: KIND.into(),
-            reference: snapshot.tree,
+            reference: snapshot.tree.to_string(),
             skipped_ref,
             taken_at: at,
         };
@@ -193,7 +193,7 @@ impl<'a> Evidence<'a> {
         let snapshot: Snapshot = serde_json::from_slice(&self.read(descriptor)?)?;
         let skipped = skipped_object(&snapshot)?;
         let matches = reference.kind == KIND
-            && reference.reference == snapshot.tree
+            && reference.reference == snapshot.tree.to_string()
             && reference.skipped_ref == skipped.as_deref().map(ObjectRef::of);
         if matches {
             Ok(snapshot)

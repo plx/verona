@@ -20,7 +20,9 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use verona_types::{IgnoreFileName, NormalizedPath, layout::GIT_MARKER};
 
+use crate::oid::GitOid;
 pub use error::{CheckpointError, CheckpointPathError, TreeError};
+use tree::FileMode;
 
 /// Default maximum size for a single untracked file, in bytes (10 MB).
 pub const DEFAULT_UNTRACKED_LIMIT: u64 = 10_000_000;
@@ -29,13 +31,13 @@ pub const DEFAULT_UNTRACKED_LIMIT: u64 = 10_000_000;
 /// the checkpoint so a later restore knows which files were not covered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
-    /// Full object ID of a Git tree in this project's checkpoint database.
-    pub tree: String,
+    /// ID of a Git tree in this project's checkpoint database.
+    pub tree: GitOid,
     /// Workspace-relative paths omitted for exceeding the untracked file limit.
     pub skipped: Vec<CheckpointPath>,
     /// Private blob ID naming the paths excluded when this snapshot was taken.
     /// Different captures can have identical trees but different coverage.
-    pub exclusions: String,
+    pub exclusions: GitOid,
 }
 
 /// A workspace-relative path that a checkpoint names.
@@ -253,7 +255,7 @@ impl GitCheckpoints {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {
-    mode: u32,
+    mode: FileMode,
     id: gix::ObjectId,
 }
 
@@ -280,7 +282,6 @@ impl CheckpointStore for GitCheckpoints {
         after: &Snapshot,
     ) -> Result<Vec<CheckpointPath>, CheckpointError> {
         if before.tree == after.tree {
-            gix::ObjectId::from_hex(before.tree.as_bytes())?;
             return Ok(Vec::new());
         }
         let a = self.read_tree(before)?;

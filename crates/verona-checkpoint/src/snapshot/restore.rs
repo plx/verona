@@ -17,11 +17,11 @@ use verona_types::layout::GIT_MARKER;
 use super::{
     CheckpointError, CheckpointPath, GitCheckpoints, Snapshot, metadata,
     spelling::{DiskNames, Spellings},
-    tree,
+    tree::{self, FileMode},
 };
 
 /// Files with their modes, by the names that the disk has.
-type OnDisk = BTreeMap<CheckpointPath, u32>;
+type OnDisk = BTreeMap<CheckpointPath, FileMode>;
 
 impl GitCheckpoints {
     pub(super) fn restore_files(&self, target: &Snapshot) -> Result<(), CheckpointError> {
@@ -97,12 +97,13 @@ impl GitCheckpoints {
                 return Err(CheckpointError::UnexpectedParent);
             }
             let data = repo.find_blob(entry.id)?;
-            if entry.mode == tree::SYMLINK {
-                replace_link(parent, &path, &data.data)?;
-            } else {
-                let mut temp = replacement(parent, &path, entry.mode)?;
-                temp.write_all(&data.data)?;
-                temp.persist(&path).map_err(|error| error.error)?;
+            match entry.mode {
+                FileMode::Symlink => replace_link(parent, &path, &data.data)?,
+                FileMode::Regular | FileMode::Executable => {
+                    let mut temp = replacement(parent, &path, entry.mode)?;
+                    temp.write_all(&data.data)?;
+                    temp.persist(&path).map_err(|error| error.error)?;
+                }
             }
         }
         for (stored, name) in spellings.renames() {
@@ -173,22 +174,22 @@ impl GitCheckpoints {
 fn replacement(
     parent: &Path,
     path: &Path,
-    saved: u32,
+    saved: FileMode,
 ) -> Result<tempfile::NamedTempFile, CheckpointError> {
     use std::os::unix::fs::PermissionsExt;
-    let executable = saved == tree::EXECUTABLE;
+    let executable = saved == FileMode::Executable;
     if let Some(file) = metadata(path)?.filter(fs::Metadata::is_file) {
         // Git records just the owner execute bit. Preserve the other ordinary
         // permissions when that bit already agrees with the saved tree.
-        let mut mode = file.permissions().mode() & 0o777;
+        let mut permissions = file.permissions().mode() & 0o777;
         if executable {
-            mode |= 0o100;
-        } else if mode & 0o100 != 0 {
-            mode &= 0o666;
+            permissions |= 0o100;
+        } else if permissions & 0o100 != 0 {
+            permissions &= 0o666;
         }
         let temp = tempfile::NamedTempFile::new_in(parent)?;
         temp.as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))?;
+            .set_permissions(fs::Permissions::from_mode(permissions))?;
         Ok(temp)
     } else {
         // For a recreated script, let the process umask narrow a standard
@@ -205,18 +206,18 @@ fn replacement(
 fn replacement(
     parent: &Path,
     _: &Path,
-    _: u32,
+    _: FileMode,
 ) -> Result<tempfile::NamedTempFile, CheckpointError> {
     Ok(tempfile::NamedTempFile::new_in(parent)?)
 }
 
-fn matches_file(path: &Path, mode: u32, data: &[u8]) -> Result<bool, CheckpointError> {
-    if mode == tree::SYMLINK {
-        return Ok(
-            fs::read_link(path)?.as_os_str() == gix::path::from_byte_slice(data)?.as_os_str()
-        );
+fn matches_file(path: &Path, mode: FileMode, data: &[u8]) -> Result<bool, CheckpointError> {
+    match mode {
+        FileMode::Symlink => {
+            Ok(fs::read_link(path)?.as_os_str() == gix::path::from_byte_slice(data)?.as_os_str())
+        }
+        FileMode::Regular | FileMode::Executable => Ok(fs::read(path)? == data),
     }
-    Ok(fs::read(path)? == data)
 }
 
 #[cfg(unix)]

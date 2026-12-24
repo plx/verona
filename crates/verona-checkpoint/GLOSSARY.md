@@ -17,10 +17,16 @@ Shared terms and the Types table are in the
   (`GitCheckpoints::open`, `crates/verona-checkpoint/src/snapshot.rs`). A
   capture uses a temporary index and leaves the working repository's index,
   objects, commits and branches alone.
-- **Tree**: `Snapshot.tree`, the full Git object id of a tree in the
-  checkpoint database, held as a `String`. `WorkspaceRef.reference`
-  (`crates/verona-model/src/workspace.rs`) carries it, with `kind` set to
-  `git_tree`. #783 adds a Git object id type.
+- **Git object id**: `GitOid` (`crates/verona-checkpoint/src/oid.rs`), the
+  full id of a commit, tree or blob. Its text is the lowercase hexadecimal that
+  Git prints.
+- **Tree**: `Snapshot.tree`, the `GitOid` of a tree in the checkpoint
+  database. `WorkspaceRef.reference` (`crates/verona-model/src/workspace.rs`)
+  carries its text, with `kind` set to `git_tree`.
+- **File mode**: `FileMode`
+  (`crates/verona-checkpoint/src/snapshot/tree.rs`), what a tree says a file
+  is: regular, executable or a symbolic link. It is not the file's Unix
+  permission bits.
 - **Covered, skipped and excluded**: a covered file is in the tree. A
   skipped file is untracked and larger than the untracked limit,
   `DEFAULT_UNTRACKED_LIMIT` (10,000,000 bytes); `skipped` lists its

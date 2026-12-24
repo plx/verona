@@ -37,12 +37,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Return `Ok(None)` from `git::inspect` (`crates/verona-checkpoint/src/git.rs`)
   only when discovery finds no repository. Return any other failure as the
   `InspectError` variant for its step, with the Git error as its source.
-- Stored `Snapshot` JSON and `verona-session.json` markers still decode.
+- Stored `Snapshot` JSON and `verona-session.json` markers still decode and
+  keep their bytes.
 
 ## Types
 
 - `WorkspaceRef` (`crates/verona-model/src/workspace.rs`) carries a
-  capture. Git object ids are `String` until #783 adds `GitOid`.
+  capture. Its `reference` is the text of a `GitOid`.
+- Hold a Git object id as a `GitOid` (`crates/verona-checkpoint/src/oid.rs`)
+  and a file's Git mode as a `FileMode`
+  (`crates/verona-checkpoint/src/snapshot/tree.rs`).
 
 ## Tests
 

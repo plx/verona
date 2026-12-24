@@ -10,5 +10,6 @@
 
 pub mod git;
 pub mod journal;
+pub mod oid;
 pub mod snapshot;
 pub mod worktree;
