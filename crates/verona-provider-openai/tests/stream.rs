@@ -517,6 +517,38 @@ fn a_late_phase_reaches_a_finished_block_and_a_missing_one_changes_nothing() {
 }
 
 #[test]
+fn a_late_phase_reaches_text_and_refusals_and_skips_a_part_that_verona_does_not_model() {
+    let message = |phase: Option<&str>| {
+        let mut item = message("m", phase, "Hi.");
+        let parts = item["content"].as_array_mut().unwrap();
+        parts.push(json!({"type":"refusal","refusal":"No."}));
+        parts.push(json!({"type":"future_part","data":1}));
+        item
+    };
+    let frames = [
+        json!({"type":"response.created","response":{"id":"r"}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":message(None)}),
+        json!({"type":"response.completed",
+            "response":{"id":"r","output":[message(Some("final_answer"))]}}),
+    ];
+    let (_, response) = decode(&OPENAI_ADAPTER, &frames);
+    assert!(response.is_complete());
+    let [
+        ContentBlock::Text(text),
+        ContentBlock::Text(refusal),
+        ContentBlock::Opaque(part),
+    ] = response.blocks.as_slice()
+    else {
+        panic!("text, a refusal and an unknown part")
+    };
+    for block in [text, refusal] {
+        let native = block.native.as_ref().expect("the late phase");
+        assert_eq!(native.value, json!({"phase":"final_answer"}));
+    }
+    assert_eq!(part.raw, json!({"type":"future_part","data":1}));
+}
+
+#[test]
 fn an_interrupted_message_keeps_its_phase() {
     let mut frames = vec![json!({"type":"response.created","response":{"id":"r"}})];
     frames.extend(message_frames(0, "m", "commentary", "Looking.", true));
