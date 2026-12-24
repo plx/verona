@@ -1,4 +1,4 @@
-//! Discovery, allow-list and keyless model resolution for named agents (#209, #1370).
+//! Discovery, allow-list and keyless model resolution for named agents (#209, #1370, #1371).
 
 use proptest::prelude::*;
 use std::{
@@ -8,7 +8,7 @@ use std::{
 };
 use tempfile::tempdir;
 use verona_commands::{
-    agent::Agent,
+    agent::{Agent, ModelPin},
     claude::{self, Sources},
     discover::{Cause, Origin, discover_agents},
 };
@@ -21,6 +21,14 @@ use verona_roles::{
 
 fn definition(extra: &str) -> String {
     format!("---\ndescription: Review code.\n{extra}---\nKeep the review focused.\n")
+}
+
+/// The model of the session that starts an agent. `alt` is its provider.
+fn parent_model() -> ModelPin {
+    ModelPin {
+        provider: "alt".into(),
+        model: "current-model".into(),
+    }
 }
 
 #[test]
@@ -68,9 +76,13 @@ fn listed_profiles_resolve_their_own_roles_and_pins_without_modifying_the_parent
     input.priority.global.push("acme".into());
     let available = BTreeSet::from(["acme".into(), "alt".into()]);
     let models = BTreeMap::new();
+    let parent = parent_model();
     let mut results = Vec::new();
     for profile in &found.agents {
-        let choice = profile.agent.resolve(&input, &available, &models).unwrap();
+        let choice = profile
+            .agent
+            .resolve(&input, &parent, &available, &models)
+            .unwrap();
         results.push((
             profile.origin,
             profile.agent.name.as_str(),
@@ -97,6 +109,42 @@ fn listed_profiles_resolve_their_own_roles_and_pins_without_modifying_the_parent
     assert!(found.agents[1].agent.allows_tool("write"));
     assert!(!found.agents[2].agent.allows_tool("read"));
     assert_eq!(input.overrides["reviewer"].model.as_str(), "parent-model");
+}
+
+#[test]
+fn an_inheriting_profile_runs_on_the_model_of_its_parent_and_one_without_a_model_on_its_role() {
+    let mut input = ResolverInput::default();
+    input.roles.insert("child".into(), RoleDef::default());
+    input.providers.insert(
+        "acme".into(),
+        ProviderPreferences {
+            default: Some(RolePreference::new("ordinary")),
+            ..Default::default()
+        },
+    );
+    input.priority.global.push("acme".into());
+    let parent = parent_model();
+    let available = BTreeSet::from(["acme".into(), "alt".into()]);
+    let resolve = |model: &str, available: &BTreeSet<_>| {
+        let source = format!("---\nname: fixture\ndescription: Test.\n{model}---\nWork.\n");
+        let profile = claude::agent(Path::new("fixture.md"), &source, &Sources::default());
+        let profile = profile.unwrap().value;
+        profile
+            .resolve(&input, &parent, available, &BTreeMap::new())
+            .map(|choice| (choice.provider.to_string(), choice.model.to_string()))
+    };
+    let expected = |provider: &str, model: &str| Ok((provider.to_owned(), model.to_owned()));
+    assert_eq!(
+        resolve("model: inherit\n", &available),
+        expected("alt", "current-model")
+    );
+    assert_eq!(resolve("", &available), expected("acme", "ordinary"));
+    // Another provider never takes over for the parent's.
+    let error = resolve("model: inherit\n", &BTreeSet::from(["acme".into()])).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "session override for role `child` on alt cannot serve it: unavailable (no credentials)"
+    );
 }
 
 #[test]
@@ -159,6 +207,8 @@ fn rejects_misspelled_policies_and_unservable_pins_have_resolver_errors() {
         "tools: [' ']\n",
         "model: {model: x}\n",
         "model: {model: x, provider: ''}\n",
+        // Only a file for Claude Code can inherit the model.
+        "model: inherit\n",
     ] {
         assert!(
             Agent::parse(Path::new("a.md"), &definition(extra)).is_err(),
@@ -173,7 +223,7 @@ fn rejects_misspelled_policies_and_unservable_pins_have_resolver_errors() {
     let mut parent = ResolverInput::default();
     parent.roles.insert("child".into(), RoleDef::default());
     assert!(
-        pin.resolve(&parent, &BTreeSet::new(), &BTreeMap::new())
+        pin.resolve(&parent, &parent_model(), &BTreeSet::new(), &BTreeMap::new())
             .is_err()
     );
 }

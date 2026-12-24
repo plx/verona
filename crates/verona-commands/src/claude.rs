@@ -1,4 +1,4 @@
-//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276).
+//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276, #1371).
 
 mod arguments;
 mod discovery;
@@ -7,7 +7,7 @@ pub(crate) use arguments::Arguments;
 pub use discovery::{Report, Warning, discover_agents, discover_commands};
 
 use crate::{
-    agent::{self, Agent, AgentName, ModelPin},
+    agent::{self, Agent, AgentModel, AgentName, ModelPin},
     command::{self, Command, CommandName, definition_name},
 };
 use serde_json::Value;
@@ -18,13 +18,15 @@ use std::{
 use thiserror::Error;
 use verona_types::FrontMatter;
 
-/// Host information for resolving tool complements, MCP server selections and model aliases.
-/// Populate this with the host's available tools and locally configured model choices.
+/// Host information for resolving tool complements, MCP server selections and model names.
+/// Populate this with the host's available tools and the models that short names stand for.
 #[derive(Debug, Default)]
 pub struct Sources {
     /// Available Verona tool names used when importing a deny-list without an allow-list.
     pub tools: BTreeSet<String>,
-    /// Claude model aliases that this host can resolve to concrete models.
+    /// The models that this host resolves short names to, such as `sonnet`.
+    /// [`agent()`] looks here first. A name that is not here can still be a full
+    /// Claude model ID or `inherit`. Any other name refuses the profile.
     pub models: BTreeMap<String, ModelPin>,
 }
 
@@ -255,6 +257,7 @@ pub fn command(
 
 /// Reads a Claude subagent profile. The declared name selects the profile.
 /// Explicit allow/deny lists become a frozen, exact Verona tool ceiling.
+/// `model: inherit` becomes [`AgentModel::Parent`].
 ///
 /// # Errors
 ///
@@ -296,14 +299,20 @@ pub fn agent(
             "skills",
         ],
     )?;
+    // A file without the field leaves the choice to the role's preferences,
+    // and Claude Code treats it as `inherit`.
+    // https://code.claude.com/docs/en/sub-agents#choose-a-model
     let model = match model {
         None => None,
-        Some(key) if sources.models.contains_key(&key) => sources.models.get(&key).cloned(),
-        Some(key) if key.starts_with("claude-") => Some(ModelPin {
-            provider: "anthropic".into(),
-            model: key.into(),
+        Some(key) => Some(match sources.models.get(&key) {
+            Some(pin) => AgentModel::Pin(pin.clone()),
+            None if key == "inherit" => AgentModel::Parent,
+            None if key.starts_with("claude-") => AgentModel::Pin(ModelPin {
+                provider: "anthropic".into(),
+                model: key.into(),
+            }),
+            None => return Err(ClaudeImportError::Model(key)),
         }),
-        Some(key) => return Err(ClaudeImportError::Model(key)),
     };
     let mut allowed = allow
         .map(|r| tools::names("tools", &r, sources, &mut warnings))
