@@ -469,6 +469,13 @@ list leaves these two out. It can load only the tools on the list. For example,
 a child with `tools: [read, grep]` starts with `read`, `tool_search` and
 `call_tool`, and can load `grep`.
 
+A subagent for Claude Code can deny `tool_search` or `call_tool` in its
+[`disallowedTools`](../crates/verona-commands/README.md#claude-code-compatibility).
+Verona never adds a denied tool. Such a subagent and the children that it
+starts can't load tools, so Verona holds nothing back from them. They start
+with every tool that they may use. On a small window, the first request may
+then not fit.
+
 A profile can derive a missing call ID from a stable response ID and a call
 index. Ollama also accepts a single complete call without an index. LM Studio
 and vLLM can finish a tool turn with `stop` when all structured calls contain

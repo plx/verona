@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_content::item::{Item, Role};
 use verona_core::api::{ApiError, PreviewError, ScopeTextOrigins, SessionReader, entry_costs};
-use verona_core::prepare::{FrozenModelConfig, ModelConfig, PrepareError, RequestCosts};
+use verona_core::prepare::{
+    FrozenModelConfig, ModelConfig, PrepareError, RequestCosts, last_conversation_input,
+};
 use verona_core::session::track_epoch;
 use verona_model::{
     apply::AnyEvent,
@@ -568,18 +570,16 @@ fn context_row<'a>(
     })
 }
 
-/// The live epoch's last invocation that a model received, and its settings.
+/// The live epoch's last request of the conversation that a model received,
+/// and its settings.
 fn last_received<'a>(
     state: &'a SessionState,
     objects: &Path,
 ) -> Result<Option<(&'a InvocationInput, ModelConfig)>> {
     state
-        .invocations
-        .records()
-        .filter(|r| r.model_received() && Some(r.input.epoch_id) == state.epoch_id)
-        .max_by_key(|r| r.input.observed_through_seq)
-        .map(|record| {
-            let input = &record.input;
+        .epoch_id
+        .and_then(|epoch| last_conversation_input(state, epoch))
+        .map(|input| {
             let settings = object(objects, input.model_config_ref)?;
             let frozen: FrozenModelConfig = serde_json::from_slice(&settings.bytes)
                 .with_context(|| format!("decoding model settings of {}", input.invocation_id))?;

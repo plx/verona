@@ -1,4 +1,4 @@
-//! Translate common Claude tool declarations to Verona's exact tool names (#238, #744),
+//! Translate common Claude tool declarations to Verona's exact tool names (#238, #744, #1328, #1383),
 //! and spot a misspelled limit (#1234, #1275).
 
 use super::{ClaudeImportError, Sources};
@@ -31,6 +31,11 @@ pub(super) fn names(
             if let Some(qualifier) = qualifier {
                 if !qualifier.ends_with(')') {
                     return Err(ClaudeImportError::Field(field));
+                }
+                // Claude Code removes the whole tool for such an entry. The
+                // author may mean one skill, so this file is refused (#1383).
+                if denied && matches!(name, "Skill" | "ToolSearch") {
+                    return Err(ClaudeImportError::DeniedTool(rule.to_owned()));
                 }
                 if !denied {
                     warnings.insert(format!("{field}: skipped qualified {name} allowance"));
@@ -78,6 +83,8 @@ pub(super) fn names(
                 result.extend(["child_spawn", "child_send", "child_wait"].map(str::to_owned));
             } else if let Some(tools) = group(name) {
                 result.extend(tools.iter().map(|tool| (*tool).to_owned()));
+            } else if denied && sources.engine_tools.contains(name) {
+                result.insert(name.to_owned());
             } else if denied {
                 return Err(ClaudeImportError::DeniedTool(name.to_owned()));
             } else {

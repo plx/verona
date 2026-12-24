@@ -381,6 +381,9 @@ async fn summary_counts_against_the_invocation_budget() {
         "invocation.completed",
         "operation.completed",
     );
+    // The last request ran on the older model of the summarizer (#1395).
+    let context = f.context(&provider.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v4.8");
 }
 
 #[cfg(unix)]

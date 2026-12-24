@@ -23,7 +23,8 @@
 //! residual. The private `adjusted` in `verona_tokens::endpoint` adds the
 //! last observed overhead (the reported input less that request's baseline)
 //! to a new baseline, and `InputEstimate::at_baseline` applies the same
-//! overhead to another whole request.
+//! overhead to another whole request. A negative overhead applies only as far
+//! as the content that both requests hold can account for it (#1394).
 //!
 //! # Conversions
 //!
@@ -34,9 +35,11 @@
 //! - A difference, such as the room left under a budget or the cost of one
 //!   added item: [`BaselineTokens::as_marginal_billed`] and
 //!   [`BilledTokens::as_marginal_baseline`]. Under the additive model a
-//!   token added to or removed from a request moves both of its counts by
-//!   the same amount, so a difference is the same number in either kind. A
-//!   whole request is not a difference: it also carries the overhead.
+//!   token added to a request moves both of its counts by the same amount, so
+//!   a difference is the same number in either kind. A whole request is not a
+//!   difference: it also carries the overhead. Removed content can take a part
+//!   of a negative overhead with it, so estimate what is left as a whole
+//!   request.
 //!
 //! # Rules
 //!

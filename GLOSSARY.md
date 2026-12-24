@@ -318,7 +318,9 @@ The spec defines these. Their ids are in `verona_model::id`.
   predicts what the provider will bill: the baseline plus the overhead
   observed on a compatible earlier request, which is that request's reported
   input less its baseline. The overhead is additive, and
-  `InputEstimate::at_baseline` applies it to another whole request.
+  `InputEstimate::at_baseline` applies it to another whole request. A negative
+  overhead applies only as far as the content that both requests hold can
+  account for it.
 - Neither kind compares, adds or subtracts with the other. Convert with
   `InputEstimate::at_baseline` for a whole request,
   `BaselineTokens::as_uncalibrated_billed` for a whole request with no prior

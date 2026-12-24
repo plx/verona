@@ -14,20 +14,27 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+use verona_catalog::model::{Catalog, Modality};
+use verona_content::block::{
+    ContentBlock, ImageBlock, MediaSource, ToolCallBlock, ToolResultBlock,
+};
 use verona_content::item::{Item, Role};
 use verona_provider::{
     adapter::{Credentials, ProviderAdapter, ProviderStream, WireDialect},
-    error::ProviderError,
+    error::{LowerError, ProviderError},
     event::{ProviderEvent, ResponseAccumulator, StopReason},
-    request::{CanonicalRequest, RequestItem},
+    request::{CanonicalRequest, RequestItem, ToolDefinition, ToolLoad},
 };
+use verona_provider_anthropic::lower;
 use verona_provider_cloud::bedrock::Bedrock;
 use verona_types::secret::Secret;
 use verona_types::time::{ManualClock, Timestamp};
-use verona_types::{BilledTokens, BlockIndex, ModelId};
+use verona_types::{BilledTokens, BlockIndex, MediaType, ModelId, ProviderId};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 const PROFILE: &str = "us.anthropic.claude-sonnet-4-6";
+/// The header of a GIF of one pixel, which is all that lowering reads.
+const PIXEL: &str = "R0lGODlhAQABAAAAADs=";
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("bedrock/messages.json")).expect("decode exchange")
@@ -133,7 +140,7 @@ async fn replays_a_signed_messages_exchange_with_exact_prepared_bytes() {
     assert_eq!(prepared.model.as_str(), exchange["deployment"]);
     let expected: Value = serde_json::from_slice(&prepared.body).unwrap();
     assert_eq!(expected, exchange["request"]);
-    let first_party = verona_provider_anthropic::lower::lower(&input).unwrap();
+    let first_party = lower::lower(&input).unwrap();
     assert_eq!(first_party.source_map, prepared.source_map);
     assert_eq!(first_party.transformations, prepared.transformations);
     assert!(!format!("{adapter:?}{prepared:?}").contains("fixture-secret"));
@@ -202,6 +209,118 @@ async fn speaks_messages_and_reads_request_settings_from_the_messages_extras() {
         .insert("temperature".into(), json!(0.25));
     assert!(adapter.lower(&input).is_err());
     assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
+#[test]
+fn a_loaded_tool_is_sent_as_its_manual_whatever_form_the_model_id_has() {
+    let client = client("http://127.0.0.1:9");
+    let load = ToolLoad {
+        call_id: "lookup".into(),
+        name: "mcp__local__weather".into(),
+        description: "Forecast".into(),
+        input_schema: json!({"type":"object"}),
+    };
+    for (model, inline_on_the_claude_api) in [
+        ("claude-opus-4-8", true),
+        ("anthropic.claude-opus-4-8", true),
+        ("us.anthropic.claude-opus-4-8", true),
+        ("claude-opus-4-6", false),
+        ("us.anthropic.claude-opus-4-6-v1", false),
+    ] {
+        let mut input = request(model);
+        input.preamble.tools.push(ToolDefinition::function(
+            ToolLoad::SEARCH_SOURCE,
+            ToolLoad::SEARCH,
+            "Find a tool",
+            json!({"type":"object"}),
+        ));
+        let call = ToolCallBlock::new("lookup", ToolLoad::SEARCH, json!({}));
+        let found = ToolResultBlock::new("lookup", vec![ContentBlock::text("Found one.")]);
+        input.items.extend([
+            RequestItem::new("call", Item::assistant(vec![call.into()])),
+            RequestItem::new("result", Item::user(vec![found.into()])),
+            RequestItem {
+                tool_load: Some(load.clone()),
+                ..RequestItem::new("definition", load.manual())
+            },
+        ]);
+        let first_party = lower::lower(&input).unwrap();
+        let first_party = String::from_utf8(first_party.body.to_vec()).unwrap();
+        assert_eq!(
+            first_party.contains("tool_addition"),
+            inline_on_the_claude_api,
+            "{model}"
+        );
+
+        let prepared = client.lower(&input).unwrap();
+        let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+        assert!(!body.to_string().contains("tool_addition"), "{model}");
+        assert_eq!(
+            body["anthropic_beta"],
+            json!(["context-1m-2025-08-07", "interleaved-thinking-2025-05-14"]),
+            "{model}"
+        );
+        let source = "definition".into();
+        let mapping = prepared.source_map.locate(&source).next().unwrap();
+        assert_eq!(mapping.pointer, "/messages/2/content/1", "{model}");
+        assert_eq!(body["messages"][2]["role"], "user", "{model}");
+        let ContentBlock::Text(manual) = &load.manual().content[0] else {
+            panic!("a manual is text");
+        };
+        assert_eq!(
+            body["messages"][2]["content"][1]["text"], manual.text,
+            "{model}"
+        );
+    }
+    let version = format!("2-messages-{}", lower::ADAPTER_VERSION);
+    assert_eq!(client.info().version, version);
+}
+
+#[test]
+fn a_catalog_that_lists_no_image_input_for_a_model_disables_it() {
+    let bundled = client("http://127.0.0.1:9");
+    let models = lower::bundled_catalog()
+        .models()
+        .cloned()
+        .map(|mut model| {
+            if model.provider.as_str() == ProviderId::ANTHROPIC
+                && model.id.as_str() == "claude-sonnet-4-6"
+            {
+                model.modalities.input = vec![Modality::Text];
+            }
+            model
+        })
+        .collect::<Vec<_>>();
+    let catalog = Arc::new(Catalog::new(None, models).unwrap());
+    let text_only = bundled.clone().with_catalog(catalog);
+    assert_eq!(format!("{text_only:?}"), "Bedrock { .. }");
+
+    for model in [PROFILE, "claude-sonnet-4-6"] {
+        let id = ModelId::new(model);
+        assert!(bundled.capabilities(&id).images, "{model}");
+        assert!(!text_only.capabilities(&id).images, "{model}");
+
+        let mut input = request(model);
+        let image = ContentBlock::Image(ImageBlock {
+            source: MediaSource::Base64 {
+                media_type: MediaType::IMAGE_GIF,
+                data: PIXEL.into(),
+            },
+        });
+        input.items[0].item.content.push(image);
+        let body: Value = serde_json::from_slice(&bundled.lower(&input).unwrap().body).unwrap();
+        let sent = &body["messages"][0]["content"][1];
+        assert_eq!(sent["source"]["data"], PIXEL, "{model}");
+        let refused = text_only.lower(&input).unwrap_err();
+        assert!(
+            matches!(&refused, LowerError::Unsupported { what }
+                if what.contains("does not advertise this media input")),
+            "{model}: {refused}"
+        );
+    }
+    // The other models keep what the catalog lists for them.
+    let other = ModelId::new("us.anthropic.claude-opus-4-8");
+    assert!(text_only.capabilities(&other).images);
 }
 
 #[tokio::test]

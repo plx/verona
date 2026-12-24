@@ -346,7 +346,7 @@ For example, `mcp__notes__verona_list_resources` takes `{}` for the first page. 
 
 Verona records the `mimeType` of an image in a tool result as the server sent it. It compares media types without regard to case or parameters, so an image typed `image/PNG` counts as PNG, and the Anthropic adapter sends it as `image/png`. An image whose `mimeType` is not a valid media type, such as `png`, is replaced by a short text notice that names the type and omits the image data. The rest of the result is kept.
 
-Verona sorts enabled tools by local name within each MCP server. New CLI and editor sessions declare the first 64 per server and retain the rest in the epoch’s deferred catalogue. The model can use [`tool_search`](user-guide.md#find-and-load-deferred-tools) to load a tool beyond that prefix. Searches respect `enabled_tools` and `disabled_tools`. To grant or deny execution, write the permission rule for the qualified target name, such as `mcp__notes__archive`. Permission to search never grants permission to run the target.
+Verona sorts enabled tools by local name within each MCP server. New CLI and editor sessions declare the first 64 per server and retain the rest in the epoch’s deferred catalogue. The model can use [`tool_search`](user-guide.md#find-and-load-deferred-tools) to load a tool beyond that prefix. A Claude Code subagent that [denies `tool_search` or `call_tool`](../crates/verona-commands/README.md#claude-code-compatibility) can’t, so it starts with all of the server’s tools that it may use. Searches respect `enabled_tools` and `disabled_tools`. To grant or deny execution, write the permission rule for the qualified target name, such as `mcp__notes__archive`. Permission to search never grants permission to run the target.
 
 Catalogue reads reuse complete lists only on the original connection, until the earliest page expires or the server reports a change. A missing `ttlMs` requires another read. A missing or mixed `cacheScope` counts as private. Private catalogues on OAuth connections require a new read because credentials can change. Resource and prompt replies are never cached.
 
@@ -502,6 +502,7 @@ hook, as in `claude.user.PreToolUse.0.0`. The `failure` field gives the reason:
 | `timed out` | The hook's own timeout passed. |
 | `stopped at the engine's time limit` | The engine's deadline for a handler came before the hook's timeout. |
 | `exited with status 127`, or another number | A command left with a status other than 0 or 2. If it also printed a JSON reply, the reply counts and the run has not failed, except at `before_tool` with the failure policy `"block"`. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `exited with status 2, probably because its script is missing` | A `stop` command left with status 2, printed nothing to its standard output and wrote `No such file` or `can't open` to its error output. Correct the path of the script. If the hook asks for another turn on purpose, see [how to give such a reason](../crates/verona-hooks/README.md#command-hooks). |
 | `ended by a signal` | The command ended without a status. |
 | `connection refused` | Nothing listens at the address of an HTTP hook. |
 | `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |

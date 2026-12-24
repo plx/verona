@@ -203,8 +203,12 @@ the entry when the last matching finding goes away.
   `lib.rs`, a manifest, or `Cargo.lock`.
 - Cargo's `unused_dependencies` lint is `deny`, so a crate declares a
   dependency only once its code uses it, and one that only tests use goes
-  under `[dev-dependencies]`. `workspace_layout.rs` checks that a member uses
-  every `[workspace.dependencies]` entry it does not list as an exception.
+  under `[dev-dependencies]`. The lint misses some unused entries, so
+  R12 of the conventions test also fails on any entry that the crate's code
+  never names. List an entry that has to stay unnamed, such as one that only
+  turns on a feature, in the test's `ALLOWED`. `workspace_layout.rs` checks
+  that a member uses every `[workspace.dependencies]` entry it does not list
+  as an exception.
 
 ## Crate notes
 

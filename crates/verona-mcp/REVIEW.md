@@ -22,6 +22,11 @@ to `verona-mcp`.
   and the `WWW-Authenticate` header, which often repeat the path. After an
   update of `rmcp` or `reqwest`, check their new error variants there. The
   message of a JSON-RPC error is the server's own text and stays.
+- The OAuth client of `rmcp` logs the whole URL, so every call to it runs
+  under `Span::silent` (`src/authorization.rs`). Registration, sign-in and
+  refresh use `verona-credentials` instead, which logs nothing.
+  `the_log_of_an_oauth_server_leaves_out_its_path_and_query`
+  (`tests/oauth_log.rs`) reads the log of all of them.
 - Check that [declaration parsing](src/config.rs) validates each `env`
   key as an environment variable name before launching a process.
 - A stdio server runs without a shell, and `SecretEnvironment::scrub` runs

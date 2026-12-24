@@ -38,7 +38,7 @@ async fn no_new_allowance_after_a_slow_download() {
     clippy::disallowed_methods,
     reason = "the server answers one request and ends, at the latest with the test's runtime"
 )]
-async fn page() -> String {
+pub(super) async fn page() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -68,6 +68,15 @@ fn harness(script: Script) -> (AgentLoop, Arc<ScriptedProvider>) {
 }
 
 fn harness_with(script: Script, fetch: Arc<dyn Tool>) -> (AgentLoop, Arc<ScriptedProvider>) {
+    harness_in(script, fetch, |setup| setup)
+}
+
+/// As [`harness_with`]. `add_tools` can add more tools.
+pub(super) fn harness_in(
+    script: Script,
+    fetch: Arc<dyn Tool>,
+    add_tools: impl FnOnce(LoopSetup) -> LoopSetup,
+) -> (AgentLoop, Arc<ScriptedProvider>) {
     let adapter = Arc::new(ScriptedProvider::new(script));
     let mut providers = RoleProviders::new(verona_catalog::snapshot::bundled().unwrap());
     providers.register("anthropic", adapter.clone(), Credentials::None);
@@ -91,20 +100,16 @@ fn harness_with(script: Script, fetch: Arc<dyn Tool>) -> (AgentLoop, Arc<Scripte
         Arc::new(MemoryObjectStore::new()),
     ))
     .unwrap();
-    let mut agent = AgentLoop::start_with_providers(
-        session,
-        LoopSetup {
-            adapter: adapter.clone(),
-            credentials: Credentials::None,
-            preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
-            tools: Arc::new(tools),
-            environment: None,
-            config: LoopConfig::new(ModelConfig::new("claude-opus-5-5")),
-        },
-        Some(&config),
-        providers,
-    )
-    .unwrap();
+    let setup = add_tools(LoopSetup {
+        adapter: adapter.clone(),
+        credentials: Credentials::None,
+        preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
+        tools: Arc::new(tools),
+        environment: None,
+        config: LoopConfig::new(ModelConfig::new("claude-opus-5-5")),
+    });
+    let mut agent =
+        AgentLoop::start_with_providers(session, setup, Some(&config), providers).unwrap();
     agent
         .scheduler
         .rules

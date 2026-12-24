@@ -1,4 +1,4 @@
-//! Search the immutable deferred inventory and bind its two host tools (#256).
+//! Search the immutable deferred inventory and bind its two host tools (#256, #1328).
 //!
 //! Searches select within the recorded epoch. They neither contact a source nor
 //! invoke a target. Only the scheduler can commit a load and authorize a call.
@@ -22,6 +22,8 @@ use crate::tool_catalog::DeferredTools;
 /// Fallback function for providers without an inline tool mechanism.
 pub const DISPATCH: &str = "call_tool";
 const DISPATCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("call_tool");
+/// The two host tools. A session needs both to load a deferred tool on any model.
+pub const NAMES: [&str; 2] = [ToolLoad::SEARCH, DISPATCH];
 /// Counted in characters, as the input schema's `maxLength` counts them.
 const QUERY_CHARS: usize = 256;
 const MATCHES: usize = 3;
@@ -49,7 +51,7 @@ pub fn declare(preamble: &mut Preamble, tools: &ToolRegistry) {
         .system
         .iter()
         .any(|block| block.source.as_preamble() == Some(DeferredTools::INDEX_SOURCE))
-        || [ToolLoad::SEARCH, DISPATCH].iter().any(|name| {
+        || NAMES.iter().any(|name| {
             tools.contains(name) || preamble.tools.iter().any(|d| d.spec.name() == *name)
         })
     {

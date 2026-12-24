@@ -72,14 +72,15 @@ use verona_model::capability::CapabilityError;
 use verona_model::entry::{CapabilityAction, ContextEntry};
 use verona_model::epoch::Epoch;
 use verona_model::id::{
-    AttemptId, EntryId, InvocationId, NoteId, ObjectRef, OutcomeId, ProjectionId, RevisionId, Seq,
-    SessionId,
+    AttemptId, EntryId, EpochId, InvocationId, NoteId, ObjectRef, OutcomeId, ProjectionId,
+    RevisionId, Seq, SessionId,
 };
 use verona_model::invocation::InvocationInput;
 use verona_model::pressure::{
     Measurement, PressureThresholds, PressureTier, ThresholdError, TokenCosts, measure,
 };
 use verona_model::refs::{EntryRef, EventRef, SourceRef};
+use verona_model::state::SessionState;
 use verona_model::tree::{Path, StackError};
 use verona_permissions::provenance::Observations;
 use verona_prompt::system::SystemPrompt;
@@ -960,12 +961,13 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 /// Every cost is a baseline count.
 ///
 /// Each item is charged to the entry its source names ([`entry_of`]), plus
-/// [`MESSAGE_OVERHEAD_TOKENS`] for its role and message framing. The
-/// preamble, [`REQUEST_OVERHEAD_TOKENS`] for the request's own framing, and
-/// any item that names no entry are fixed tokens. Text is
-/// counted as the model reads it: block text, tool names, and the JSON of
-/// tool arguments and schemas. What text counting cannot see costs
-/// [`MEDIA_TOKENS`].
+/// [`MESSAGE_OVERHEAD_TOKENS`] for its role and message framing. A note that a
+/// trace states names no entry and follows the trace's own last item, so an
+/// item without an entry is charged to the entry before it. The preamble,
+/// [`REQUEST_OVERHEAD_TOKENS`] for the request's own framing, and any item that
+/// has no entry before it either are fixed tokens. Text is counted as the
+/// model reads it: block text, tool names, and the JSON of tool arguments and
+/// schemas. What text counting cannot see costs [`MEDIA_TOKENS`].
 ///
 /// A block that the adapter left out costs nothing. The [`OmittedBlocks`] of
 /// the lowered request say which blocks those are, such as another provider's
@@ -977,7 +979,10 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestCosts {
     entries: BTreeMap<EntryId, BaselineTokens>,
-    fixed: BaselineTokens,
+    /// Items that are charged to no entry.
+    other: BaselineTokens,
+    /// The preamble and the request's own framing.
+    preamble: BaselineTokens,
 }
 
 impl RequestCosts {
@@ -989,7 +994,22 @@ impl RequestCosts {
         self.entries
             .values()
             .copied()
-            .fold(self.fixed, BaselineTokens::saturating_add)
+            .fold(self.fixed(), BaselineTokens::saturating_add)
+    }
+
+    /// The part of the total that an earlier request with the same preamble
+    /// held too: the preamble, the framing and the entries that `held` accepts.
+    /// An item that is charged to no entry counts as new.
+    pub(crate) fn kept_tokens(&self, mut held: impl FnMut(EntryId) -> bool) -> BaselineTokens {
+        self.entries
+            .iter()
+            .filter(|(entry, _)| held(**entry))
+            .map(|(_, tokens)| *tokens)
+            .fold(self.preamble, BaselineTokens::saturating_add)
+    }
+
+    fn fixed(&self) -> BaselineTokens {
+        self.preamble.saturating_add(self.other)
     }
 
     /// Estimates one materialized item's baseline token cost including
@@ -1033,7 +1053,7 @@ impl RequestCosts {
     ) -> Self {
         let text = |text: &str| estimator.count_text(text).tokens;
         let json = |value: &Value| text(&value.to_string());
-        let mut fixed = request
+        let mut preamble = request
             .preamble
             .system
             .iter()
@@ -1053,20 +1073,27 @@ impl RequestCosts {
                     .saturating_add(json(input_schema)),
                 ToolSpec::Native { definition, .. } => json(definition),
             };
-            fixed = fixed.saturating_add(tokens);
+            preamble = preamble.saturating_add(tokens);
         }
+        let mut other = BaselineTokens::ZERO;
         let mut entries: BTreeMap<EntryId, BaselineTokens> = BTreeMap::new();
+        let mut charged = None;
         for item in &request.items {
             let tokens = Self::sent_tokens(item, omitted, estimator);
-            match entry_of(&item.source) {
+            charged = entry_of(&item.source).or(charged);
+            match charged {
                 Some(entry) => {
                     let total = entries.entry(entry).or_default();
                     *total = total.saturating_add(tokens);
                 }
-                None => fixed = fixed.saturating_add(tokens),
+                None => other = other.saturating_add(tokens),
             }
         }
-        Self { entries, fixed }
+        Self {
+            entries,
+            other,
+            preamble,
+        }
     }
 }
 
@@ -1085,7 +1112,7 @@ impl TokenCosts for RequestCosts {
     }
 
     fn fixed_tokens(&self) -> u64 {
-        self.fixed.as_uncalibrated_billed().get()
+        self.fixed().as_uncalibrated_billed().get()
     }
 }
 
@@ -1312,7 +1339,7 @@ impl<H: PrepareHooks> PrepareHooks for ContextFit<'_, H> {
                 if live.contains(source) {
                     true
                 } else {
-                    costs.fixed = costs.fixed.saturating_add(*tokens);
+                    costs.other = costs.other.saturating_add(*tokens);
                     false
                 }
             });
@@ -1341,9 +1368,9 @@ pub enum PrepareError {
     #[error("the path is in epoch {path}, not {epoch}")]
     ForeignPath {
         /// The path's epoch.
-        path: verona_model::id::EpochId,
+        path: EpochId,
         /// The epoch being prepared for.
-        epoch: verona_model::id::EpochId,
+        epoch: EpochId,
     },
     /// The preamble is not the one the epoch recorded.
     #[error("the preamble is {actual}, but the epoch recorded {expected}")]
@@ -1502,6 +1529,11 @@ pub struct BuiltRequest {
     /// The entries that produced items, in order, one per item.
     pub item_entries: Vec<EntryId>,
     /// The sources of the included content, in order, without repeats.
+    ///
+    /// A request of the session's own conversation starts with a context
+    /// entry. A request that the harness makes for itself starts with what it
+    /// is for, such as its instruction. [`last_conversation_input`] tells the
+    /// two apart by this.
     pub included_source_refs: Vec<SourceRef>,
     /// Item indices at the resume points of the open attempts.
     pub resume_points: Vec<usize>,
@@ -1611,6 +1643,30 @@ pub(crate) fn select_with_positions(
         resume_points,
     };
     Ok((built, items_through))
+}
+
+/// The input of the last request of the session's own conversation that a model
+/// received in `epoch`.
+///
+/// The harness also makes requests for itself: the summary of a fetched page
+/// and the handoff of a compaction. They are recorded in the same epoch, but
+/// they can run on another model and hold only a part of the context. They do
+/// not count here (#1395).
+#[must_use]
+pub fn last_conversation_input(state: &SessionState, epoch: EpochId) -> Option<&InvocationInput> {
+    let received = state.invocations.records().filter(|r| r.model_received());
+    received
+        .map(|record| &record.input)
+        .filter(|input| input.epoch_id == epoch && is_conversation(input))
+        .max_by_key(|input| input.observed_through_seq)
+}
+
+/// Whether the request carries the session's own conversation. Its role does
+/// not tell, because a user can select any role for the conversation.
+fn is_conversation(input: &InvocationInput) -> bool {
+    // An input without sources names no other purpose.
+    let first = input.included_source_refs.first();
+    first.is_none_or(|source| matches!(source, SourceRef::Entry { .. }))
 }
 
 /// Source references in first-seen order, without repeats.
@@ -1935,7 +1991,7 @@ mod tests {
     use verona_content::item::Role;
     use verona_model::entry::{EntryBase, EntryBody, Retention};
     use verona_model::epoch::EpochReason;
-    use verona_model::id::{EpochId, EventId, IdGen, SequentialIdGen};
+    use verona_model::id::{EventId, IdGen, SequentialIdGen};
     use verona_model::invocation::{DispatchStatus, InvocationRecord};
     use verona_model::tree::EntryTree;
     use verona_provider::adapter::Credentials;
@@ -3177,6 +3233,35 @@ mod tests {
         assert_eq!(
             verona_model::pressure::estimate(&fixture.path, &costs),
             OPEN_SCOPE_TOKENS
+        );
+    }
+
+    #[test]
+    fn the_kept_part_is_the_preamble_and_the_entries_that_were_held() {
+        let ids = SequentialIdGen::new();
+        let [held, new]: [EntryId; 2] = [ids.next_id(), ids.next_id()];
+        let mut request = CanonicalRequest::new("scripted-model");
+        let system = SystemBlock::new("system", "Be brief.");
+        request.preamble.system.push(system);
+        // The first item belongs to no entry, like the web page of a summary.
+        // The note belongs to the entry before it.
+        let (held_source, note) = (entry_source(held), "note/1".into());
+        for source in ["page".into(), held_source, note, entry_source(new)] {
+            let item = Item::text(Role::User, "12345");
+            request.items.push(RequestItem::new(source, item));
+        }
+        let omitted = OmittedBlocks::default();
+        let costs = RequestCosts::count(&request, &omitted, &PerChar::default());
+        let preamble = BaselineTokens::new(REQUEST_OVERHEAD_TOKENS + 9);
+        assert_eq!(costs.kept_tokens(|_| false), preamble);
+        let item = BaselineTokens::new(M + 5);
+        assert_eq!(
+            costs.kept_tokens(|entry| entry == held),
+            preamble.saturating_add([item; 2].into_iter().sum())
+        );
+        assert_eq!(
+            costs.total_tokens(),
+            preamble.saturating_add([item; 4].into_iter().sum())
         );
     }
 

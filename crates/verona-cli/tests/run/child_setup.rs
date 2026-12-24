@@ -1,7 +1,8 @@
 //! A new child of a resumed session starts like a child of a new session, and
 //! a session that already has a preamble replays it (#1282). The preamble of a
 //! child is for the model that the child starts on (#1294), and so is the
-//! preamble of a session that a client starts on a server (#1329).
+//! preamble of a session that a client starts on a server (#1329). A Claude agent with
+//! `disallowedTools` loses only those (#1328, #1383).
 
 use super::catalog_resume::resume_and_send;
 use super::search_epoch::{check, later_epochs};
@@ -13,6 +14,7 @@ use crate::{response_with, responses_reply, thinking_first};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 use tokio::process::Command;
+use verona_core::api::Engine;
 
 /// The prompt that has a parent start a child and wait for it.
 pub(super) const DELEGATE: &str = "Delegate the task.";
@@ -429,9 +431,13 @@ const ON_ANTHROPIC: &str = "
 
 /// Adds an MCP server to the checkout, which has to be trusted.
 fn add_mcp_server(project: &Project) {
-    let server =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
-    let server = json!({"command":"python3","args":[server,"legacy"]});
+    add_mcp_fixture(project, "server.py", "legacy");
+}
+
+/// Adds the MCP server `script`, one of the fixtures of `verona-mcp`, in `mode`.
+fn add_mcp_fixture(project: &Project, script: &str, mode: &str) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures");
+    let server = json!({"command":"python3","args":[fixtures.join(script),mode]});
     project.write(
         ".mcp.json",
         json!({"mcpServers":{"local":server}}).to_string(),
@@ -547,6 +553,28 @@ async fn a_child_goes_without_files_that_read_could_not_show_unasked() {
         let (_, sent) = project.send(start, DELEGATE).await;
         let child = sent.iter().find(|sent| sent.is_child()).expect("a child");
         check_instructions(&child.body);
+    }
+}
+
+/// The end of a child's turn is a `Stop` too (#1382).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_stop_script_costs_neither_a_session_nor_its_child_a_turn() {
+    for (arguments, extra) in [
+        (json!(["missing-stop-hook.py"]), 0),
+        (json!(["-c", "import sys; sys.exit(2)"]), 1),
+    ] {
+        let project = Project::new(json!({"task":TASK}), vec![]).await;
+        configure(&project.fixture, CURRENT);
+        let hook = json!({"type":"command","command":"python3","args":arguments});
+        project.write(
+            "user/.claude/settings.json",
+            json!({"hooks":{"Stop":[{"hooks":[hook]}]}}).to_string(),
+        );
+        let (_, sent) = project.send(Start::Run, DELEGATE).await;
+        let (child, parent): (Vec<_>, Vec<_>) = sent.into_iter().partition(Sent::is_child);
+        // The parent starts the child, waits for it and answers.
+        assert_eq!(child.len(), 1 + extra, "{arguments}");
+        assert_eq!(parent.len(), 3 + extra, "{arguments}");
     }
 }
 
@@ -1011,5 +1039,152 @@ async fn an_agent_loads_a_listed_mcp_tool_on_a_small_window() {
             assert!(!search.contains("mcp__local__change"), "{search}");
             assert!(called.contains("from fixture"), "{called}");
         }
+    }
+}
+
+/// A Claude agent with `disallowedTools` starts with the same tools as one
+/// without it, except those. On this window Verona holds back every MCP tool,
+/// and the agent can still load one (#1328).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
+    let steps = vec![
+        ("tool_search", json!({"query":"mcp__local__echo"})),
+        (
+            "call_tool",
+            json!({"name":"mcp__local__echo","arguments":{"value":1}}),
+        ),
+        ("load_skill", json!({"name":"guide"})),
+    ];
+    let project = Project::new(json!({"task":TASK,"agent":"worker"}), steps).await;
+    project.git(&["init", "--quiet"]);
+    add_mcp_server(&project);
+    let trust = project.command("trust").arg("--yes").output().await;
+    assert!(trust.expect("trust").status.success());
+    let start = Start::With(&["-c", "permissions.allow=['mcp__local__echo']"]);
+
+    let mut unlimited: Vec<String> = Vec::new();
+    let edit = &["edit", "multi_edit"][..];
+    let neither = &["tool_search", "call_tool"][..];
+    for (main, child, denial, denied) in [
+        // On a larger window, Verona holds nothing back from this child.
+        ("anthropic", "anthropic", "", &[][..]),
+        ("anthropic", "anthropic", "Edit", edit),
+        ("anthropic", LOCAL, "", &[]),
+        ("anthropic", LOCAL, "Edit", edit),
+        ("anthropic", LOCAL, "archive_load", &["archive_load"]),
+        ("anthropic", LOCAL, "load_skill", &["load_skill"]),
+        ("anthropic", LOCAL, "Skill", &["load_skill"]),
+        ("anthropic", LOCAL, "call_tool", &["call_tool"]),
+        ("anthropic", LOCAL, "tool_search", &["tool_search"]),
+        ("anthropic", LOCAL, "ToolSearch", &["tool_search"]),
+        ("anthropic", LOCAL, "[tool_search, call_tool]", neither),
+        // The window of the parent's model does not matter.
+        (LOCAL, LOCAL, "[tool_search, call_tool]", neither),
+    ] {
+        project.split(main, child);
+        let limit = if denial.is_empty() {
+            String::new()
+        } else {
+            format!("disallowedTools: {denial}")
+        };
+        project.restore();
+        let agent = format!("---\nname: worker\ndescription: Work\n{limit}\n---\nWork.");
+        project.write(".claude/agents/worker.md", agent);
+        let (_, sent) = project.send(start, DELEGATE).await;
+        let sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
+        let [first, .., last] = &sent[..] else {
+            panic!("{} requests, {denial}", sent.len());
+        };
+        if denial.is_empty() {
+            unlimited = first.tools().into_iter().map(str::to_owned).collect();
+            for tool in Engine::TOOLS {
+                assert!(unlimited.iter().any(|name| name == tool), "{tool}");
+            }
+        }
+        let tools = first.tools();
+        assert!(denied.iter().all(|tool| !tools.contains(tool)), "{denial}");
+        let searches = !["tool_search", "call_tool"]
+            .iter()
+            .any(|tool| denied.contains(tool));
+        if searches {
+            let expected = unlimited.iter().map(String::as_str);
+            let expected: Vec<_> = expected.filter(|name| !denied.contains(name)).collect();
+            assert_eq!(tools, expected, "{denial}");
+        } else {
+            // Verona holds nothing back from an agent that can't load it.
+            let kept = unlimited.iter().map(String::as_str);
+            let kept = kept.filter(|name| !denied.contains(name));
+            for tool in kept.chain(["mcp__local__echo", "grep", "shell"]) {
+                assert!(tools.contains(&tool), "{tool}, {main}, {denial}");
+            }
+        }
+        if child != LOCAL {
+            continue;
+        }
+        let results = last.results();
+        let [_, (called, _), (skill, _)] = &results[..] else {
+            panic!("{results:?}, {denial}");
+        };
+        assert_eq!(
+            called.contains("from fixture"),
+            searches,
+            "{denial}: {called}"
+        );
+        let refused = skill.contains("unknown tool");
+        assert_eq!(refused, denied.contains(&"load_skill"), "{denial}: {skill}");
+    }
+}
+
+/// Claude Code's `Skill` and `ToolSearch` stand for Verona's tools in `tools`
+/// too (#1383). On this window Verona holds back tools that these lists leave
+/// out, so it adds `tool_search` only for the list that has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_agent_gets_the_skill_and_search_tools_that_it_lists() {
+    let steps = vec![("load_skill", json!({"name":"guide"}))];
+    let project = Project::new(json!({"task":TASK,"agent":"worker"}), steps).await;
+    project.git(&["init", "--quiet"]);
+    project.split("anthropic", LOCAL);
+    for (listed, expected) in [
+        ("Edit", &["edit", "multi_edit"][..]),
+        ("Edit, Skill", &["edit", "multi_edit", "load_skill"]),
+        (
+            "Edit, Skill, ToolSearch",
+            &["edit", "multi_edit", "load_skill", "tool_search"],
+        ),
+    ] {
+        project.restore();
+        let agent = format!("---\nname: worker\ndescription: Work\ntools: {listed}\n---\nWork.");
+        project.write(".claude/agents/worker.md", agent);
+        let (_, sent) = project.send(Start::Run, DELEGATE).await;
+        let sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
+        assert_eq!(sent[0].tools(), expected, "{listed}");
+        let (loaded, _) = &sent.last().expect("a request").results()[0];
+        let refused = loaded.contains("unknown tool");
+        assert_eq!(refused, listed == "Edit", "{listed}: {loaded}");
+    }
+}
+
+/// On any window, Verona holds back what an MCP server offers beyond its first 64
+/// tools. An agent that can't load tools gets these inline too (#1328).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_agent_that_cannot_load_tools_gets_all_tools_of_a_large_server() {
+    let project = Project::new(json!({"task":TASK,"agent":"worker"}), vec![]).await;
+    project.git(&["init", "--quiet"]);
+    // This server has 73 tools.
+    add_mcp_fixture(&project, "catalog.py", "large");
+    let trust = project.command("trust").arg("--yes").output().await;
+    assert!(trust.expect("trust").status.success());
+    project.split("anthropic", "anthropic");
+    for (denial, count) in [("Edit", 64), ("tool_search", 73), ("call_tool", 73)] {
+        project.restore();
+        let agent =
+            format!("---\nname: worker\ndescription: Work\ndisallowedTools: {denial}\n---\nWork.");
+        project.write(".claude/agents/worker.md", agent);
+        let (_, sent) = project.send(Start::Run, DELEGATE).await;
+        let child = sent.iter().find(|sent| sent.is_child()).expect("a child");
+        let tools = child.tools();
+        let served = tools.iter().filter(|name| name.starts_with("mcp__local__"));
+        assert_eq!(served.count(), count, "{denial}: {tools:?}");
+        assert!(!tools.contains(&denial), "{denial}");
     }
 }

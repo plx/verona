@@ -35,6 +35,9 @@ pub struct ArchiveTools {
 }
 
 impl ArchiveTools {
+    /// The names of the tools that [`Self::install`] adds.
+    pub const NAMES: [&'static str; 2] = [SEARCH, LOAD];
+
     /// Binds the tools to the session currently running in this project.
     #[must_use]
     pub fn new(store: Arc<ProjectStore>, project: String, session: SessionId) -> Self {

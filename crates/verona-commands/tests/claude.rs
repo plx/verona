@@ -287,6 +287,109 @@ fn disallowed_edit_and_read_remove_every_verona_interface_for_them() {
 }
 
 #[test]
+fn a_deny_list_keeps_the_tools_of_the_engine_and_can_name_them() {
+    let sources = Sources {
+        tools: tools(&["edit", "read"]),
+        engine_tools: tools(&["child_spawn", "load_skill", "tool_search"]),
+        ..Sources::default()
+    };
+    let import = |limits: &str| {
+        let source = format!("---\nname: limited\ndescription: Limited.\n{limits}\n---\nWork.");
+        agent(Path::new("limited.md"), &source, &sources).map(|agent| agent.value)
+    };
+    for (limits, allowed) in [
+        (
+            "disallowedTools: Edit",
+            &["child_spawn", "load_skill", "read", "tool_search"][..],
+        ),
+        (
+            "disallowedTools: [Agent, tool_search]",
+            &["edit", "load_skill", "read"],
+        ),
+        (
+            "disallowedTools: load_skill",
+            &["child_spawn", "edit", "read", "tool_search"],
+        ),
+        (
+            "tools: Read\ndisallowedTools: load_skill",
+            &["read", "view_image"],
+        ),
+    ] {
+        let agent = import(limits).unwrap();
+        assert_eq!(agent.metadata.tools, Some(tools(allowed)), "{limits}");
+    }
+    // A host that adds a tool to the list has to know what the file denies.
+    let agent = import("tools: Read\ndisallowedTools: [Agent, tool_search]").unwrap();
+    assert_eq!(agent.metadata.tools, Some(tools(&["read", "view_image"])));
+    let denied = ["child_send", "child_spawn", "child_wait", "tool_search"];
+    assert_eq!(agent.denied_tools, tools(&denied));
+    assert_eq!(import("tools: Read").unwrap().denied_tools, tools(&[]));
+    // `edit` alone would leave the other tools that Claude Code's `Edit` covers.
+    for unclear in ["edit", "load_skills"] {
+        let error = import(&format!("disallowedTools: {unclear}")).unwrap_err();
+        assert!(error.to_string().contains(unclear), "{error}");
+    }
+}
+
+#[test]
+fn an_agent_can_list_or_deny_skill_and_tool_search() {
+    let sources = Sources {
+        tools: tools(&["grep"]),
+        engine_tools: tools(&["call_tool", "load_skill", "tool_search"]),
+        ..Sources::default()
+    };
+    let import = |limits: &str| {
+        let source = format!("---\nname: limited\ndescription: Limited.\n{limits}\n---\nWork.");
+        agent(Path::new("limited.md"), &source, &sources)
+    };
+    for (limits, allowed) in [
+        (
+            "tools: Grep, Skill, ToolSearch",
+            &["grep", "load_skill", "tool_search"][..],
+        ),
+        (
+            "disallowedTools: Skill",
+            &["call_tool", "grep", "tool_search"],
+        ),
+        (
+            "disallowedTools: [ToolSearch]",
+            &["call_tool", "grep", "load_skill"],
+        ),
+        ("tools: Grep, Skill\ndisallowedTools: Skill", &["grep"]),
+    ] {
+        let imported = import(limits).expect(limits);
+        let listed = imported.value.metadata.tools;
+        assert_eq!(listed, Some(tools(allowed)), "{limits}");
+        assert_eq!(imported.warnings, tools(&[]), "{limits}");
+    }
+    // The engine must not add a denied tool back.
+    let denied = import("disallowedTools: Skill, ToolSearch").unwrap();
+    let both = tools(&["load_skill", "tool_search"]);
+    assert_eq!(denied.value.denied_tools, both);
+
+    // A list of tools can't name one skill.
+    for entry in ["Skill(deploy)", "Skill(deploy *)", "ToolSearch(deploy)"] {
+        let error = import(&format!("disallowedTools: Grep, {entry}")).unwrap_err();
+        assert!(
+            matches!(&error, ClaudeImportError::DeniedTool(refused) if refused == entry),
+            "{entry}: {error:?}"
+        );
+        let imported = import(&format!("tools: Grep, {entry}")).expect(entry);
+        assert_eq!(imported.value.metadata.tools, Some(tools(&["grep"])));
+        let name = entry.split('(').next().unwrap();
+        let warning = format!("tools: skipped qualified {name} allowance");
+        assert_eq!(imported.warnings, tools(&[&warning]));
+    }
+
+    // A command's list holds permission rules, which have no such names.
+    let source = "---\nallowed-tools: Grep, Skill, ToolSearch\n---\nFix it.";
+    let imported = command(Path::new("fix.md"), source, &sources).unwrap();
+    assert_eq!(imported.value.metadata().tool_grants, ["grep"]);
+    let unknown = ["Skill", "ToolSearch"].map(|name| format!("allowed-tools: unknown tool {name}"));
+    assert_eq!(imported.warnings, unknown.into());
+}
+
+#[test]
 fn a_field_that_could_be_a_misspelled_limit_rejects_the_agent() {
     let sources = Sources {
         tools: tools(&["read", "shell", "write"]),

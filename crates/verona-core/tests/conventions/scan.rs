@@ -28,6 +28,7 @@
 
 pub(crate) mod ledger;
 pub(crate) mod logging;
+pub(crate) mod names;
 pub(crate) mod returns;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +43,7 @@ use syn::{
     TypeParamBound, Visibility,
 };
 
-use crate::rules::{r7, r11};
+use crate::rules::{r7, r11, r12};
 
 /// A file as the rules see it.
 #[derive(Debug, Clone, Copy)]
@@ -348,6 +349,11 @@ pub(crate) struct Facts {
     pub(crate) error_impls: Vec<ErrorImpl>,
     pub(crate) runtime_builders: Vec<RuntimeBuilder>,
     pub(crate) signatures: returns::Signatures,
+    /// The names each crate's code uses, added as the walk assigns each file
+    /// to the crates that compile it, for R12.
+    pub(crate) names: names::Names,
+    /// Every dependency that a member's manifest declares, for R12.
+    pub(crate) dependencies: Vec<r12::Declared>,
     /// Each crate's workspace dependencies, from its manifest rather than
     /// its files: normal and build dependencies, target-specific ones
     /// included. Cargo allows a dev-dependency cycle, so dev-dependencies

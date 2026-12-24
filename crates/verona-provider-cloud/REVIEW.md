@@ -23,7 +23,7 @@ cover the Bedrock, Vertex and Azure transports.
   Bedrock, Vertex, and Azure with an SDK identity.
 - A change to the envelope in `src/bedrock/messages.rs` or
   `src/vertex/protocol.rs` bumps that adapter's own version prefix
-  (`1-messages-`, `v1-messages-`). A change in a lowerer they wrap changes
+  (`2-messages-`, `v1-messages-`). A change in a lowerer they wrap changes
   its embedded version. Vertex uses `gemini::LOWER_REQUEST_VERSION` for
   the Google profile in `gemini::lower_request`.
 - Role params reach Bedrock and Vertex under the extras key the Messages

@@ -36,7 +36,8 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     let model = |context, input, output| json!({"tool_call":true,"limit":{"context":context,"input":input,"output":output}});
     let catalog = json!({"anthropic":{"models":{
         "claude-opus-5-6":model(100_000,16_000,60_000),
-        "claude-sonnet-5-6":model(240_000,auxiliary_input,16_000)
+        "claude-sonnet-5-6":model(240_000,auxiliary_input,16_000),
+        "claude-sonnet-4-6":model(240_000,auxiliary_input,16_000)
     }}});
     std::fs::write(cache.join("models-dev.json"), catalog.to_string())
         .expect("write local catalog");
@@ -48,6 +49,17 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     )
     .expect("write command fixture");
     f
+}
+
+/// Puts the compaction role on a model that another tokenizer counts.
+fn use_older_compaction_model(f: &Fixture) {
+    let config = f.root.join("home/config");
+    std::fs::create_dir_all(&config).expect("create fixture configuration");
+    std::fs::write(
+        config.join("config.toml"),
+        "[providers.anthropic.roles.compaction]\nmodel='claude-sonnet-4-6'\n",
+    )
+    .expect("choose an older model for the handoff");
 }
 
 fn scripted_turn(n: usize) -> String {
@@ -436,6 +448,7 @@ async fn a_rejected_summary_is_absent_from_the_plain_text_reply() {
 
 async fn rejected_summary(json_output: bool) {
     let f = fixture(200_000);
+    use_older_compaction_model(&f);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -490,6 +503,10 @@ async fn rejected_summary(json_output: bool) {
             .iter()
             .all(|event| event.data.get("rebuild").is_none())
     );
+    // The handoff was the last request, but the context is still the one of
+    // the main model (#1395).
+    let context = f.context(&server.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v4.8");
     if json_output {
         let reply: Value = serde_json::from_slice(&result.stdout).expect("JSON reply");
         assert_eq!(reply["session"], id.to_string());
@@ -512,6 +529,7 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
     use verona_protocol::event::{Durable, InvocationOutcome, OutputPart};
 
     let f = fixture(200_000);
+    use_older_compaction_model(&f);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     // The same interrupted bytes first belong to a handoff, then to the person.
@@ -573,6 +591,9 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
         assert_eq!(value["status"], status, "{value}");
         assert_eq!(value["text"], "Hello.");
     }
+    // A conversation on this role is no handoff, so its own model counts (#1395).
+    let context = f.context(&server.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v3");
 }
 
 #[tokio::test]

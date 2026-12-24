@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use verona_types::{BilledTokens, ModelId, ModelIdParts, ProviderId, UsdPerMTok};
+use verona_types::{BilledTokens, ModelId, ModelIdParts, ProviderId, UsdPerMTok, escape::Escaped};
 
 use crate::anthropic::ModelCapabilities;
 
@@ -291,29 +291,42 @@ impl Model {
 }
 
 /// Errors from building or loading a catalog.
+///
+/// The text of a feed, a saved catalog or an override file can reach these
+/// messages and serde's. Both show it through [`Escaped::line`], so that it
+/// cannot add a line or control a terminal (#1354). The fields keep names as
+/// they are.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     /// The input is not valid JSON.
     #[error("catalog JSON is invalid")]
-    Json(#[from] serde_json::Error),
+    Json(#[source] Escaped<serde_json::Error>),
 
     /// The JSON is valid but not in the models.dev shape.
-    #[error("catalog JSON has the wrong shape: {0}")]
+    #[error("catalog JSON has the wrong shape: {}", Escaped::line(.0))]
     Shape(String),
 
     /// One model entry could not be read.
-    #[error("model {provider}/{model} is invalid")]
+    #[error(
+        "model {}/{} is invalid",
+        Escaped::line(provider),
+        Escaped::line(model)
+    )]
     InvalidModel {
         /// The provider key.
         provider: String,
         /// The model key.
         model: String,
         /// What was wrong with the entry.
-        source: serde_json::Error,
+        source: Escaped<serde_json::Error>,
     },
 
     /// Two entries have the same provider and model id.
-    #[error("model {provider}/{model} appears more than once")]
+    #[error(
+        "model {}/{} appears more than once",
+        Escaped::line(provider),
+        Escaped::line(model)
+    )]
     DuplicateModel {
         /// The provider.
         provider: ProviderId,
@@ -322,7 +335,12 @@ pub enum CatalogError {
     },
 
     /// An alias names another model's id or another model's alias.
-    #[error("alias {alias} of {provider}/{model} is already taken")]
+    #[error(
+        "alias {} of {}/{} is already taken",
+        Escaped::line(alias),
+        Escaped::line(provider),
+        Escaped::line(model)
+    )]
     AliasConflict {
         /// The provider.
         provider: ProviderId,
@@ -333,13 +351,19 @@ pub enum CatalogError {
     },
 
     /// An override file could not be read.
-    #[error("cannot read catalog overrides from {}", path.display())]
+    #[error("cannot read catalog overrides from {}", Escaped::line(path.display()))]
     Io {
         /// The file.
         path: PathBuf,
         /// The I/O error.
         source: std::io::Error,
     },
+}
+
+impl From<serde_json::Error> for CatalogError {
+    fn from(source: serde_json::Error) -> Self {
+        Self::Json(Escaped::line(source))
+    }
 }
 
 /// A set of models, looked up by provider and model id or alias.
@@ -777,6 +801,43 @@ mod tests {
     fn duplicate_model_is_an_error() {
         let err = Catalog::new(None, [model("p", "m", &[]), model("p", "m", &[])]).unwrap_err();
         assert!(matches!(err, CatalogError::DuplicateModel { .. }));
+    }
+
+    #[test]
+    fn error_messages_escape_names_and_the_fields_keep_them() {
+        const NAME: &str = "é\u{1b}\u{202e}\nForged line";
+        const SHOWN: &str = r"é\u001B\u202E\nForged line";
+
+        let twice = [model(NAME, NAME, &[]), model(NAME, NAME, &[])];
+        let duplicate = Catalog::new(None, twice).unwrap_err();
+        assert_eq!(
+            duplicate.to_string(),
+            format!("model {SHOWN}/{SHOWN} appears more than once")
+        );
+        assert!(
+            matches!(&duplicate, CatalogError::DuplicateModel { provider, model }
+                if provider.as_str() == NAME && model.as_str() == NAME)
+        );
+
+        let shared = [model(NAME, "a", &[NAME]), model(NAME, NAME, &[])];
+        assert_eq!(
+            Catalog::new(None, shared).unwrap_err().to_string(),
+            format!("alias {SHOWN} of {SHOWN}/a is already taken")
+        );
+        let shared = [model("p", NAME, &["x"]), model("p", "z", &["x"])];
+        assert_eq!(
+            Catalog::new(None, shared).unwrap_err().to_string(),
+            format!("alias x of p/{SHOWN} is already taken")
+        );
+
+        let io = CatalogError::Io {
+            path: NAME.into(),
+            source: std::io::ErrorKind::NotFound.into(),
+        };
+        assert_eq!(
+            io.to_string(),
+            format!("cannot read catalog overrides from {SHOWN}")
+        );
     }
 
     #[test]
