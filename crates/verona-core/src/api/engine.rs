@@ -6,6 +6,8 @@ mod children;
 mod client_tools;
 mod order;
 mod preamble;
+#[cfg(test)]
+mod stop_tests;
 mod wire;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
 pub(crate) use children::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
@@ -61,6 +63,31 @@ use verona_types::error::ErrorChain;
 
 type CommandResult = Result<(), ErrorInfo>;
 
+/// Why a turn failed.
+#[derive(Debug, Clone)]
+struct TurnError {
+    info: ErrorInfo,
+    /// See [`announced`].
+    announced: bool,
+}
+
+/// An error of the writer itself, which no event reports.
+impl From<ErrorInfo> for TurnError {
+    fn from(info: ErrorInfo) -> Self {
+        Self {
+            info,
+            announced: false,
+        }
+    }
+}
+
+/// Whether the session's events already told its clients about the error of a
+/// turn. The loop journals a failed invocation, and [`AgentLoop::run`] sends a
+/// role error. No event reports any other error.
+const fn announced(error: &LoopError) -> bool {
+    matches!(error, LoopError::Invocation { .. } | LoopError::Role(_))
+}
+
 fn storage(error: impl std::error::Error) -> ErrorInfo {
     ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&error).to_string())
 }
@@ -76,6 +103,9 @@ fn run_error(error: LoopError) -> ErrorInfo {
     match error {
         LoopError::Invocation { reason, .. } => crate::stream::failure_info(&reason),
         LoopError::Session(e) => storage(e),
+        LoopError::Role(e) => {
+            ErrorInfo::new(ErrorKind::RoleResolution, ErrorChain::new(&e).to_string())
+        }
         other => ErrorInfo::new(ErrorKind::Internal, ErrorChain::new(&other).to_string()),
     }
 }
@@ -403,7 +433,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error if a writer cannot commit the interrupt or finish its turn.
+    /// Returns an error if a writer cannot commit the interrupt or finish its
+    /// turn. The failure of a model request or of a role's resolution is not
+    /// such an error, because the session's events report it.
     pub async fn suspend(&self) -> Result<(), ErrorInfo> {
         let handles: Vec<_> = {
             // An open in progress finishes first. Its session is then among
@@ -813,7 +845,7 @@ impl Receipts {
 #[derive(Debug, Clone)]
 enum RunState {
     Running(Steering),
-    Idle(Result<Option<RunOutcome>, ErrorInfo>),
+    Idle(Result<Option<RunOutcome>, TurnError>),
 }
 
 #[cfg(test)]
@@ -914,6 +946,10 @@ impl SessionHandle {
     ///
     /// When the turn fails or the writer is gone.
     pub async fn wait_idle(&self) -> Result<Option<RunOutcome>, ErrorInfo> {
+        self.turn_end().await.map_err(|error| error.info)
+    }
+
+    async fn turn_end(&self) -> Result<Option<RunOutcome>, TurnError> {
         let mut phase = self.inner.phase.subscribe();
         loop {
             if let RunState::Idle(result) = phase.borrow_and_update().clone() {
@@ -937,10 +973,10 @@ impl SessionHandle {
         if let RunState::Running(steering) = current {
             let receipt = steering.interrupt(None).await;
             // The writer publishes Idle after journaling the terminal outcome.
-            if let Err(error) = self.wait_idle().await
-                && matches!(error.kind, ErrorKind::Storage | ErrorKind::Internal)
+            if let Err(error) = self.turn_end().await
+                && !error.announced
             {
-                return Err(error);
+                return Err(error.info);
             }
             match receipt {
                 Ok(_) | Err(SteeringError::RunEnded) => {}
@@ -1247,16 +1283,15 @@ impl SessionHandle {
                 .await;
             match result {
                 Ok(result) => {
+                    let announced = result.as_ref().is_err_and(announced);
                     let result = result.map(Some).map_err(run_error);
                     let saved = children::finish_turn(agent.session_mut(), &result);
-                    (Some(agent), saved.and(result))
+                    let result = result.map_err(|info| TurnError { info, announced });
+                    (Some(agent), saved.map_err(TurnError::from).and(result))
                 }
                 Err(_) => (
                     None,
-                    Err(ErrorInfo::new(
-                        ErrorKind::Internal,
-                        "session writer panicked",
-                    )),
+                    Err(ErrorInfo::new(ErrorKind::Internal, "session writer panicked").into()),
                 ),
             }
         };
@@ -1269,7 +1304,9 @@ impl SessionHandle {
         )]
         tokio::spawn(async move {
             // An error means the runtime is shutting down and dropped the turn.
-            let (agent, outcome) = turn.await.unwrap_or_else(|error| (None, Err(error.into())));
+            let (agent, outcome) = turn
+                .await
+                .unwrap_or_else(|error| (None, Err(ErrorInfo::from(error).into())));
             // Until now the writer looked busy, so other callers waited for
             // this change of phase. Return the writer and report it idle
             // together.

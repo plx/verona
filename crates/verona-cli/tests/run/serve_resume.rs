@@ -216,13 +216,8 @@ impl Server {
         self.client.send(id, "session/send_message", message).await;
     }
 
-    /// Ends the server without a normal stop. Use this after a turn failed. The
-    /// client sees the error before the turn has ended, and a stop in between
-    /// makes the server report that error and exit with code 1.
-    async fn kill(mut self) {
-        self.child.kill().await.expect("kill the server");
-    }
-
+    /// Stops the server and checks that it exits with code 0. A turn that failed
+    /// just before does not change the code (#1388).
     async fn stop(mut self) {
         drop(self.client);
         let status = timeout(DEADLINE, self.child.wait())
@@ -417,7 +412,7 @@ async fn the_turn_of_a_session_whose_provider_has_no_key_names_the_key_as_the_co
     let error = server.fail(&project, &pinned).await;
     assert!(error.ends_with(RESTART), "{error}");
     let commands = server.id;
-    server.kill().await;
+    server.stop().await;
 
     let mut server = project.serve().await;
     // The session remembers the command ids of the first server.
@@ -453,7 +448,7 @@ async fn a_turn_and_a_command_name_a_failed_credential_helper_without_its_output
         "{failed}"
     );
     assert!(!failed.contains("helper-secret"), "{failed}");
-    server.kill().await;
+    server.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
