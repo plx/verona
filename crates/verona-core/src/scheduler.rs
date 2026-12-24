@@ -281,7 +281,8 @@ impl ReadPathFilter for WalkPolicy {
 struct DiagnosticTarget {
     /// The path as the call names it, resolved lexically.
     named: PathBuf,
-    /// The canonical path that was checked.
+    /// The canonical path that was checked. When `named` cannot be resolved,
+    /// this is the path that the policy worked out for a patch, or else `named`.
     path: PathBuf,
     /// Why the language server is not asked about the file.
     omission: Option<Omission>,

@@ -233,9 +233,8 @@ impl DiagnosticFeedback {
         })
     }
 
-    /// Log why the edited file at `path`, a canonical path, was not given to
-    /// its language server. No server handles some files, which then miss
-    /// nothing.
+    /// Log why the edited file at `path` was not given to its language server.
+    /// No server handles some files, which then miss nothing.
     pub(crate) fn omitted(&self, path: &Path, edit: EditPhase, why: &Omission) {
         // `Manager::handles` would follow the path again, and that can be what
         // failed. The caller already knows where the file is.
