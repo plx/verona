@@ -1,4 +1,4 @@
-//! Discover local command definitions in the user and project directories (#180, #1276).
+//! Discover local command definitions in the user and project directories (#180, #1276, #1370).
 
 use crate::agent::{Agent, AgentError};
 use crate::claude::ClaudeImportError;
@@ -153,14 +153,21 @@ fn yaml_without_values(error: &serde_saphyr::Error) -> String {
 #[must_use]
 pub fn discover(layout: &StorageLayout, project: &Path) -> Discovery {
     let mut commands = Vec::new();
-    let problems = files(layout, project, "commands", |origin, path, text| {
-        commands.push(LocatedCommand {
-            origin,
-            path: path.to_owned(),
-            command: Command::parse(path, text)?,
-        });
-        Ok(())
-    });
+    let directories = [project.to_owned()];
+    let problems = files(
+        layout,
+        project,
+        &directories,
+        "commands",
+        |origin, path, text| {
+            commands.push(LocatedCommand {
+                origin,
+                path: path.to_owned(),
+                command: Command::parse(path, text)?,
+            });
+            Ok(())
+        },
+    );
     Discovery { commands, problems }
 }
 
@@ -178,47 +185,59 @@ pub struct LocatedAgent {
 /// All discovered profiles and the individual files that failed to load.
 #[derive(Debug, Default)]
 pub struct AgentDiscovery {
-    /// Project profiles first, then user profiles, sorted by filename within each directory.
+    /// Project profiles first, in the order of the searched directories, then
+    /// user profiles, sorted by filename within each directory.
     pub agents: Vec<LocatedAgent>,
     /// Failures are retained independently of accepted profiles.
     pub problems: Vec<Problem>,
 }
 
-/// Reads Markdown agent profiles in the project's `.verona/agents` directory
-/// and the user config's `agents` directory using the same boundaries as commands.
+/// Reads Markdown agent profiles in the `.verona/agents` directory of each of
+/// the project's `directories` and in the user config's `agents` directory.
+///
+/// A caller that selects the first profile with a name passes the directory
+/// that wins first. Each file must resolve inside `project`, or inside the user
+/// config, as for commands.
 #[must_use]
-pub fn discover_agents(layout: &StorageLayout, project: &Path) -> AgentDiscovery {
+pub fn discover_agents(
+    layout: &StorageLayout,
+    project: &Path,
+    directories: &[PathBuf],
+) -> AgentDiscovery {
     let mut agents = Vec::new();
-    let problems = files(layout, project, "agents", |origin, path, text| {
-        agents.push(LocatedAgent {
-            origin,
-            path: path.to_owned(),
-            agent: Agent::parse(path, text)?,
-        });
-        Ok(())
-    });
+    let problems = files(
+        layout,
+        project,
+        directories,
+        "agents",
+        |origin, path, text| {
+            agents.push(LocatedAgent {
+                origin,
+                path: path.to_owned(),
+                agent: Agent::parse(path, text)?,
+            });
+            Ok(())
+        },
+    );
     AgentDiscovery { agents, problems }
 }
 
 fn files(
     layout: &StorageLayout,
     project: &Path,
+    directories: &[PathBuf],
     subdir: &str,
     mut load: impl FnMut(Origin, &Path, &str) -> Result<(), Cause>,
 ) -> Vec<Problem> {
     let mut problems = Vec::new();
-    for (origin, boundary, directory) in [
-        (
-            Origin::Project,
-            project,
-            project.join(PROJECT_DIR).join(subdir),
-        ),
-        (
-            Origin::User,
-            layout.config_dir(),
-            layout.config_dir().join(subdir),
-        ),
-    ] {
+    let local = directories.iter().map(|directory| {
+        let directory = directory.join(PROJECT_DIR).join(subdir);
+        (Origin::Project, project, directory)
+    });
+    let user = layout.config_dir();
+    for (origin, boundary, directory) in
+        local.chain(std::iter::once((Origin::User, user, user.join(subdir))))
+    {
         if let Err(cause) = scan(&mut problems, boundary, &directory, false, |path, text| {
             load(origin, path, text)
         }) {

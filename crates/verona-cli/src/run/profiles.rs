@@ -1,4 +1,4 @@
-//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276, #1328).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276, #1328, #1370, #1371).
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
@@ -15,7 +15,11 @@ use verona_commands::{
 };
 use verona_config::paths::StorageLayout;
 use verona_core::api::Engine;
+use verona_instructions::{DiscoverError, SearchPlan};
 use verona_tools::registry::ToolRegistry;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(verona_log::Loggable)]
 enum ProfileSource {
@@ -163,22 +167,28 @@ pub(crate) fn left_out(message: &str) -> String {
     }
 }
 
-// Claude subagent profiles name Anthropic models by alias.
+/// The short model names that an agent file for Claude Code can use, and the
+/// Anthropic model that each one stands for in `catalog`.
+///
+/// The name of a model line, such as `sonnet`, stands for the newest model of
+/// the line. The catalog's own `aliases` win over that. A session treats the
+/// model like one that the file gives by its full ID, so nothing here checks
+/// the provider's credentials or its data policy.
+/// <https://code.claude.com/docs/en/sub-agents#choose-a-model>
 pub(crate) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
     let anthropic = BuiltinProvider::Anthropic.id();
-    catalog
-        .models()
-        .filter(|m| m.provider.as_str() == anthropic)
-        .flat_map(|model| {
-            model.aliases.iter().map(|name| {
-                (
-                    name.clone(),
-                    ModelPin {
-                        provider: anthropic.into(),
-                        model: model.id.clone(),
-                    },
-                )
-            })
+    let newest = catalog.newest_claude_models(anthropic).into_iter();
+    let declared = catalog
+        .provider_models(anthropic)
+        .flat_map(|model| model.aliases.iter().map(move |name| (name.as_str(), model)));
+    newest
+        .chain(declared)
+        .map(|(name, model)| {
+            let pin = ModelPin {
+                provider: model.provider.clone(),
+                model: model.id.clone(),
+            };
+            (name.to_owned(), pin)
         })
         .collect()
 }
@@ -193,34 +203,45 @@ pub(crate) fn sources(tools: BTreeSet<String>, models: BTreeMap<String, ModelPin
     }
 }
 
-/// The agent files in a session's working directory and the user's
-/// directories. Startup and `verona doctor` share it, so that doctor names each
-/// file that startup warns about.
+/// The agent files in the project's and the user's directories. Startup and
+/// `verona doctor` share it, so that doctor names each file that startup warns
+/// about.
 pub(crate) struct Found {
     pub(crate) native: AgentDiscovery,
     pub(crate) claude: Option<claude::Report<LocatedAgent>>,
 }
 
-/// Finds the agent files. Without `sources` it leaves out the ones for Claude
-/// Code.
-pub(crate) fn discover(layout: &StorageLayout, project: &Path, sources: Option<&Sources>) -> Found {
-    let native = discover::discover_agents(layout, project);
+/// Finds the agent files of a session in `cwd`. Without `sources` it leaves out
+/// the ones for Claude Code.
+///
+/// The search goes from the working directory up to the root that commands use,
+/// so the closest file comes first, as Claude Code documents.
+/// <https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope>
+pub(crate) fn discover(
+    layout: &StorageLayout,
+    cwd: &Path,
+    sources: Option<&Sources>,
+) -> Result<Found, DiscoverError> {
+    let plan = SearchPlan::new(cwd, Some(&crate::settings::config_root(cwd)), None)?;
+    let mut directories = plan.project_dirs();
+    directories.reverse();
+    let native = discover::discover_agents(layout, &plan.root, &directories);
     let claude = sources.map(|sources| {
         let homes = crate::settings::harness_homes();
-        claude::discover_agents(project, homes.claude.as_deref(), sources)
+        claude::discover_agents(&plan.root, &directories, homes.claude.as_deref(), sources)
     });
-    Found { native, claude }
+    Ok(Found { native, claude })
 }
 
 pub(super) fn load(
     layout: &StorageLayout,
-    project: &Path,
+    cwd: &Path,
     claude: bool,
     tools: &ToolRegistry,
     models: BTreeMap<String, ModelPin>,
-) -> Vec<Agent> {
+) -> Result<Vec<Agent>, DiscoverError> {
     let sources = claude.then(|| sources(tools.names().map(str::to_owned).collect(), models));
-    let Found { native, claude } = discover(layout, project, sources.as_ref());
+    let Found { native, claude } = discover(layout, cwd, sources.as_ref())?;
     let mut profiles = native.agents;
     for problem in native.problems {
         let (field, failure) = rejection(&problem.cause);
@@ -239,8 +260,9 @@ pub(super) fn load(
                 field = Field::partial(warning.message));
         }
         profiles.extend(imported.definitions);
-        // Stable sort retains Verona before Claude within each scope.
+        // Stable sort retains Verona before Claude within each scope, and the
+        // closest directory first within each of them.
         profiles.sort_by_key(|p| p.origin == Origin::User);
     }
-    profiles.into_iter().map(|p| p.agent).collect()
+    Ok(profiles.into_iter().map(|p| p.agent).collect())
 }

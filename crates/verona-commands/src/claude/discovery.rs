@@ -1,4 +1,4 @@
-//! Discover project and personal Claude definitions with path-specific diagnostics (#238).
+//! Discover project and personal Claude definitions with path-specific diagnostics (#238, #1370).
 
 use super::{Imported, Sources, agent, command};
 use crate::discover::{Cause, LocatedAgent, LocatedCommand, Origin, Problem, scan};
@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use verona_types::layout::CLAUDE_DIR;
 
 /// Imported files and path-specific diagnostics. Ordering is project first,
-/// then personal, with paths sorted within each directory.
+/// in the order of the searched directories, then personal, with paths sorted
+/// within each directory.
 #[derive(Debug)]
 pub struct Report<T> {
     /// Successfully converted definitions.
@@ -36,6 +37,7 @@ pub fn discover_commands(
 ) -> Report<LocatedCommand> {
     collect(
         project,
+        &[project.to_owned()],
         personal,
         "commands",
         true,
@@ -54,15 +56,24 @@ pub fn discover_commands(
     )
 }
 
-/// Imports Markdown subagent profiles from the project's and user's Claude `agents/` directories.
+/// Imports Markdown subagent profiles from the `.claude/agents` directory of
+/// each of the project's `directories` and from the user's Claude `agents/`
+/// directory.
+///
+/// A caller that selects the first profile with a name passes the directory
+/// that wins first. For Claude Code that is the one closest to the working
+/// directory. Each project file must resolve inside `project`.
+/// <https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope>
 #[must_use]
 pub fn discover_agents(
     project: &Path,
+    directories: &[PathBuf],
     personal: Option<&Path>,
     sources: &Sources,
 ) -> Report<LocatedAgent> {
     collect(
         project,
+        directories,
         personal,
         "agents",
         false,
@@ -82,6 +93,7 @@ pub fn discover_agents(
 
 fn collect<T>(
     project: &Path,
+    directories: &[PathBuf],
     personal: Option<&Path>,
     subdir: &str,
     recursive: bool,
@@ -92,9 +104,12 @@ fn collect<T>(
         problems: Vec::new(),
         warnings: Vec::new(),
     };
-    let directory = project.join(CLAUDE_DIR).join(subdir);
-    for (origin, boundary, base) in std::iter::once((Origin::Project, project, directory))
-        .chain(personal.map(|dir| (Origin::User, dir, dir.join(subdir))))
+    let local = directories.iter().map(|directory| {
+        let directory = directory.join(CLAUDE_DIR).join(subdir);
+        (Origin::Project, project, directory)
+    });
+    for (origin, boundary, base) in
+        local.chain(personal.map(|dir| (Origin::User, dir, dir.join(subdir))))
     {
         let result = scan(
             &mut report.problems,

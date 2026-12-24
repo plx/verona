@@ -24,6 +24,25 @@ pub struct ModelPin {
     pub model: ModelId,
 }
 
+/// The model that an agent definition selects for its role (#1371).
+///
+/// A native file can only pin a model.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "ModelPin")]
+pub enum AgentModel {
+    /// This model, whatever the session that starts the agent runs on.
+    Pin(ModelPin),
+    /// The model of the session that starts the agent, which is known only
+    /// then.
+    Parent,
+}
+
+impl From<ModelPin> for AgentModel {
+    fn from(pin: ModelPin) -> Self {
+        Self::Pin(pin)
+    }
+}
+
 /// Text that is not an [`AgentName`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error(
@@ -59,7 +78,7 @@ const fn inherit() -> bool {
 }
 
 /// Agent profile metadata from YAML frontmatter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {
     /// Human-readable purpose shown in a list of agents.
@@ -67,8 +86,9 @@ pub struct Metadata {
     /// Requested role. Defaults to `child`.
     #[serde(default = "child_role")]
     pub role: RoleId,
-    /// Optional model pin for the requested role.
-    pub model: Option<ModelPin>,
+    /// Optional model for the requested role. Without one, the role's
+    /// preferences choose.
+    pub model: Option<AgentModel>,
     /// Allow inheritance of the parent's per-role pins. Defaults to true.
     #[serde(default = "inherit")]
     pub inherit_overrides: bool,
@@ -129,7 +149,7 @@ impl Agent {
                 return Err(AgentError::Empty(field));
             }
         }
-        if let Some(pin) = &metadata.model
+        if let Some(AgentModel::Pin(pin)) = &metadata.model
             && (pin.provider.as_str().trim().is_empty() || pin.model.as_str().trim().is_empty())
         {
             return Err(AgentError::Empty("model pin"));
@@ -161,7 +181,10 @@ impl Agent {
     }
 
     /// Resolves the selected role using Verona's normal role resolver with
-    /// the agent's inheritance choice and optional pin. No provider call is made.
+    /// the agent's inheritance choice and optional model. No provider call is made.
+    ///
+    /// `parent` and `parent_model` are the settings and the model of the
+    /// session that starts the agent.
     ///
     /// # Errors
     ///
@@ -169,6 +192,7 @@ impl Agent {
     pub fn resolve(
         &self,
         parent: &ResolverInput,
+        parent_model: &ModelPin,
         available: &dyn ProviderAvailability,
         catalog: &dyn ModelCatalog,
     ) -> Result<Resolution, ResolveError> {
@@ -176,7 +200,11 @@ impl Agent {
         if !self.metadata.inherit_overrides {
             input.overrides.clear();
         }
-        if let Some(pin) = &self.metadata.model {
+        let pin = self.metadata.model.as_ref().map(|model| match model {
+            AgentModel::Pin(pin) => pin,
+            AgentModel::Parent => parent_model,
+        });
+        if let Some(pin) = pin {
             input.overrides.insert(
                 self.metadata.role.clone(),
                 SessionOverride::new(pin.provider.clone(), pin.model.clone()),
