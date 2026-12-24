@@ -143,7 +143,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[hooks]` | `verona-hooks` | Host and trusted checkout | Lifecycle handlers and their execution limits. |
 | `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Host and trusted checkout | Language server commands and file detection. |
-| `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
+| `[instructions]` | `verona-instructions` | All | Instruction file precedence, nested directories and external imports. |
 | `[visibility]` | `verona-tools-fs` | All | Ignore files that keep paths away from the model. |
 | `[checkpoints]` | `verona-checkpoint` | All | Ignore files that keep paths out of file checkpoints. |
 | `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
@@ -202,15 +202,16 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
-On macOS and Windows, the patterns in the files that `visibility.ignore_files`
-names ignore letter case, as
-[protected paths](platforms.md#platform-dependent-behavior) do. `secrets/` then
-hides `SECRETS/key.txt`, and `!Public.pem` shows `public.pem`. A letter such as
-`é` is the same whether it is one character or an `e` with an accent after it.
-Elsewhere case counts, unless the ignore file is in a directory that ignores
-case, such as one on a mounted Windows drive. Where a name on the disk can be
-reached by yet another spelling, the name on the disk counts too. For
-`checkpoints.ignore_files`, case counts on every system.
+On macOS and Windows, the patterns in the files that either list names ignore
+letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
+`secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
+`public.pem`. A letter such as `é` is the same whether it is one character or
+an `e` with an accent after it. Elsewhere case counts, unless the ignore file
+is in a directory that ignores case, such as one on a mounted Windows drive.
+For the paths that the model names, the name on the disk counts too, in case
+the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
+always counted, can hold files that are excluded now. A restore
+[leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then
@@ -1091,17 +1092,36 @@ to the approval dataset or returns actionable advice.
 
 ## Instruction files and imports
 
-Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. Verona loads instruction files once, when a session starts. It does not yet load instruction files from directories the agent touches later, such as a subdirectory below the working directory ([#797](https://github.com/plx/verona/issues/797)).
+Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. Verona loads these files when a session starts. It loads more of them when the agent [reaches another directory](#instruction-files-in-other-directories).
 
 ```toml
 [instructions]
 precedence = "agents_last"
+nested = true
 external_imports = ["/absolute/path/to/personal-instructions.md"]
 ```
 
 In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports when Verona has no [home directory](#environment-and-storage). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
+
+### Instruction files in other directories
+
+A repository can keep instructions beside the code that they are about, such as a `crates/parser/AGENTS.md`. When the agent works there, Verona adds them to the conversation, once.
+
+**When.** After a successful call of `read`, `view_image`, `write`, `edit`, `multi_edit`, `apply_patch`, `list`, `glob` or `grep`, and before the next request to the model. What counts is the path in the call, after symbolic links are resolved. A shell command does not count, and neither do the files that a search finds.
+
+**Which files.** Every instruction file from the project root down to that directory that the session does not have yet, the outermost first, with its imports. The order within a directory, the sources and the 32 KiB cap work as they do at the start. The cap applies to each load on its own. A call on a path outside the project root loads nothing.
+
+**What is left out.** These files come from the checkout, as those at the start do, and need no [workspace trust](#workspace-trust). A file loads only if the `read` tool could read it without asking you. So Verona skips one that a [`.veronaignore`](#ignore-files) file hides, one that a permission rule for `read` denies or asks about, one that matches a protected path such as `.env`, and one that a symbolic link takes out of the working directory. This holds for imports too, except that a file in `external_imports` can be anywhere. A `before_tool` [hook](#lifecycle-hooks) does not see these loads, so it cannot stop one. As in the result of a tool, Verona replaces the credentials that it knows. Verona [logs a warning](user-guide.md#understand-startup-warnings) for a load that skips or cuts a file. It tries a skipped instruction file again when a call next reaches its directory, but not a skipped import.
+
+**What the session records.** Each load is a `snapshot.recorded` event with the source `instructions:` and the directory. It lists every file with its digest and size, whether the cap cut it, and what was skipped and why. A load that finds the same as the last one for that directory adds no second event. The files from the start are recorded under `instructions`. A resumed session goes by these records and loads nothing twice. A session from a version without them loads no more files.
+
+**How long it lasts.** The text counts toward the context like any other content. It leaves with the [scope](user-guide.md#work-inside-a-scope) that it was loaded in, with a rewind and with a compaction. The next call that reaches the directory loads the files again, as they are by then. Until then, the model works without them. While the text is in the context, Verona does not load a file again when it changes.
+
+A child session starts with the files that a new session starts with, and not with those that its parent reached. It loads more in the same way.
+
+Every directory below the project root counts, also one with code that is not yours, such as an installed dependency. To keep the instructions there away from the model, hide them with `.veronaignore`. To load no files after the start, set `nested = false`. Like `precedence`, this follows the usual [order of layers](#configuration-reference), so a project file can turn it on again over your user file. `-c instructions.nested=false` wins over every file.
 
 ## Local decision models
 

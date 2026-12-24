@@ -527,6 +527,17 @@ impl PathPolicy {
         &self.workspace
     }
 
+    /// The same policy, which also admits reads of `path`, a canonical file or
+    /// directory. Its protected patterns still apply there.
+    #[must_use]
+    pub fn admit_reads(mut self, path: PathBuf) -> Self {
+        self.allowed.push(AllowedRoot {
+            path,
+            access: RootAccess::ReadOnly,
+        });
+        self
+    }
+
     /// Checks whether `access` to `path` is allowed, at every hop of its
     /// resolution.
     ///
@@ -872,6 +883,31 @@ mod tests {
             .expect("write allowed");
         assert_eq!(new.canonical(), ws.join("src/new/deep/file.rs"));
         assert!(!new.exists());
+    }
+
+    #[test]
+    fn an_admitted_file_can_be_read_and_nothing_beside_it() {
+        let (_tmp, ws, outside) = fixture();
+        fs::write(outside.join("other.txt"), "o").expect("write");
+        fs::write(outside.join(".env"), "e").expect("write");
+        let policy = policy(&ws)
+            .admit_reads(outside.join("secret.txt"))
+            .admit_reads(outside.join(".env"));
+
+        let secret = outside.join("secret.txt");
+        policy.check(&secret, Access::Read).expect("read allowed");
+        assert!(matches!(
+            policy.check(&secret, Access::Write),
+            Err(PathViolation::ReadOnlyRoot { .. })
+        ));
+        assert!(matches!(
+            policy.check(&outside.join("other.txt"), Access::Read),
+            Err(PathViolation::OutsideWorkspace { .. })
+        ));
+        assert!(matches!(
+            policy.check(&outside.join(".env"), Access::Read),
+            Err(PathViolation::Protected { .. })
+        ));
     }
 
     #[test]

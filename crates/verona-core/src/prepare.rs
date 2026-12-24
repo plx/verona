@@ -65,6 +65,7 @@ use verona_content::item::Item;
 use verona_context::accounting::ModelLimits;
 use verona_context::cache::{CachePlan, CachePolicy, Placement};
 use verona_context::tool_catalog::DeferredTools;
+use verona_instructions::InstructionLoad;
 use verona_model::apply::Payload;
 use verona_model::capability::CapabilityError;
 use verona_model::entry::{CapabilityAction, ContextEntry};
@@ -85,7 +86,7 @@ use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAda
 use verona_provider::error::LowerError;
 use verona_provider::request::{
     CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
-    SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
+    SystemBlock, ToolChoice, ToolDefinition, ToolLoad, ToolSpec,
 };
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
@@ -100,6 +101,7 @@ use verona_types::{
 };
 
 use crate::api::ApiError;
+use crate::scope_tools::{SCOPE_GUIDANCE_SOURCE, scope_guidance};
 
 mod counts;
 mod pdf;
@@ -162,6 +164,11 @@ pub struct RequestPreamble {
     // provider content (§4.5). This affects display only, never permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) label_tool_results: bool,
+    /// The load whose text a system block holds. It is not part of the stored
+    /// preamble. A session that starts with this preamble records it as a
+    /// snapshot of its own (#797).
+    #[serde(skip)]
+    pub(crate) instructions: Option<std::sync::Arc<InstructionLoad>>,
 }
 
 impl Default for RequestPreamble {
@@ -182,6 +189,7 @@ impl From<Preamble> for RequestPreamble {
             deferred_tools: DeferredTools::default(),
             mcp_descriptions: BTreeMap::new(),
             label_tool_results: true,
+            instructions: None,
         }
     }
 }
@@ -264,7 +272,22 @@ impl RequestPreamble {
             deferred_tools,
             mcp_descriptions,
             label_tool_results: true,
+            instructions: None,
         }
+    }
+
+    /// Adds the instruction files that a session starts with, as a system
+    /// block. A session that starts with this preamble records the load, so
+    /// that it loads none of these files again when a tool reaches them
+    /// ([`SchedulerConfig::instructions`](crate::scheduler::SchedulerConfig::instructions)).
+    pub fn set_instructions(&mut self, load: std::sync::Arc<InstructionLoad>) {
+        if !load.snapshot.text.is_empty() {
+            self.push_system(SystemBlock::new(
+                PreambleSource::Block("project-instructions"),
+                load.snapshot.text.clone(),
+            ));
+        }
+        self.instructions = Some(load);
     }
 
     /// The editing interface that the epoch's policy selects for `model`.
@@ -330,6 +353,21 @@ impl RequestPreamble {
         {
             self.editing = None;
         }
+    }
+
+    /// Removes what the engine's own system blocks say about tools that the
+    /// preamble does not declare (#1330).
+    pub(crate) fn retain_guidance(&mut self) {
+        let Preamble { system, tools } = &mut self.base;
+        let declared = |name: &str| tools.iter().any(|tool| tool.spec.name() == name);
+        system.retain_mut(|block| match block.source.as_preamble() {
+            Some(DeferredTools::INDEX_SOURCE) => declared(ToolLoad::SEARCH),
+            Some(SCOPE_GUIDANCE_SOURCE) => {
+                block.text = scope_guidance(declared);
+                !block.text.is_empty()
+            }
+            _ => true,
+        });
     }
 
     // Editor sources arrive after the host assembled its preamble. Preserve

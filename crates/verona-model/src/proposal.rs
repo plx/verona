@@ -5,6 +5,9 @@
 //! another, even when the second party is a trivial host rule. A
 //! [`Proposal`] records the request and a [`Verdict`] the decision. A raise
 //! is a proposal whose [`SignalResolution`] plays the part of the verdict.
+//!
+//! [`ScopeStatus`] is the message that shows the model the facts of a
+//! finishing decision.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -14,9 +17,10 @@ use serde::{Deserialize, Serialize};
 /// Who decides a proposal (spec 7, "Approval modes"). Declared in
 /// [`crate::control`], because the same setting governs tool permissions.
 pub use crate::control::ApprovalMode;
+use crate::entry::EntryBody;
 use crate::id::{AttemptId, GrantId, ObjectRef, OperationId, PolicyId, ProposalId, SignalId};
 use crate::operation::OperationDisposition;
-use crate::refs::{ActorRef, EntryRef, EventRef};
+use crate::refs::{ActorRef, EntryRef, EventRef, SourceRef};
 
 /// The lifecycle change a proposal asks for (spec 7, 8.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -65,6 +69,74 @@ pub struct InformedBy {
     pub pressure: Option<EventRef>,
     /// The operations still outstanding under the attempt (spec 12.2).
     pub outstanding_operations: Vec<OperationId>,
+}
+
+/// A message in which the harness tells the model the status of the top open
+/// attempt, for the finishing decision (spec 7).
+///
+/// The harness writes it for a request and writes a newer one when the facts
+/// change, so it is not work of the attempt. The entry is recognized by its
+/// sources, which a model cannot set, and never by its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopeStatus {
+    /// The attempt that the message is about.
+    pub attempt_id: AttemptId,
+    /// The message.
+    pub content_ref: ObjectRef,
+    /// The [`InformedBy`] with the operations that the message states. The
+    /// invocation that shows the message names the pressure measurement.
+    pub informed_by_ref: ObjectRef,
+}
+
+impl ScopeStatus {
+    /// What the object holds that marks such a message as its first source.
+    /// Recorded sessions name this object, so the bytes never change.
+    pub const MARKER: &[u8] = b"Verona scope finishing decision inputs v1";
+
+    /// The body of the entry that shows the message. `outstanding` are the
+    /// operations that it states.
+    #[must_use]
+    pub fn into_body(self, outstanding: impl IntoIterator<Item = OperationId>) -> EntryBody {
+        let objects = [ObjectRef::of(Self::MARKER), self.informed_by_ref];
+        let objects = objects.map(|object| SourceRef::Object { object });
+        let operations = outstanding
+            .into_iter()
+            .map(|operation_id| SourceRef::Operation { operation_id });
+        EntryBody::Content {
+            content_ref: self.content_ref,
+            source_refs: objects.into_iter().chain(operations).collect(),
+            origin_attempt_id: Some(self.attempt_id),
+            protocol_group_id: None,
+        }
+    }
+
+    /// The status message that `body` shows, if it is one.
+    #[must_use]
+    pub fn of(body: &EntryBody) -> Option<Self> {
+        let EntryBody::Content {
+            content_ref,
+            source_refs,
+            origin_attempt_id: Some(attempt_id),
+            ..
+        } = body
+        else {
+            return None;
+        };
+        match source_refs.as_slice() {
+            [
+                SourceRef::Object { object: marker },
+                SourceRef::Object {
+                    object: informed_by_ref,
+                },
+                ..,
+            ] if *marker == ObjectRef::of(Self::MARKER) => Some(Self {
+                attempt_id: *attempt_id,
+                content_ref: *content_ref,
+                informed_by_ref: *informed_by_ref,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// A requested lifecycle change (spec 7).
@@ -392,6 +464,59 @@ mod tests {
     fn informed_by_always_lists_outstanding_operations() {
         let json = round_trip(&InformedBy::default());
         assert_eq!(json, json!({ "outstanding_operations": [] }));
+    }
+
+    #[test]
+    fn a_scope_status_is_recognized_by_its_recorded_sources() {
+        let ids = SequentialIdGen::new();
+        let status = ScopeStatus {
+            attempt_id: ids.next_id(),
+            content_ref: ObjectRef::of(b"message"),
+            informed_by_ref: ObjectRef::of(b"facts"),
+        };
+        let outstanding: [OperationId; 2] = [ids.next_id(), ids.next_id()];
+        // The digest is the one that recorded sessions hold.
+        let marker = "blake3:c7e523aeddda84ffb38b808093742d0547d35a61253fc7adf676ce0208de5d34";
+        let object = |digest: &str| json!({ "type": "object", "object": digest });
+        for outstanding in [&outstanding[..0], &outstanding] {
+            let body = status.into_body(outstanding.iter().copied());
+            let mut sources = vec![object(marker), object(&status.informed_by_ref.to_string())];
+            sources.extend(
+                outstanding
+                    .iter()
+                    .map(|id| json!({ "type": "operation", "operation_id": id })),
+            );
+            assert_eq!(
+                round_trip(&body),
+                json!({
+                    "kind": "content",
+                    "content_ref": status.content_ref,
+                    "source_refs": sources,
+                    "origin_attempt_id": status.attempt_id,
+                })
+            );
+            assert_eq!(ScopeStatus::of(&body), Some(status));
+        }
+
+        // The same message is no status when another source comes first, when
+        // the facts are missing or when it names no attempt.
+        let [first, second] = [ScopeStatus::MARKER, b"facts"].map(|bytes| SourceRef::Object {
+            object: ObjectRef::of(bytes),
+        });
+        for (source_refs, origin_attempt_id) in [
+            (vec![], Some(status.attempt_id)),
+            (vec![first.clone()], Some(status.attempt_id)),
+            (vec![second.clone(), first.clone()], Some(status.attempt_id)),
+            (vec![first, second], None),
+        ] {
+            let body = EntryBody::Content {
+                content_ref: status.content_ref,
+                source_refs,
+                origin_attempt_id,
+                protocol_group_id: None,
+            };
+            assert_eq!(ScopeStatus::of(&body), None, "{body:?}");
+        }
     }
 
     #[test]
