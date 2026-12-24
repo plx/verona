@@ -379,10 +379,11 @@ of Claude Code, as read on 23 December 2026:
 | JSON that is not valid | Non-blocking error, with a notice | The run fails, with a warning in the log |
 | Plain text or nothing | Non-blocking error, with a notice | The run fails, with a warning in the log |
 
-There are two differences. A `before_tool` command from Verona's own settings
-blocks the call when it fails, unless its `failure_policy` is `"continue"`.
-And a `CommandHook` that a library host registers at `BeforeTool` has no
-policy for exit codes, so there such a run completes and the call goes on.
+Two cases at `before_tool` differ. A command from Verona's own settings blocks
+the call when it fails, unless its `failure_policy` is `"continue"`. And a
+`CommandHook` that a library host registers has no policy for exit codes: with
+plain text or no output the run completes and the call goes on. A reply that is
+not valid JSON still fails that run, which blocks the call.
 
 Verona treats stdout enclosed in braces as a JSON reply. Invalid JSON,
 wrong event names, process errors and timeouts fail the handler. The

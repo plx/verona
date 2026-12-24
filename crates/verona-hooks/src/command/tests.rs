@@ -330,6 +330,13 @@ async fn a_pre_tool_status_fails_by_the_policy_and_never_without_one() {
                 hook.run(&request).await,
                 Ok(Outcome::Block { .. })
             ));
+            // An invalid reply fails the run whatever the policy is.
+            let mut hook = exits(&line, "{Do not keep this.}");
+            hook.policy = policy;
+            assert!(matches!(
+                hook.run(&request).await,
+                Err(HandlerError::CommandReply(_))
+            ));
         }
     }
 }
