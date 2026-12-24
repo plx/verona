@@ -54,7 +54,9 @@ pub(crate) struct Pending {
     retained: BaselineTokens,
     /// What the open scopes show again after the rebuild, counted in `retained`.
     openings: Openings,
-    main_estimate: InputEstimate,
+    /// The estimate of what the rebuild keeps of the pressured request. It is
+    /// made against the last observed request, like that of the next request.
+    kept: InputEstimate,
     bound: Vec<EntryRef>,
     focus: ObjectRef,
     focus_excerpt: Option<(EntryId, String)>,
@@ -115,7 +117,7 @@ impl AgentLoop {
     pub(crate) fn hard_pressure(
         &mut self,
         prepared: &PreparedInvocation,
-        estimate: &InputEstimate,
+        provider: &ProviderId,
         measurement: PressureMeasured,
     ) -> Result<Pending, LoopError> {
         debug_assert_eq!(measurement.tier, PressureTier::Hard);
@@ -134,7 +136,7 @@ impl AgentLoop {
         Pending::from_pressure(
             self,
             prepared,
-            estimate,
+            provider,
             BilledTokens::new(measurement.budget_tokens),
             self.session.event_ref(measured),
         )
@@ -145,7 +147,7 @@ impl Pending {
     fn from_pressure(
         agent: &AgentLoop,
         prepared: &PreparedInvocation,
-        main_estimate: &InputEstimate,
+        provider: &ProviderId,
         budget: BilledTokens,
         pressure: EventRef,
     ) -> Result<Self, LoopError> {
@@ -211,21 +213,21 @@ impl Pending {
                 excerpts.push((e.id(), lines.join("\n")));
             }
         }
-        let kept = agent
-            .request_counts
-            .measure(
-                &kept,
-                &prepared.lowered.omitted_blocks(),
-                estimator.as_ref(),
-            )
-            .total_tokens();
+        let kept = agent.input_estimate(
+            &kept,
+            &prepared.lowered.omitted_blocks(),
+            provider,
+            &prepared.lowered.adapter,
+            input.preamble_ref,
+            false,
+        )?;
         // Half of the room at most, so that the summary and new work fit too.
         // The room is a difference, so it converts one to one.
-        let room = budget.saturating_sub(main_estimate.at_baseline(kept));
+        let room = budget.saturating_sub(kept.estimated);
         let limit = BaselineTokens::new(room.as_marginal_baseline().get() / 2);
         let openings = Openings::fitting(s, limit, estimator.as_ref())?;
-        let retained = kept.saturating_add(openings.tokens);
-        if main_estimate.at_baseline(retained) >= budget || excerpts.is_empty() {
+        let retained = kept.baseline.saturating_add(openings.tokens);
+        if kept.at_baseline(retained) >= budget || excerpts.is_empty() {
             return Err(LoopError::Compaction("the immutable preamble and retained inputs leave no room for a handoff, or there are no working entries to summarize".into()));
         }
         let (focus, focus_excerpt) = match focus {
@@ -245,7 +247,7 @@ impl Pending {
             dialect,
             retained,
             openings,
-            main_estimate: main_estimate.clone(),
+            kept,
             bound,
             focus,
             focus_excerpt,
@@ -301,7 +303,7 @@ impl Pending {
     pub(crate) fn output_limit(&self) -> BilledTokens {
         let remaining = self
             .budget
-            .saturating_sub(self.main_estimate.at_baseline(self.retained));
+            .saturating_sub(self.kept.at_baseline(self.retained));
         BilledTokens::new((remaining.get() / 2).clamp(1, 2048))
     }
     pub(crate) fn selection(
@@ -487,7 +489,7 @@ impl AgentLoop {
         let baseline = plan
             .retained
             .saturating_add(RequestCosts::item_tokens(&item, plan.estimator.as_ref()));
-        let rebill = plan.main_estimate.at_baseline(baseline);
+        let rebill = plan.kept.at_baseline(baseline);
         if rebill > plan.budget {
             return Err(LoopError::Compaction(
                 "the summary and retained inputs exceed the original model's budget".into(),

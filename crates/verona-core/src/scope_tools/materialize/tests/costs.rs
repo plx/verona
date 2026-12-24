@@ -1,6 +1,6 @@
 //! An offline report counts each entry as preparation sends it (#943).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::dialect::split_round;
 use super::*;
@@ -199,10 +199,24 @@ fn a_replayed_trace_costs_every_item_it_expands_to() {
             request.entry_tokens(entry)
         );
     }
-    // Preparation files the archived round under its own entries and the
-    // fact under none. Here they all belong to the result. The items are
-    // copies, so the request leaves out the thought that came with the call.
-    let mut request = frozen(&s).request;
+    // The input names the entry of each item, also of the fact, so none of them
+    // counts as new in the next request (#1394).
+    let prepared = frozen(&s);
+    let sources = prepared.input.included_source_refs.iter();
+    let sent: BTreeSet<_> = sources
+        .filter_map(|source| match source {
+            SourceRef::Entry { entry } => Some(entry.entry_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        request.kept_tokens(|entry| sent.contains(&entry)),
+        request.total_tokens()
+    );
+    // Preparation files the archived round under its own entries. Here it
+    // belongs to the result, like the fact. The items are copies, so the
+    // request leaves out the thought that came with the call.
+    let mut request = prepared.request;
     let trace = &mut request.items[earlier.len()..];
     assert_eq!(trace.len(), 4);
     let blocks =
