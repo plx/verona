@@ -3,7 +3,6 @@
 use super::lifecycle::{DraftError, ScopeCall};
 use super::materialize::StoreMaterializer;
 use super::opening;
-use crate::controls::read_object;
 use crate::session::Session;
 use std::collections::BTreeMap;
 use verona_content::block::{ContentBlock, ToolResultBlock};
@@ -52,9 +51,23 @@ pub(super) fn handles(s: &Session) -> BTreeMap<String, AttemptId> {
     handles
 }
 
+/// The handle that the model knows an open attempt by. Of two handles, the
+/// lower number is the one the scope opened with. The other is a compaction's
+/// own.
+pub(super) fn opening_handle(
+    handles: &BTreeMap<String, AttemptId>,
+    attempt: AttemptId,
+) -> Option<&str> {
+    handles
+        .iter()
+        .filter(|(_, id)| **id == attempt)
+        .map(|(handle, _)| handle.as_str())
+        .min_by_key(|handle| (handle.len(), *handle))
+}
+
 /// The attempt that a handle names. The refusal of an unknown one lists the
-/// open handles, because a compaction takes the text that showed them out of
-/// the model's view, and a command's scope opens without showing its own.
+/// open handles, because a command's scope opens without showing its own.
+/// The model sees that one only after a compaction (#1352).
 pub(super) fn named(s: &Session, handle: &str) -> Result<AttemptId, DraftError> {
     let handles = handles(s);
     if let Some(id) = handles.get(handle) {
@@ -64,15 +77,7 @@ pub(super) fn named(s: &Session, handle: &str) -> Result<AttemptId, DraftError> 
     let open: Vec<_> = stack
         .frames()
         .iter()
-        .filter_map(|frame| {
-            // Of two handles, the lower number is the one the scope opened
-            // with. The other is a compaction's own.
-            handles
-                .iter()
-                .filter(|(_, id)| **id == frame.attempt_id)
-                .map(|(handle, _)| handle.as_str())
-                .min_by_key(|handle| (handle.len(), *handle))
-        })
+        .filter_map(|frame| opening_handle(&handles, frame.attempt_id))
         .collect();
     let open = if open.is_empty() {
         "No attempt is open.".to_owned()
@@ -151,7 +156,7 @@ impl ScopeCall<'_> {
             .scopes
             .get(attempt.scope_id)
             .ok_or(TransitionError::UnknownScope(attempt.scope_id))?;
-        let brief: String = read_object(s, scope.shown_goal_ref())?;
+        let brief = opening::shown_goal(s, scope).map_err(|e| DraftError::Engine(Box::new(e)))?;
         let result = ToolResult::text(format!(
             "Opened a{}. {brief}",
             state.context.revisions().count() + 1

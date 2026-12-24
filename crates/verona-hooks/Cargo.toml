@@ -19,6 +19,7 @@ tokio = { workspace = true }
 verona-config = { workspace = true }
 verona-content = { workspace = true }
 verona-exec = { workspace = true }
+verona-log = { workspace = true }
 verona-model = { workspace = true }
 verona-provider = { workspace = true }
 verona-tools = { workspace = true }

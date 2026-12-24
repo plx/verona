@@ -4,7 +4,7 @@ use super::handles::{call, compact, compacting, open};
 use super::*;
 use verona_model::capability::Manual;
 use verona_model::entry::{CapabilityAction, Retention};
-use verona_model::id::ObjectRef;
+use verona_model::id::{ObjectRef, OperationId};
 use verona_model::pressure::PressureTier;
 use verona_model::refs::SourceRef;
 use verona_model::transition::{ContextTransition, NewEntry};
@@ -13,7 +13,7 @@ use verona_types::BaselineTokens;
 
 /// An agent with two manuals, `style` and `checks`, whose instructions end in
 /// `style-text` and `checks-text`, each after `filler` words.
-fn fixture(filler: [usize; 2]) -> (AgentLoop, Arc<ScriptedProvider>, RequestPreamble) {
+pub(super) fn fixture(filler: [usize; 2]) -> (AgentLoop, Arc<ScriptedProvider>, RequestPreamble) {
     let (mut agent, p) = compacting();
     for name in ["scope_succeed", "scope_finish"] {
         agent
@@ -37,10 +37,22 @@ fn fixture(filler: [usize; 2]) -> (AgentLoop, Arc<ScriptedProvider>, RequestPrea
     (agent, p, preamble)
 }
 
-/// Opens a command whose contract is titled `<name>-contract`.
+/// Opens a command with the goal `Do <name>.` and a contract titled
+/// `<name>-contract`.
 fn command(agent: &mut AgentLoop, preamble: &RequestPreamble, name: &str, manuals: &str) {
+    command_to(agent, preamble, name, manuals, &format!("Do {name}."));
+}
+
+/// Opens such a command with another goal.
+pub(super) fn command_to(
+    agent: &mut AgentLoop,
+    preamble: &RequestPreamble,
+    name: &str,
+    manuals: &str,
+    goal: &str,
+) {
     let source = format!(
-        "---\ndescription: Work\ncapabilities: [{manuals}]\nresult_contract: {{type: boolean, title: {name}-contract}}\n---\nDo {name}."
+        "---\ndescription: Work\ncapabilities: [{manuals}]\nresult_contract: {{type: boolean, title: {name}-contract}}\n---\n{goal}"
     );
     let path = std::path::Path::new("work.md");
     let command = verona_commands::command::Command::parse(path, &source).unwrap();
@@ -50,12 +62,12 @@ fn command(agent: &mut AgentLoop, preamble: &RequestPreamble, name: &str, manual
         .unwrap();
 }
 
-fn titled(kind: &str, title: &str) -> Value {
+pub(super) fn titled(kind: &str, title: &str) -> Value {
     json!({"type":kind, "title":title})
 }
 
 /// How often the next request shows each text.
-async fn look<const N: usize>(
+pub(super) async fn look<const N: usize>(
     agent: &mut AgentLoop,
     p: &ScriptedProvider,
     texts: [&str; N],
@@ -69,12 +81,12 @@ async fn look<const N: usize>(
     texts.map(|text| items.matches(text).count())
 }
 
-async fn retry_top(agent: &mut AgentLoop, p: &ScriptedProvider) {
+pub(super) async fn retry_top(agent: &mut AgentLoop, p: &ScriptedProvider) {
     let (accepted, text) = call(agent, p, "scope_retry", json!({})).await;
     assert!(accepted, "{text}");
 }
 
-async fn finish_top(agent: &mut AgentLoop, p: &ScriptedProvider, structured: Value) {
+pub(super) async fn finish_top(agent: &mut AgentLoop, p: &ScriptedProvider, structured: Value) {
     let before = open(agent).len();
     let args = json!({"structured":structured});
     let (accepted, text) = call(agent, p, "scope_finish", args).await;
@@ -190,6 +202,15 @@ async fn a_retry_shows_the_contract_that_a_revised_goal_brought() {
     assert_eq!(look(&mut agent, &p, texts).await, [1, 0]);
 }
 
+/// The tool whose call `operation` answers.
+pub(super) fn called(agent: &AgentLoop, operation: OperationId) -> String {
+    let state = agent.session().state();
+    let request = state.operations.get(operation).unwrap().request_ref;
+    let call: verona_content::block::ToolCallBlock =
+        crate::controls::read_object(agent.session(), request).unwrap();
+    call.name
+}
+
 /// The tool whose call the newest entry, a stated contract, names as a source.
 /// The open attempt is its origin.
 fn stated_by(agent: &AgentLoop) -> String {
@@ -211,14 +232,11 @@ fn stated_by(agent: &AgentLoop) -> String {
     else {
         panic!("a contract and a call, not {source_refs:?}");
     };
-    let request = state.operations.get(operation_id).unwrap().request_ref;
-    let call: verona_content::block::ToolCallBlock =
-        crate::controls::read_object(agent.session(), request).unwrap();
-    call.name
+    called(agent, operation_id)
 }
 
 /// The transitions that the session committed, oldest first.
-fn transitions(agent: &AgentLoop) -> Vec<ContextTransition> {
+pub(super) fn transitions(agent: &AgentLoop) -> Vec<ContextTransition> {
     let s = agent.session();
     let events = s.env().journal.read_events(&s.id(), Seq::ZERO).unwrap();
     events
@@ -228,26 +246,34 @@ fn transitions(agent: &AgentLoop) -> Vec<ContextTransition> {
         .collect()
 }
 
+/// The tokens of the next request that the last compaction did not count.
+pub(super) async fn uncounted(agent: &mut AgentLoop, p: &ScriptedProvider) -> u64 {
+    let committed = transitions(agent);
+    let rebuild = committed.iter().rfind(|t| t.rebuild.is_some()).unwrap();
+    let estimated = rebuild.cost.as_ref().unwrap().tokens_billed_again;
+    look(agent, p, []).await;
+    let measured = agent.session().state().pressure.unwrap();
+    assert_eq!(measured.tier, PressureTier::Fits);
+    measured.estimated_tokens - estimated
+}
+
 #[tokio::test]
 async fn what_the_scopes_show_again_counts_in_the_size_of_the_new_context() {
     let (mut agent, p, preamble) = fixture([3_000, 0]);
     command(&mut agent, &preamble, "outer", "style");
     compact(&mut agent, &p).await;
-    let rebuilds = transitions(&agent);
-    let [.., rebuild, load] = &rebuilds[..] else {
-        panic!("the rebuild and the load that follows it");
+    let load = transitions(&agent).pop().unwrap();
+    let [_goal, contract, manual] = &load.entries[..] else {
+        panic!("the load follows the rebuild");
     };
-    let estimated = rebuild.cost.as_ref().unwrap().tokens_billed_again;
-    assert_eq!(load.entries.len(), 2);
-    // Each names the entry that it shows again.
-    assert!(load.entries.iter().all(|e| e.base.derived_from.len() == 1));
-
-    assert_eq!(look(&mut agent, &p, ["style-text"]).await, [1]);
-    let measured = agent.session().state().pressure.unwrap();
-    assert_eq!(measured.tier, PressureTier::Fits);
+    // A copy names the entry that it shows again.
+    for copy in [contract, manual] {
+        assert_eq!(copy.base.derived_from.len(), 1);
+    }
     // The next request adds a short message and the scope status.
-    let added = measured.estimated_tokens - estimated;
+    let added = uncounted(&mut agent, &p).await;
     assert!(added < 200, "{added} tokens were not counted");
+    assert_eq!(look(&mut agent, &p, ["style-text"]).await, [1]);
 }
 
 #[tokio::test]
@@ -321,10 +347,10 @@ async fn what_is_left_out_always_leaves_a_notice() {
     assert_eq!(whole(&fitting(all)), 2);
     let mut fewest = 2;
     // Down to a limit that has room for no manual, but for each notice.
-    for limit in (250..all).rev() {
+    for limit in (300..all).rev() {
         let found = fitting(limit);
         assert!(found.tokens.get() <= limit);
-        assert_eq!(found.entries.len(), 4, "at most {limit} tokens");
+        assert_eq!(found.entries.len(), 6, "at most {limit} tokens");
         fewest = fewest.min(whole(&found));
     }
     assert_eq!(fewest, 0);
@@ -335,10 +361,10 @@ async fn a_session_compacted_before_this_change_resumes_with_what_it_recorded() 
     let (mut agent, p, preamble) = fixture([0, 0]);
     command(&mut agent, &preamble, "outer", "style");
     compact(&mut agent, &p).await;
-    let texts = ["style-text", "outer-contract"];
+    let texts = ["Do outer.", "style-text", "outer-contract"];
     let s = agent.session();
     let (env, id) = (s.env().clone(), s.id());
-    // Before #1320 a compaction ended with the rebuild. Keep that much.
+    // Before #1320 and #1352 a compaction ended with the rebuild. Keep that much.
     let mut rows = env.journal.read_events(&id, Seq::ZERO).unwrap();
     let last = rows
         .iter()
@@ -360,9 +386,9 @@ async fn a_session_compacted_before_this_change_resumes_with_what_it_recorded() 
     resumed.scheduler.rules = agent.scheduler.rules.clone();
     // Opening it adds nothing to the journal.
     assert_eq!(old.journal.read_events(&id, Seq::ZERO).unwrap(), rows);
-    assert_eq!(look(&mut resumed, &p, texts).await, [0, 0]);
+    assert_eq!(look(&mut resumed, &p, texts).await, [0, 0, 0]);
     let recorded = p.canonical_requests().pop().unwrap().items;
-    assert_eq!(look(&mut agent, &p, texts).await, [1, 1]);
+    assert_eq!(look(&mut agent, &p, texts).await, [1, 1, 1]);
     let current = p.canonical_requests().pop().unwrap().items;
     // The same entries, up to the summary. Then come the new ones.
     assert!(visible(&recorded[2]).contains("Summary of the work so far."));
@@ -370,7 +396,7 @@ async fn a_session_compacted_before_this_change_resumes_with_what_it_recorded() 
 
     // The next compaction and any retry show them again.
     compact(&mut resumed, &p).await;
-    assert_eq!(look(&mut resumed, &p, texts).await, [1, 1]);
+    assert_eq!(look(&mut resumed, &p, texts).await, [1, 1, 1]);
 }
 
 fn visible(item: &verona_provider::request::RequestItem) -> String {
