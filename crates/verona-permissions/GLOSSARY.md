@@ -75,5 +75,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-permissions/src/claude.rs`) translates Claude Code
   permission strings and rejects a list with any unsupported entry.
   `builtin_tools` maps agent tool names, such as `Bash` to `shell`.
-  `rule_tools` maps permission names. Both `Edit` and `Edit(path)`
+  `rule_tools` maps permission names, and has none for `Skill` and
+  `ToolSearch`. Both `Edit` and `Edit(path)`
   cover `edit`, `multi_edit`, `write` and `apply_patch` in permission rules.

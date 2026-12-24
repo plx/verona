@@ -211,9 +211,9 @@ fn translate(
         .collect())
 }
 
-/// Maps a Claude file or shell tool name to the Verona tools that provide
-/// it, for tool lists such as a subagent's `tools` and `disallowedTools`.
-/// A permission rule naming the tool can cover more; see [`rule_tools`].
+/// Maps the name of a Claude tool to the Verona tools that provide it, for
+/// tool lists such as a subagent's `tools` and `disallowedTools`. A permission
+/// rule can cover more, or have no translation; see [`rule_tools`].
 #[must_use]
 pub fn builtin_tools(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
@@ -224,6 +224,8 @@ pub fn builtin_tools(name: &str) -> Option<&'static [&'static str]> {
         "Write" => &["write"],
         "Glob" => &["glob"],
         "Grep" => &["grep"],
+        "Skill" => &["load_skill"],
+        "ToolSearch" => &["tool_search"],
         _ => return None,
     })
 }
@@ -232,10 +234,16 @@ pub fn builtin_tools(name: &str) -> Option<&'static [&'static str]> {
 /// rule covers. Settings arrays and a command's or skill's `allowed-tools`
 /// hold such rules. An `Edit` rule covers [`EDIT_RULE_TOOLS`]; other names
 /// cover the tools that [`builtin_tools`] returns.
+///
+/// `Skill` and `ToolSearch` rules have no translation (#1383), so an import
+/// reports them. A [`Rule`] can name `load_skill` instead. A deny rule for
+/// `ToolSearch` makes Claude Code load every tool at the start. A Verona rule
+/// for `tool_search` only blocks the search, and the tools stay out of reach.
 #[must_use]
 pub fn rule_tools(name: &str) -> Option<&'static [&'static str]> {
     match name {
         "Edit" => Some(EDIT_RULE_TOOLS),
+        "Skill" | "ToolSearch" => None,
         _ => builtin_tools(name),
     }
 }

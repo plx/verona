@@ -138,7 +138,7 @@ impl Cause {
                 "the field model names a model that Verona does not know".into()
             }
             Self::Claude(ClaudeImportError::DeniedTool(_)) => {
-                "the field disallowedTools names a tool that Verona does not know".into()
+                "the field disallowedTools names a tool, or some uses of one, that Verona cannot deny".into()
             }
             // The message names the unrecognized field and the limit.
             Self::Claude(error @ ClaudeImportError::Misspelled { .. }) => error.to_string(),

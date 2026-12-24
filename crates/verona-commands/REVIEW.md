@@ -29,7 +29,8 @@ to `verona-commands`.
   the engine (`Sources::tools`, `Sources::engine_tools`). A host passes
   `verona_core::api::Engine::TOOLS` for the second. A denial can use a Verona
   name only for an engine tool. A denied `edit` is refused, because it would
-  leave `multi_edit` and `apply_patch`.
+  leave `multi_edit` and `apply_patch`. `Skill(name)` is refused too, because
+  a list of tools can't name one skill.
 - `Agent::denied_tools` keeps what a deny-list names. The engine adds the
   tools for loading a deferred tool to a child's list, but never one that is
   denied (`limit`, `crates/verona-core/src/api/engine/children.rs`).
