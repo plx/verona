@@ -354,17 +354,18 @@ async fn a_checkout_cannot_make_one_of_its_files_count_as_the_users() {
     inside.write("verona/config/secret.md", PRIVATE);
     inside.write("verona/config/work/CLAUDE.md", "@../secret.md");
 
-    // The user's file is a link into the project, which leads out again.
+    // The user's file is a link into the project, which leads out again. No name
+    // here differs from another only in case, because macOS takes both for one file.
     let linked = Checkout::at("dotfiles");
-    linked.link("../../dotfiles/claude.md", "user/.claude/CLAUDE.md");
-    linked.link("../outside.md", "dotfiles/claude.md");
+    linked.link("../../dotfiles/rules.md", "user/.claude/CLAUDE.md");
+    linked.link("../outside.md", "dotfiles/rules.md");
     linked.write("dotfiles/CLAUDE.md", KEPT);
 
     // It is a link into the project, whose text asks for a file of the user.
     let named = Checkout::at("dotfiles");
-    named.link("../../dotfiles/claude.md", "user/.claude/CLAUDE.md");
+    named.link("../../dotfiles/rules.md", "user/.claude/CLAUDE.md");
     named.write(
-        "dotfiles/claude.md",
+        "dotfiles/rules.md",
         &format!("{KEPT} @~/.claude/private.md"),
     );
     named.write("user/.claude/private.md", PRIVATE);
