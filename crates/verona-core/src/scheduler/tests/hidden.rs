@@ -57,7 +57,7 @@ fn workspace() -> tempfile::TempDir {
 }
 
 /// The file tools, each with `visibility`, and a shell.
-fn tools(root: &Path, visibility: &PathVisibility) -> Vec<Arc<dyn Tool>> {
+pub(super) fn tools(root: &Path, visibility: &PathVisibility) -> Vec<Arc<dyn Tool>> {
     let files = Arc::new(FileStateTracker::new());
     let seen = || visibility.clone();
     let lsp = SymbolTool::new(Registry::new(BTreeMap::new()).unwrap(), root).unwrap();

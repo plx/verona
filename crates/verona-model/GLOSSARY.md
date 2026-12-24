@@ -44,6 +44,11 @@ in the [root glossary](../../GLOSSARY.md); this file adds this crate's words.
   `SessionState::covered_region` (`crates/verona-model/src/transition/region.rs`)
   returns the original entries in order. A fold covers only its recorded
   interval, excluding any copied tail.
+- **Scope status message**: `ScopeStatus`
+  (`crates/verona-model/src/proposal.rs`), the content entry in which the
+  harness tells the model the context pressure and the outstanding operations
+  of the top attempt (spec 7). Its sources mark it, not its text. A retry in
+  place of a result may cut it away (spec 8.5).
 - **Protocol group and legal cut**: a protocol group (`ProtocolGroupId`,
   `crates/verona-model/src/id.rs`) is entries a provider requires together,
   such as tool calls and their results. The caller says when one is

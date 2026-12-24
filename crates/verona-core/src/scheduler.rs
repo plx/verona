@@ -10,6 +10,7 @@ mod egress;
 mod escalation;
 mod file_changes;
 mod handoff;
+mod instructions;
 mod progress;
 mod redact;
 mod refusal;
@@ -23,6 +24,7 @@ mod web_summary;
 
 mod patch;
 
+pub(crate) use instructions::record_start;
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::{NAME as READ_SPILL, install_spill_reader};
 pub(crate) use web_search::{Offer, Sent, ToolChange};
@@ -96,6 +98,10 @@ pub struct SchedulerConfig {
     /// collects no diagnostics for it. Pass the value that the file tools
     /// have, since each tool also asks its own when it runs.
     pub visibility: PathVisibility,
+    /// Finds the instruction files that apply to a directory which a file tool
+    /// reaches later. Without it, a session has only the files of its preamble
+    /// ([`RequestPreamble::set_instructions`](crate::prepare::RequestPreamble::set_instructions)).
+    pub instructions: Option<verona_instructions::InstructionLoader>,
     /// Known credentials removed from tool output before storage and projection.
     pub secrets: Arc<verona_telemetry::init::SecretList>,
     /// The layered rules and managed ceiling.
@@ -133,6 +139,7 @@ impl Default for SchedulerConfig {
             file_tracker: None,
             diagnostics: None,
             visibility: PathVisibility::default(),
+            instructions: None,
             secrets: Arc::default(),
             rules: RuleSet::new(),
             skill_grants: verona_skills::grants::Policy::default(),
@@ -270,6 +277,8 @@ struct Pending<'a> {
     denied: Option<Refusal>,
     context: ToolContext,
     diagnostic_paths: Vec<DiagnosticTarget>,
+    /// The paths whose instruction files apply once the call succeeds.
+    reached: Vec<PathBuf>,
     retry: Option<escalation::Retry>,
     arguments: Option<ArgumentCheck>,
 }
@@ -666,6 +675,7 @@ impl AgentLoop {
         let (mut result, end, reports) = outcome;
         if matches!(end, End::Known) {
             self.observe_local_file(op.call, &result);
+            self.note_reached(op, &result);
         }
         let edited = matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
         let source = self.session.archive.as_ref().and_then(|archive| {
@@ -1141,6 +1151,7 @@ impl AgentLoop {
                 argument_validation_skipped: source.arguments().and_then(ArgumentCheck::skipped),
             },
         )?;
+        let reached = self.reached_by(&info, checked_path.as_ref(), access.as_ref());
         let target = diagnostic_paths.first();
         let mut context = self.tool_context(id, &call.name, target, matcher, mode, at);
         if let Some(access) = access {
@@ -1181,6 +1192,7 @@ impl AgentLoop {
             denied,
             context,
             diagnostic_paths,
+            reached,
             retry: None,
             arguments: source.arguments().cloned(),
         })
