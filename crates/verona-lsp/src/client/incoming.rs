@@ -4,21 +4,22 @@ use std::collections::{HashMap, HashSet};
 
 use async_lsp::{AnyNotification, AnyRequest, ErrorCode, ResponseError};
 use lsp_types::{
-    ConfigurationParams, ProgressToken, PublishDiagnosticsParams, Uri,
-    WorkDoneProgressCreateParams, WorkspaceFolder,
+    ConfigurationParams, ProgressToken, PublishDiagnosticsParams, WorkDoneProgressCreateParams,
+    WorkspaceFolder,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{CloseReason, Connection};
+use crate::uri::{self, FileKey};
 
 #[derive(Debug)]
 pub(super) struct Activity {
     pub changed: Instant,
     pub active: HashSet<ProgressToken>,
-    pub diagnostics: HashMap<Uri, PublishDiagnosticsParams>,
-    pub versions: HashMap<Uri, i32>,
+    pub diagnostics: HashMap<FileKey, PublishDiagnosticsParams>,
+    pub versions: HashMap<FileKey, i32>,
     pub closed: bool,
 }
 
@@ -35,10 +36,10 @@ impl Default for Activity {
 }
 
 impl Activity {
-    pub(super) fn edited(&mut self, uri: &Uri, version: i32) {
+    pub(super) fn edited(&mut self, file: &FileKey, version: i32) {
         self.changed = Instant::now();
-        self.versions.insert(uri.clone(), version);
-        self.diagnostics.remove(uri);
+        self.versions.insert(file.clone(), version);
+        self.diagnostics.remove(file);
     }
 }
 
@@ -47,8 +48,9 @@ pub(super) async fn dispatch(
     activity: &watch::Sender<Activity>,
     folders: &[WorkspaceFolder],
     settings: &Value,
-    message: Value,
+    mut message: Value,
 ) -> Result<(), CloseReason> {
+    uri::accept(&mut message);
     if message.get("method").is_none() {
         return connection.deliver(&message);
     }
@@ -57,14 +59,15 @@ pub(super) async fn dispatch(
         match notification.method.as_str() {
             "textDocument/publishDiagnostics" => {
                 let p: PublishDiagnosticsParams = serde_json::from_value(notification.params)?;
+                let file = FileKey::from(&p.uri);
                 activity.send_if_modified(|a| {
-                    if let (Some(version), Some(current)) = (p.version, a.versions.get(&p.uri))
+                    if let (Some(version), Some(current)) = (p.version, a.versions.get(&file))
                         && version < *current
                     {
                         return false;
                     }
                     a.changed = Instant::now();
-                    a.diagnostics.insert(p.uri.clone(), p);
+                    a.diagnostics.insert(file, p);
                     true
                 });
             }

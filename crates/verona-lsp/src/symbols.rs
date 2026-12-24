@@ -36,6 +36,7 @@ use crate::{
     manager::{Manager, ManagerError},
     registry::Registry,
     source::{self, Source, SourceError},
+    uri,
 };
 
 /// Built-in name used by the permission scheduler.
@@ -204,15 +205,7 @@ impl Scope {
 
     /// The path to show for a location, or `None` to leave the location out.
     fn visible(&self, uri: &Uri) -> Option<String> {
-        let url = url::Url::parse(uri.as_str()).ok()?;
-        if url.scheme() != "file"
-            || url.host_str().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return None;
-        }
-        let path = url.to_file_path().ok()?;
+        let path = uri::to_path(uri)?;
         path.strip_prefix(&self.root).ok()?;
         // Where an unresolved location leads cannot be checked against the
         // ignore files, so treat it as hidden and leave it out. Say nothing of

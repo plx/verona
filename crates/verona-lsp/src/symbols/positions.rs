@@ -10,6 +10,7 @@ use verona_tools::result::ToolError;
 use super::{Arguments, unavailable};
 use crate::client::Client;
 use crate::position::{advance, display};
+use crate::uri::FileKey;
 
 pub(super) struct Symbol {
     pub name: String,
@@ -40,10 +41,11 @@ pub(super) async fn outline(client: &Client, uri: &Uri) -> Result<Vec<Symbol>, T
     match response {
         Some(DocumentSymbolResponse::Nested(symbols)) => flatten(symbols, &mut result),
         Some(DocumentSymbolResponse::Flat(symbols)) => {
+            let document = FileKey::from(uri);
             result.extend(
                 symbols
                     .into_iter()
-                    .filter(|s| s.location.uri == *uri)
+                    .filter(|s| FileKey::from(&s.location.uri) == document)
                     .map(|s| Symbol {
                         name: s.name,
                         kind: s.kind,

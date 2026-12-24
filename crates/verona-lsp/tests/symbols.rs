@@ -2,7 +2,10 @@
 
 #![cfg(test)]
 
+mod spelling;
+
 use serde_json::{Value, json};
+use spelling::{NAME as SPECIAL, SPELLINGS};
 use std::{
     error::Error,
     fs,
@@ -41,6 +44,8 @@ const SOURCE: &str = "🚩 def greet():\ngreet()\n";
 /// A symbol tool over a temporary workspace, which is removed on drop.
 struct Fixture {
     root: PathBuf,
+    /// The queried file, below the root.
+    source: PathBuf,
     tools: ToolRegistry,
     ctx: ToolContext,
     _dir: tempfile::TempDir,
@@ -52,17 +57,28 @@ impl Fixture {
     }
 
     fn seeing(mode: &str, visibility: PathVisibility) -> Self {
+        Self::for_file("names #1.sym", &[mode], visibility)
+    }
+
+    /// The server's other files are next to `source`.
+    fn for_file(source: impl Into<PathBuf>, args: &[&str], visibility: PathVisibility) -> Self {
+        let relative = source.into();
         let dir = tempfile::tempdir().expect("workspace");
         let root = dir.path().canonicalize().expect("canonical directory");
-        let source = root.join("names #1.sym");
+        let source = root.join(&relative);
+        let folder = source.parent().expect("a folder");
+        fs::create_dir_all(folder).expect("folder");
         fs::write(&source, SOURCE).expect("source");
-        fs::write(root.join("other.sym"), "\n\ngreet()\n").expect("other");
-        fs::write(root.join("prepared.sym"), "def body():\ngreet()\n").expect("prepared caller");
-        fs::write(root.join("denied.sym"), "hidden").expect("denied");
-        let defs=serde_json::from_value(json!({"fixture":{
-            "command":"python3","args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/symbols.py"),mode],
+        fs::write(folder.join("other.sym"), "\n\ngreet()\n").expect("other");
+        fs::write(folder.join("prepared.sym"), "def body():\ngreet()\n").expect("prepared caller");
+        fs::write(folder.join("denied.sym"), "hidden").expect("denied");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/symbols.py");
+        let args = [&[script], args].concat();
+        let defs = serde_json::from_value(json!({"fixture":{
+            "command":"python3","args":args,
             "languages":{"example":["sym"]}
-        }})).expect("fixture");
+        }}))
+        .expect("fixture");
         // The test process's `PATH`, which the host would pass in.
         #[expect(
             clippy::disallowed_methods,
@@ -83,13 +99,14 @@ impl Fixture {
         let ctx = authorized(&root, &source);
         Self {
             root,
+            source: relative,
             tools,
             ctx,
             _dir: dir,
         }
     }
     async fn query(&self, mut args: Value) -> Value {
-        args["path"] = json!("names #1.sym");
+        args["path"] = json!(self.source);
         let result = self
             .tools
             .try_call(NAME, &self.ctx, args)
@@ -116,7 +133,7 @@ impl Fixture {
 
     /// Run a query that fails. The model must see only `text`.
     async fn failed_query(&self, mut args: Value, text: &str) -> ToolError {
-        args["path"] = json!("names #1.sym");
+        args["path"] = json!(self.source);
         let error = self
             .tools
             .try_call(NAME, &self.ctx, args)
@@ -248,6 +265,95 @@ async fn locations_in_a_file_the_model_may_not_see_are_left_out() {
         let seen = f.query(references).await;
         assert_eq!(seen["items"].as_array().unwrap().len(), 2);
         assert!(!seen.to_string().contains("real.sym"), "{seen}");
+    }
+}
+
+/// A server can encode more or fewer characters than Verona does, among
+/// them `[`, `]` and `|`, which a URI may not hold (#1433).
+#[tokio::test]
+async fn a_path_with_brackets_or_a_bar_gets_the_same_answers_in_every_spelling() {
+    let source = format!("{SPECIAL}/{SPECIAL}.sym");
+    let build = |mode: &[&str], spelling: &[&str]| {
+        Fixture::for_file(
+            &source,
+            &[mode, spelling].concat(),
+            PathVisibility::default(),
+        )
+    };
+    let mut expected = None;
+    for spelling in SPELLINGS {
+        let f = build(&[], spelling);
+        let mut answers = Vec::new();
+        for query in [
+            json!({"operation":"references","symbol":"greet"}),
+            json!({"operation":"definition","symbol":"greet"}),
+            json!({"operation":"workspace_symbols","symbol":"greet"}),
+            json!({"operation":"incoming_calls","symbol":"greet"}),
+            json!({"operation":"outgoing_calls","symbol":"greet"}),
+            json!({"operation":"rename","symbol":"greet","new_name":"welcome"}),
+            json!({"operation":"code_actions","symbol":"greet"}),
+            json!({"operation":"formatting"}),
+        ] {
+            answers.push(f.query(query).await);
+        }
+        let references = answers[0]["items"].as_array().unwrap();
+        let paths: Vec<_> = references.iter().map(|row| &row["path"]).collect();
+        assert_eq!(
+            paths,
+            [&source, &source, &format!("{SPECIAL}/other.sym")],
+            "{spelling:?}"
+        );
+        assert_eq!(answers[5]["edits"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            &answers,
+            expected.get_or_insert_with(|| answers.clone()),
+            "{spelling:?}"
+        );
+
+        // A flat outline names the document of each symbol.
+        let outline = json!({"operation":"document_symbols"});
+        let outline = build(&["--flat"], spelling).query(outline).await;
+        let names: Vec<_> = outline["items"].as_array().unwrap().iter().collect();
+        assert_eq!(names.len(), 1, "{spelling:?}: {outline}");
+        assert_eq!(names[0]["name"], "greet");
+        // The server checks that it gets back its diagnostics for the document.
+        let actions = json!({"operation":"code_actions","symbol":"greet"});
+        build(&["--diagnostics"], spelling).query(actions).await;
+    }
+}
+
+#[tokio::test]
+async fn a_hidden_file_stays_hidden_in_every_spelling() {
+    let source = format!("{SPECIAL}/{SPECIAL}.sym");
+    let more: [&[&str]; 3] = [
+        &["--spell=other:%6Fther"],
+        &["--spell=/other:/folder/%2E%2E/other"],
+        &["--spell=/other:/%2E%2Fother"],
+    ];
+    for spelling in SPELLINGS.into_iter().chain(more) {
+        let f = Fixture::for_file(&source, spelling, PathVisibility::default());
+        let references = json!({"operation":"references","symbol":"greet"});
+        let seen = f.query(references.clone()).await;
+        assert!(seen.to_string().contains("other.sym"), "{spelling:?}");
+
+        let ignored = format!(
+            "{}/other.sym\n",
+            SPECIAL.replace('[', "\\[").replace(']', "\\]")
+        );
+        fs::write(f.root.join(".veronaignore"), ignored).unwrap();
+        let seen = f.query(references).await;
+        assert_eq!(seen["items"].as_array().unwrap().len(), 2, "{spelling:?}");
+        assert!(!seen.to_string().contains("other"), "{spelling:?}: {seen}");
+        let withheld = f
+            .failed_query(
+                json!({"operation":"rename","symbol":"greet","new_name":"welcome"}),
+                "Permission denied: The proposed change includes an inaccessible document.",
+            )
+            .await;
+        assert!(
+            matches!(withheld, ToolError::PermissionDenied { .. }),
+            "{spelling:?}"
+        );
     }
 }
 

@@ -522,17 +522,21 @@ pub(crate) mod tests {
         let feedback = auto_feedback(Registry::new(definitions).expect("valid registry"), &root);
         std::fs::write(root.join("private"), "unique_file_body").expect("a regular file");
         let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
-        for path in ["private/main.diag", "[private].diag", "private.txt"] {
+        for path in ["private/main.diag", "private.txt"] {
             assert!(feedback.before(root.join(path)).await.is_none());
         }
-        // The path can also change while the document is being synchronized.
         let path = root.join("private.diag");
+        // No path on Unix is known to have this failure, so make it here.
+        let unsupported = || ManagerError::Uri(root.join("private"));
+        let error = Err(CollectionError::Route(unsupported()));
+        let settled = feedback.settle::<Report>(&path, EditPhase::Before, error);
+        assert!(settled.is_none());
+        // The path can also change while the document is being synchronized.
         let unresolved = || {
             ManagerError::from(PathViolation::SymlinkLoop {
                 path: root.join("private"),
             })
         };
-        let unsupported = || ManagerError::Uri(root.join("private"));
         for error in [
             CollectionError::Synchronize(unresolved()),
             CollectionError::Client(unresolved()),

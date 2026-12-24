@@ -6,7 +6,17 @@ import sys
 import time
 
 
+def spelled(uri):
+    """Write a URI as `--spell=FROM:TO` says, since servers encode different characters (#1433)."""
+    for argument in sys.argv:
+        if argument.startswith("--spell="):
+            uri = uri.replace(*argument.removeprefix("--spell=").split(":"))
+    return uri
+
+
 def send(**message):
+    if message.get("method") == "textDocument/publishDiagnostics":
+        message["params"]["uri"] = spelled(message["params"]["uri"])
     body = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode()
     sys.stdout.buffer.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
     sys.stdout.buffer.flush()
@@ -42,7 +52,8 @@ while (msg := receive()) is not None:
         break
     elif method == "initialize":
         init = ident
-        send(id="settings", method="workspace/configuration", params={"items": [{"section": "editor.theme"}, {"section": "missing"}]})
+        send(id="settings", method="workspace/configuration", params={"items": [
+            {"section": "editor.theme", "scopeUri": "file:///workspace/[a]|b"}, {"section": "missing"}]})
         send(id="folders", method="workspace/workspaceFolders")
         send(id="unknown", method="verona/unknown", params={})
     elif "--never-publish" in sys.argv and method in ("textDocument/didOpen", "textDocument/didChange"):

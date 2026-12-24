@@ -22,6 +22,7 @@ use verona_exec::process::{ChildWrapper, CommandWrap};
 
 use crate::position::document_end;
 use crate::transport::{Connection, read_frame, write_frames};
+use crate::uri::FileKey;
 mod incoming;
 use incoming::Activity;
 
@@ -130,7 +131,7 @@ pub struct Client {
     _tasks: [AbortOnDropHandle<()>; 2],
     limit: Duration,
     capabilities: ServerCapabilities,
-    documents: HashMap<Uri, String>,
+    documents: HashMap<FileKey, String>,
     // Sequence shared across documents so reopened URIs never reuse a version.
     last_version: i32,
 }
@@ -299,17 +300,18 @@ impl Client {
     /// # Errors
     ///
     /// Fails for a duplicate open, an exhausted version range or an unavailable transport.
-    pub fn open(&mut self, uri: Uri, language_id: &str, text: String) -> Result<(), ClientError> {
-        if self.documents.contains_key(&uri) {
+    pub fn open(&mut self, uri: &Uri, language_id: &str, text: String) -> Result<(), ClientError> {
+        let file = FileKey::from(uri);
+        if self.documents.contains_key(&file) {
             return Err(ClientError::Protocol("document is already open"));
         }
         let version = self.next_version()?;
         let params = self.sync_options().0.then(
             || json!({"textDocument":{"uri":uri,"languageId":language_id,"version":version,"text":text}}),
         );
-        self.update_activity("textDocument/didOpen", params, |a| a.edited(&uri, version))?;
+        self.update_activity("textDocument/didOpen", params, |a| a.edited(&file, version))?;
         self.last_version = version;
-        self.documents.insert(uri, text);
+        self.documents.insert(file, text);
         Ok(())
     }
 
@@ -322,7 +324,7 @@ impl Client {
         text: &str,
     ) -> Result<(), ClientError> {
         loop {
-            match self.open(uri.clone(), language, text.to_owned()) {
+            match self.open(uri, language, text.to_owned()) {
                 Err(ClientError::Busy) => self.connection.writable().await?,
                 result => return result,
             }
@@ -338,9 +340,10 @@ impl Client {
     /// exhausted version/position range or an unavailable transport.
     pub fn replace(&mut self, uri: &Uri, text: String) -> Result<(), ClientError> {
         let (_, sync) = self.sync_options();
+        let file = FileKey::from(uri);
         let doc = self
             .documents
-            .get(uri)
+            .get(&file)
             .ok_or(ClientError::Protocol("document is not open"))?;
         let version = self.next_version()?;
         let change = match sync {
@@ -359,10 +362,10 @@ impl Client {
         let params =
             json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[change]});
         self.update_activity("textDocument/didChange", Some(params), |a| {
-            a.edited(uri, version);
+            a.edited(&file, version);
         })?;
         self.last_version = version;
-        self.documents.insert(uri.clone(), text);
+        self.documents.insert(file, text);
         Ok(())
     }
 
@@ -372,7 +375,8 @@ impl Client {
     ///
     /// Reports an unopened document or an unavailable transport.
     pub fn close(&mut self, uri: &Uri) -> Result<(), ClientError> {
-        if !self.documents.contains_key(uri) {
+        let file = FileKey::from(uri);
+        if !self.documents.contains_key(&file) {
             return Err(ClientError::Protocol("document is not open"));
         }
         let params = self
@@ -380,11 +384,11 @@ impl Client {
             .0
             .then(|| json!({"textDocument":{"uri":uri}}));
         self.update_activity("textDocument/didClose", params, |a| {
-            a.versions.remove(uri);
-            a.diagnostics.remove(uri);
+            a.versions.remove(&file);
+            a.diagnostics.remove(&file);
             a.changed = Instant::now();
         })?;
-        self.documents.remove(uri);
+        self.documents.remove(&file);
         Ok(())
     }
 
@@ -424,7 +428,8 @@ impl Client {
     /// Most recent diagnostics published for this document.
     #[must_use]
     pub fn diagnostics(&self, uri: &Uri) -> Option<PublishDiagnosticsParams> {
-        self.activity.borrow().diagnostics.get(uri).cloned()
+        let file = FileKey::from(uri);
+        self.activity.borrow().diagnostics.get(&file).cloned()
     }
 
     /// Wait for all reported work tokens to finish and for a quiet interval
@@ -450,7 +455,8 @@ impl Client {
         uri: &Uri,
         quiet: Duration,
     ) -> Result<PublishDiagnosticsParams, ClientError> {
-        self.settle(quiet, |a| a.diagnostics.get(uri).cloned())
+        let file = FileKey::from(uri);
+        self.settle(quiet, |a| a.diagnostics.get(&file).cloned())
             .await
     }
 
