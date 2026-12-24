@@ -90,7 +90,8 @@ pub struct Truncation {
 pub struct InstructionSnapshot {
     /// Every file loaded, in load order, including files the cap cut.
     pub files: Vec<InstructionFile>,
-    /// Instruction file names that existed but could not be loaded.
+    /// The files, imports and entries of `external_imports` that could not be
+    /// used.
     pub skipped: Vec<SkippedFile>,
     /// The concatenated text with provenance headers.
     pub text: String,

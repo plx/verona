@@ -130,12 +130,19 @@ impl ExternalImport {
         if let Verdict::Skip { reason } = gate.entry_verdict(&path) {
             return Err(format!("allows nothing, because {reason}"));
         }
-        path.as_path().canonicalize().map_err(|error| {
+        let file = path.as_path().canonicalize().map_err(|error| {
             format!(
                 "allows nothing, because it cannot be resolved: {error}. Correct the entry if it \
                  should name another file."
             )
-        })
+        })?;
+        // `Reader::visit` looks for the exact path of an import, so a directory
+        // would allow none of the files in it.
+        if file.is_dir() {
+            let reason = "it leads to a directory. List each file by its own path.";
+            return Err(format!("allows nothing, because {reason}"));
+        }
+        Ok(file)
     }
 
     /// The entry as the host wrote it.

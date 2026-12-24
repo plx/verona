@@ -185,8 +185,9 @@ struct Access {
     roots: Roots,
     /// The resolved project root.
     project: PathBuf,
-    /// The files that the host lists, by their resolved paths. An entry that
-    /// allows nothing is not among them ([`listed_file`]).
+    /// The files that the host lists, by their resolved paths, there or not. An
+    /// entry that leads through a link in the project is not among them
+    /// ([`listed_file`]).
     listed: Vec<PathBuf>,
     when: When,
     /// The known credentials, which the text goes without.

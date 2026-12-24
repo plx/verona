@@ -14,10 +14,10 @@ to `verona-instructions`.
 - A file or setting that cannot be used is reported, as discovery and imports
   report a `SkippedFile` with its reason: a cycle, the depth limit, the byte
   budget, a read error, and an entry of `external_imports` that allows nothing.
-  That is one that cannot be resolved, one with `~/` without a home directory,
-  and one that the gate refuses (`FileGate::entry_verdict`). It is no error of
-  the settings, because a file can be missing on one of several machines
-  (#1428).
+  That is one that cannot be resolved, one that leads to a directory, one with
+  `~/` without a home directory, and one that the gate refuses
+  (`FileGate::entry_verdict`). It is no error of the settings, because a file
+  can be missing on one of several machines (#1428).
 - Discovery walks the components of the resolved working directory and
   never traverses the file system, so a symlink loop cannot make it spin.
   A looped, dangling or non-regular file is skipped, and two names for one

@@ -1148,6 +1148,7 @@ verona run: /home/me/.config/verona/config.toml:2:1 (user layer): key `instructi
 An entry allows nothing in these cases:
 
 - it cannot be resolved, for example because the file does not exist or the entry has a typing mistake
+- it leads to a directory, because an entry allows one file and not the files in a directory
 - it leads through a symbolic link in the project, because the checkout could point the link at another file
 - it starts with `~/` and Verona has no [home directory](#environment-and-storage)
 

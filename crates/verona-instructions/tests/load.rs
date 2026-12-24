@@ -975,6 +975,46 @@ fn an_external_import_that_cannot_be_resolved_is_reported_and_allows_nothing() {
     assert_eq!(snapshot.skipped[1..], [missing, below]);
 }
 
+/// An entry allows one file. One for a directory allows none of the files in it,
+/// so it is reported too, also when a link leads to the directory.
+#[cfg(unix)]
+#[test]
+fn an_external_import_of_a_directory_is_reported_and_allows_no_file_in_it() {
+    use verona_instructions::imports::InstructionSettings;
+    let tmp = TempRoot::new();
+    let rules = tmp.write("notes/rules.md", "Outside rules");
+    let root = tmp.write("repo/CLAUDE.md", &format!("@{}", rules.display()));
+    let directory = tmp.path().join("notes");
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink("notes", &link).unwrap();
+    let load = |entries: &[&PathBuf]| {
+        let settings = InstructionSettings {
+            external_imports: entries
+                .iter()
+                .map(|entry| (*entry).clone().try_into().unwrap())
+                .collect(),
+            ..InstructionSettings::default()
+        };
+        let loader = InstructionLoader::new(root.parent().unwrap()).with_settings(settings);
+        loader.load().unwrap()
+    };
+    let snapshot = load(&[&directory, &link]);
+    assert_eq!(paths(&snapshot), std::slice::from_ref(&root));
+    let reports = [directory, link].map(|path| SkippedFile {
+        path,
+        scope: InstructionScope::User,
+        reason: "an entry of `external_imports`, in the [instructions] settings, allows nothing, \
+                 because it leads to a directory. List each file by its own path."
+            .into(),
+    });
+    assert!(snapshot.skipped[0].reason.contains("authorization"));
+    assert_eq!(snapshot.skipped[1..], reports);
+
+    let snapshot = load(&[&rules]);
+    assert_eq!(paths(&snapshot), [root.clone(), rules]);
+    assert_eq!(snapshot.skipped, []);
+}
+
 /// The gate can refuse an entry, which then allows nothing. The report is about
 /// the entry, also when an instruction file has the same path.
 #[cfg(unix)]
