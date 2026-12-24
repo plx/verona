@@ -13,6 +13,9 @@ use std::time::Duration;
 
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
+#[cfg(unix)]
+use crate::tree::kill_group;
+
 /// The commands of this process.
 pub(crate) static RUNS: Runs = Runs::new();
 
@@ -140,6 +143,14 @@ pub(crate) struct Running<'a> {
     tree: Tree,
 }
 
+#[cfg(unix)]
+impl Running<'_> {
+    /// The process group that the command's main process leads.
+    pub(crate) fn group(&self) -> rustix::process::Pid {
+        self.tree.0
+    }
+}
+
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         let mut state = self.runs.lock();
@@ -163,9 +174,7 @@ impl Tree {
     }
 
     fn kill(self) {
-        // A group that has already ended is not an error, and shutdown has
-        // no one to report another failure to.
-        let _ = rustix::process::kill_process_group(self.0, rustix::process::Signal::KILL);
+        kill_group(self.0);
     }
 }
 

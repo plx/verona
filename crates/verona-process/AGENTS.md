@@ -18,6 +18,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A child's whole tree dies when it exits, times out or is dropped. Keep
   `run`'s kill after the main process exits and the group kill on drop
   (`KillGroupOnDrop`).
+- Stop a group before you kill it: call `kill_group`, or `stop_group` just
+  before a wrapper's `start_kill` (`crates/verona-process/src/tree.rs`).
+  macOS signals a group's processes one at a time, so a shell could see its
+  child die first, and exit with 137 or run its next command (#863).
 - Record a command in `Runs` until its tree is killed, and drop the record
   before its main process is reaped. A reaped group's ID can be reused.
 - Call `stop_runs` before the harness exits without waiting for its

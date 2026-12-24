@@ -173,6 +173,9 @@ impl ChildWrapper for GroupChild {
     }
 
     fn start_kill(&mut self) -> io::Result<()> {
+        if let Some(group) = self.guard.0 {
+            stop_group(group);
+        }
         let result = self.inner.start_kill();
         // The inner layer signals the whole group. Once the group has been
         // killed, or is already empty, nothing can rejoin it, so dropping the
@@ -188,8 +191,7 @@ impl ChildWrapper for GroupChild {
     }
 }
 
-/// Sends `SIGKILL` to a process group when dropped. A group that is already
-/// gone, or any other failure, is ignored: a drop cannot report it.
+/// Kills a process group when dropped.
 #[cfg(unix)]
 #[derive(Debug)]
 struct GroupGuard(Option<rustix::process::Pid>);
@@ -198,7 +200,34 @@ struct GroupGuard(Option<rustix::process::Pid>);
 impl Drop for GroupGuard {
     fn drop(&mut self) {
         if let Some(group) = self.0.take() {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            kill_group(group);
         }
     }
+}
+
+/// Stop every process in `group`, which the caller kills next.
+///
+/// On macOS a process can otherwise see another one die before its own
+/// `SIGKILL` arrives, and act on it: a shell exits with 137 instead of being
+/// killed, or runs the next command of its script (#863). XNU lists the
+/// group's members, the newest first, and then signals them one after another
+/// without holding the group's lock (`pgrp_iterate` in
+/// `bsd/kern/kern_proc.c`). A stopped process does nothing until it is killed.
+///
+/// Linux signals the whole group under one lock, so there the stop makes no
+/// difference.
+#[cfg(unix)]
+pub(crate) fn stop_group(group: rustix::process::Pid) {
+    // The kill that follows meets the same failure, such as an empty group,
+    // and its caller decides what to do about it.
+    let _ = rustix::process::kill_process_group(group, rustix::process::Signal::STOP);
+}
+
+/// Stop every process in `group`, then send it `SIGKILL`. A group that is
+/// already gone, or any other failure, is ignored: a drop or a shutdown has
+/// no one to report it to.
+#[cfg(unix)]
+pub(crate) fn kill_group(group: rustix::process::Pid) {
+    stop_group(group);
+    let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
 }

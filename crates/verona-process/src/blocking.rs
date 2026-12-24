@@ -17,6 +17,8 @@ use process_wrap::std::{ChildWrapper, CommandWrap};
 #[cfg(unix)]
 use crate::running::process_id;
 use crate::running::{RUNS, Running, Runs};
+#[cfg(unix)]
+use crate::tree::stop_group;
 
 /// How long capture keeps reading after the process tree has ended. Pipes
 /// normally close at once; this bounds the wait when a process that left the
@@ -171,6 +173,8 @@ fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result
 fn end(mut child: Box<dyn ChildWrapper>, running: Running<'_>) -> io::Result<ExitStatus> {
     // Kill whether or not the main process exited on its own, so a background
     // job stops and closes the pipes it holds. An empty tree is not an error.
+    #[cfg(unix)]
+    stop_group(running.group());
     let _ = child.start_kill();
     // The tree is killed, so `stop_runs` need not see it any more.
     drop(running);
