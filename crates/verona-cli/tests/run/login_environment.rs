@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::Path,
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -398,4 +399,24 @@ async fn stream_json_has_the_reason_as_an_event_and_not_on_standard_error() {
         notices,
         [json!({"type": "notice", "level": "warning", "text": text})]
     );
+}
+
+#[tokio::test]
+async fn a_run_finishes_if_nobody_reads_standard_error() {
+    let model = model().await;
+    let url = &model.uri();
+    let f = fixture("exit 8", &format!("{ALLOW}{ENABLED}"));
+    execute(command(&f, url, "trust").arg("--yes")).await;
+    let (reader, stderr) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let child = command(&f, url, "run")
+        .args(["--output-format", "json", "Try it."])
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .spawn()
+        .expect("launch CLI");
+    let output = child.wait_with_output().await.expect("wait for CLI");
+    assert!(output.status.success(), "{}", output.status);
+    let value: Value = serde_json::from_slice(&output.stdout).expect("headless JSON");
+    assert_eq!(value["status"], "completed");
 }

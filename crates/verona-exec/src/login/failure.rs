@@ -1,7 +1,8 @@
 //! Why a session has no captured login environment (#1360).
 //!
-//! A [`LoginError`] keeps its sources for the host. The journal and the log
-//! get only its [`LoginCause`], because a session can be exported.
+//! A [`LoginError`] keeps its sources for the host. The journal gets only its
+//! [`LoginCause`], because a session can be exported. The log gets the kind and
+//! the number of the system's error too.
 
 use std::{error::Error, io, iter};
 
@@ -39,7 +40,7 @@ pub enum LoginCause {
     /// use.
     UnsafeFile,
     /// The system refused an operation on the login shell's process or on the
-    /// private file.
+    /// private file, or the task that did it ended early.
     Io,
     /// The private file does not hold what the session recorded, or the session
     /// is used in another working directory now.

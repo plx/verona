@@ -903,13 +903,13 @@ The login snapshot and the private file name use the same 64 lowercase hex digit
 
 ### Find out why login capture failed
 
-`verona run` and `verona sessions resume` give the reason on standard error, once, in the turn in which the capture fails. For example, this is what you see if mise is on and not installed:
+`verona run` and `verona sessions resume` give the reason on standard error, once, in the turn in which Verona finds the failure. That is the first turn of the session, or a later one if the capture was interrupted or its private file cannot be used any more. For example, this is what you see if mise is on and not installed:
 
 ```text
 verona run: Commands in this session do not get the toolchain paths from your login shell: the login shell exited with status 127. Start a new session to try again.
 ```
 
-With `--output-format stream-json`, the text is in an event of type `notice` instead. The log gets a warning with the kind of failure. That is also where to look when you use `verona serve` with a client that does not show such notices.
+With `--output-format stream-json`, the text is in an event of type `notice` instead. The log, which also goes to standard error unless you pass `--log-file`, gets a warning with the kind of failure. That is where to look when you use `verona serve` with a client that does not show such notices.
 
 The session records the kind of failure too, so a host that reads its journal, or [an export of it](user-guide.md#manage-and-transfer-sessions-from-rust), still has it later. It is in the snapshot of the last `snapshot.recorded` event whose source is `shell:login`. The `status` is `timed_out` if the probe took longer than `timeout_ms`. If it is `failed` or `unavailable`, the `cause` is one of these:
 
@@ -925,7 +925,7 @@ The session records the kind of failure too, so a host that reads its journal, o
 | `digest_mismatch` | The private file has changed since Verona wrote it, or you resumed the session in another working directory. A capture counts only for the directory in which the shell ran. |
 | `other_variables` | The capture holds other variables than Verona captures now. This happens after you name one of them in `credentials.<provider>.env`, or after an update of Verona. |
 | `io` | The system refused to create, read or write the private file, or to wait for the login shell. The message on standard error has the system's reason. |
-| `unknown` | A newer version of Verona recorded a cause that this one does not know. |
+| Any other name | A newer version of Verona recorded it. Rust code that reads the snapshot with this version gets `LoginCause::Unknown`. |
 
 A session that an older version recorded has no `cause`. The message, the log and the session leave out paths, the values of variables and what your shell printed. To see what your startup files print and how they end, run your shell with `-lc true` yourself.
 

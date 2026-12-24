@@ -41,11 +41,11 @@ to `verona-exec`.
   `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
   CI's `Micro-VM file and shell tools` job runs the `microsandbox` test in
   the same file.
-- `LoginSnapshot` is journaled and holds only variable names and a
-  `LoginCaptureDigest`. The owner-only store in `src/login/private.rs`
-  verifies the digest over the version prefix, session id, primary root
-  and capture bytes on every read. Keep the journal and file name in bare
-  hex so that old sessions still reopen their captures.
+- `LoginSnapshot` is journaled and holds only variable names, a
+  `LoginCaptureDigest` and the cause of a failure. The owner-only store in
+  `src/login/private.rs` verifies the digest over the version prefix, session
+  id, primary root and capture bytes on every read. Keep the journal and file
+  name in bare hex so that old sessions still reopen their captures.
   `Started` is journaled before the probe runs, and a
   resumed session that finds it records `Failed` instead of probing again.
 - A failed capture keeps its error as a `LoginError` for the host, in
