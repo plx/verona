@@ -25,7 +25,7 @@ use verona_core::{
 };
 use verona_model::id::{Seq, SequentialIdGen};
 use verona_protocol::{
-    command::{CommandId, Control, PermissionMode},
+    command::{ClientCommandId, Control, PermissionMode},
     event::{ClientEvent, Durable, ToolCallStatus},
 };
 use verona_provider::adapter::Credentials;
@@ -72,7 +72,7 @@ fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
     let (env, mut agent) = session(script);
     let reader = agent.session().reader();
     let live = block_on(reader.subscribe(Seq::ZERO)).unwrap();
-    let command = CommandId::from("editor/α:7");
+    let command = ClientCommandId::from("editor/α:7");
     agent.session_mut().with_command(&command, |s| {
         s.receive_user_message(&Item::text(Role::User, "Please help."))
             .unwrap();
@@ -238,8 +238,8 @@ async fn lag_recovers_durable_output_and_subsequent_commits() {
 fn nested_and_panicking_commands_restore_the_enclosing_attribution() {
     let (env, mut agent) = session(Script::new());
     let s = agent.session_mut();
-    let outer = CommandId::from("outer");
-    let inner = CommandId::from("inner");
+    let outer = ClientCommandId::from("outer");
+    let inner = ClientCommandId::from("inner");
     s.with_command(&outer, |s| {
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             s.with_command(&inner, |s| {

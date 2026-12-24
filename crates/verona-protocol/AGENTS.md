@@ -36,12 +36,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Types
 
-- `event::ToolCallId` re-exports `verona_types::ToolCallId`. A field of
-  that type names `ToolCallIdSchema` in `#[schemars(with)]` and, in tests,
-  `#[ts(as)]`, so the bindings keep their `ToolCallId`.
-- `CommandId` (`crates/verona-protocol/src/command.rs`) is the client's id,
-  not `verona_model::id::CommandId`. #780 renames it `ClientCommandId` and
-  merges this crate's `ApprovalId` with `verona-permissions`'.
+- `event::ToolCallId` and `event::ApprovalId` re-export `verona_types`'. A
+  field names `ToolCallIdSchema` or `ApprovalIdSchema` in
+  `#[schemars(with)]` and, in tests, `#[ts(as)]`, so the bindings keep the
+  names.
+- `ClientCommandId` (`crates/verona-protocol/src/command.rs`) is the client's
+  id, not `verona_model::id::CommandId`. The bindings call it `CommandId`.
 - Expose `DurableEvent.recorded_at_ms` (`Timestamp`) as `i64` and `Usage`
   counts (`BilledTokens`) as `u64` in both bindings.
 - Role, provider, model and request id fields use `verona_types::{RoleId,

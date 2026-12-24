@@ -40,8 +40,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `StopReason` (`crates/verona-acp/src/lib.rs`) is how an ACP prompt turn
   ended, not the provider's or the protocol's `StopReason`.
 - A `toolCallId` is the approval id's text for a permission request and
-  the operation id's text for a started call. `Events` keys them by
-  `String` until #780.
+  the operation id's text for a started call. `Events` keys both by
+  `ApprovalId`. Convert with `ApprovalId::from(operation)`.
 
 ## Tests
 

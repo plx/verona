@@ -268,25 +268,25 @@ The spec defines these. Their ids are in `verona_model::id`.
   (`crates/verona-tools/src/context.rs`) and `QuestionHost::ask`
   (`crates/verona-tools-session/src/ask_user.rs`) do. ACP sends its text as
   the tool call id (`crates/verona-acp/src/events.rs`).
-- **Approval id**: `ApprovalId` names one approval request; the answer names
-  the same id. The scheduler mints it from the operation id's text
-  (`ApprovalRequest::new(id.to_string(), ..)` in
-  `crates/verona-core/src/scheduler.rs`), but the two are separate identities.
-  The doc comment in `crates/verona-permissions/src/approval.rs` says "usually
-  the id of the tool call it is about"; the code does not do that. It is
-  defined twice, there and in `crates/verona-protocol/src/event.rs`; #780
-  merges them and rewrites the doc.
-- **Command id**: two types are named `CommandId`.
+- **Approval id**: `ApprovalId` (`crates/verona-types/src/approval.rs`) names
+  one approval request; the answer names the same id. The engine makes it from
+  the operation id's text, but the two are separate identities. A scope tool
+  can ask twice, for permission and then for the change to the scope, and both
+  questions have the same id. The one conversion is `From<OperationId>` in
+  `crates/verona-model/src/id.rs`, which the engine, the sandbox and ACP
+  share. `verona-protocol` re-exports the type as
+  `verona_protocol::event::ApprovalId`.
+- **Command id**: two types name a command.
   - `verona_model::id::CommandId` (`cmd_`) is generated.
     `Session::with_command` (`crates/verona-core/src/session.rs`) mints a new
     one each time it applies a client command, and the event envelope
     carries it.
-  - `verona_protocol::command::CommandId` is chosen by the client and can be
-    any string. `verona-core` imports it as `ClientCommandId` and journals it
-    in the envelope's extension field `client_command_id`
+  - `verona_protocol::command::ClientCommandId` is chosen by the client and
+    can be any string. `verona-core` journals it in the envelope's extension
+    field `client_command_id`, which `CLIENT_COMMAND_ID` names
     (`crates/verona-core/src/session.rs`, read back in
-    `crates/verona-core/src/api/transcript.rs`). #780 renames the type to
-    `ClientCommandId`.
+    `crates/verona-core/src/api/transcript.rs`). The JSON Schema and the
+    TypeScript bindings call the type `CommandId`.
 
 ### Tokens
 
@@ -1029,7 +1029,7 @@ by line, so every row keeps this format:
   **Planned change** while a staged alias remains and remove it when the
   last use moves. Follow the [migration rules](AGENTS.md#types-and-shared-definitions).
 - Two rows share a type name only when they are different concepts, as the
-  two `CommandId` rows are. Each of their files may define the type.
+  two `ToolDefinition` rows are. Each of their files may define the type.
 
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
@@ -1069,14 +1069,14 @@ by line, so every row keeps this format:
 | Inclusive range of line numbers | `LineRange` | `crates/verona-types/src/line.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | an object with `start` and `end`, such as `{"start":2,"end":7}`; an attachment selection writes `#L2-L7` |  |
 | Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `toolu_01A…` |  |
 | Tool call id of a tool the provider runs | `ServerToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `srvtoolu_01A…` |  |
-| Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |
+| Approval request id | `ApprovalId` | `crates/verona-types/src/approval.rs` |  | any string; the engine uses the operation id's text |  |
 | The question put to a person about one tool call | `ApprovalRequest` | `crates/verona-permissions/src/approval.rs` |  |  |  |
 | Who settled an approval request | `ApprovalSource` | `crates/verona-permissions/src/approval.rs` |  | a JSON object tagged by `kind`, such as `headless` |  |
 | An approval a person chose to remember as a rule | `RememberedRule` | `crates/verona-permissions/src/approval.rs` |  |  |  |
 | Where a remembered rule is kept | `RememberScope` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | `session`, `project`, `shared-project` or `user` |  |
 | Permission mode, the baseline for tool calls no rule settles | `PermissionMode` | `crates/verona-types/src/permission.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form); `crates/verona-cli/src/args.rs` (the CLI flag's form) | `default`, `accept-edits`, `plan` or `bypass` |  |
 | Generated command id in the event envelope | `CommandId` | `crates/verona-model/src/id.rs` |  | `cmd_` followed by 32 lowercase hex digits |  |
-| Client-chosen command id | `CommandId` | `crates/verona-protocol/src/command.rs` |  | any string | #780 |
+| Client-chosen command id | `ClientCommandId` | `crates/verona-protocol/src/command.rs` |  | any string |  |
 | Generated ids that spec section 2 names, one per prefix in the `verona_model::id` module docs | `define_id!` | `crates/verona-model/src/id.rs` |  | the type's prefix and `_`, followed by 32 lowercase hex digits |  |
 | Session sequence number | `Seq` | `crates/verona-model/src/id.rs` |  | a decimal number; a session's first event is 1 |  |
 | Scope text origins in a replay | `ScopeTextOrigins` | `crates/verona-core/src/api.rs` |  | in memory only |  |

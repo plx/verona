@@ -193,7 +193,7 @@ impl AgentLoop {
         let command = secrets.redact(args["command"].as_str()?);
         let cwd = secrets.redact(args.get("cwd").and_then(Value::as_str).unwrap_or("."));
         let request = ApprovalRequest {
-            id: id.to_string().into(),
+            id: id.into(),
             tool: SHELL_TOOL_NAME.into(),
             summary: format!(
                 "Retry the whole shell command once with read/write access to {:?}? \

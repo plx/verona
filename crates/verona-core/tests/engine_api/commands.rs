@@ -299,7 +299,7 @@ pub(super) async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str])
                 format!("approve/{}", question.id.as_str()),
                 Command::AnswerApproval {
                     session: handle.id(),
-                    approval: question.id.as_str().into(),
+                    approval: question.id.clone(),
                     answer: ApprovalAnswer::AllowOnce,
                 },
             ))

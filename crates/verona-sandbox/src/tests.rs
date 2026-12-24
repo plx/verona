@@ -122,7 +122,7 @@ fn only_an_explicit_answer_can_satisfy_ask() {
                 .is_some()
         };
         let answer = ApprovalOutcome {
-            id: review.to_string().into(),
+            id: review.into(),
             decision: ApprovalDecision::AllowOnce,
             source: ApprovalSource::Approver,
             remembered: None,
@@ -177,7 +177,7 @@ fn an_approval_for_another_operation_grants_no_egress() {
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
     let (approved, other) = (test_operation_id(1), test_operation_id(2));
     let answer = ApprovalOutcome {
-        id: approved.to_string().into(),
+        id: approved.into(),
         decision: ApprovalDecision::AllowOnce,
         source: ApprovalSource::Approver,
         remembered: None,

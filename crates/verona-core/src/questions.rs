@@ -14,7 +14,7 @@ use verona_config::schema::ASK_USER;
 use verona_content::item::{Item, Role};
 use verona_model::{id::OperationId, refs::ActorRef};
 use verona_protocol::{
-    command::CommandId,
+    command::ClientCommandId,
     event::{ErrorInfo, ErrorKind},
     wire::PendingQuestion,
 };
@@ -75,7 +75,7 @@ fn invalid(error: impl std::fmt::Display) -> ErrorInfo {
 
 struct Submission {
     answer: Answer,
-    command: CommandId,
+    command: ClientCommandId,
     committed: oneshot::Sender<Result<(), ErrorInfo>>,
 }
 
@@ -167,7 +167,7 @@ impl Broker {
         &self,
         operation: OperationId,
         answer: Answer,
-        command: CommandId,
+        command: ClientCommandId,
     ) -> Result<(), ErrorInfo> {
         let (committed, receipt) = oneshot::channel();
         {

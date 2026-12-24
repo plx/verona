@@ -18,7 +18,7 @@ use std::{
 };
 use verona_model::id::{IdGen, InvocationId, RevisionId, Seq, SessionId, SystemIdGen};
 use verona_protocol::{
-    command::{ClientCommand, Command, InputPart},
+    command::{ClientCommand, ClientCommandId, Command, InputPart},
     event::{ErrorInfo, ErrorKind},
     wire::{FeedItem, Subscribe, Subscription, WireEngine, WireSession},
 };
@@ -343,6 +343,26 @@ fn engine_error(error: ErrorInfo) -> Error {
     Error::new(code, error.message)
 }
 fn command(action: Command) -> ClientCommand {
-    let id = SystemIdGen.next_id::<verona_model::id::CommandId>();
-    ClientCommand::new(format!("acp/{id}"), action)
+    ClientCommand::new(acp_command_id(), action)
+}
+/// A fresh client command id for a command that this adapter submits: `acp/`
+/// and the text of a generated `verona_model::id::CommandId`.
+fn acp_command_id() -> ClientCommandId {
+    let id: verona_model::id::CommandId = SystemIdGen.next_id();
+    ClientCommandId::new(format!("acp/{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_acp_command_id_is_its_prefix_and_a_fresh_model_command_id() {
+        let ids = [acp_command_id(), acp_command_id()];
+        for id in &ids {
+            let text = id.as_str().strip_prefix("acp/").expect("the prefix");
+            assert!(text.parse::<verona_model::id::CommandId>().is_ok());
+        }
+        assert_ne!(ids[0], ids[1]);
+    }
 }

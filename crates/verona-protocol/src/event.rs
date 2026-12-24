@@ -94,7 +94,7 @@ use verona_types::{
     SummaryPartIndex, time::Timestamp,
 };
 
-use crate::command::{CommandId, Control, Effort, InputPart};
+use crate::command::{ClientCommandId, Control, Effort, InputPart};
 
 /// JSON Schemas for the `verona-model` types that appear on the wire.
 ///
@@ -233,11 +233,28 @@ impl JsonSchema for ToolCallIdSchema {
     }
 }
 
-verona_types::string_id! {
-    /// Identifies one approval request. The answer names the same id.
-    #[cfg_attr(test, derive(ts_rs::TS))]
-    #[derive(JsonSchema)]
-    pub struct ApprovalId(String);
+/// The id of one approval request, the same type that `verona-permissions`
+/// carries.
+pub use verona_types::ApprovalId;
+
+/// The wire form of [`ApprovalId`]: a string, named `ApprovalId` in the JSON
+/// Schema and the TypeScript bindings. A field uses it as a [`ToolCallId`]
+/// field uses [`ToolCallIdSchema`].
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ApprovalId", type = "string"))]
+#[derive(Debug)]
+pub(crate) struct ApprovalIdSchema;
+
+impl JsonSchema for ApprovalIdSchema {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ApprovalId")
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "Identifies one approval request. The answer names the same id.",
+        })
+    }
 }
 
 /// One event a client receives: durable, ephemeral, or a rejected command.
@@ -324,7 +341,7 @@ impl From<Rejection> for ClientEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Rejection {
     /// The command.
-    pub command: CommandId,
+    pub command: ClientCommandId,
     /// The session the command named, if it named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(as = "Option<String>"))]
@@ -337,7 +354,11 @@ pub struct Rejection {
 impl Rejection {
     /// A rejection of `command`, which named `session` if it named one.
     #[must_use]
-    pub const fn new(command: CommandId, session: Option<SessionId>, error: ErrorInfo) -> Self {
+    pub const fn new(
+        command: ClientCommandId,
+        session: Option<SessionId>,
+        error: ErrorInfo,
+    ) -> Self {
         Self {
             command,
             session,
@@ -374,7 +395,7 @@ pub struct DurableEvent {
     /// The client command that caused the event, when one did. A client
     /// matches its commands to their effects through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<CommandId>,
+    pub command: Option<ClientCommandId>,
     /// What happened.
     pub event: Durable,
 }
@@ -401,7 +422,7 @@ impl DurableEvent {
 
     /// Records the client command that caused the event.
     #[must_use]
-    pub fn with_command(mut self, command: CommandId) -> Self {
+    pub fn with_command(mut self, command: ClientCommandId) -> Self {
         self.command = Some(command);
         self
     }
@@ -1421,7 +1442,9 @@ mod tests {
         let arguments = json!({"command": "cargo test"});
         vec![
             match ids.durable(1, Durable::SessionStarted {}) {
-                ClientEvent::Durable(event) => event.with_command(CommandId::new("cmd-1")).into(),
+                ClientEvent::Durable(event) => {
+                    event.with_command(ClientCommandId::new("cmd-1")).into()
+                }
                 ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => unreachable!(),
             },
             ids.durable(
@@ -1580,7 +1603,7 @@ mod tests {
                 error: ErrorInfo::new(ErrorKind::Storage, "the journal is read-only"),
             }),
             Rejection::new(
-                CommandId::new("cmd-9"),
+                ClientCommandId::new("cmd-9"),
                 Some(ids.session),
                 ErrorInfo::new(ErrorKind::UnknownApproval, "no pending approval `x`"),
             )
@@ -1706,7 +1729,7 @@ mod tests {
                 },
             ),
             Rejection::new(
-                CommandId::new("cmd-30"),
+                ClientCommandId::new("cmd-30"),
                 None,
                 ErrorInfo::new(ErrorKind::InvalidCommand, "no such directory: /nope"),
             )
@@ -2021,9 +2044,9 @@ mod tests {
         );
         assert!(!cursor.observe(&elsewhere.into()));
         let error = || ErrorInfo::new(ErrorKind::InvalidCommand, "no");
-        let sessionless = Rejection::new(CommandId::new("cmd-1"), None, error());
+        let sessionless = Rejection::new(ClientCommandId::new("cmd-1"), None, error());
         assert!(!cursor.observe(&sessionless.into()));
-        let mine = Rejection::new(CommandId::new("cmd-2"), Some(ids.session), error());
+        let mine = Rejection::new(ClientCommandId::new("cmd-2"), Some(ids.session), error());
         assert!(cursor.observe(&mine.into()));
         assert!(!cursor.observe(&ids.durable(10, Durable::SessionResumed {})));
         assert!(cursor.observe(&ids.durable(11, Durable::SessionResumed {})));

@@ -13,7 +13,7 @@ conversions to the client protocol.
   ([spec 3.5](../../docs/spec/data-model.md#35-reconstruction-is-pure),
   [spec 14.1](../../docs/spec/data-model.md#141-initial-execution-constraint))
 - A client command takes effect once. Its events are committed inside
-  `Session::with_command`, which stamps `client_command_id` on each, and
+  `Session::with_command`, which stamps `CLIENT_COMMAND_ID` on each, and
   `Receipts` (`src/api/engine.rs`) finds earlier commands only through that
   field. `Engine::open` finds an earlier start by reading each session's
   creation event under `session-start.lock`. A retried id returns the first

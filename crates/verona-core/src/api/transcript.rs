@@ -19,7 +19,7 @@ use verona_model::{
     transition::ContextTransition,
 };
 use verona_protocol::{
-    command::{CommandId, Effort, InputPart},
+    command::{ClientCommandId, Effort, InputPart},
     event::{
         ClientEvent, Durable, DurableEvent, FileDiff, Rendering, ToolCallStatus, ToolContent,
         ToolOutput,
@@ -31,7 +31,10 @@ use verona_tools::result::{ClientRendering, ToolContent as ResultContent, ToolRe
 use verona_types::{ProviderId, RoleId};
 
 use super::{ApiError, ScopeTextOrigins};
-use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution, stream};
+use crate::{
+    r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution,
+    session::CLIENT_COMMAND_ID, stream,
+};
 
 pub(super) fn read_object<T: DeserializeOwned>(
     store: &dyn ObjectStore,
@@ -41,9 +44,9 @@ pub(super) fn read_object<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&object.bytes)?)
 }
 
-pub(super) fn client_id(row: &RawEvent) -> Option<CommandId> {
+pub(super) fn client_id(row: &RawEvent) -> Option<ClientCommandId> {
     row.unknown_fields
-        .get("client_command_id")?
+        .get(CLIENT_COMMAND_ID)?
         .as_str()
         .map(Into::into)
 }

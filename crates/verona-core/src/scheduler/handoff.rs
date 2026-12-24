@@ -44,7 +44,7 @@ impl AgentLoop {
             Err(error) => return Ok((None, Some(Refusal::other(error.to_string())))),
         };
         let request = ApprovalRequest {
-            id: id.to_string().into(),
+            id: id.into(),
             tool: handoff::NAME.into(),
             summary,
             reason: decision.reason.clone(),
