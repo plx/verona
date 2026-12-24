@@ -444,8 +444,9 @@ A dependency can log a value that Verona keeps out of its own calls, such
 as a URL with a token. Run the call under `Span::silent()`, through
 `in_scope` or `instrument`. It discards every event and span of that work,
 at every level and for every subscriber, so its diagnostics are lost too.
-It doesn't cover a task or thread that the work starts, or a `log` record
-that goes to a plain logger. Afterwards the same callsites log as before.
+It doesn't cover a task or thread that the work starts, a span created
+elsewhere that the work enters, or a `log` record that goes to a plain
+logger. Afterwards the same callsites log as before.
 
 ## Measure the cost
 

@@ -94,8 +94,9 @@ impl Span {
     /// that logs a value it must not, and only there: a diagnostic that would
     /// explain a failure is lost too. [`Self::in_scope`] covers the calls that
     /// the work makes on this thread and [`Self::instrument`] every poll of
-    /// the future. Neither covers a task or thread that the work starts, or a
-    /// `log` record that goes to a plain logger.
+    /// the future. Neither covers a task or thread that the work starts,
+    /// another [`Span`] that it enters, which restores its own dispatcher, or
+    /// a `log` record that goes to a plain logger.
     ///
     /// ```
     /// use verona_log::Span;

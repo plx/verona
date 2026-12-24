@@ -30,7 +30,7 @@ use verona_tools::source::ToolSource;
 use verona_types::time::{ManualClock, Timestamp};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
-    matchers::{method, path},
+    matchers::{body_string_contains, method, path},
 };
 
 const PATH: &str = "/mcp/PATH-SENTINEL";
@@ -38,7 +38,8 @@ const DOCUMENT: &str = "/.well-known/oauth-protected-resource/mcp/PATH-SENTINEL"
 /// `rmcp` rejects a metadata address of this kind for every server.
 const REJECTED: &str = "http://169.254.169.254/metadata";
 
-/// The MCP server and its issuer. It takes only a refreshed access token.
+/// The MCP server and its issuer. Dropping it checks that each request came,
+/// among them one sign-in and one refresh.
 async fn server() -> MockServer {
     let web = MockServer::start().await;
     let name = web.uri();
@@ -80,20 +81,18 @@ async fn server() -> MockServer {
             .mount(&web)
             .await;
     }
-    Mock::given(path("/token"))
-        .respond_with(move |request: &Request| {
-            let refresh = url::form_urlencoded::parse(&request.body)
-                .any(|field| field == ("grant_type".into(), "refresh_token".into()));
-            let token = if refresh { "second" } else { "first" };
-            answer(
+    for (grant, token) in [("authorization_code", "first"), ("refresh_token", "second")] {
+        Mock::given(path("/token"))
+            .and(body_string_contains(format!("grant_type={grant}")))
+            .respond_with(answer(
                 200,
                 json!({"access_token": token, "refresh_token": "refresh",
                        "token_type": "Bearer", "expires_in": 3600}),
-            )
-        })
-        .expect(2)
-        .mount(&web)
-        .await;
+            ))
+            .expect(1)
+            .mount(&web)
+            .await;
+    }
     Mock::given(method("POST"))
         .and(path(PATH))
         .respond_with(move |request: &Request| {
