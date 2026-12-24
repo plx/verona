@@ -33,3 +33,6 @@ model catalog, its bundled snapshot and its cache.
   (`Pricing::token_cost_usd`). Every rate is a `UsdPerMTok`, so a catalog
   with a negative or non-finite price fails to load, and money stays typed
   as `Usd`, in a report's total too, until a wire field needs the `f64`.
+- An error that repeats text from a feed, a saved catalog or an override file
+  shows it through `Escaped::line`. That includes serde's own error, which can
+  quote a value, so `CatalogError` (`src/model.rs`) holds it escaped (#1354).

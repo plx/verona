@@ -453,6 +453,30 @@ async fn refresh_changes_offline_listing_and_keeps_the_previous_version_after_fa
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_name_in_a_refused_feed_cannot_add_a_line_to_the_error_of_refresh() {
+    use hostile::{NAME, SHOWN, printed};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let project = Project::new();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({NAME:{"models":{NAME:{"kind":NAME}}}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = output(
+        &mut project.models(&["refresh", "--source", &server.uri()]),
+        1,
+    );
+    assert_eq!(printed(out.stdout), "");
+    let shown = printed(out.stderr);
+    let expected = format!("model {SHOWN}/{SHOWN} is invalid: unknown variant `{SHOWN}`");
+    assert!(shown.contains(&expected), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn refresh_follows_a_mirror_that_redirects() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
     let project = Project::new();
