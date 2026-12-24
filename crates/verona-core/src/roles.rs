@@ -149,13 +149,32 @@ pub struct RoleCandidates {
 /// The available transports and the catalog used to resolve roles for an agent.
 /// Register providers whose credentials are available. A local provider that
 /// needs no credentials may be registered with [`Credentials::None`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RoleProviders {
     providers: BTreeMap<ProviderId, (RoleProvider, health::Health)>,
     oauth: BTreeMap<ProviderId, verona_credentials::oauth::OAuthAccount>,
     bindings: BTreeMap<ProviderId, CatalogBinding>,
     /// Replace it through [`Self::set_catalog`], which keeps bound adapters in step.
     pub(crate) catalog: Arc<Catalog>,
+}
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl std::fmt::Debug for RoleProviders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            providers,
+            oauth,
+            bindings,
+            catalog,
+        } = self;
+        f.debug_struct("RoleProviders")
+            .field("providers", providers)
+            .field("oauth", oauth)
+            .field("bindings", bindings)
+            .field("catalog_models", &catalog.len())
+            .field("catalog_snapshot_date", &catalog.snapshot_date())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Rebuilds an adapter for a model catalog. See [`RoleProviders::bind_catalog`].
@@ -606,6 +625,54 @@ mod tests {
     use crate::r#loop::{AgentLoop, LoopConfig, LoopError, LoopSetup};
     use crate::prepare::{FrozenModelConfig, RequestPreamble};
     use crate::session::SessionEnv;
+
+    #[test]
+    fn debug_output_summarizes_the_catalogs() {
+        use verona_provider_anthropic::client::AnthropicClient;
+        use verona_provider_openai::client::OpenAiClient;
+        use verona_types::secret::Secret;
+
+        const KEY: &str = "fixture-key-never-printed";
+        let catalog = verona_catalog::snapshot::bundled().expect("bundled catalog");
+        let mut providers = RoleProviders::new(catalog.clone());
+        providers.register(
+            "alpha",
+            Arc::new(AnthropicClient::new().expect("client builds")),
+            Credentials::ApiKey(Secret::new(KEY)),
+        );
+        providers.register(
+            "beta",
+            Arc::new(OpenAiClient::new().expect("client builds")),
+            Credentials::BearerToken(Secret::new(KEY)),
+        );
+        providers.bind_catalog("beta", |catalog| {
+            Arc::new(
+                OpenAiClient::new()
+                    .expect("client builds")
+                    .with_catalog(catalog),
+            )
+        });
+        let debug = format!("{providers:?}");
+        // The registry's own catalog, and the one each client holds.
+        for shown in [
+            format!("catalog_models: {}", catalog.len()),
+            format!("catalog_snapshot_date: {:?}", catalog.snapshot_date()),
+        ] {
+            assert_eq!(debug.matches(&shown).count(), 3, "{shown} in {debug}");
+        }
+        for shown in [
+            "AnthropicClient {",
+            "OpenAiClient {",
+            "oauth: {}",
+            r#"bindings: {ProviderId("beta"): CatalogBinding}"#,
+        ] {
+            assert!(debug.contains(shown), "no {shown} in {debug}");
+        }
+        for model in catalog.models() {
+            assert!(!debug.contains(model.id.as_str()), "{} is listed", model.id);
+        }
+        assert!(!debug.contains(KEY));
+    }
 
     #[test]
     fn a_role_output_cap_must_fit_the_32_bit_api_fields() {
