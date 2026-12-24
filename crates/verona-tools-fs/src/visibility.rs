@@ -1385,8 +1385,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Files of different names count separately, so adding one never brings
-    /// back what another excludes, in whichever order they are listed.
     /// The file that decides is the one to change: the deepest one with a
     /// pattern for the path, or the one that hides a directory above it.
     #[cfg(unix)]
@@ -1456,6 +1454,8 @@ pub(crate) mod tests {
         );
     }
 
+    /// Files of different names count separately, so adding one never brings
+    /// back what another excludes, in whichever order they are listed.
     #[tokio::test]
     async fn an_added_ignore_file_can_only_hide_more() {
         let repo = sample_repo();

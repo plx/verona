@@ -1345,9 +1345,9 @@ The log gives the scope, `user` or `project`, and for a cut file its size and
 the bytes kept. It hides the path and the reason. Run `verona doctor` with
 the same `-C` and `-c` options to see both. For a file outside the project, it
 also says that you can allow it with `external_imports`. For a file that an
-[ignore file](#keep-the-agent-away-from-files) hides, it names the ignore file to change. An `@name` in the
-plain text of `CLAUDE.md` counts as an import. Write it in backticks if it is
-not one.
+[ignore file](#keep-the-agent-away-from-files) hides, it names the ignore file
+to change. An `@name` in the plain text of `CLAUDE.md` counts as an import.
+Write it in backticks if it is not one.
 
 A session can load
 [more instruction files](configuration.md#instruction-files-in-other-directories)
