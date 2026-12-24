@@ -48,6 +48,10 @@ to `verona-config`.
   one, in either of its files, trusted or not. Read them through
   `src/ignore_files.rs`, never with `Config::get` or `Config::section`, which
   return the highest layer's list alone.
+- `IgnorePatterns` (`src/ignore_patterns.rs`) decides for the file tools and for
+  file checkpoints. Ignoring case only adds matches, and a line that is
+  invalid as written stays invalid. The message of an `IgnorePatternsError`
+  can reach the model, so only its source quotes a pattern.
 - A change to `project_key`, `ProjectSource::project_id` or the hash
   contexts they use moves every user's state, data and personal-settings
   directories, and new ids stop matching the ones journaled in

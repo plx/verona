@@ -17,7 +17,7 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use verona_types::{IgnoreFileName, layout::GIT_MARKER};
+use verona_types::{IgnoreFileName, NormalizedPath, layout::GIT_MARKER};
 
 pub use error::{CheckpointError, CheckpointPathError, TreeError};
 
@@ -149,6 +149,8 @@ pub trait CheckpointStore {
 
     /// Explicitly replace selected files with their saved versions and remove
     /// selected additions. This never resets the project's Git index or HEAD.
+    /// A captured file that is excluded now only because
+    /// [case is ignored](GitCheckpoints::case_insensitive) stays as it is.
     ///
     /// # Errors
     /// Fails on missing objects, an excluded path in the way, or an I/O error.
@@ -165,6 +167,7 @@ pub struct GitCheckpoints {
     database: PathBuf,
     limit: u64,
     ignore_files: Vec<IgnoreFileName>,
+    ignores_case: bool,
 }
 
 impl GitCheckpoints {
@@ -195,6 +198,7 @@ impl GitCheckpoints {
             database,
             limit: DEFAULT_UNTRACKED_LIMIT,
             ignore_files: vec![IgnoreFileName::default()],
+            ignores_case: NormalizedPath::HOST_IGNORES_CASE,
         })
     }
 
@@ -211,12 +215,28 @@ impl GitCheckpoints {
     ///
     /// The names can change between a capture and its restore. A restore
     /// leaves alone what these exclude and what the ones named at capture
-    /// excluded. It stops before any change when a captured file is excluded
-    /// now. `verona_config::ignore_files::checkpoints` reads the names from
-    /// the settings.
+    /// excluded. It stops before any change when a captured file is on the disk
+    /// and excluded now, unless [only its case](Self::case_insensitive) hid
+    /// that from the capture. [`verona_config::ignore_files::checkpoints`]
+    /// reads the names from the settings.
     #[must_use]
     pub fn with_ignore_files(mut self, names: Vec<IgnoreFileName>) -> Self {
         self.ignore_files = names;
+        self
+    }
+
+    /// Set whether the patterns in the ignore files always ignore case.
+    /// Defaults to [`NormalizedPath::HOST_IGNORES_CASE`], as for the file
+    /// tools. When it is `false`, the patterns of a file still ignore case if
+    /// the workspace root also finds that file under a name in another case.
+    ///
+    /// Earlier versions always matched case, so their checkpoints can hold a
+    /// file that is excluded now only because case is ignored. A restore
+    /// leaves such a file as it is, creates none that is gone, and restores
+    /// the others.
+    #[must_use]
+    pub const fn case_insensitive(mut self, yes: bool) -> Self {
+        self.ignores_case = yes;
         self
     }
 }
