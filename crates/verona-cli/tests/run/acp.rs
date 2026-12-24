@@ -7,6 +7,8 @@ mod compaction;
 mod errors;
 #[path = "acp_mcp.rs"]
 mod mcp;
+#[path = "acp_second_approval.rs"]
+mod second_approval;
 use super::{
     Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with,
     stop_sequence_response,

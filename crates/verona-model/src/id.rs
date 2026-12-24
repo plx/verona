@@ -377,12 +377,13 @@ define_id! {
     ExportId, "exp";
 }
 
-/// The id of every approval request about an operation: the operation id's
-/// text.
+/// The id of the approval request that asks whether an operation may run: the
+/// operation id's text.
 ///
-/// This is the one place that makes an approval id from an operation. The
-/// engine uses it to ask, the sandbox to match an answer to its operation,
-/// and ACP to show an approval and its tool call as one.
+/// The engine uses it to ask, the sandbox to match an answer to its operation,
+/// and ACP to show an approval and its tool call as one. Only this conversion
+/// and [`OperationId::scope_change_approval`] make an approval id from an
+/// operation.
 ///
 /// ```
 /// use verona_model::id::{IdGen, OperationId, SequentialIdGen};
@@ -394,6 +395,44 @@ define_id! {
 impl From<OperationId> for ApprovalId {
     fn from(operation: OperationId) -> Self {
         Self::new(operation.to_string())
+    }
+}
+
+/// What follows the operation id's text in the id that
+/// [`OperationId::scope_change_approval`] makes.
+const SCOPE_CHANGE: &str = "/scope-change";
+
+impl OperationId {
+    /// The id of the approval request about the change that a scope tool's
+    /// call proposes.
+    ///
+    /// The engine can ask about one such call twice: whether the tool may run,
+    /// and then whether to make the change. The second question has this id and
+    /// the first the id that `ApprovalId::from` makes. A late answer to the
+    /// first question then names no open question, so it cannot settle the
+    /// second, which the person may not have seen (#1460).
+    ///
+    /// ```
+    /// use verona_model::id::{IdGen, OperationId, SequentialIdGen};
+    /// use verona_types::ApprovalId;
+    ///
+    /// let operation: OperationId = SequentialIdGen::new().next_id();
+    /// let change = operation.scope_change_approval();
+    /// assert_ne!(change, ApprovalId::from(operation));
+    /// assert_eq!(OperationId::of_approval(&change), Some(operation));
+    /// ```
+    #[must_use]
+    pub fn scope_change_approval(self) -> ApprovalId {
+        ApprovalId::new(format!("{self}{SCOPE_CHANGE}"))
+    }
+
+    /// The operation that an approval request is about, or `None` for an id
+    /// that was not made from an operation.
+    #[must_use]
+    pub fn of_approval(approval: &ApprovalId) -> Option<Self> {
+        let id = approval.as_str();
+        // An approval id can be any string, so other text is no error.
+        id.strip_suffix(SCOPE_CHANGE).unwrap_or(id).parse().ok()
     }
 }
 
@@ -857,6 +896,26 @@ mod tests {
         assert!(
             serde_json::from_str::<AttemptId>(&serde_json::to_string(&scope).unwrap()).is_err()
         );
+    }
+
+    #[test]
+    fn each_question_about_an_operation_has_its_own_id_and_names_the_operation() {
+        let operation: OperationId = SequentialIdGen::new().next_id();
+        let permission = ApprovalId::from(operation);
+        let change = operation.scope_change_approval();
+        assert_ne!(permission, change);
+        for question in [permission, change] {
+            assert_eq!(OperationId::of_approval(&question), Some(operation));
+        }
+        for other in [
+            String::new(),
+            "toolu_01".into(),
+            SCOPE_CHANGE.into(),
+            format!("{operation}{SCOPE_CHANGE}{SCOPE_CHANGE}"),
+            format!("{operation}/other"),
+        ] {
+            assert_eq!(OperationId::of_approval(&other.as_str().into()), None);
+        }
     }
 
     #[test]

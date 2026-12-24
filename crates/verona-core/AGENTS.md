@@ -49,8 +49,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
   An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
   ids (`SessionEnv::for_project`).
-- The client's command id is `verona-protocol`'s `ClientCommandId`. Make an
-  `ApprovalId` with `From<OperationId>`, never from text.
+- The client's command id is `verona-protocol`'s `ClientCommandId`. Give each
+  question its own `ApprovalId` from `verona_model::id`, never from text.
 - Use `BilledTokens` and `Millis` in `Quota`.
 
 ## Tests

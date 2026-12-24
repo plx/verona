@@ -269,13 +269,14 @@ The spec defines these. Their ids are in `verona_model::id`.
   (`crates/verona-tools-session/src/ask_user.rs`) do. ACP sends its text as
   the tool call id (`crates/verona-acp/src/events.rs`).
 - **Approval id**: `ApprovalId` (`crates/verona-types/src/approval.rs`) names
-  one approval request; the answer names the same id. The engine makes it from
-  the operation id's text, but the two are separate identities. A scope tool
-  can ask twice, for permission and then for the change to the scope, and both
-  questions have the same id. The one conversion is `From<OperationId>` in
-  `crates/verona-model/src/id.rs`, which the engine, the sandbox and ACP
-  share. `verona-protocol` re-exports the type as
-  `verona_protocol::event::ApprovalId`.
+  one approval request; the answer names the same id. The question whether an
+  operation may run has the operation id's text as its id, but the two are
+  separate identities. A scope tool can ask a second question, about the
+  change to the scope, and that one has an id of its own. The conversions are
+  `From<OperationId>`, `OperationId::scope_change_approval` and, back to the
+  operation, `OperationId::of_approval` in `crates/verona-model/src/id.rs`,
+  which the engine, the sandbox and ACP share. `verona-protocol` re-exports
+  the type as `verona_protocol::event::ApprovalId`.
 - **Command id**: two types name a command.
   - `verona_model::id::CommandId` (`cmd_`) is generated.
     `Session::with_command` (`crates/verona-core/src/session.rs`) mints a new
@@ -1069,7 +1070,7 @@ by line, so every row keeps this format:
 | Inclusive range of line numbers | `LineRange` | `crates/verona-types/src/line.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form) | an object with `start` and `end`, such as `{"start":2,"end":7}`; an attachment selection writes `#L2-L7` |  |
 | Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `toolu_01A…` |  |
 | Tool call id of a tool the provider runs | `ServerToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `srvtoolu_01A…` |  |
-| Approval request id | `ApprovalId` | `crates/verona-types/src/approval.rs` |  | any string; the engine uses the operation id's text |  |
+| Approval request id | `ApprovalId` | `crates/verona-types/src/approval.rs` |  | any string; the engine uses the operation id's text, followed by `/scope-change` for the question about a change to the scope |  |
 | The question put to a person about one tool call | `ApprovalRequest` | `crates/verona-permissions/src/approval.rs` |  |  |  |
 | Who settled an approval request | `ApprovalSource` | `crates/verona-permissions/src/approval.rs` |  | a JSON object tagged by `kind`, such as `headless` |  |
 | An approval a person chose to remember as a rule | `RememberedRule` | `crates/verona-permissions/src/approval.rs` |  |  |  |

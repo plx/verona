@@ -204,7 +204,7 @@ impl ScopeCall<'_> {
             s.state().controls.approval.lifecycle_proposal
         }) == ApprovalMode::Manual)
             .then(|| ApprovalRequest {
-                id: self.operation.into(),
+                id: self.operation.scope_change_approval(),
                 tool: self.call.name.clone(),
                 summary: self.call.arguments.to_string(),
                 reason: Reason::NotReadOnly,

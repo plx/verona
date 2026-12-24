@@ -14,6 +14,7 @@ use verona_store::{
     objects::FsObjectStore,
     schema::StoreOptions,
 };
+use verona_types::ApprovalId;
 
 fn check_history(reader: &SessionReader, end: Seq) {
     let rows = reader.events(Seq::ZERO, end).expect("recorded history");
@@ -166,4 +167,68 @@ async fn a_rejected_finish_is_still_discoverable_after_success_and_cold_replay()
     tokio::task::spawn_blocking(move || check_history(&reader, end))
         .await
         .unwrap();
+}
+
+// The default rules ask whether `scope_enter` may run, and the default
+// controls ask about the change it makes (#1460).
+#[tokio::test]
+async fn an_answer_to_the_first_question_of_a_call_never_settles_the_second() {
+    let fixture = Fixture::new();
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().tool_call("open", "scope_enter", json!({"goal":"Check report"})))
+            .turn(Turn::new().text("Done.")),
+    );
+    let engine = fixture
+        .configured_builder(provider.clone(), true)
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    let mut questions = handle.approvals();
+    // The next question whose text differs from `seen`.
+    let mut next = async |seen: &str| {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            questions.wait_for(|open| open.iter().any(|request| request.explanation != seen)),
+        )
+        .await
+        .expect("approval request before timeout")
+        .expect("writer retained the approval stream")[0]
+            .clone()
+    };
+    let answer = |command: &str, approval: &ApprovalId, answer| {
+        handle.submit(ClientCommand::new(
+            command,
+            Command::AnswerApproval {
+                session: handle.id(),
+                approval: approval.clone(),
+                answer,
+            },
+        ))
+    };
+    handle.submit(message(&handle)).await.unwrap();
+    let permission = next("").await;
+    answer("allow", &permission.id, ApprovalAnswer::AllowOnce)
+        .await
+        .unwrap();
+    let change = next(&permission.explanation).await;
+    assert_eq!(change.tool, permission.tool);
+
+    // Another client still shows the first question, or this one repeats its
+    // answer under a new command id.
+    let late = answer("late", &permission.id, ApprovalAnswer::AllowOnce)
+        .await
+        .unwrap_err();
+    assert_eq!(late.error.kind, ErrorKind::UnknownApproval);
+    assert_eq!(*handle.approvals().borrow(), std::slice::from_ref(&change));
+
+    let message = Some("Not this scope.".into());
+    answer("deny", &change.id, ApprovalAnswer::Deny { message })
+        .await
+        .unwrap();
+    handle.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let state = replayed(&handle).await;
+    assert_eq!(state.context.proposals().len(), 1);
+    assert_eq!(state.attempts.attempts().count(), 0);
 }

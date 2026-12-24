@@ -6,7 +6,7 @@ use std::{
     fmt::Write,
     path::Path,
 };
-use verona_model::id::{InvocationId, Seq};
+use verona_model::id::{InvocationId, OperationId, Seq};
 use verona_protocol::{
     command::InputPart,
     event::{
@@ -38,7 +38,7 @@ impl Events {
         &mut self,
         question: &verona_protocol::wire::PendingApproval,
     ) -> Option<Value> {
-        let id = question.approval.clone();
+        let id = tool_call(&question.approval);
         self.tools.insert(id.clone()).then(|| {
             json!({
                 "sessionUpdate":"tool_call", "toolCallId":id, "title":question.summary,
@@ -238,6 +238,14 @@ pub(super) fn assistant(text: &str) -> Value {
     json!({"sessionUpdate":"agent_message_chunk","content":text_block(text)})
 }
 
+/// The ACP tool call that a permission question is about, as the approval id
+/// that [`Events`] keys it by. Two questions about one operation have an id
+/// each and belong to one tool call. An id that was not made from an operation
+/// names a call of its own.
+pub(super) fn tool_call(approval: &ApprovalId) -> ApprovalId {
+    OperationId::of_approval(approval).map_or_else(|| approval.clone(), ApprovalId::from)
+}
+
 pub(super) fn tool_kind(name: &str) -> &'static str {
     match name {
         "read" | "view_image" | "list" => "read",
@@ -324,7 +332,7 @@ mod tests {
     use super::*;
     use futures::executor::block_on;
     use proptest::prelude::*;
-    use verona_model::id::{IdGen, OperationId, SequentialIdGen};
+    use verona_model::id::{IdGen, SequentialIdGen};
     use verona_model::refs::Timestamp;
     use verona_protocol::command::LineRange;
     use verona_protocol::event::{
@@ -445,19 +453,37 @@ mod tests {
         }
     }
 
+    fn question(approval: ApprovalId) -> PendingApproval {
+        PendingApproval {
+            approval,
+            tool: "shell".into(),
+            summary: "make".into(),
+            explanation: "Shell commands ask first.".into(),
+            suggested_rule: None,
+        }
+    }
+
+    #[test]
+    fn both_questions_about_one_operation_belong_to_its_tool_call() {
+        let operation: OperationId = SequentialIdGen::new().next_id();
+        let permission = question(operation.into());
+        let change = question(operation.scope_change_approval());
+        // A rule can allow the tool, and then only the second question comes.
+        for [first, second] in [[&permission, &change], [&change, &permission]] {
+            let mut events = Events::default();
+            let asked = events.pending(first).expect("a new tool call");
+            assert_eq!(asked["toolCallId"], operation.to_string());
+            assert_eq!(events.pending(second), None);
+        }
+    }
+
     #[test]
     fn a_pending_approval_and_the_call_it_allows_are_one_tool_call() {
         let ids = SequentialIdGen::new();
         let operation: OperationId = ids.next_id();
         let cwd = Path::new("/project");
         let mut events = Events::default();
-        let question = PendingApproval {
-            approval: operation.into(),
-            tool: "shell".into(),
-            summary: "make".into(),
-            explanation: "Shell commands ask first.".into(),
-            suggested_rule: None,
-        };
+        let question = question(operation.into());
         let asked = events.pending(&question).expect("a new tool call");
         assert_eq!(asked["sessionUpdate"], "tool_call");
         assert_eq!(asked["toolCallId"], operation.to_string());

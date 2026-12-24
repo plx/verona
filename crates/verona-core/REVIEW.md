@@ -61,6 +61,14 @@ conversions to the client protocol.
   Each follows the links and finds the disk's own spelling of a name by itself.
   The filter does not see a shell's `cwd`, since its command can go anywhere.
   ([#873](https://github.com/plx/verona/issues/873))
+- Each question to a person has an approval id of its own. `Approvals::answer`
+  (`src/api/approvals.rs`) settles a question by its id alone, so with a shared
+  id a late answer to one question settles another, which the person may not
+  have seen. A new question about an operation that already has one adds its id
+  next to `OperationId::scope_change_approval` in
+  `crates/verona-model/src/id.rs`.
+  (`an_answer_to_the_first_question_of_a_call_never_settles_the_second`,
+  [#1460](https://github.com/plx/verona/issues/1460))
 - Every `ToolResult` passes through `redact::result`
   (`src/scheduler/redact.rs`) before the journal or the spill store sees
   it, as the calls in `src/scheduler.rs` and `src/scheduler/scripts.rs`
