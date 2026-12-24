@@ -129,6 +129,10 @@ impl<'de> Deserialize<'de> for CheckpointPath {
 /// File operations independent of context transitions and approval policy.
 /// Callers must serialize explicit restoration with any other workspace edits.
 pub trait CheckpointStore {
+    /// The workspace that every [`CheckpointPath`] is relative to, as an
+    /// absolute path without links.
+    fn root(&self) -> &Path;
+
     /// Capture eligible files as they are on disk, including unstaged changes.
     ///
     /// # Errors
@@ -253,6 +257,10 @@ struct Entry {
 type Files = BTreeMap<CheckpointPath, Entry>;
 
 impl CheckpointStore for GitCheckpoints {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
         let selected = self.select(None)?;
         let tree = self.write_tree(&selected.files)?;

@@ -76,8 +76,9 @@
 //!   an error: the suggestions that `read` makes, and the diagnostics after an
 //!   edit.
 //! - [`PathVisibility::exclusion_of`] is for a caller that has followed the
-//!   links already, with the path policy in `verona-permissions`: the `lsp`
-//!   tool.
+//!   links already: the `lsp` tool, with the path policy in
+//!   `verona-permissions`, and the notice after a rewind, which names changed
+//!   files (`verona-core`, #1374).
 //! - [`PathVisibility::reason_to_refuse`] is for the scheduler in
 //!   `verona-core`, which refuses a call that names a hidden path before it
 //!   asks anyone to approve it (#873).
