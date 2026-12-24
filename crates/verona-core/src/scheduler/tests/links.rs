@@ -241,7 +241,7 @@ async fn diagnostics_do_not_read_through_a_denied_path() {
             )
             .await
             .unwrap()
-            .readable
+            .readable()
     };
     let deny = [private(Effect::Deny, "read")];
     assert!(readable("chain", &[]).await);
