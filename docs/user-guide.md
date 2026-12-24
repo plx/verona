@@ -390,7 +390,7 @@ Use the other scope tools when the next step changes the direction of the work.
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. If the handle is unknown, the refusal lists the open ones. A signal from the root attempt goes to the user. |
 | `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
-| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. The new attempt starts with what the scope opened with: its skill, or a command's manuals. It also sees the result contract that applies now, even if `scope_succeed` brought it. Permissions granted to the earlier attempt end with it. |
+| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. Replacing a result is refused if the parent has done work since. Your own messages and the status messages that Verona adds do not count. The new attempt starts with what the scope opened with: its skill, or a command's manuals. It also sees the result contract that applies now, even if `scope_succeed` brought it. Permissions granted to the earlier attempt end with it. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
 | `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
@@ -443,7 +443,7 @@ Both routes use the target’s ordinary permission checks. A load belongs to the
 
 Use `RequestPreamble::assemble_with_deferred(&prompt, &registry, |tool| matches!(tool.origin(), ToolOrigin::Mcp { .. }))` to keep MCP schemas out of the epoch’s preamble. The predicate receives each registered tool, so you can also select individual qualified names. Ordinary `RequestPreamble::assemble` still declares the entire registry.
 
-With deferral enabled, one fixed index line covers the group. Adding a deferred tool leaves the other definitions and the provider's cached prefix unchanged. The stored epoch retains the complete deferred definitions and model variants through `deferred_tools()`. When starting the agent loop, leave the names `tool_search` and `call_tool` free for the host. The loop installs both functions before freezing the epoch, including when the deferred catalogue is empty. Child tool restrictions apply to the functions and the searchable inventory.
+With deferral enabled, one fixed index line covers the group. Adding a deferred tool leaves the other definitions and the provider's cached prefix unchanged. The stored epoch retains the complete deferred definitions and model variants through `deferred_tools()`. When starting the agent loop, leave the names `tool_search` and `call_tool` free for the host. The loop installs both functions before freezing the epoch, including when the deferred catalogue is empty. The tool list of a child limits the searchable inventory. If a tool on the list is deferred, the child gets both functions, also when the list leaves them out.
 
 For a recorded invocation, `verona_context::tool_catalog::ToolReceipt::read(store, record)` lists the available names, epoch declarations, and definitions mapped to the prepared request. The prepared list includes mapped loads in the sequence, whether delivered as native definitions or manuals. The sent list stays unknown until the provider acknowledges or answers the request. A missing source map also leaves it unknown. [Invocation inputs and delivery evidence](spec/data-model.md#131-working-context-is-not-a-complete-api-request)
 
@@ -487,11 +487,15 @@ in another session or added automatically by the CLI.
 
 In headless runs the model can call `child_spawn` with a task, an optional role and an optional named agent. It receives a `task_id` that belongs to the delegating session. An agent name follows the command name rule, so a malformed `agent` is an invalid argument, while a valid name that no profile has is an unknown agent. `child_send` queues follow-up guidance using that ID, and `child_wait` returns the child's status, final text and any structured result. The parent can continue other work between starting and collecting a child.
 
-Headless runs discover named Markdown profiles in four locations. In precedence order, they are the project's `.verona/agents/`, its `.claude/agents/`, the Verona user config's `agents/`, and the personal Claude `agents/` directory (normally `~/.claude/agents/`, or `$CLAUDE_CONFIG_DIR/agents/`). The first profile with a given name wins. Use `-c instructions.sources.claude=false` to disable Claude profile discovery. The selected profile's prompt, model pin and tool ceiling are frozen for that child. An explicit spawn role overrides the profile's role. Nested delegates inherit the tool ceiling, and host permission checks apply when tools run. [Agent profile format](../crates/verona-commands/README.md#named-child-agent-profiles)
+Headless runs discover named Markdown profiles in four locations. In precedence order, they are the project's `.verona/agents/`, its `.claude/agents/`, the Verona user config's `agents/`, and the personal Claude `agents/` directory (normally `~/.claude/agents/`, or `$CLAUDE_CONFIG_DIR/agents/`). The first valid profile with a given name wins. Use `-c instructions.sources.claude=false` to disable Claude profile discovery. The selected profile's prompt, model pin and tool ceiling are frozen for that child. An explicit spawn role overrides the profile's role. Nested delegates inherit the tool ceiling, and host permission checks apply when tools run. [Agent profile format](../crates/verona-commands/README.md#named-child-agent-profiles)
 
-A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. Its agent profile must then list `tool_search` and `call_tool`, or have no tool list. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
+The search for the project's profiles starts in the working directory and goes up to the root of the Git repository, or of the linked worktree. It reads `.verona/agents/` and `.claude/agents/` in each directory on the way. Outside a repository it reads only those in the working directory. If two `.claude/agents/` directories have a profile with the same name, the one closer to the working directory wins, [as in Claude Code](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope). The same holds for two `.verona/agents/` directories. A profile in any of the project's `.verona/agents/` directories wins over one in a `.claude/agents/` directory, even if that one is closer.
 
-To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children. Each new session and each new child gets a copy of the engine's preamble. If a session or a child can start on another model than the one that the engine is set up for, pass a function that builds the preamble for a model to `EngineBuilder::preambles`.
+A child whose profile names no model runs on the model of its role, which is `child` unless the spawn or the profile says otherwise. A profile for Claude Code can [name a model in short](#the-model-of-a-claude-code-agent).
+
+A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. If its agent profile lists tools, the prompt describes only those, and the child can load no other tool. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model with the same tools share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
+
+To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children. Each new session and each new child gets a copy of the engine's preamble. If a session or a child can start on another model than the one that the engine is set up for, pass a function that builds the preamble for a model to `EngineBuilder::preambles`. The function also gets the tool list of a child, so that the prompt can leave out the other tools.
 
 An engine client can start a child with `Engine::spawn_child(&parent, task_id, task_text)`. Use a fresh `MessageId` for each task and reuse it when retrying the same request. The child starts in the same project with its own journal. It receives the supplied task, the project's preamble and the more restrictive of the parent's permission mode and its own starting mode. Its model cannot read the parent's transcript through the delegation.
 
@@ -504,6 +508,30 @@ Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtai
 If the last allowed turn produces a compaction handoff or calls a local tool, `join` and `child_wait` report the stop reason with empty final text. The handoff and any tool narration stay in the child's history. A final answer that reaches a budget limit still accompanies the stop reason.
 
 `EngineBuilder::child_limits` sets the maximum depth below a root and the number of distinct children a parent can start over its lifetime. The defaults are four levels and eight immediate children. Either cap can disable spawning when set to zero.
+
+### The model of a Claude Code agent
+
+A Claude Code agent file can have a `model` field. Verona reads the [values that Claude Code documents](https://code.claude.com/docs/en/sub-agents#choose-a-model):
+
+| `model` | The child runs on |
+| --- | --- |
+| `sonnet`, `opus`, `haiku` or `fable` | The newest Claude model of that family that is not deprecated. |
+| A full ID, such as `claude-sonnet-5-6` | That model. |
+| `inherit` | The model of its parent. |
+| No `model` field | The model of the [`child` role](roles.md#built-in-roles). |
+
+**Short names.** Verona looks for the newest model in [the model catalog in use](roles.md#which-catalog-is-in-use) and compares the release dates. So a name can mean another model after `verona models refresh` or an upgrade. A family that the catalog gains gets a name in the same way. To stay on one version, write its full ID. Claude Code differs here: if the parent runs on an older model of the family, it uses that one for the child. Verona still uses the newest.
+
+**`inherit` or no field.** With `inherit` the child runs on the provider and the model that asked for it, even if that is not a Claude model. If a child starts another child, the first child is the parent. The child takes only the model from its parent. Claude Code also gives it the effort level that you picked for the session, and Verona does not. Without the field, Claude Code also uses the parent's model, but Verona uses the `child` role. By default that role has a mid-sized model, so the child of a session on Claude Opus 5.6 runs on Claude Sonnet 5.6. Write `model: inherit` to keep the parent's model.
+
+**The same rules as for a full ID.** A short name and a full ID always mean a model from Anthropic. If the model cannot run, the child fails and `child_wait` gives the parent the reason. Verona never uses another model or provider instead. This happens in these cases, among others:
+
+- You have not set up Anthropic. The agent stays in the list, but it cannot run.
+- Your [data policy](roles.md#data-retention) rules out the model. With `retention = "zero"`, `opus` and `fable` fail as long as the newest model of the family needs data retention. Write the full ID of a model that needs none, or add the newest one to `zero_retention_models` if Anthropic has approved your organization for it.
+
+A child with `inherit` follows your current data policy too. A [cost limit](#set-spending-and-time-limits) counts the prices of the model that the child runs on, whichever way the file names it.
+
+**Other names.** Verona skips a file with any other name, such as `best`. `verona doctor` [lists the file](#understand-startup-warnings).
 
 ## Resume after a writer stops
 
@@ -1292,6 +1320,13 @@ The log gives the scope, `user` or `project`, and for a cut file its size and
 the bytes kept. It hides the path and the reason. Run `verona doctor` with
 the same `-C` and `-c` options to see both. An `@name` in the plain text of
 `CLAUDE.md` counts as an import. Write it in backticks if it is not one.
+
+A session can load
+[more instruction files](configuration.md#instruction-files-in-other-directories)
+while it runs. Verona then logs one warning for each directory where it skips
+or cuts some, with the number of each. The session records which files they
+are and why, in the `snapshot.recorded` event whose source is `instructions:`
+and the directory.
 
 `serve --stdio` reserves standard output for protocol frames. Unix socket
 disconnects can produce warnings before the first session starts. The

@@ -604,6 +604,9 @@ pub struct AgentLoop {
     pub(crate) approval_shadow: Option<crate::decisions::shadow::Queue>,
     pub(crate) turn_shadow: Option<crate::decisions::turn::Queue>,
     pub(crate) file_watch: Option<verona_tools_fs::watch::FileWatch>,
+    /// Paths that file tools have used since the last request. The instruction
+    /// files that apply there load before the next one (#797).
+    pub(crate) reached: std::collections::BTreeSet<std::path::PathBuf>,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
     pub(crate) questions: Arc<crate::questions::Broker>,
@@ -800,6 +803,9 @@ impl Starting {
         catalog::record(&mut session, &setup.tools, setup.tools.source_origins())?;
         let catalogs = setup.tools.clone();
         if session.epoch().is_none() {
+            if let Some(load) = &setup.preamble.instructions {
+                crate::scheduler::record_start(&mut session, load)?;
+            }
             session.start_epoch(&setup.preamble)?;
         } else {
             catalog::restrict_to_epoch(&mut setup);
@@ -822,6 +828,7 @@ impl Starting {
             approval_shadow: None,
             turn_shadow: None,
             file_watch: None,
+            reached: std::collections::BTreeSet::new(),
             steering: RunInput::default(),
             questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
@@ -972,6 +979,7 @@ impl AgentLoop {
             if self.steering.interrupted() {
                 return Ok(LoopStop::Interrupted);
             }
+            self.load_reached_instructions().await?;
             self.session.include_queued_messages()?;
             let Some((input, output, attempt, policy)) = self
                 .invoke_with_retry(invocations, operations, limit)

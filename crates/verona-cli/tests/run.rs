@@ -6,6 +6,8 @@
     reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment"
 )]
 
+#[path = "run/agent_search.rs"]
+mod agent_search;
 #[path = "run/ask_user.rs"]
 mod ask_user;
 #[path = "run/chat.rs"]
@@ -41,6 +43,8 @@ mod lsp_symbols;
 mod mcp;
 #[path = "run/model_choice.rs"]
 mod model_choice;
+#[path = "run/nested_instructions.rs"]
+mod nested_instructions;
 #[path = "run/plan.rs"]
 mod plan;
 #[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]
@@ -1401,22 +1405,19 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
     }
 }
 
-#[tokio::test]
-async fn an_openai_session_repeats_its_earlier_answers_as_output_text() {
+/// A finished message of an OpenAI answer.
+fn openai_message(id: &str, text: &str) -> Value {
+    json!({"type":"message","id":id,"role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":text,"annotations":[]}]})
+}
+
+/// Run a turn on OpenAI that reads `AGENTS.md`, then resume the session in a
+/// new process for a second turn. `replies` holds the output of the call that
+/// asks for the file and of the two final answers. Return the assistant
+/// messages in the last request.
+async fn openai_answers_after_resume(replies: [&[Value]; 3]) -> Vec<Value> {
     let server = responses_server().await;
-    let answer = |id: &str, text: &str| {
-        json!({"type":"message","id":id,"role":"assistant","status":"completed",
-            "content":[{"type":"output_text","text":text,"annotations":[]}]})
-    };
-    let read = json!({"type":"function_call","id":"fc_1","call_id":"call-read","name":"read",
-        "arguments":r#"{"path":"AGENTS.md"}"#,"status":"completed"});
-    // The first response has text and a call, so the first turn already
-    // repeats an answer.
-    let replies = [
-        responses_reply_with(&[answer("msg_1", "Reading it."), read]),
-        responses_reply(&answer("msg_2", "It asks for a greeting.")),
-        responses_reply(&answer("msg_3", "Hello.")),
-    ];
+    let replies = replies.map(responses_reply_with);
     let step = std::sync::atomic::AtomicUsize::new(0);
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -1454,20 +1455,67 @@ async fn an_openai_session_repeats_its_earlier_answers_as_output_text() {
     }
     let requests = server.received_requests().await.unwrap();
     let last: Value = requests[2].body_json().unwrap();
-    let answers: Vec<_> = last["input"]
+    last["input"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|item| item["role"] == "assistant")
-        .map(|item| &item["content"])
-        .collect();
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn an_openai_session_repeats_its_earlier_answers_as_output_text() {
+    // The first response has text and a call, so the first turn already
+    // repeats an answer.
+    let answers = openai_answers_after_resume([
+        &[openai_message("msg_1", "Reading it."), read_agents_md()],
+        &[openai_message("msg_2", "It asks for a greeting.")],
+        &[openai_message("msg_3", "Hello.")],
+    ])
+    .await;
     assert_eq!(
         answers,
         [
-            &json!([{"type":"output_text","text":"Reading it."}]),
-            &json!([{"type":"output_text","text":"It asks for a greeting."}]),
+            json!({"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"Reading it."}]}),
+            json!({"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"It asks for a greeting."}]}),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_resumed_openai_session_sends_back_the_phase_of_each_answer() {
+    let labeled = |id, phase, text| {
+        let mut message = openai_message(id, text);
+        message["phase"] = json!(phase);
+        message
+    };
+    let answers = openai_answers_after_resume([
+        &[
+            labeled("msg_1", "commentary", "Reading it."),
+            read_agents_md(),
+        ],
+        &[labeled("msg_2", "final_answer", "It asks for a greeting.")],
+        &[labeled("msg_3", "final_answer", "Hello.")],
+    ])
+    .await;
+    assert_eq!(
+        answers,
+        [
+            json!({"type":"message","role":"assistant","phase":"commentary",
+                "content":[{"type":"output_text","text":"Reading it."}]}),
+            json!({"type":"message","role":"assistant","phase":"final_answer",
+                "content":[{"type":"output_text","text":"It asks for a greeting."}]}),
+        ]
+    );
+}
+
+/// OpenAI's call of the read tool for `AGENTS.md`.
+fn read_agents_md() -> Value {
+    json!({"type":"function_call","id":"fc_1","call_id":"call-read","name":"read",
+        "arguments":r#"{"path":"AGENTS.md"}"#,"status":"completed"})
 }
 
 #[tokio::test(flavor = "multi_thread")]

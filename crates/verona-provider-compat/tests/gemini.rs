@@ -10,7 +10,8 @@ use verona_catalog::model::{Catalog, Modality};
 use verona_content::{
     block::{
         Citation, CitationTarget, ContentBlock, DocumentBlock, ImageBlock, MediaSource,
-        ServerToolCallBlock, ServerToolResultBlock, TextBlock, ToolCallBlock, ToolResultBlock,
+        NativePayload, ServerToolCallBlock, ServerToolResultBlock, TextBlock, ToolCallBlock,
+        ToolResultBlock,
     },
     item::{Item, Role},
 };
@@ -499,6 +500,11 @@ fn another_providers_search_is_omitted_and_the_text_that_cites_it_stays() {
                 title: None,
                 native: None,
             }],
+            // Another provider's label is not sent, and is no omission (#1268).
+            native: Some(NativePayload {
+                provider: "openai".into(),
+                value: json!({"phase":"final_answer"}),
+            }),
         }
         .into(),
     );

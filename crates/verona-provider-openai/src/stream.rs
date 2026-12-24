@@ -4,6 +4,7 @@
 //! assigns a block index when each block first appears. Final item and part
 //! snapshots fill in missing suffixes without repeating streamed deltas.
 //! The completed reasoning item supplies the encrypted replay payload.
+//! Each text block keeps the `phase` of its message for the next request.
 //!
 //! [OpenAI streaming guide](https://developers.openai.com/api/docs/guides/streaming-responses)
 //! · [SDK wire types](https://docs.rs/async-openai/0.43.0/async_openai/types/responses/index.html)
@@ -28,6 +29,7 @@
 //! assert_eq!(events.last(), Some(&Ok(ProviderEvent::Stop { reason: StopReason::EndTurn })));
 //! ```
 
+use crate::wire::phase_payload;
 use async_openai::types::responses::{
     FunctionToolCall, InputTokenDetails, OutputTokenDetails, ToolCallCaller,
 };
@@ -38,7 +40,7 @@ use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 use verona_content::block::{
     Citation, CitationTarget, ContentBlock, NativePayload, OpaqueBlock, ProviderBinding,
-    ReasoningBlock, ToolCallBlock, ToolCaller,
+    ReasoningBlock, TextBlock, ToolCallBlock, ToolCaller,
 };
 use verona_provider::{
     adapter::ProviderStream,
@@ -83,6 +85,8 @@ struct Item {
     id: Option<String>,
     kind: String,
     function: Option<ToolCallBlock>,
+    /// The latest `phase` of a message, for the text blocks of its parts.
+    message_phase: Option<NativePayload>,
     done: bool,
 }
 
@@ -313,8 +317,9 @@ impl StreamDecoder {
                 ),
                 _ => false,
             };
-            // Text blocks have no phase field. Preserve a phased terminal
-            // frame for hosts that replay these original messages verbatim.
+            // Text blocks keep the phase of their message. Also pass on a
+            // phased terminal frame, for hosts that replay the original
+            // messages verbatim.
             let phased = self.adapter() != &*OPENAI_ADAPTER
                 && matches!(kind, "response.completed" | "response.incomplete")
                 && data["response"]["output"].as_array().is_some_and(|items| {
@@ -548,6 +553,7 @@ impl StreamDecoder {
                     id: id.map(str::to_owned),
                     kind: kind.into(),
                     function: function.clone(),
+                    message_phase: None,
                     done: false,
                 },
             );
@@ -555,6 +561,7 @@ impl StreamDecoder {
         let wire_index = (i, None);
         match (kind, function) {
             ("message", _) => {
+                self.keep_phase(i, value, out);
                 if let Some(parts) = value["content"].as_array() {
                     for (p, part) in parts.iter().enumerate() {
                         self.part_snapshot(
@@ -619,6 +626,31 @@ impl StreamDecoder {
         Ok(())
     }
 
+    /// Keep the phase of a message. The text blocks that already started get
+    /// it now, and later ones start with it. A snapshot without a phase
+    /// leaves the known one.
+    fn keep_phase(&mut self, i: u32, message: &Value, out: &mut Vec<ProviderEvent>) {
+        let Some(phase) = message["phase"].as_str() else {
+            return;
+        };
+        let payload = phase_payload(self.provider(), phase);
+        let Some(item) = self.items.get_mut(&i) else {
+            return;
+        };
+        if item.message_phase.as_ref() == Some(&payload) {
+            return;
+        }
+        for (_, block) in self.blocks.range((i, None)..=(i, Some(u32::MAX))) {
+            if matches!(block.kind, BlockKind::Text | BlockKind::Refusal) {
+                out.push(ProviderEvent::TextMetadata {
+                    index: block.index,
+                    payload: payload.clone(),
+                });
+            }
+        }
+        item.message_phase = Some(payload);
+    }
+
     fn part_snapshot(
         &mut self,
         i: u32,
@@ -641,9 +673,13 @@ impl StreamDecoder {
                 out,
             );
         }
-        if self.items.get(&i).is_none_or(|item| item.kind != "message") {
+        let Some(message) = self.items.get(&i).filter(|item| item.kind == "message") else {
             return Err("content part belongs to a non-message item".into());
-        }
+        };
+        let text = TextBlock {
+            native: message.message_phase.clone(),
+            ..TextBlock::default()
+        };
         let wire_index = (i, Some(p));
         match kind {
             "output_text" | "refusal" => {
@@ -656,7 +692,7 @@ impl StreamDecoder {
                     } else {
                         BlockKind::Text
                     },
-                    ContentBlock::text(""),
+                    text.into(),
                     out,
                 )?;
                 let block = self.block(wire_index)?;
