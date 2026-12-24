@@ -21,6 +21,10 @@
 //!   and the file would no longer exclude them.
 //! - A line that is invalid as written stays invalid, and one that only
 //!   folding breaks stays valid.
+//! - An excluded directory excludes everything below it, whatever a `!` line
+//!   says about something in it (#1373). [`IgnorePatterns::excludes`] matches one
+//!   name, so the caller asks about each directory on the way to a path as well.
+//!   It does not ask about the root, which no line is meant for.
 //!
 //! [`ignore_files`]: crate::ignore_files
 //! [`NormalizedPath::HOST_IGNORES_CASE`]: verona_types::NormalizedPath::HOST_IGNORES_CASE
@@ -163,7 +167,8 @@ impl IgnorePatterns {
     /// Whether the file excludes `path`, or `None` if no line matches it. The
     /// last line that does decides. `path` is absolute or relative to the
     /// directory of the file, and only `path` itself is matched, not the
-    /// directories above it.
+    /// directories above it. When one of those is excluded, `path` is too,
+    /// whatever this returns.
     #[must_use]
     pub fn excludes(&self, path: &Path, is_dir: bool) -> Option<bool> {
         let written = last_match(&self.written, path, is_dir);

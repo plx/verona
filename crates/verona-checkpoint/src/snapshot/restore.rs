@@ -18,14 +18,18 @@ impl GitCheckpoints {
         let mut files = self.read_tree(target)?;
         let mut excluded = self.read_exclusions(target)?;
         excluded.extend(target.skipped.iter().cloned());
-        let current = self.select(false)?;
-        // Before #1339 a capture took a file whose case differs from the
-        // pattern that excludes it now. Leave that file alone, whatever became
-        // of it, so that the checkpoint still restores the others. A file that
-        // is excluded as written means that the rules changed since, and it
-        // stops the restore below.
+        let current = self.select(Some(&files))?;
+        // Earlier versions captured files that are excluded now. Before #1339
+        // it was a file whose case differs from its pattern, and before #1373
+        // one that a `!` line names in an excluded directory. Leave such a file
+        // alone, whatever became of it, so that the checkpoint still restores
+        // the others. If every version excludes the file, the rules changed
+        // since the capture, and the file stops the restore below.
         let with_case = self.exclusions_with_case()?;
-        files.retain(|path, _| !current.exclusions.exclude(path) || with_case.exclude(path));
+        files.retain(|path, _| {
+            !current.exclusions.exclude(path)
+                || (current.exclusions.excluded_before(path) && with_case.excluded_before(path))
+        });
         let repo = tree::open(&self.database)?;
         let remove: BTreeSet<_> = current
             .files
