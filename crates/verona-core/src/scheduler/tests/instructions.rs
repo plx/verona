@@ -492,10 +492,13 @@ async fn a_file_that_read_may_not_show_without_asking_is_not_loaded() {
         )
         .collect();
     let expected = [
-        ("plain/AGENTS.md", "is excluded by a .veronaignore file"),
+        (
+            "plain/AGENTS.md",
+            "is hidden from the model by the ignore file",
+        ),
         (
             "target/AGENTS.md",
-            "to a path a .veronaignore file excludes",
+            "leads, through a symbolic link, to a path",
         ),
         ("route/AGENTS.md", "follows symbolic links through a path"),
         (
@@ -504,7 +507,7 @@ async fn a_file_that_read_may_not_show_without_asking_is_not_loaded() {
         ),
         (
             "imports/../vault/hidden.md",
-            "is excluded by a .veronaignore file",
+            "is hidden from the model by the ignore file",
         ),
         ("imports/../.env", "it matches protected pattern"),
         ("imports/../denied/a.md", "denied/**"),
