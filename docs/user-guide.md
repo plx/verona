@@ -419,11 +419,11 @@ provider-reported token counts.
 
 ### Read a full goal
 
-After a compaction, an open scope that has a brief shows only the brief. The model can read the full goal, with its success criteria, by calling `scope_succeed` with only the attempt’s handle, as in `{"attempt":"a3"}`. The text that shows a brief after a compaction or a retry says so.
+After a compaction, an open scope that has a brief shows only the brief. The model can read the full goal, with its success criteria, by calling `scope_succeed` with only the attempt’s handle, as in `{"attempt":"a3"}`. The text that shows a brief after a compaction or a retry says so. So does the notice for a goal that is too large to show again.
 
 - The answer is the goal that applies now. If `scope_succeed` revised the goal, use the handle that the revision returned.
 - Only a scope that is open in the same session answers. The refusal of a closed or unknown handle lists the open ones.
-- The call changes nothing, so it needs no approval and also works in plan mode. A rule that denies `scope_succeed` denies this call too.
+- The call changes nothing, so it needs no approval by default and also works in plan mode. A rule that asks about or denies `scope_succeed` applies to this call too.
 - A long goal is cut like any other tool output, and `read_spill` gives the rest.
 
 Sessions created by an earlier version keep the tool as it was, and their texts do not mention this call.

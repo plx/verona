@@ -5,6 +5,9 @@ use super::handles::{call, compact, compacting, open, roles};
 use super::openings::{command_to, finish_top, fixture, look, retry_top};
 use super::*;
 use verona_context::spill::{SpillLimits, SpillPolicy};
+use verona_permissions::approval::{
+    ApprovalConfig, ApprovalDecision, ApprovalFlow, ApprovalRequest, Approver, ApproverUnavailable,
+};
 use verona_provider::request::ToolSpec;
 use verona_types::{BaselineTokens, Blake3Digest, ByteSize, SpillHandle};
 
@@ -227,6 +230,36 @@ async fn reading_a_goal_needs_no_approval_and_never_revises_it() {
         let (accepted, text) = read(&mut agent, &p, &handle).await;
         assert!(!accepted && !text.contains(FULL), "{text}");
     }
+}
+
+/// Fails the test when a person is asked to approve something.
+#[derive(Debug)]
+struct Unasked;
+
+#[async_trait]
+impl Approver for Unasked {
+    async fn approve(
+        &self,
+        request: &ApprovalRequest,
+    ) -> Result<ApprovalDecision, ApproverUnavailable> {
+        panic!("asked about {request:?}")
+    }
+}
+
+#[tokio::test]
+async fn reading_a_goal_asks_nobody_when_each_scope_change_needs_a_person() {
+    let (mut agent, p) = compacting();
+    let handle = enter_brief(&mut agent, &p).await;
+    let s = agent.session_mut();
+    let manual = Payload::ControlChanged(ControlChange::ApprovalMode {
+        decision: DecisionKind::LifecycleProposal,
+        mode: ApprovalMode::Manual,
+    });
+    s.commit(vec![EventDraft::new(s.next_id(), ActorRef::User, manual)])
+        .unwrap();
+    agent.scheduler.approvals =
+        ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Unasked));
+    assert_eq!(read(&mut agent, &p, &handle).await, full(&handle, FULL));
 }
 
 /// Starts another session with the setup of `current`, whose epoch declares

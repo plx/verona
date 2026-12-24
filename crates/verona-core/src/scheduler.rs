@@ -814,8 +814,8 @@ impl AgentLoop {
         )
     }
 
-    /// The redacted result of a call whose output the model does not see as a
-    /// tool result, so no output limit applies.
+    /// The redacted result of a scope change. Its transition holds what the
+    /// model sees, so no output limit applies to the recorded result.
     fn whole_result(&self, result: ToolResult) -> SpilledResult {
         SpilledResult {
             result: redact::result(&self.scheduler.secrets, result),
@@ -963,7 +963,6 @@ impl AgentLoop {
             self.grant_scoped_skill(skill, &mut action.events)?;
         }
         let shown = if action.replaces_result {
-            // The transition holds what the model sees.
             self.whole_result(action.result)
         } else {
             self.visible_result(spiller, &op.call.name, action.result)?
