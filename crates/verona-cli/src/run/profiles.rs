@@ -1,4 +1,4 @@
-//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275).
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
@@ -30,6 +30,12 @@ enum Field {
     Model,
     Tools,
     DisallowedTools,
+    PermissionMode,
+    Isolation,
+    Hooks,
+    MaxTurns,
+    McpServers,
+    Skills,
     Restrictions,
     AutoCompactWindow,
     Background,
@@ -58,6 +64,19 @@ impl Field {
             _ if value.starts_with("model ") => Self::Model,
             _ if value.starts_with("disallowedTools: ") => Self::DisallowedTools,
             _ => Self::Other,
+        }
+    }
+
+    // The limit that a misspelled agent field is closest to.
+    fn limit(name: &'static str) -> Self {
+        match name {
+            "permissionMode" => Self::PermissionMode,
+            "isolation" => Self::Isolation,
+            "hooks" => Self::Hooks,
+            "maxTurns" => Self::MaxTurns,
+            "mcpServers" => Self::McpServers,
+            "skills" => Self::Skills,
+            _ => Self::classify(name),
         }
     }
 
@@ -118,7 +137,7 @@ fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
         }
         Cause::Claude(ClaudeImportError::Misspelled { field, limit }) => {
             return (
-                Field::classify(limit),
+                Field::limit(limit),
                 DiscoveryFailure::Misspelled(field.clone()),
             );
         }

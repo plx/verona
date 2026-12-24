@@ -117,7 +117,7 @@ impl Handler for CommandHook {
                 || !(stdout.starts_with('{') && stdout.ends_with('}')))
             && !matches!(outcome, Outcome::Block { .. })
         {
-            return Err(HandlerError::ExitCode);
+            return Err(HandlerError::ExitCode(code));
         }
         outcome.validate(request.event.point())?;
         Ok(outcome)

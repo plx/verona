@@ -306,7 +306,9 @@ pub(crate) mod tests {
                         name == "message" || line.contains(&format!("{name}=")),
                         "{line}"
                     );
-                    let shown = value.as_str().map_or(value.to_string(), str::to_owned);
+                    let shown = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
                     assert!(line.contains(&shown), "{line}");
                 }
             }

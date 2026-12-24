@@ -98,7 +98,8 @@ pub enum OutcomeError {
 
 /// Why a [`Handler`](crate::Handler) run failed.
 ///
-/// The engine records the message in the journal and drops the causes. A
+/// The engine records the message in the journal and drops the causes. It logs
+/// only the kind of failure (`crates/verona-core/src/hooks/failure.rs`). A
 /// host that runs a handler itself can print them with
 /// [`ErrorChain`](verona_types::error::ErrorChain).
 #[derive(Debug, thiserror::Error)]
@@ -158,7 +159,7 @@ pub enum HandlerError {
     /// A pre-tool command exited with a code other than 0 or 2 and did not
     /// refuse the call.
     #[error("pre-tool command hook exited unsuccessfully")]
-    ExitCode,
+    ExitCode(i32),
     /// The command's stdout is not a JSON reply.
     #[error("invalid command hook JSON")]
     CommandReply(#[source] JsonError),
