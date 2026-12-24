@@ -11,10 +11,12 @@ publish.workspace = true
 [dependencies]
 blake3 = { workspace = true }
 etcetera = { workspace = true }
+ignore = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
 verona-types = { workspace = true }
 
 [dev-dependencies]

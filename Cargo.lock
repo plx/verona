@@ -7408,12 +7408,12 @@ name = "verona-checkpoint"
 version = "0.1.0"
 dependencies = [
  "gix",
- "ignore",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "verona-config",
  "verona-model",
  "verona-process",
  "verona-store",
@@ -7509,12 +7509,14 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "etcetera",
+ "ignore",
  "proptest",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
  "toml",
  "toml_edit 0.25.21+spec-1.1.0",
+ "unicode-normalization",
  "verona-testkit",
  "verona-types",
 ]
@@ -8274,7 +8276,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "unicode-normalization",
+ "verona-config",
  "verona-exec",
  "verona-syntax",
  "verona-tools",

@@ -38,8 +38,10 @@ to `verona-tools-fs`.
   (`src/glob.rs`), so an interrupt ends the call when one of them blocks.
 - No spelling that leads to a hidden file gets past the filter: another case,
   another Unicode composition or a link that spells the workspace in another
-  case. `src/visibility/spelling.rs` is the one place that joins spellings,
-  and folds a pattern and the path it is matched with in the same way
+  case. `IgnorePatterns` (`crates/verona-config/src/ignore_patterns.rs`) is the
+  one place that joins spellings, and folds a pattern and the path it is
+  matched with in the same way. `src/visibility/spelling.rs` gives the filter
+  the name on the disk
   (`a_file_system_that_ignores_case_gives_no_way_around_the_filter`,
   `src/visibility.rs`, which does its work only on a disk that ignores case).
 - A listing's count of hidden entries depends only on the directories it went

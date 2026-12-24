@@ -1,4 +1,4 @@
-//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275).
+//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276).
 
 mod arguments;
 mod discovery;
@@ -49,9 +49,16 @@ pub enum ClaudeImportError {
     /// A field had the wrong type, an empty required value, or malformed content.
     #[error("invalid Claude definition field {0}")]
     Field(&'static str),
-    /// Loading the file would silently drop a requested runtime restriction or model selection.
-    #[error("cannot import Claude definition with unsupported {0}")]
-    Unsupported(String),
+    /// Loading the file would silently drop these requested runtime
+    /// restrictions. They are fixed names, never text from the file.
+    #[error("cannot import Claude definition with unsupported {}", .0.join(", "))]
+    Unsupported(Vec<&'static str>),
+    /// The selected model is not one that the host can resolve.
+    #[error("cannot import Claude definition with unsupported model {0}")]
+    Model(String),
+    /// The deny list names a tool that Verona cannot map.
+    #[error("cannot import Claude definition with unsupported disallowedTools: {0}")]
+    DeniedTool(String),
     /// An unrecognized field could be one that limits the command or agent.
     /// Loading the file without it could drop a restriction that its author
     /// intended.
@@ -125,7 +132,7 @@ fn unsupported(
         .copied()
         .collect::<Vec<_>>();
     if !restrictions.is_empty() {
-        return Err(ClaudeImportError::Unsupported(restrictions.join(", ")));
+        return Err(ClaudeImportError::Unsupported(restrictions));
     }
     let misspelled = fields
         .keys()
@@ -215,9 +222,9 @@ pub fn command(
             .lines()
             .any(|line| line.trim_start().starts_with("```!"))
     {
-        return Err(ClaudeImportError::Unsupported(
-            "dynamic shell injection".into(),
-        ));
+        return Err(ClaudeImportError::Unsupported(vec![
+            "dynamic shell injection",
+        ]));
     }
     if body.contains("${CLAUDE_") {
         warnings.insert("Claude runtime variables remain literal".into());
@@ -296,7 +303,7 @@ pub fn agent(
             provider: "anthropic".into(),
             model: key.into(),
         }),
-        Some(key) => return Err(ClaudeImportError::Unsupported(format!("model {key}"))),
+        Some(key) => return Err(ClaudeImportError::Model(key)),
     };
     let mut allowed = allow
         .map(|r| tools::names("tools", &r, sources, &mut warnings))

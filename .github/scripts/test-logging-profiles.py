@@ -163,7 +163,7 @@ def check_warning(stderr, path, disclose):
     if len(records) != 1 or records[0].get("target") != "verona::run::profiles":
         raise ValueError("expected exactly one child profile warning on stderr")
     fields = {
-        "message": "skipping invalid child agent profile",
+        "message": "skipping invalid child agent profile; run `verona doctor` for details",
         "path": str(path) if disclose else "[REDACTED]",
         "source": "Native",
         "field": "Description",
