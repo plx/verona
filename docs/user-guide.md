@@ -491,6 +491,10 @@ Headless runs discover named Markdown profiles in four locations. In precedence 
 
 The search for the project's profiles starts in the working directory and goes up to the root of the Git repository, or of the linked worktree. It reads `.verona/agents/` and `.claude/agents/` in each directory on the way. Outside a repository it reads only those in the working directory. If two `.claude/agents/` directories have a profile with the same name, the one closer to the working directory wins, [as in Claude Code](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope). The same holds for two `.verona/agents/` directories. A profile in any of the project's `.verona/agents/` directories wins over one in a `.claude/agents/` directory, even if that one is closer.
 
+For Claude Code's `agents/` directories, Verona also reads the subdirectories, [as Claude Code does](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope). The subdirectory is not part of the profile's name. If two files below one `agents/` directory have the same name, the one that is fewer levels down wins, and then the one whose path sorts first. Claude Code uses only one of them too, but does not document which. The search goes eight levels down and looks at no more than 10,000 files and directories below each `agents/` directory. It does not enter a linked directory. [`verona doctor`](#understand-startup-warnings) names each linked or deeper directory that it leaves out, and the directory where it stops at the limit of files. In `.verona/agents/`, and in `agents/` of the Verona user config, only the files directly in the directory count.
+
+If several paths lead to one file for Claude Code, Verona reads it once. `verona doctor` also names each profile that is not used, because another one has the same name.
+
 A child whose profile names no model runs on the model of its role, which is `child` unless the spawn or the profile says otherwise. A profile for Claude Code can [name a model in short](#the-model-of-a-claude-code-agent).
 
 A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. If its agent profile lists tools, the prompt describes only those, and the child can load no other tool. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model with the same tools share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
@@ -1250,11 +1254,22 @@ hides the spelling of a misspelled field, because it could be any text.
 The log hides the path of the profile too. Run `verona doctor` with the same
 `-C` and `-c` options to see it. A `layouts.agent` check gives the path of
 each file that Verona skips or imports in part, with the field or the line
-and the reason. It never prints a field's value:
+and the reason. The failure `NotSearched` stands for a directory of agents
+that is a link or is past a limit of
+[the search](#delegate-to-a-child-session). The check never prints the value
+of a field:
 
 ```text
 [warning] layouts.agent: /work/.claude/agents/review.md (skipped: unrecognized field maxTurn could be a misspelled maxTurns)
 [warning] layouts.agent: /work/.claude/agents/tests.md (imported in part: Verona does not use the field color)
+```
+
+One more line has no startup warning, because one file can replace another on
+purpose. It names a file that loads but is not used, and the file that is used
+instead:
+
+```text
+[ok] layouts.agent: /home/me/.claude/agents/review.md (not used: /work/.claude/agents/review.md has the same name)
 ```
 
 A session reads these files before you
