@@ -29,7 +29,6 @@ use verona_roles::{
 use verona_types::{
     ModelId, ProviderId, RoleId,
     endpoint::{ApiRoot, TlsOrLoopback},
-    error::ErrorChain,
     escape::Escaped,
 };
 
@@ -334,8 +333,7 @@ impl HeadlessProviders {
             let key = match resolver.resolve(&id) {
                 Ok(key) => key,
                 Err(error) => {
-                    // These messages name the credential's source, never its value.
-                    registry.set_unavailable(id, ErrorChain::new(&error).to_string());
+                    registry.set_no_key(id, &error);
                     continue;
                 }
             };

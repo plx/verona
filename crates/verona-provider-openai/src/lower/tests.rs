@@ -966,7 +966,12 @@ fn validation_rejects_orphan_results_control_conflicts_and_unrepresentable_conte
         OPENAI_NAMESPACE.clone(),
         Map::from_iter([("temperature".into(), json!("wrong"))]),
     );
-    assert!(matches!(lower(&r), Err(Rejection::Setting(..))));
+    // The text names the setting and does not quote its value (#1440).
+    let error = lower(&r).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported Responses setting: the value of temperature is not valid"
+    );
     r.extras.insert(
         OPENAI_NAMESPACE.clone(),
         Map::from_iter([("metadata".into(), json!({"fixture":"yes"}))]),

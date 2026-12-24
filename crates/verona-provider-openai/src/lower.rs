@@ -493,10 +493,15 @@ fn extras(
     }
     // Validate the pinned SDK's field types independently of opaque native
     // input items, whose unknown fields must survive a request round trip.
-    let mut sample = fields.clone();
-    sample.insert("input".into(), json!(""));
-    serde_json::from_value::<sdk::CreateResponse>(Value::Object(sample))
-        .map_err(|error| Rejection::Setting(error.to_string()))?;
+    for (key, value) in fields {
+        let sample = json!({"input": "", (key.as_str()): value});
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error quotes the value, and a client of the engine reads this text (#1440)"
+        )]
+        serde_json::from_value::<sdk::CreateResponse>(sample)
+            .map_err(|_| Rejection::Setting(format!("the value of {key} is not valid")))?;
+    }
     Ok(fields.clone())
 }
 

@@ -124,9 +124,22 @@ impl RoleProviders {
             .map(|(_, _, reason)| reason.clone())
     }
 
+    /// `reason` as a client gets it. If the host gave it for `provider`, it can
+    /// hold the path of a key file or of a helper.
+    fn for_client(&self, provider: &ProviderId, reason: &SkipReason) -> SkipReason {
+        match (reason, self.unavailable.get(provider)) {
+            (SkipReason::Unavailable { detail }, Some(why)) if *detail == why.reason => {
+                SkipReason::Unavailable {
+                    detail: why.client.clone(),
+                }
+            }
+            _ => reason.clone(),
+        }
+    }
+
     /// The message of `error`, which a turn or a command of `session` met, for
-    /// a client. It gives the reason for each provider, and the host's
-    /// [advice](Self::advise_unavailable) if one of them is unavailable.
+    /// a client. It gives the reason for each provider without paths, and the
+    /// host's [advice](Self::advise_unavailable) if one of them is unavailable.
     pub(crate) fn describe(&self, session: &Session, error: &RoleError) -> String {
         let (message, unavailable) = match error {
             RoleError::Resolve(ResolveError::Unresolved { role, trace }) => {
@@ -136,20 +149,36 @@ impl RoleProviders {
                 let input = input.and_then(|settings| resolver_input(&settings).ok());
                 let unserved = input.map(|input| self.unserved(&input, role, trace));
                 match unserved.filter(|unserved| !unserved.is_empty()) {
-                    Some(unserved) => (
-                        unserved.to_string(),
-                        unserved.skipped.iter().any(|(_, provider, reason)| {
-                            matches!(reason, SkipReason::Unavailable { .. })
-                                && self.unavailable(provider).is_some()
-                        }),
-                    ),
+                    Some(mut unserved) => {
+                        let mut unavailable = false;
+                        for (_, provider, reason) in &mut unserved.skipped {
+                            unavailable |= matches!(reason, SkipReason::Unavailable { .. })
+                                && self.unavailable(provider).is_some();
+                            *reason = self.for_client(provider, reason);
+                        }
+                        (unserved.to_string(), unavailable)
+                    }
                     None => (ErrorChain::new(error).to_string(), false),
                 }
             }
-            RoleError::Resolve(ResolveError::OverrideRejected { provider, .. }) => (
-                ErrorChain::new(error).to_string(),
-                self.unavailable(provider).is_some(),
-            ),
+            RoleError::Resolve(ResolveError::OverrideRejected {
+                role,
+                provider,
+                reason,
+                ..
+            }) => {
+                let error = ResolveError::OverrideRejected {
+                    role: role.clone(),
+                    provider: provider.clone(),
+                    reason: self.for_client(provider, reason),
+                    // The message does not use it.
+                    trace: Trace::default(),
+                };
+                (
+                    ErrorChain::new(&error).to_string(),
+                    self.unavailable(provider).is_some(),
+                )
+            }
             RoleError::Resolve(
                 ResolveError::UnknownRole { .. } | ResolveError::FallbackCycle { .. },
             )
