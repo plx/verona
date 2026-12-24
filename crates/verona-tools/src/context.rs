@@ -18,7 +18,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use verona_model::id::{IdGen, OperationId, SequentialIdGen};
+use verona_model::id::OperationId;
+#[cfg(any(test, feature = "test-support"))]
+use verona_model::id::{IdGen, SequentialIdGen};
 
 use crate::result::ToolError;
 
