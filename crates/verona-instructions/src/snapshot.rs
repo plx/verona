@@ -252,6 +252,17 @@ pub trait FileGate {
     /// that is loaded already can get another name without a question.
     fn verdict(&self, file: &Candidate) -> Verdict;
 
+    /// Whether `entry` may allow the file that it leads to. It is one of the
+    /// `external_imports` of the host, with `~` expanded.
+    ///
+    /// The loader reports an entry that is skipped, and the entry then allows
+    /// nothing. The reason completes a sentence that ends in "because". An entry
+    /// that may allow its file decides nothing about it: the loader still asks
+    /// for a [`verdict`](Self::verdict). By default every entry may.
+    fn entry_verdict(&self, _entry: &AbsolutePath) -> Verdict {
+        Verdict::Load
+    }
+
     /// The text of a file that loads, without what must not leave the host,
     /// such as a known credential.
     ///
@@ -272,9 +283,9 @@ impl<F: Fn(&Candidate) -> Verdict> FileGate for F {
 /// The answer of a [`FileGate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Load the file.
+    /// Load the file, or let the entry allow it.
     Load,
-    /// Leave the file out, and report it as a [`SkippedFile`].
+    /// Leave the file or the entry out, and report it as a [`SkippedFile`].
     Skip {
         /// Why, for a person to read.
         reason: String,
@@ -463,20 +474,25 @@ impl InstructionLoader {
     ) -> (Vec<PathBuf>, InstructionSnapshot) {
         let roots = discovery.roots.iter().map(|file| file.path.clone());
         let mut names: Vec<_> = roots.collect();
+        let home = self.harness_homes.home.as_deref();
+        let external = self.import_settings.external_files(home, gate);
+        let unusable = external.unusable.clone();
         let snapshot = crate::imports::read(
             plan,
             discovery,
-            &self.import_settings,
-            self.harness_homes.home.as_deref(),
+            external,
+            home,
             loaded,
             self.cap_bytes,
             gate,
         );
         // A file that was loaded can be among the skipped ones too, when an
-        // import leads back to it.
+        // import leads back to it. An entry of `external_imports` is no file
+        // that the load skipped, even if it has the same path.
         names.retain(|name| {
+            let mut skipped = snapshot.skipped.iter();
             snapshot.files.iter().any(|file| file.path == *name)
-                || !snapshot.skipped.iter().any(|file| file.path == *name)
+                || !skipped.any(|file| file.path == *name && !unusable.contains(file))
         });
         (names, snapshot)
     }
@@ -484,7 +500,8 @@ impl InstructionLoader {
     /// The files outside the project that the host lets an instruction file
     /// lead to, as the host names them, with `~` expanded. Without a home
     /// directory, an entry that starts with `~` names no file and is left out.
-    /// A load reports it as skipped.
+    /// The others need not lead to a file. A load reports each entry that allows
+    /// nothing as skipped.
     pub fn external_imports(&self) -> impl Iterator<Item = AbsolutePath> {
         let home = self.harness_homes.home.as_deref();
         self.import_settings.listed(home)

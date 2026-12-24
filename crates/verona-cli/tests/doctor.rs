@@ -1449,13 +1449,13 @@ fn a_home_path_without_a_home_directory_is_a_warning() {
             [
                 "layouts.instruction",
                 "warning",
-                "~/listed.md (an entry of `external_imports`, in the [instructions] settings, \
-                 needs a home directory)"
+                "~/notes.md (instruction import needs a home directory)"
             ],
             [
                 "layouts.instruction",
                 "warning",
-                "~/notes.md (instruction import needs a home directory)"
+                "~/listed.md (an entry of `external_imports`, in the [instructions] settings, \
+                 needs a home directory)"
             ],
         ]
     );

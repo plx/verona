@@ -36,7 +36,8 @@ Shared terms and the Types table are in the
   (`crates/verona-instructions/src/imports.rs`), an entry of
   `instructions.external_imports`: an absolute path, or `~/` and a path from
   the home directory. `InstructionLoader::external_imports` returns the files
-  that the entries name, with `~` expanded.
+  that the entries name, with `~` expanded. An entry that allows nothing is
+  reported as a skipped file.
 - **Cap**: the limit on file content in the snapshot text,
   `DEFAULT_CAP_BYTES` (32 KiB) unless set, in bytes; headers do not count
   (`crates/verona-instructions/src/snapshot.rs`). The closest files are cut
@@ -63,6 +64,7 @@ Shared terms and the Types table are in the
   `verona-core` makes when a file tool reaches a directory
   (`crates/verona-core/src/scheduler/instructions.rs`).
 - **File gate**: `FileGate` (`crates/verona-instructions/src/snapshot.rs`),
-  which decides about each file before a load opens it, with a `Verdict`, and
-  takes known credentials out of its text. The gate of a session is `Access`
+  which decides about each file before a load opens it, and about each
+  external import, with a `Verdict`. It takes known credentials out of the text
+  of a file. The gate of a session is `Access`
   (`crates/verona-core/src/scheduler/instructions.rs`).

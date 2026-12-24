@@ -1329,8 +1329,9 @@ Verona also logs each instruction file that a new session skips or cuts:
 - an [`@` import](configuration.md#instruction-files-and-imports) that is
   missing, cyclic, too deep, too large or outside the allowed directories, or
   that starts with `~` when Verona has no home directory
-- an entry of `external_imports` that starts with `~` when Verona has no home
-  directory
+- an entry of `external_imports` that
+  [allows nothing](configuration.md#which-instruction-files-a-session-may-load),
+  for example because the file does not exist
 - a file that the 32 KiB cap on instructions cuts short or leaves out
 
 `verona run` logs these before the session starts. `verona serve` loads the

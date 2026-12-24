@@ -372,7 +372,61 @@ async fn an_entry_can_name_a_file_from_the_home_directory() {
     let (_, system) = checkout.run(&[]).await;
     assert_eq!(system.matches(KEPT).count(), 1, "{system}");
     assert!(!system.contains(PRIVATE), "{system}");
-    assert_eq!(checkout.doctor().await.len(), 1);
+    // The import and the entry.
+    assert_eq!(checkout.doctor().await.len(), 2);
+}
+
+/// An entry with a typing mistake, or one that names a link in the project,
+/// allows nothing. The session starts all the same, and the user can see which
+/// entry it is (#1428).
+#[tokio::test]
+async fn an_entry_that_allows_nothing_is_reported_and_stops_no_session() {
+    let checkout = Checkout::new();
+    let agents = checkout.fixture.root.join("AGENTS.md");
+    let rules = checkout.base.join("user/rules.md");
+    checkout.write("user/rules.md", PRIVATE);
+    checkout.write("project/CLAUDE.md", &format!("{KEPT} @~/rules.md"));
+    checkout.link("../outside.md", "project/AGENTS.md");
+    let entries = format!(
+        "instructions.external_imports = ['~/rulse.md', '{}']",
+        agents.display()
+    );
+    checkout.write("verona/config/config.toml", &entries);
+    let (output, system) = checkout.run(&[]).await;
+    assert_eq!(system.matches(KEPT).count(), 1, "{system}");
+    assert!(!system.contains(PRIVATE), "{system}");
+    // Two files, and the entry that has the path of neither.
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(log.matches(SKIPPED).count(), 3, "{log}");
+    assert!(!log.contains(".md"), "{log}");
+
+    let entry = "an entry of `external_imports`, in the [instructions] settings, allows nothing, \
+                 because";
+    let allow = "list it in `external_imports`, in your own [instructions] settings, to allow it";
+    let agents = agents.display();
+    assert_eq!(
+        checkout.doctor().await,
+        [
+            format!(
+                "{agents} ({} is outside the project: {allow})",
+                checkout.base.join("outside.md").display()
+            ),
+            format!(
+                "{} (external import requires host authorization: list the file in \
+                 `external_imports`, in your own [instructions] settings, to allow it)",
+                rules.display()
+            ),
+            format!(
+                "~/rulse.md ({entry} it cannot be resolved: No such file or directory (os error \
+                 2). Correct the entry if it should name another file.)"
+            ),
+            format!(
+                "{agents} ({entry} `{agents}` is in the project and leads on through a symbolic \
+                 link, which the project can point at any file. List the file by a path that uses \
+                 no link in the project.)"
+            ),
+        ]
+    );
 }
 
 /// An entry that names no file is an error that says which one it is, in place
