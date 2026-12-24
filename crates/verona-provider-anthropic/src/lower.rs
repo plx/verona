@@ -187,13 +187,16 @@ pub enum ToolDelivery {
     /// message under the
     /// [`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
     /// The model gets the manual instead when it takes no `system` messages
-    /// ([`ModelRules::system_messages`]) or when one may not stand at that
-    /// position. For the Claude API.
+    /// ([`ModelRules::system_messages`]), when one may not stand at that
+    /// position, or when the API does not accept the tool's name. For the
+    /// Claude API.
     Inline,
     /// The item's own text, which says how to call the tool through
     /// `call_tool`. For a route that does not accept the beta, such as Amazon
-    /// Bedrock and Google-managed Claude on Vertex AI. Other `system` messages
-    /// are sent as for [`Inline`](Self::Inline).
+    /// Bedrock and Google-managed Claude on Vertex AI. Ordinary `system`
+    /// messages stay available, but the manual is user text and a `system`
+    /// message may not stand before user text, so a system item directly
+    /// before the manual is sent as user text too.
     Manual,
 }
 
@@ -1823,12 +1826,16 @@ mod tests {
     fn the_route_and_the_model_rules_decide_how_a_loaded_tool_is_sent() {
         let catalog = bundled_catalog();
         let mut request = loaded_tool();
+        let notice =
+            |source: &str, text| RequestItem::new(source, Item::text(ItemRole::System, text));
         // An ordinary system message after the tool does not depend on the
-        // route.
-        request.items.push(RequestItem::new(
-            "notice",
-            Item::text(ItemRole::System, "The branch changed."),
-        ));
+        // route. One right before it does: a manual is user text, and a system
+        // message may not stand before that.
+        let load = request.items.len() - 1;
+        request
+            .items
+            .insert(load, notice("before", "The tests passed."));
+        request.items.push(notice("after", "The branch changed."));
         for (model, system_messages) in [
             ("claude-opus-4-8", true),
             ("anthropic.claude-opus-4-8", true),
@@ -1859,8 +1866,9 @@ mod tests {
                     .iter()
                     .any(|change| change.source.as_str() == "load");
                 assert!(!converted, "{model} {delivery:?}");
+                assert_eq!(role_of("before"), system(inline), "{model} {delivery:?}");
                 assert_eq!(
-                    role_of("notice"),
+                    role_of("after"),
                     system(system_messages),
                     "{model} {delivery:?}"
                 );
