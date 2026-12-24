@@ -1165,6 +1165,8 @@ fn an_earlier_checkpoint_restores_all_but_the_files_in_a_directory_that_is_exclu
         ("Secrets/\n!*.md\n", true),
         // Only a version that ignored case took these.
         ("secrets/\n!*.MD\n", true),
+        // Only a version for which case counted took these.
+        ("secrets/\n!*.md\n*.MD\n", true),
     ] {
         let p = Project::new();
         p.write(".veronaignore", patterns);
@@ -1205,6 +1207,29 @@ fn an_earlier_checkpoint_restores_all_but_the_files_in_a_directory_that_is_exclu
             "{patterns:?}: {error:?}"
         );
         assert_eq!(p.read("file"), b"after", "{patterns:?}");
+    }
+}
+
+/// With `*/`, an earlier version left out the files at the root and recorded
+/// that. Its checkpoint restores none of them, and a file added since is a
+/// covered addition now.
+#[test]
+fn an_earlier_checkpoint_without_the_files_at_the_root_restores_none_of_them() {
+    let p = Project::new();
+    p.write(".veronaignore", "*/\n");
+    // This leaves out and records every file, as `*/` did.
+    p.write(".everything", "*\n");
+    p.write("file", "before");
+    p.write("sub/file", "before");
+    let earlier = vec![IgnoreFileName::new(".everything").unwrap()];
+    let saved = p.store().with_ignore_files(earlier).snapshot().unwrap();
+    for name in ["file", "added", "sub/file", "sub/added"] {
+        p.write(name, "after");
+    }
+    p.store().restore(&saved).unwrap();
+    assert!(!p.root.join("added").exists());
+    for name in ["file", "sub/file", "sub/added"] {
+        assert_eq!(p.read(name), b"after", "{name}");
     }
 }
 

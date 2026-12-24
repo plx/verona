@@ -17,10 +17,9 @@ to `verona-checkpoint`.
   anything, and never removes a skipped or excluded file. It leaves alone a
   captured file that is excluded now and was not by the rules of an earlier
   version, so that a checkpoint from before #1339 or #1373 still restores. A
-  path joins the
-  workspace root only as a `CheckpointPath`: normal components only, and no
-  `.git`. `tree::relative` makes one from Git's names, and a stored
-  `Snapshot.skipped` runs the same check when it is read.
+  path joins the workspace root only as a `CheckpointPath`: normal components
+  only, and no `.git`. `tree::relative` makes one from Git's names, and a
+  stored `Snapshot.skipped` runs the same check when it is read.
 - On failure `Workspace::capture` returns `None`, so drift is unknown
   (spec 8.7). `Evidence::capture_error` exposes the cause and
   `Checkpoints::observe` (`crates/verona-core/src/checkpoints.rs`) logs a

@@ -123,6 +123,10 @@ restores all the others. It does the same if you add the patterns after the
 capture. A list of changes since such a checkpoint names the file, because only
 one of the two trees has it.
 
+With a pattern such as `*/` in an ignore file, earlier versions left out the
+files at the workspace root. `restore` leaves alone those that were there at the
+capture. It removes those added since, as it does for any checkpoint.
+
 With a pattern such as `*/` in `.worktreeinclude`, earlier versions also
 captured the files at the workspace root that Git ignores. A checkpoint that
 holds such a file still restores it.
