@@ -186,7 +186,7 @@ An engine host can report a workspace change with `SessionHandle::notify(Notice:
 
 The default text output prints the final model reply. If standard output is a terminal, Verona shows [control characters](#text-that-could-control-your-terminal) in the reply as escapes. A file or a pipe gets the reply's original bytes. JSON output includes the session ID, status, final text and any turn error. If a turn stops during compaction or after a local tool call without a final answer, the text is empty. A refusal or partial reply to you can still appear when the turn fails. Check the exit code or JSON status.
 
-Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs go to standard error or the file selected by `--log-file`. Command errors still go to standard error.
+Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs go to standard error or the file selected by `--log-file`. Command errors still go to standard error. In the text and JSON formats, so does a notice about the run, such as [why login capture failed](configuration.md#find-out-why-login-capture-failed).
 
 To require JSON, pass a self-contained JSON Schema file. Relative paths resolve from the run's working directory. For example, save this contract as `count.schema.json`.
 

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use verona_types::Blake3Digest;
+use verona_types::{Blake3Digest, LineNumber};
 
 /// What a file looked like at one moment.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -70,7 +70,7 @@ pub enum ReadRange {
     /// should be recorded as [`ReadRange::Full`].
     Lines {
         /// The first line returned, counted from 1.
-        first: usize,
+        first: LineNumber,
         /// How many lines were returned.
         count: usize,
     },
@@ -431,7 +431,10 @@ mod tests {
         tracker.record_read(
             path,
             FileSnapshot::new(b"old", at(10)),
-            ReadRange::Lines { first: 1, count: 1 },
+            ReadRange::Lines {
+                first: LineNumber::FIRST,
+                count: 1,
+            },
         );
         let written = FileSnapshot::new(b"new", at(11));
         tracker.record_write(path, written.clone());
@@ -447,7 +450,10 @@ mod tests {
         let tracker = FileStateTracker::new();
         let path = Path::new("/work/a.txt");
         let snapshot = FileSnapshot::new(b"1\n2\n3\n", at(10));
-        let partial = ReadRange::Lines { first: 2, count: 1 };
+        let partial = ReadRange::Lines {
+            first: LineNumber::FIRST.saturating_add(1),
+            count: 1,
+        };
 
         tracker.record_read(path, snapshot.clone(), ReadRange::Full);
         tracker.record_read(path, snapshot.clone(), partial);

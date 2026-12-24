@@ -173,10 +173,21 @@ impl ChildWrapper for GroupChild {
     }
 
     fn start_kill(&mut self) -> io::Result<()> {
-        if let Some(group) = self.guard.0 {
-            stop_group(group);
-        }
-        let result = self.inner.start_kill();
+        let leader_killed = self.guard.0.is_some_and(begin_kill);
+        let result = match self.inner.start_kill() {
+            // The leader was the last process of its group and has exited
+            // already. macOS reports a group of zombies as `EPERM`.
+            Err(error)
+                if leader_killed
+                    && matches!(
+                        rustix::io::Errno::from_io_error(&error),
+                        Some(rustix::io::Errno::SRCH | rustix::io::Errno::PERM)
+                    ) =>
+            {
+                Ok(())
+            }
+            result => result,
+        };
         // The inner layer signals the whole group. Once the group has been
         // killed, or is already empty, nothing can rejoin it, so dropping the
         // child need not signal it again after its leader has been reaped.
@@ -205,7 +216,10 @@ impl Drop for GroupGuard {
     }
 }
 
-/// Stop every process in `group`, which the caller kills next.
+/// Start to kill `group`: stop every process in it and, on macOS, send
+/// `SIGKILL` to its leader if launchd is in the same session. The caller
+/// sends `SIGKILL` to the group next. Returns whether the leader was sent
+/// `SIGKILL` here.
 ///
 /// On macOS a process can otherwise see another one die before its own
 /// `SIGKILL` arrives, and act on it: a shell exits with 137 instead of being
@@ -214,20 +228,140 @@ impl Drop for GroupGuard {
 /// without holding the group's lock (`pgrp_iterate` in
 /// `bsd/kern/kern_proc.c`). A stopped process does nothing until it is killed.
 ///
+/// Stopping them has a price. When a group becomes orphaned while a member is
+/// stopped, the kernel sends `SIGHUP` and `SIGCONT` to every member. XNU
+/// counts the members whose parent is in another group of the same session,
+/// which is the leader alone. It subtracts a member that exits by looking at
+/// its parent at that time (`fixjobc`). If the parent died first, that is
+/// launchd. So where launchd is in the session, a member that was never
+/// counted is subtracted, and the group is orphaned although its leader still
+/// waits for its `SIGKILL`. The leader then ends by `SIGHUP` (#1446). Killed
+/// first, while the others are stopped, it has normally taken its `SIGKILL`
+/// before one of them can exit.
+///
+/// The leader's own exit orphans the group too, unless it has a session of
+/// its own. The others normally have their `SIGKILL` by that time. One that
+/// does not have it yet ends by the `SIGHUP`, without running again. But if
+/// it ignores, handles or blocks `SIGHUP`, it runs until its `SIGKILL`
+/// arrives. So the leader is killed first only where launchd is in the
+/// session. Elsewhere the group's kill reaches the leader, its oldest member,
+/// last, and nothing is stopped any more when it exits.
+///
 /// Linux signals the whole group under one lock, so there the stop makes no
 /// difference.
 #[cfg(unix)]
-pub(crate) fn stop_group(group: rustix::process::Pid) {
+pub(crate) fn begin_kill(group: rustix::process::Pid) -> bool {
     // The kill that follows meets the same failure, such as an empty group,
     // and its caller decides what to do about it.
     let _ = rustix::process::kill_process_group(group, rustix::process::Signal::STOP);
+    cfg!(target_vendor = "apple") && in_launchds_session(group) && kill_leader(group)
 }
 
-/// Stop every process in `group`, then send it `SIGKILL`. A group that is
-/// already gone, or any other failure, is ignored: a drop or a shutdown has
-/// no one to report it to.
+/// Whether `leader` is in launchd's session. In the macOS CI job it is. In a
+/// terminal it is not, because the terminal starts a session of its own.
+#[cfg(unix)]
+fn in_launchds_session(leader: rustix::process::Pid) -> bool {
+    // launchd is process 1 and leads its session, so the session has the same
+    // ID. Asking fails for a leader that has exited, which needs no kill.
+    rustix::process::getsid(Some(leader)) == Ok(rustix::process::Pid::INIT)
+}
+
+/// Send `SIGKILL` to the leader of `group`, and to no other process, if it is
+/// still running. Returns whether it was sent.
+#[cfg(unix)]
+fn kill_leader(group: rustix::process::Pid) -> bool {
+    // Once the leader has been reaped, its ID can belong to another process.
+    // It is then no longer a child of this process, so asking for its state
+    // fails. That and a failed kill leave the leader to the group's kill.
+    matches!(has_exited(group, false), Ok(false))
+        && rustix::process::kill_process(group, rustix::process::Signal::KILL).is_ok()
+}
+
+/// Begin to kill `group`, then send it `SIGKILL`. A group that is already
+/// gone, or any other failure, is ignored: a drop or a shutdown has no one to
+/// report it to.
 #[cfg(unix)]
 pub(crate) fn kill_group(group: rustix::process::Pid) {
-    stop_group(group);
+    begin_kill(group);
     let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+}
+
+/// Whether `child`, a child of this process, has exited. With `block` this
+/// waits until it has, though on macOS it can also return `false` early,
+/// while `child` is stopped.
+///
+/// It does not reap `child`, which keeps its ID, and that of the process
+/// group it leads, from being reused.
+///
+/// # Errors
+///
+/// If `child` is not a child of this process, or has been reaped.
+#[cfg(unix)]
+pub(crate) fn has_exited(child: rustix::process::Pid, block: bool) -> io::Result<bool> {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+
+    let mut options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    options.set(WaitIdOptions::NOHANG, !block);
+    let status = rustix::io::retry_on_intr(|| waitid(WaitId::Pid(child), options))?;
+    // Go's `os` package found that Darwin's `waitid` also returns for a
+    // stopped process, although only an exit was asked for
+    // (https://go.dev/issue/19314), so check what happened.
+    Ok(status.is_some_and(|status| status.exited() || status.killed() || status.dumped()))
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Child, Command};
+
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getsid, kill_process, waitid};
+
+    use super::{begin_kill, has_exited, kill_leader};
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the tests need a bare child that leads a group, as `wrap` and `run` start one"
+    )]
+    fn leader() -> (Child, Pid) {
+        let child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("spawn");
+        let leader = Pid::from_child(&child);
+        (child, leader)
+    }
+
+    fn wait_for_stop(leader: Pid) {
+        waitid(WaitId::Pid(leader), WaitIdOptions::STOPPED).expect("wait for the stop");
+    }
+
+    #[test]
+    fn only_a_running_leader_is_killed_ahead_of_its_group() {
+        let (mut child, leader) = leader();
+        // `begin_kill` stops the leader before it kills it.
+        kill_process(leader, Signal::STOP).expect("stop");
+        wait_for_stop(leader);
+        assert!(kill_leader(leader), "a stopped leader is still running");
+
+        while !has_exited(leader, true).expect("wait for the exit") {}
+        assert!(!kill_leader(leader), "it has exited");
+        assert_eq!(child.wait().expect("reap").signal(), Some(9));
+        assert!(!kill_leader(leader), "its ID can belong to another process");
+    }
+
+    /// The macOS CI job is in launchd's session, so it covers the first case.
+    #[test]
+    fn the_leader_is_killed_first_only_on_macos_in_launchds_session() {
+        let killed_first = cfg!(target_vendor = "apple") && getsid(None) == Ok(Pid::INIT);
+        let (mut child, leader) = leader();
+        assert_eq!(begin_kill(leader), killed_first);
+        if !killed_first {
+            // It is stopped, and waits for the kill of its group.
+            wait_for_stop(leader);
+            kill_process(leader, Signal::KILL).expect("kill");
+        }
+        assert_eq!(child.wait().expect("reap").signal(), Some(9));
+    }
 }
