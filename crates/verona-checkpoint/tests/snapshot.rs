@@ -756,6 +756,57 @@ fn a_missing_path_list_keeps_the_first_cause() {
     assert!(matches!(error, EvidenceError::Unavailable), "{error:?}");
 }
 
+/// An object store in which one Git object id of each snapshot is damaged.
+struct Damaged {
+    objects: MemoryObjectStore,
+    id: String,
+}
+
+impl ObjectStore for Damaged {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+        self.objects.put(media_type, bytes)
+    }
+
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
+        let mut object = self.objects.get(digest)?;
+        let text = String::from_utf8_lossy(&object.bytes).into_owned();
+        assert!(text.contains(&self.id), "{text}");
+        object.bytes = text.replace(&self.id, "main").into_bytes();
+        Ok(object)
+    }
+
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
+        self.objects.meta(digest)
+    }
+
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
+        self.objects.exists(digest)
+    }
+}
+
+/// The descriptor fails when it is read, whichever of its ids is damaged
+/// (#783).
+#[test]
+fn a_descriptor_with_a_damaged_id_cannot_be_decoded() {
+    let ids = SequentialIdGen::new();
+    let history = WorkspaceHistory::default();
+    let p = Project::new();
+    p.write("file", "content");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    for id in [saved.tree, saved.exclusions] {
+        let objects = Damaged {
+            objects: MemoryObjectStore::new(),
+            id: id.to_string(),
+        };
+        let mut read = Evidence::new(&store, &objects, &history, ids.next_id(), &everything);
+        let captured = read.capture(boundary(&ids)).expect("captured workspace");
+        assert_eq!(read.skipped_paths(&captured), None);
+        let error = read.paths_error().expect("damaged descriptor");
+        assert!(matches!(error, EvidenceError::Encoding(_)), "{error:?}");
+    }
+}
+
 /// Both lists go into a notice for the model (#1374). One path that nobody can
 /// judge makes the list unavailable, because leaving it out would hide a change
 /// that the model may see.

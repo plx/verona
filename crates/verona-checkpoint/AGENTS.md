@@ -44,9 +44,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `WorkspaceRef` (`crates/verona-model/src/workspace.rs`) carries a
   capture. Its `reference` is the text of a `GitOid`.
-- Hold a Git object id as a `GitOid` (`crates/verona-checkpoint/src/oid.rs`)
-  and a file's Git mode as a `FileMode`
-  (`crates/verona-checkpoint/src/snapshot/tree.rs`).
+- Hold a Git object id in a public or stored type as a `GitOid`
+  (`crates/verona-checkpoint/src/oid.rs`), and a file's Git mode as a
+  `FileMode` (`crates/verona-checkpoint/src/snapshot/tree.rs`). Private code
+  that only calls `gix` may keep its `ObjectId`.
 
 ## Tests
 
