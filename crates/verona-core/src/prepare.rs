@@ -960,12 +960,13 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 /// Every cost is a baseline count.
 ///
 /// Each item is charged to the entry its source names ([`entry_of`]), plus
-/// [`MESSAGE_OVERHEAD_TOKENS`] for its role and message framing. The
-/// preamble, [`REQUEST_OVERHEAD_TOKENS`] for the request's own framing, and
-/// any item that names no entry are fixed tokens. Text is
-/// counted as the model reads it: block text, tool names, and the JSON of
-/// tool arguments and schemas. What text counting cannot see costs
-/// [`MEDIA_TOKENS`].
+/// [`MESSAGE_OVERHEAD_TOKENS`] for its role and message framing. A note that a
+/// trace states names no entry and follows the trace's own last item, so an
+/// item without an entry is charged to the entry before it. The preamble,
+/// [`REQUEST_OVERHEAD_TOKENS`] for the request's own framing, and any item that
+/// has no entry before it either are fixed tokens. Text is counted as the
+/// model reads it: block text, tool names, and the JSON of tool arguments and
+/// schemas. What text counting cannot see costs [`MEDIA_TOKENS`].
 ///
 /// A block that the adapter left out costs nothing. The [`OmittedBlocks`] of
 /// the lowered request say which blocks those are, such as another provider's
@@ -997,7 +998,7 @@ impl RequestCosts {
 
     /// The part of the total that an earlier request with the same preamble
     /// held too: the preamble, the framing and the entries that `held` accepts.
-    /// An item that names no entry counts as new.
+    /// An item that is charged to no entry counts as new.
     pub(crate) fn kept_tokens(&self, mut held: impl FnMut(EntryId) -> bool) -> BaselineTokens {
         self.entries
             .iter()
@@ -1075,9 +1076,11 @@ impl RequestCosts {
         }
         let mut other = BaselineTokens::ZERO;
         let mut entries: BTreeMap<EntryId, BaselineTokens> = BTreeMap::new();
+        let mut charged = None;
         for item in &request.items {
             let tokens = Self::sent_tokens(item, omitted, estimator);
-            match entry_of(&item.source) {
+            charged = entry_of(&item.source).or(charged);
+            match charged {
                 Some(entry) => {
                     let total = entries.entry(entry).or_default();
                     *total = total.saturating_add(tokens);
@@ -3210,8 +3213,10 @@ mod tests {
         let mut request = CanonicalRequest::new("scripted-model");
         let system = SystemBlock::new("system", "Be brief.");
         request.preamble.system.push(system);
-        // A web page names no entry, and each summary has another one.
-        for source in [entry_source(held), entry_source(new), "page".into()] {
+        // The first item belongs to no entry, like the web page of a summary.
+        // The note belongs to the entry before it.
+        let (held_source, note) = (entry_source(held), "note/1".into());
+        for source in ["page".into(), held_source, note, entry_source(new)] {
             let item = Item::text(Role::User, "12345");
             request.items.push(RequestItem::new(source, item));
         }
@@ -3222,11 +3227,11 @@ mod tests {
         let item = BaselineTokens::new(M + 5);
         assert_eq!(
             costs.kept_tokens(|entry| entry == held),
-            preamble.saturating_add(item)
+            preamble.saturating_add([item; 2].into_iter().sum())
         );
         assert_eq!(
             costs.total_tokens(),
-            preamble.saturating_add([item; 3].into_iter().sum())
+            preamble.saturating_add([item; 4].into_iter().sum())
         );
     }
 
