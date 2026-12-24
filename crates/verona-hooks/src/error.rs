@@ -147,6 +147,10 @@ pub enum HandlerError {
     /// The command's two output streams arrived as one.
     #[error("command hook output streams were combined")]
     CombinedOutput,
+    /// The verification command exited with this code, 126 or 127. A shell uses
+    /// them for a command that it cannot run and one that it cannot find.
+    #[error("could not run verification")]
+    CheckNotRun(i32),
     /// The verification command's output did not arrive as one stream.
     #[error("missing verification output")]
     NoOutput,

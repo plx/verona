@@ -126,7 +126,9 @@ impl FailureKind {
             HandlerError::TimedOut(_) => Self::TimedOut,
             HandlerError::Cancelled(_) => Self::Cancelled,
             HandlerError::NoExitCode(_) => Self::NoExitCode,
-            HandlerError::ExitCode { code, .. } => Self::Exited(*code),
+            HandlerError::ExitCode { code, .. } | HandlerError::CheckNotRun(code) => {
+                Self::Exited(*code)
+            }
             HandlerError::MissingScript => Self::MissingScript,
             HandlerError::Status(status) => Self::HttpStatus(*status),
             HandlerError::Request(error) => Self::of_request(error),

@@ -48,7 +48,7 @@ The connection sends `session/approvals` only with `pending_approvals` and `sess
 
 Subscribe again from the last processed durable sequence to reconnect. A live writer includes the pending lists you negotiated. A closed writer replays its durable journal and closes the feed.
 
-`session/subscribe` and `session/resume_session` report a session that cannot be opened in the same way. The `kind` is `unknown_session` if the project has no such session, or if a process was killed before it finished creating the session. Nothing was recorded then, so start a new session. The `kind` is `storage` if the session's file cannot be read, for example because it is damaged. That message starts with `reading session` and the ID.
+`session/subscribe` and `session/resume_session` report a session that cannot be opened in the same way. The `kind` is `unknown_session` if the project has no such session, or if a process was killed before it finished creating the session. Nothing was recorded then, so start a new session. The `kind` is `storage` if the session's file cannot be read, for example because it is damaged or because its permissions do not allow it. That message starts with `reading session` and the ID, and leaves out the path of the file.
 
 To answer a pending permission request, send `session/answer_approval` with `command_id`, `session`, the request’s `approval` ID and an `answer` such as `{"kind":"allow_once"}`. Pending approvals belong to the active writer. With [`permissions.approval_timeout_ms`](configuration.md#approval-timeout) set, an unanswered permission request leaves the `pending` array after that time and the call is denied. Use `session/answer_question` for [structured questions](#structured-questions).
 

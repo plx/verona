@@ -477,6 +477,28 @@ async fn a_name_in_a_refused_feed_cannot_add_a_line_to_the_error_of_refresh() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_body_of_a_failed_refresh_cannot_add_a_line_to_the_error() {
+    use hostile::{NAME, SHOWN, printed};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let project = Project::new();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404).set_body_string(NAME))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = output(
+        &mut project.models(&["refresh", "--source", &server.uri()]),
+        1,
+    );
+    assert_eq!(printed(out.stdout), "");
+    assert_eq!(
+        printed(out.stderr),
+        format!("verona models: HTTP 404 Not Found: {SHOWN}\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn refresh_follows_a_mirror_that_redirects() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
     let project = Project::new();

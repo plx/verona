@@ -35,7 +35,9 @@ JSON form keeps each skipped name exactly. A name that is not UTF-8 is
 written as `{"bytes":"<hex>"}` instead of a string. Each name is a
 `CheckpointPath`: a relative path of plain names with no `.git`
 component. Reading a `Snapshot` that names any other path fails, so a
-restore never reaches outside the workspace or into its Git directory. The `tree` identifies raw
+restore never reaches outside the workspace or into its Git directory.
+`tree` and `exclusions` are `GitOid`s, full Git object ids that JSON
+holds as lowercase hexadecimal. The `tree` identifies raw
 file bytes, executable bits and symbolic links in `file-checkpoints.git`
 under the project data directory. Each capture uses a temporary index.
 It creates no commits or branches and leaves the working repository's

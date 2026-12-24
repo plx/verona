@@ -22,6 +22,8 @@ to `verona-mcp`.
   and the `WWW-Authenticate` header, which often repeat the path. After an
   update of `rmcp` or `reqwest`, check their new error variants there. The
   message of a JSON-RPC error is the server's own text and stays.
+  `ServersError` (`src/config.rs`) holds it as `Escaped`, because a command
+  prints that error (#1404).
 - The OAuth client of `rmcp` logs the whole URL, so every call to it runs
   under `Span::silent` (`src/authorization.rs`). Registration, sign-in and
   refresh use `verona-credentials` instead, which logs nothing.

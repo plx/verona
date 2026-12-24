@@ -25,6 +25,7 @@
 //! session a database of its own and routes the same trait to it.
 
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -231,6 +232,11 @@ pub enum JournalError {
     /// Statements run inside an append failed for a reason of the caller's.
     #[error("statements inside the append failed")]
     Within(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    /// The system could not say whether the session has a file. If the file
+    /// does not exist, the session was never created, and that is no error.
+    #[error("cannot check whether the session's file exists")]
+    Check(#[source] io::Error),
 
     /// The database could not be opened, configured, or migrated.
     #[error(transparent)]

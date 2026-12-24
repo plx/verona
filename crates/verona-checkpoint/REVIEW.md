@@ -39,8 +39,9 @@ to `verona-checkpoint`.
   HEAD returns an error that the caller can report.
 - Stored descriptors still decode: the `Snapshot` JSON in the object store
   (`tree`, `skipped` and `exclusions`) and the worktree marker
-  `verona-session.json`. `Evidence::snapshot` checks a descriptor against
-  its `WorkspaceRef` before using it.
+  `verona-session.json`. Their object ids are `GitOid`s, which refuse any
+  other text and write back the text they read. `Evidence::snapshot` checks a
+  descriptor against its `WorkspaceRef` before using it.
 - `worktree::remove` deletes only a session's own clean worktree: it takes
   the writer lease and refuses outstanding operations, a moved HEAD and
   tracked, untracked or ignored changes. A missing worktree is reported,

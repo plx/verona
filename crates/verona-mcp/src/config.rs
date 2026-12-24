@@ -133,8 +133,8 @@ pub enum ServersError {
     Start {
         /// The server's name.
         name: String,
-        /// Why no connection was made.
-        source: ToolError,
+        /// Why no connection was made. The server can write part of it.
+        source: Escaped<ToolError>,
     },
     /// The server started, but its catalogue could not be listed or the
     /// registry rejected it.
@@ -142,8 +142,8 @@ pub enum ServersError {
     Catalogue {
         /// The server's name.
         name: String,
-        /// Why its tools were not attached.
-        source: SourceError,
+        /// Why its tools were not attached. The server can write part of it.
+        source: Escaped<SourceError>,
     },
     /// The attachment as a whole passed its deadline.
     ///
@@ -353,7 +353,7 @@ impl Servers {
                 .await
                 .map_err(|source| ServersError::Start {
                     name: name.clone(),
-                    source,
+                    source: Escaped::line(source),
                 })?;
                 let filtered = Arc::new(Filtered {
                     source,
@@ -364,7 +364,7 @@ impl Servers {
                     .await
                     .map_err(|source| ServersError::Catalogue {
                         name: name.clone(),
-                        source,
+                        source: Escaped::line(source),
                     })
             };
             tokio::time::timeout(timeout, attach)
