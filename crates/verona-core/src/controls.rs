@@ -28,10 +28,10 @@ use verona_model::id::{ObjectRef, PolicyId};
 use verona_model::policy::PolicySet;
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
-use verona_protocol::command::{Control, Effort, PermissionMode};
+use verona_protocol::command::{Control, Effort};
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_store::objects::{ObjectError, ObjectStore};
-use verona_types::{ModelId, ProviderId, RoleId};
+use verona_types::{ModelId, PermissionMode, ProviderId, RoleId};
 
 use crate::r#loop::LoopConfig;
 use crate::session::{EventDraft, Session, SessionError};
@@ -315,7 +315,7 @@ impl SessionSettings {
                     self.overrides.remove(&role);
                 }
                 Control::PermissionMode { mode } => {
-                    self.permission_mode = mode;
+                    self.permission_mode = mode.into();
                     self.mode_from_user = true;
                 }
                 _ => return Err(SettingsError::UnsupportedControl),
@@ -1409,7 +1409,7 @@ mod tests {
                 .expect("initial role");
             if let Some(mode) = starting_mode {
                 session
-                    .set_control(Control::PermissionMode { mode })
+                    .set_control(Control::PermissionMode { mode: mode.into() })
                     .expect("initial permission mode");
             }
             let config = Loader::new()
@@ -1484,7 +1484,7 @@ mod tests {
         let mut stale = Session::open(session.env().clone(), session.id()).expect("open");
         session
             .set_control(Control::PermissionMode {
-                mode: PermissionMode::Plan,
+                mode: PermissionMode::Plan.into(),
             })
             .expect("change mode");
         let before = stale.state().clone();
@@ -1496,7 +1496,7 @@ mod tests {
         assert_eq!(selection_count(&session), 0);
         assert!(matches!(
             stale.set_control(Control::PermissionMode {
-                mode: PermissionMode::Bypass
+                mode: PermissionMode::Bypass.into()
             }),
             Err(SettingsError::Session(SessionError::HeadMoved { .. }))
         ));

@@ -11,7 +11,10 @@ use verona_model::refs::SourceRef;
 use verona_provider::request::{Provenance, RequestItem};
 use verona_types::ToolCallId;
 
-use super::{Materialize, MaterializeError, ResultLowering, ScopeResultRef, entry_source};
+use super::{
+    Materialize, MaterializeError, ResultLowering, ScopeResultRef, entry_source, placed_source,
+    split_occurrence,
+};
 
 /// A materialized request item, the journal sources it represents, and
 /// its protocol group for cut validation.
@@ -91,15 +94,9 @@ pub(crate) fn materialize(
     // refer to one archived entry or note; retain that identity in every key.
     let mut occurrences = HashMap::new();
     for item in segments.iter_mut().flat_map(|s| &mut s.items) {
-        let raw = item.request.source.as_str();
-        let base = raw.split_once('#').map_or(raw, |(base, _)| base);
+        let (base, _) = split_occurrence(&item.request.source);
         let count = occurrences.entry(base.to_owned()).or_insert(0_usize);
-        item.request.source = if *count == 0 {
-            base.to_owned()
-        } else {
-            format!("{base}#{count}")
-        }
-        .into();
+        item.request.source = placed_source(base, *count);
         *count += 1;
     }
     Ok(segments.into_iter().map(|s| s.items).collect())

@@ -33,12 +33,12 @@ use verona_model::{
     state::{InboxMessage, SentMessage, SessionState},
 };
 use verona_protocol::{
-    command::{ClientCommand, Command, PermissionMode},
+    command::{ClientCommand, Command},
     event::ErrorInfo,
 };
 use verona_store::objects::ObjectStore;
 use verona_tools::registry::ToolRegistry;
-use verona_types::RoleId;
+use verona_types::{PermissionMode, RoleId};
 
 /// Maximum nested depth and immediate children in a project engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

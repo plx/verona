@@ -118,14 +118,39 @@ pub use sequence::MaterializedItem;
 /// form.
 #[must_use]
 pub fn entry_source(id: EntryId) -> RequestSourceRef {
-    RequestSourceRef::new(id.to_string())
+    placed_source(&id.to_string(), 0)
 }
 
 /// The entry a request source reference names, if it names one. Preamble
-/// sources name no entry. Repeated placements append an occurrence number.
+/// sources name no entry. Every placement of an entry names that entry.
 #[must_use]
 pub fn entry_of(source: &RequestSourceRef) -> Option<EntryId> {
-    source.as_str().split('#').next()?.parse().ok()
+    split_occurrence(source).0.parse().ok()
+}
+
+/// The source of the placement of `base` that `occurrence` earlier ones
+/// precede: `<base>` for the first and `<base>#<occurrence>` after it.
+///
+/// `base` names an entry or a note by its id, so it contains no `#`. Frozen
+/// requests and source maps record this text, so its form stays as it is.
+fn placed_source(base: &str, occurrence: usize) -> RequestSourceRef {
+    if occurrence == 0 {
+        base.into()
+    } else {
+        format!("{base}#{occurrence}").into()
+    }
+}
+
+/// The base and occurrence that [`placed_source`] wrote. Any other text,
+/// including every preamble source, is a base of its own with occurrence 0.
+fn split_occurrence(source: &RequestSourceRef) -> (&str, usize) {
+    let text = source.as_str();
+    text.split_once('#')
+        .and_then(|(base, occurrence)| Some((base, occurrence.parse().ok()?)))
+        .filter(|&(base, occurrence)| {
+            source.as_preamble().is_none() && placed_source(base, occurrence) == *source
+        })
+        .unwrap_or((text, 0))
 }
 
 /// The preamble of an epoch, in request form: system blocks, then tool
@@ -2125,6 +2150,44 @@ mod tests {
             extended["messages"][3]["content"][0]["signature"],
             "fixture-signature"
         );
+    }
+
+    #[test]
+    fn a_placed_source_reads_back_as_its_base_and_occurrence() {
+        let entry: EntryId = SequentialIdGen::new().next_id();
+        let base = entry.to_string();
+        for (occurrence, text) in [
+            (0, base.clone()),
+            (1, format!("{base}#1")),
+            (2, format!("{base}#2")),
+        ] {
+            let source = placed_source(&base, occurrence);
+            assert_eq!(source.as_str(), text);
+            assert_eq!(split_occurrence(&source), (base.as_str(), occurrence));
+            assert_eq!(entry_of(&source), Some(entry));
+        }
+        assert_eq!(entry_source(entry).as_str(), base);
+    }
+
+    #[test]
+    fn a_source_that_no_placement_wrote_is_a_base_of_its_own() {
+        for preamble in [
+            PreambleSource::System(1),
+            PreambleSource::Block("optional-tools"),
+            PreambleSource::Tool("read"),
+            // A registered name has no `#`, but the text is not ours to split.
+            PreambleSource::Tool("read#1"),
+        ] {
+            let source = RequestSourceRef::preamble(preamble);
+            assert_eq!(split_occurrence(&source), (source.as_str(), 0));
+            assert_eq!(placed_source(source.as_str(), 0), source);
+            assert_eq!(entry_of(&source), None);
+        }
+        for text in [
+            "", "page", "page#", "page#0", "page#01", "page#+1", "page#x",
+        ] {
+            assert_eq!(split_occurrence(&text.into()), (text, 0));
+        }
     }
 
     #[test]

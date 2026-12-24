@@ -528,17 +528,6 @@ pub enum PermissionMode {
     Bypass,
 }
 
-impl PermissionMode {
-    /// The more restrictive of a requested mode and a host or parent ceiling,
-    /// as [`verona_types::PermissionMode::limited_by`] decides.
-    #[must_use]
-    pub fn limited_by(self, ceiling: Self) -> Self {
-        verona_types::PermissionMode::from(self)
-            .limited_by(ceiling.into())
-            .into()
-    }
-}
-
 impl From<verona_types::PermissionMode> for PermissionMode {
     fn from(mode: verona_types::PermissionMode) -> Self {
         use verona_types::PermissionMode as Shared;
@@ -952,12 +941,6 @@ mod tests {
                 serde_json::to_value(mirror).unwrap(),
                 serde_json::to_value(shared).unwrap()
             );
-            for ceiling in verona_types::PermissionMode::ALL {
-                assert_eq!(
-                    mirror.limited_by(ceiling.into()),
-                    PermissionMode::from(shared.limited_by(ceiling))
-                );
-            }
         }
     }
 

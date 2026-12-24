@@ -2,13 +2,13 @@
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use verona_protocol::command::PermissionMode;
 use verona_tools::{
     context::ToolContext,
     meta::{ConcurrencyClass, ToolMeta},
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::PermissionMode;
 
 use super::{Plan, Status};
 
@@ -97,6 +97,24 @@ mod tests {
     use super::*;
     use crate::plan::PlanItem;
     use proptest::prelude::*;
+    use verona_tools::context::{EnvironmentHandle, test_operation_id};
+
+    /// The journal keeps this result, and clients read it.
+    #[tokio::test]
+    async fn an_approved_plan_records_the_new_mode_by_its_configuration_name() {
+        let plan =
+            Plan::from_update(json!({"items":[{"text":"real","status":"pending"}]})).unwrap();
+        let ctx =
+            ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(plan));
+        let result = SubmitPlan.call(&ctx, json!({})).await.unwrap();
+        assert_eq!(
+            result.structured,
+            Some(json!({
+                "permission_mode": "accept-edits",
+                "plan": {"items": [{"text": "real", "status": "pending"}]},
+            }))
+        );
+    }
 
     #[test]
     fn neither_an_empty_plan_nor_a_model_supplied_replacement_can_be_approved() {
