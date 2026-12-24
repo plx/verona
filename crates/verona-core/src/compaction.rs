@@ -6,7 +6,7 @@ use crate::{
         sequence,
     },
     scope_tools::{
-        Openings,
+        Openings, goals_readable,
         materialize::{StoreMaterializer, recorded_dialect},
     },
     session::{EventDraft, Session},
@@ -225,7 +225,8 @@ impl Pending {
         // The room is a difference, so it converts one to one.
         let room = budget.saturating_sub(kept.estimated);
         let limit = BaselineTokens::new(room.as_marginal_baseline().get() / 2);
-        let openings = Openings::fitting(s, limit, estimator.as_ref())?;
+        let openings =
+            Openings::fitting(s, limit, estimator.as_ref(), goals_readable(&agent.setup))?;
         let retained = kept.baseline.saturating_add(openings.tokens);
         if kept.at_baseline(retained) >= budget || excerpts.is_empty() {
             return Err(LoopError::Compaction("the immutable preamble and retained inputs leave no room for a handoff, or there are no working entries to summarize".into()));

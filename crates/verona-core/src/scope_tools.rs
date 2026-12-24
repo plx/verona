@@ -4,6 +4,7 @@ pub mod materialize;
 
 pub(crate) mod cost;
 mod cuts;
+mod goals;
 mod inputs;
 mod lifecycle;
 mod opening;
@@ -26,6 +27,7 @@ use verona_tools::tool::Tool;
 use crate::r#loop::LoopSetup;
 use crate::prepare::RequestPreamble;
 
+pub(crate) use goals::readable as goals_readable;
 pub(crate) use inputs::{commit_inputs, notice, shown_inputs};
 pub(crate) use lifecycle::{ScopeCall, separate_decision};
 pub(crate) use opening::{Openings, contract_text};
@@ -146,7 +148,8 @@ impl Command {
         match self {
             Self::Note | Self::Export => false,
             Self::Rewind | Self::Fold => arguments.get("cut").is_some(),
-            Self::Enter | Self::Finish | Self::Succeed | Self::Retry | Self::Raise => true,
+            Self::Succeed => !self.reads_goal(arguments),
+            Self::Enter | Self::Finish | Self::Retry | Self::Raise => true,
         }
     }
 }
@@ -157,6 +160,14 @@ fn headline_schema() -> Value {
         "type": "string",
         "minLength": 1,
         "description": "One nonblank line to save alongside the result."
+    })
+}
+
+// Entering a scope and revising its goal state a goal in the same way.
+fn goal_properties() -> Value {
+    json!({
+        "goal":{"type":"string","minLength":1}, "brief":{"type":"string","minLength":1},
+        "signal_hints":{"type":"array","items":{"type":"string","minLength":1}},"outcome_contract":{"anyOf":[{"type":"object"},{"type":"boolean"}]}
     })
 }
 
@@ -203,7 +214,7 @@ impl Tool for Command {
                 "Open a nested attempt. Give its full goal, including success criteria. Optionally supply a shorter brief and a JSON Schema for the structured outcome."
             }
             Self::Succeed => {
-                "Revise the current model-created goal while keeping the work so far. Give the new full goal and success criteria, including any brief, signal hints and outcome schema that should apply. The prior attempt ends and its grants expire."
+                "Revise the current model-created goal while keeping the work so far. Give the new full goal and success criteria, including any brief, signal hints and outcome schema that should apply. The prior attempt ends and its grants expire. To read the full goal of an open attempt instead, give only its handle as attempt. That changes nothing."
             }
             Self::Finish => {
                 "Close the current attempt and replace its region with the outcome. Supply a narrative, structured data, both, or neither as the goal and outcome contract require."
@@ -240,10 +251,19 @@ impl Tool for Command {
             Self::Retry => {
                 json!({"type":"object","properties":{"attempt":{"type":"string"},"placement":{"enum":["resume","result","head"]},"lessons":{"type":"string"}},"additionalProperties":false})
             }
-            Self::Enter | Self::Succeed => json!({"type":"object","properties":{
-                "goal":{"type":"string","minLength":1}, "brief":{"type":"string","minLength":1},
-                "signal_hints":{"type":"array","items":{"type":"string","minLength":1}},"outcome_contract":{"anyOf":[{"type":"object"},{"type":"boolean"}]}
-            },"required":["goal"],"additionalProperties":false}),
+            Self::Enter => {
+                json!({"type":"object","properties":goal_properties(),"required":["goal"],"additionalProperties":false})
+            }
+            // Either `goal` or `attempt` is required, which the call checks. Not
+            // every provider accepts an `anyOf` at the top of a schema.
+            Self::Succeed => {
+                let mut properties = goal_properties();
+                properties["attempt"] = json!({
+                    "type": "string",
+                    "description": "The handle of an open attempt, to read its full goal. Give nothing else."
+                });
+                json!({"type":"object","properties":properties,"additionalProperties":false})
+            }
             Self::Finish => json!({"type":"object","properties":{
                 "narrative":{"type":"string"},"structured":{},"headline":headline_schema()
             },"additionalProperties":false}),

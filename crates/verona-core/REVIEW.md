@@ -116,7 +116,10 @@ conversions to the client protocol.
   [`opening`](src/scope_tools/opening.rs), once each and without a grant. A
   retry states the goal itself, in the message that opens the attempt. A
   new way to rebuild the context does the same, and counts them in its size.
-  ([spec 6.1](../../docs/spec/data-model.md#61-records), #1320, #1352)
+  Where it shows a brief, it also says how to read the full goal, if
+  [`goals::readable`](src/scope_tools/goals.rs) says that the epoch offers it.
+  ([spec 6.1](../../docs/spec/data-model.md#61-records), #1320, #1352,
+  #1363)
 - An instruction file loads only through `Access`
   ([`src/scheduler/instructions.rs`](src/scheduler/instructions.rs)), at the
   start (`SchedulerConfig::load_instructions`) and later. It refuses a file of

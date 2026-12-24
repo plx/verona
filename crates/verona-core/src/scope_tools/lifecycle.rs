@@ -36,6 +36,8 @@ pub(crate) struct ScopeCall<'a> {
     pub(crate) invocation: InvocationId,
     pub(crate) operation: OperationId,
     pub(crate) group: Option<ProtocolGroupId>,
+    /// Whether the model is told how to read a full goal.
+    pub(crate) goals_readable: bool,
     pub(crate) checkpoints: &'a [verona_model::revision::ContextCheckpoint],
 }
 

@@ -338,7 +338,8 @@ async fn what_is_left_out_always_leaves_a_notice() {
     command(&mut agent, &preamble, "inner", "checks");
     let s = agent.session();
     let estimator = HeuristicEstimator::default();
-    let fitting = |limit| Openings::fitting(s, BaselineTokens::new(limit), &estimator).unwrap();
+    let fitting =
+        |limit| Openings::fitting(s, BaselineTokens::new(limit), &estimator, true).unwrap();
     let whole = |found: &Openings| {
         let manual = |e: &&(_, NewEntry)| matches!(e.1.body, EntryBody::Capability { .. });
         found.entries.iter().filter(manual).count()
