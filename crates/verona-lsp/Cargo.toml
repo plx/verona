@@ -30,6 +30,7 @@ verona-types = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+verona-tools = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

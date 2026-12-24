@@ -249,9 +249,6 @@ pub enum ApiError {
     /// A text object's bytes were invalid.
     #[error(transparent)]
     Text(#[from] std::string::FromUtf8Error),
-    /// A recorded value cannot be represented by this client protocol version.
-    #[error("unsupported {0}")]
-    Unsupported(&'static str),
     /// The runtime is shutting down and dropped a read it had not started.
     #[error("the session read did not finish")]
     Unfinished(#[source] tokio::task::JoinError),

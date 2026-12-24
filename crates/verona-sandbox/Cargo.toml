@@ -26,7 +26,7 @@ tokio = { workspace = true, features = ["net"] }
 [dev-dependencies]
 proptest = { workspace = true }
 serde_json = { workspace = true }
-verona-tools = { workspace = true }
+verona-tools = { workspace = true, features = ["test-support"] }
 wiremock = { workspace = true }
 
 [lints]

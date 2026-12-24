@@ -2,26 +2,27 @@
 //!
 //! Owned by #53 (HTTP client and retry mechanics).
 //!
-//! [`RetryPolicy::run`] calls an operation until it succeeds, its error is
-//! not [`Retryable`], the attempts run out, or output has been handed to the
-//! caller. Between attempts it waits for the server's `retry-after` hint when
-//! there is one, and otherwise for an exponential backoff with jitter computed
-//! by [`backon`].
+//! A caller makes one [`RetryPolicy::schedule`] for each request and drives
+//! the attempts itself, because it waits under its own cancellation, deadline
+//! and steering. After each failed attempt it asks
+//! [`RetrySchedule::after_failure`] what to do. The answer is a wait before
+//! the next attempt, or the reason to stop: the error is not [`Retryable`],
+//! the attempts ran out, output has reached the caller, or the server asked
+//! for too long a wait. The wait is the server's `retry-after` hint when there
+//! is one, and otherwise an exponential backoff with jitter computed by
+//! [`backon`].
 //!
-//! Every attempt is reported to an [`AttemptObserver`], in order, with its
-//! error and the delay chosen after it, so the engine can journal each one.
-//! The numbers in a policy (how many attempts, how long to wait) are the
-//! engine's to choose; this module only carries them out.
+//! The schedule logs each decision. It neither sends nor sleeps, and it
+//! records nothing, so the engine journals each attempt. The numbers in a
+//! policy (how many attempts, how long to wait) are the engine's to choose;
+//! this module only carries them out.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
-use tokio::time::Instant;
 use verona_log::Loggable;
 
-/// Classifies an error for [`RetryPolicy::run`].
+/// Classifies an error for [`RetrySchedule::after_failure`].
 pub trait Retryable {
     /// Whether another attempt could succeed.
     fn is_retryable(&self) -> bool;
@@ -82,7 +83,7 @@ pub enum DelaySource {
     RetryAfter,
 }
 
-/// Why [`RetryPolicy::run`] stopped after a failed attempt.
+/// Why a [`RetrySchedule`] allows no attempt after a failed one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Loggable)]
 #[serde(rename_all = "snake_case")]
 pub enum GiveUpReason {
@@ -97,107 +98,6 @@ pub enum GiveUpReason {
         /// The wait the server asked for.
         requested: Duration,
     },
-}
-
-/// What happened in one attempt.
-#[derive(Debug)]
-pub enum AttemptOutcome<'a, E> {
-    /// The attempt succeeded; there will be no more.
-    Succeeded,
-    /// The attempt failed and another will follow after `delay`.
-    Retrying {
-        /// The attempt's error.
-        error: &'a E,
-        /// The wait before the next attempt.
-        delay: Duration,
-        /// Where `delay` came from.
-        source: DelaySource,
-    },
-    /// The attempt failed and its error is returned to the caller.
-    GaveUp {
-        /// The attempt's error.
-        error: &'a E,
-        /// Why there is no further attempt.
-        reason: GiveUpReason,
-    },
-}
-
-/// One attempt, as reported to an [`AttemptObserver`].
-#[derive(Debug)]
-pub struct AttemptRecord<'a, E> {
-    /// The attempt number, starting at 1.
-    pub attempt: u32,
-    /// The policy's attempt limit.
-    pub max_attempts: u32,
-    /// How long the attempt ran, by tokio's clock, so a test that pauses
-    /// time sees the time it advanced.
-    pub elapsed: Duration,
-    /// What happened.
-    pub outcome: AttemptOutcome<'a, E>,
-}
-
-/// Sees every attempt [`RetryPolicy::run`] makes, in order.
-///
-/// Closures taking `&AttemptRecord<'_, E>` implement this, and so does `()`,
-/// which ignores every attempt.
-pub trait AttemptObserver<E> {
-    /// Called once per attempt, after it finishes and before any wait.
-    fn on_attempt(&mut self, record: &AttemptRecord<'_, E>);
-}
-
-impl<E, F> AttemptObserver<E> for F
-where
-    F: FnMut(&AttemptRecord<'_, E>),
-{
-    fn on_attempt(&mut self, record: &AttemptRecord<'_, E>) {
-        self(record);
-    }
-}
-
-impl<E> AttemptObserver<E> for () {
-    fn on_attempt(&mut self, _record: &AttemptRecord<'_, E>) {}
-}
-
-/// Records whether any output of a [`RetryPolicy::run`] has reached the
-/// caller.
-///
-/// One gate is shared by every attempt of a run. Clones share the flag, so
-/// a stream adapter can hold one and mark it when it yields its first event.
-#[derive(Debug, Clone, Default)]
-pub struct OutputGate(Arc<AtomicBool>);
-
-impl OutputGate {
-    /// Records that output has reached the caller. It cannot be unmarked.
-    pub fn mark_delivered(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-
-    /// Whether output has reached the caller.
-    #[must_use]
-    pub fn is_delivered(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
-/// What the operation passed to [`RetryPolicy::run`] gets for each attempt.
-#[derive(Debug, Clone)]
-pub struct Attempt {
-    number: u32,
-    gate: OutputGate,
-}
-
-impl Attempt {
-    /// The attempt number, starting at 1.
-    #[must_use]
-    pub fn number(&self) -> u32 {
-        self.number
-    }
-
-    /// Records that output has reached the caller, which stops further
-    /// retries unless [`RetryPolicy::retry_after_output`] is set.
-    pub fn mark_output_delivered(&self) {
-        self.gate.mark_delivered();
-    }
 }
 
 impl RetryPolicy {
@@ -230,85 +130,7 @@ impl RetryPolicy {
         RetrySchedule {
             policy: self,
             backoff: self.backoff(),
-        }
-    }
-
-    /// Runs `operation` until it succeeds or the policy gives up, reporting
-    /// every attempt to `observer`.
-    ///
-    /// The operation receives an [`Attempt`]; it should call
-    /// [`Attempt::mark_output_delivered`] once it hands any output to the
-    /// caller, so a later failure is not retried by repeating that output.
-    ///
-    /// # Errors
-    ///
-    /// Returns the last attempt's error when the policy gives up. The
-    /// observer has already seen why.
-    pub async fn run<T, E, F, Fut, O>(&self, mut operation: F, mut observer: O) -> Result<T, E>
-    where
-        E: Retryable,
-        F: FnMut(Attempt) -> Fut,
-        Fut: Future<Output = Result<T, E>>,
-        O: AttemptObserver<E>,
-    {
-        let max_attempts = self.attempts();
-        let gate = OutputGate::default();
-        let mut schedule = self.schedule();
-        let mut number = 1;
-        loop {
-            let started = Instant::now();
-            let result = operation(Attempt {
-                number,
-                gate: gate.clone(),
-            })
-            .await;
-            let elapsed = started.elapsed();
-            let error = match result {
-                Ok(value) => {
-                    verona_log::debug!("attempt succeeded"; attempt = number);
-                    observer.on_attempt(&AttemptRecord {
-                        attempt: number,
-                        max_attempts,
-                        elapsed,
-                        outcome: AttemptOutcome::Succeeded,
-                    });
-                    return Ok(value);
-                }
-                Err(error) => error,
-            };
-
-            let decision = schedule.after_failure(&error, gate.is_delivered());
-            match decision {
-                Ok((delay, source)) => {
-                    verona_log::debug!("attempt failed, retrying"; attempt = number, delay, source);
-                    observer.on_attempt(&AttemptRecord {
-                        attempt: number,
-                        max_attempts,
-                        elapsed,
-                        outcome: AttemptOutcome::Retrying {
-                            error: &error,
-                            delay,
-                            source,
-                        },
-                    });
-                    drop(error);
-                    tokio::time::sleep(delay).await;
-                    number += 1;
-                }
-                Err(reason) => {
-                    verona_log::debug!("attempt failed, giving up"; attempt = number, reason);
-                    observer.on_attempt(&AttemptRecord {
-                        attempt: number,
-                        max_attempts,
-                        elapsed,
-                        outcome: AttemptOutcome::GaveUp {
-                            error: &error,
-                            reason,
-                        },
-                    });
-                    return Err(error);
-                }
-            }
+            failures: 0,
         }
     }
 }
@@ -318,15 +140,43 @@ impl RetryPolicy {
 pub struct RetrySchedule<'p> {
     policy: &'p RetryPolicy,
     backoff: ExponentialBackoff,
+    /// The failures observed so far, so also the number of the last attempt
+    /// that failed.
+    failures: u32,
 }
 
 impl RetrySchedule<'_> {
-    /// Chooses the wait after the observed failure, consuming one retry.
+    /// Chooses the wait after the observed failure, consuming one retry, and
+    /// logs the decision with the number of the failed attempt.
+    ///
+    /// `output_delivered` says whether any output of the request has reached
+    /// the caller. The policy then stops, because another attempt would repeat
+    /// that output, unless [`RetryPolicy::retry_after_output`] is set.
     ///
     /// # Errors
     ///
     /// Returns the policy's reason when the operation should stop.
     pub fn after_failure<E: Retryable>(
+        &mut self,
+        error: &E,
+        output_delivered: bool,
+    ) -> Result<(Duration, DelaySource), GiveUpReason> {
+        self.failures = self.failures.saturating_add(1);
+        let attempt = self.failures;
+        let decision = self.decide(error, output_delivered);
+        match decision {
+            // The caller can still stop, for example at its own deadline.
+            Ok((delay, source)) => {
+                verona_log::debug!("attempt failed, retry allowed"; attempt, delay, source);
+            }
+            Err(reason) => {
+                verona_log::debug!("attempt failed, giving up"; attempt, reason);
+            }
+        }
+        decision
+    }
+
+    fn decide<E: Retryable>(
         &mut self,
         error: &E,
         output_delivered: bool,
@@ -357,11 +207,9 @@ impl RetrySchedule<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
 
-    #[derive(Debug, PartialEq)]
+    #[derive(Debug, Clone, Copy)]
     struct TestError {
         retryable: bool,
         retry_after: Option<Duration>,
@@ -392,238 +240,143 @@ mod tests {
         }
     }
 
-    /// A summary of an attempt that outlives the record.
-    #[derive(Debug, PartialEq)]
-    enum Seen {
-        Ok(u32),
-        Retry(u32, Duration, DelaySource),
-        GaveUp(u32, GiveUpReason),
-    }
-
-    fn recorder(log: &Mutex<Vec<Seen>>) -> impl FnMut(&AttemptRecord<'_, TestError>) + '_ {
-        |record| {
-            let seen = match &record.outcome {
-                AttemptOutcome::Succeeded => Seen::Ok(record.attempt),
-                AttemptOutcome::Retrying { delay, source, .. } => {
-                    Seen::Retry(record.attempt, *delay, *source)
-                }
-                AttemptOutcome::GaveUp { reason, .. } => Seen::GaveUp(record.attempt, *reason),
-            };
-            log.lock().expect("log lock").push(seen);
+    const fn hinted(retry_after: Duration) -> TestError {
+        TestError {
+            retryable: true,
+            retry_after: Some(retry_after),
         }
     }
 
-    #[tokio::test]
-    async fn succeeds_first_time() {
-        let log = Mutex::new(Vec::new());
-        let result = fast()
-            .run(|_| async { Ok::<_, TestError>(7) }, recorder(&log))
-            .await;
-        assert_eq!(result, Ok(7));
-        assert_eq!(*log.lock().expect("log lock"), [Seen::Ok(1)]);
+    type Decision = Result<(Duration, DelaySource), GiveUpReason>;
+
+    /// What one schedule of `policy` decides after each of these failures,
+    /// each with whether output has reached the caller by then.
+    fn decisions(
+        policy: &RetryPolicy,
+        failures: impl IntoIterator<Item = (TestError, bool)>,
+    ) -> Vec<Decision> {
+        let mut schedule = policy.schedule();
+        failures
+            .into_iter()
+            .map(|(error, delivered)| schedule.after_failure(&error, delivered))
+            .collect()
     }
 
-    #[tokio::test]
-    async fn backs_off_exponentially_then_succeeds() {
-        let log = Mutex::new(Vec::new());
-        let result = fast()
-            .run(
-                |attempt| async move {
-                    if attempt.number() < 4 {
-                        Err(TRANSIENT)
-                    } else {
-                        Ok(attempt.number())
-                    }
-                },
-                recorder(&log),
-            )
-            .await;
-        assert_eq!(result, Ok(4));
-        let ms = Duration::from_millis;
+    const fn backoff(ms: u64) -> (Duration, DelaySource) {
+        (Duration::from_millis(ms), DelaySource::Backoff)
+    }
+
+    #[test]
+    fn backs_off_exponentially_up_to_the_bound() {
+        let policy = RetryPolicy {
+            max_attempts: 5,
+            ..fast()
+        };
         assert_eq!(
-            *log.lock().expect("log lock"),
+            decisions(&policy, [(TRANSIENT, false); 4]),
             [
-                Seen::Retry(1, ms(1), DelaySource::Backoff),
-                Seen::Retry(2, ms(2), DelaySource::Backoff),
-                Seen::Retry(3, ms(4), DelaySource::Backoff),
-                Seen::Ok(4),
+                Ok(backoff(1)),
+                Ok(backoff(2)),
+                Ok(backoff(4)),
+                Ok(backoff(4))
             ]
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn an_attempt_is_timed_by_the_tokio_clock() {
-        let elapsed = Mutex::new(Vec::new());
-        let result = fast()
-            .run(
-                |attempt| async move {
-                    let secs = 30 * u64::from(attempt.number());
-                    tokio::time::sleep(Duration::from_secs(secs)).await;
-                    if attempt.number() < 2 {
-                        Err(TRANSIENT)
-                    } else {
-                        Ok(())
-                    }
-                },
-                |record: &AttemptRecord<'_, TestError>| {
-                    elapsed.lock().expect("log lock").push(record.elapsed);
-                },
-            )
-            .await;
-        assert_eq!(result, Ok(()));
-        // The paused clock jumps to the end of each sleep, so the attempts
-        // take no real time but report the time the clock moved. The backoff
-        // between them is not part of either attempt.
-        assert_eq!(
-            *elapsed.lock().expect("log lock"),
-            [Duration::from_secs(30), Duration::from_secs(60)]
-        );
-    }
-
-    #[tokio::test]
-    async fn gives_up_when_attempts_run_out() {
-        let log = Mutex::new(Vec::new());
+    #[test]
+    fn gives_up_when_attempts_run_out() {
         let policy = RetryPolicy {
             max_attempts: 2,
             ..fast()
         };
-        let result: Result<(), _> = policy
-            .run(|_| async { Err(TRANSIENT) }, recorder(&log))
-            .await;
-        assert_eq!(result, Err(TRANSIENT));
         assert_eq!(
-            *log.lock().expect("log lock"),
-            [
-                Seen::Retry(1, Duration::from_millis(1), DelaySource::Backoff),
-                Seen::GaveUp(2, GiveUpReason::AttemptsExhausted),
-            ]
+            decisions(&policy, [(TRANSIENT, false); 2]),
+            [Ok(backoff(1)), Err(GiveUpReason::AttemptsExhausted)]
         );
     }
 
-    #[tokio::test]
-    async fn zero_attempts_means_one() {
-        let log = Mutex::new(Vec::new());
+    #[test]
+    fn zero_attempts_means_one() {
         let policy = RetryPolicy {
             max_attempts: 0,
             ..fast()
         };
-        let result: Result<(), _> = policy
-            .run(|_| async { Err(TRANSIENT) }, recorder(&log))
-            .await;
-        assert!(result.is_err());
+        assert_eq!(policy.attempts(), 1);
         assert_eq!(
-            *log.lock().expect("log lock"),
-            [Seen::GaveUp(1, GiveUpReason::AttemptsExhausted)]
+            decisions(&policy, [(TRANSIENT, false)]),
+            [Err(GiveUpReason::AttemptsExhausted)]
         );
     }
 
-    #[tokio::test]
-    async fn does_not_retry_permanent_errors() {
-        let log = Mutex::new(Vec::new());
-        let result: Result<(), _> = fast()
-            .run(
-                |_| async {
-                    Err(TestError {
-                        retryable: false,
-                        retry_after: None,
-                    })
-                },
-                recorder(&log),
-            )
-            .await;
-        assert!(result.is_err());
+    #[test]
+    fn does_not_retry_permanent_errors() {
+        let permanent = TestError {
+            retryable: false,
+            retry_after: None,
+        };
         assert_eq!(
-            *log.lock().expect("log lock"),
-            [Seen::GaveUp(1, GiveUpReason::NotRetryable)]
+            decisions(&fast(), [(permanent, false)]),
+            [Err(GiveUpReason::NotRetryable)]
         );
     }
 
-    #[tokio::test]
-    async fn honors_retry_after_and_its_limit() {
-        let log = Mutex::new(Vec::new());
+    #[test]
+    fn honors_retry_after_and_its_limit() {
+        let max = Duration::from_millis(50);
         let policy = RetryPolicy {
-            max_retry_after: Some(Duration::from_millis(50)),
+            max_retry_after: Some(max),
             ..fast()
         };
-        let result: Result<(), _> = policy
-            .run(
-                |attempt| async move {
-                    let wait = if attempt.number() == 1 { 20 } else { 500 };
-                    Err(TestError {
-                        retryable: true,
-                        retry_after: Some(Duration::from_millis(wait)),
-                    })
-                },
-                recorder(&log),
-            )
-            .await;
-        assert!(result.is_err());
+        let requested = Duration::from_millis(51);
         assert_eq!(
-            *log.lock().expect("log lock"),
+            decisions(
+                &policy,
+                [
+                    (hinted(max), false),
+                    (TRANSIENT, false),
+                    (hinted(requested), false),
+                ]
+            ),
             [
-                Seen::Retry(1, Duration::from_millis(20), DelaySource::RetryAfter),
-                Seen::GaveUp(
-                    2,
-                    GiveUpReason::RetryAfterTooLong {
-                        requested: Duration::from_millis(500)
-                    }
-                ),
+                Ok((max, DelaySource::RetryAfter)),
+                // The hint used up the first step of the backoff.
+                Ok(backoff(2)),
+                Err(GiveUpReason::RetryAfterTooLong { requested }),
             ]
         );
     }
 
-    #[tokio::test]
-    async fn stops_after_output_is_delivered() {
-        let log = Mutex::new(Vec::new());
-        let result: Result<(), _> = fast()
-            .run(
-                |attempt| async move {
-                    if attempt.number() == 2 {
-                        attempt.mark_output_delivered();
-                    }
-                    Err(TRANSIENT)
-                },
-                recorder(&log),
-            )
-            .await;
-        assert!(result.is_err());
+    #[test]
+    fn a_retry_after_does_not_extend_the_attempts() {
+        let policy = RetryPolicy {
+            max_attempts: 2,
+            ..fast()
+        };
+        let wait = Duration::from_millis(20);
         assert_eq!(
-            *log.lock().expect("log lock"),
+            decisions(&policy, [(hinted(wait), false); 2]),
             [
-                Seen::Retry(1, Duration::from_millis(1), DelaySource::Backoff),
-                Seen::GaveUp(2, GiveUpReason::OutputDelivered),
+                Ok((wait, DelaySource::RetryAfter)),
+                Err(GiveUpReason::AttemptsExhausted),
             ]
         );
     }
 
-    #[tokio::test]
-    async fn retries_after_output_when_opted_in() {
-        let log = Mutex::new(Vec::new());
+    #[test]
+    fn stops_after_output_is_delivered() {
+        assert_eq!(
+            decisions(&fast(), [(TRANSIENT, false), (TRANSIENT, true)]),
+            [Ok(backoff(1)), Err(GiveUpReason::OutputDelivered)]
+        );
+    }
+
+    #[test]
+    fn retries_after_output_when_opted_in() {
         let policy = RetryPolicy {
             retry_after_output: true,
             ..fast()
         };
-        let result = policy
-            .run(
-                |attempt| async move {
-                    attempt.mark_output_delivered();
-                    if attempt.number() == 1 {
-                        Err(TRANSIENT)
-                    } else {
-                        Ok(())
-                    }
-                },
-                recorder(&log),
-            )
-            .await;
-        assert_eq!(result, Ok(()));
-        assert_eq!(
-            *log.lock().expect("log lock"),
-            [
-                Seen::Retry(1, Duration::from_millis(1), DelaySource::Backoff),
-                Seen::Ok(2),
-            ]
-        );
+        assert_eq!(decisions(&policy, [(TRANSIENT, true)]), [Ok(backoff(1))]);
     }
 
     #[test]
@@ -648,11 +401,5 @@ mod tests {
             policy.backoff().collect::<Vec<_>>(),
             "a seed makes jitter reproducible"
         );
-    }
-
-    #[test]
-    fn unit_observer_compiles() {
-        fn takes<O: AttemptObserver<TestError>>(_: O) {}
-        takes(());
     }
 }

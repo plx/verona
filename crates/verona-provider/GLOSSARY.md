@@ -72,11 +72,11 @@ are in the [root glossary](../../GLOSSARY.md).
   the [Anthropic adapter](../verona-provider-anthropic/src/client.rs)
   uses a separate `RequestId` view. It tags the issuer and ID together
   for [correlation](../verona-log/GLOSSARY.md#terms) or masks the value.
-- **Retry attempt**: one try under `RetryPolicy::run`
-  (`crates/verona-provider/src/retry.rs`), reported as an `AttemptRecord`; see
+- **Retry attempt**: one send of a request under a `RetrySchedule`
+  (`crates/verona-provider/src/retry.rs`), which the caller drives; see
   [attempt](../../GLOSSARY.md#other-words-with-more-than-one-meaning). Once
-  the `OutputGate` is marked, the run stops retrying unless
-  `RetryPolicy.retry_after_output` is set.
+  output has reached the caller, `RetrySchedule::after_failure` allows no
+  retry unless `RetryPolicy.retry_after_output` is set.
 - **Admission**: `RateLimits::acquire`
   (`crates/verona-provider/src/ratelimit.rs`) queues a request under its
   `RateLimitKey` and grants a `Reservation`. `TokenBudget::for_body`

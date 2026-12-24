@@ -570,8 +570,8 @@ converts with `as_digest` and `From`, never by copying bytes.
 - **Elapsed time**: a deadline or a measured span is monotonic, not a
   `Timestamp`. Code that runs on a tokio runtime, including its blocking
   pool, reads `tokio::time::Instant`, so a test that pauses time controls
-  it, as `RetryPolicy::run` (`crates/verona-provider/src/retry.rs`) does
-  for each attempt's `elapsed`. A wait that blocks its thread on
+  it, as `AgentLoop::send_owned_with_retry` (`crates/verona-core/src/retry.rs`)
+  does for each attempt's `elapsed`. A wait that blocks its thread on
   `thread::sleep`, `recv_timeout` or a socket timeout keeps
   `std::time::Instant`, which those follow: the OAuth browser callback
   (`crates/verona-credentials/src/oauth/browser.rs`) and the credential
@@ -675,8 +675,9 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
 ### Other words with more than one meaning
 
 - **Attempt**: a scope attempt (spec 6, `AttemptId`); or one try of a
-  provider request under `RetryPolicy::run` (`Attempt`,
-  `crates/verona-provider/src/retry.rs`).
+  provider request under a `RetrySchedule`
+  (`crates/verona-provider/src/retry.rs`), which the engine records as a
+  `TransportAttempt` (`crates/verona-core/src/retry.rs`).
 - **Cache**: the provider's prompt cache, which `CacheBreakpoint`
   (`crates/verona-provider/src/request.rs`) marks and
   `crates/verona-context/src/cache.rs` places; the token count cache

@@ -156,10 +156,11 @@ impl fmt::Debug for EnvironmentHandle {
 ///
 /// ```
 /// use tokio_util::sync::CancellationToken;
-/// use verona_tools::context::{ToolContext, test_operation_id};
+/// use verona_model::id::{IdGen, OperationId, SystemIdGen};
+/// use verona_tools::context::ToolContext;
 ///
 /// let token = CancellationToken::new();
-/// let operation = test_operation_id(1);
+/// let operation: OperationId = SystemIdGen.next_id();
 /// let ctx = ToolContext::new(operation).with_cancellation(token.clone());
 /// assert_eq!(ctx.operation_id(), operation);
 /// assert!(ctx.check_cancelled().is_ok());
@@ -315,18 +316,13 @@ impl fmt::Debug for ToolContext {
     }
 }
 
-/// A fixed [`OperationId`] for tests and examples, which build a
-/// [`ToolContext`] without an engine to assign the id.
+/// A fixed [`OperationId`] for tests, which build a [`ToolContext`] without an
+/// engine to assign the id. Other crates' tests get it through the
+/// `test-support` feature.
 ///
 /// The same `n` always gives the same id, and different values of `n` give
 /// different ids, so a test can tell several operations apart.
-///
-/// ```
-/// use verona_tools::context::test_operation_id;
-///
-/// assert_eq!(test_operation_id(7), test_operation_id(7));
-/// assert_ne!(test_operation_id(7), test_operation_id(8));
-/// ```
+#[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn test_operation_id(n: u64) -> OperationId {
     SequentialIdGen::starting_at(n).next_id()
@@ -430,6 +426,12 @@ pub(crate) mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(progress);
         }
+    }
+
+    #[test]
+    fn a_test_operation_id_depends_only_on_its_number() {
+        assert_eq!(test_operation_id(7), test_operation_id(7));
+        assert_ne!(test_operation_id(7), test_operation_id(8));
     }
 
     #[test]
