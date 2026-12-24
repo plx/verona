@@ -79,7 +79,7 @@ use verona_model::id::{
     RevisionId, Seq, SessionId,
 };
 use verona_model::invocation::InvocationInput;
-use verona_model::pressure::{Measurement, PressureThresholds, ThresholdError, TokenCosts};
+use verona_model::pressure::{PressureThresholds, ThresholdError};
 use verona_model::refs::{EntryRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_model::tree::{Path, StackError};
@@ -843,18 +843,14 @@ pub fn load_item(
 pub struct FitFailure {
     /// Why the request does not fit.
     pub reason: String,
-    /// The measurement that failed, when the check measured the path. Its
-    /// tier is [`PressureTier::Hard`](verona_model::pressure::PressureTier::Hard).
-    pub measurement: Option<Measurement>,
 }
 
 impl FitFailure {
-    /// A failure with a reason and no measurement.
+    /// A failure with a reason.
     #[must_use]
     pub fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
-            measurement: None,
         }
     }
 }
@@ -1121,25 +1117,6 @@ impl RequestCosts {
             other,
             preamble,
         }
-    }
-}
-
-/// Hands the costs to [`verona_model::pressure`], whose thresholds are in
-/// billed tokens. Each baseline count is taken as billed without
-/// calibration ([`BaselineTokens::as_uncalibrated_billed`]), so a
-/// measurement made with these costs is not calibrated.
-impl TokenCosts for RequestCosts {
-    fn entry_tokens(&self, entry: &ContextEntry) -> u64 {
-        self.entries
-            .get(&entry.id())
-            .copied()
-            .unwrap_or(BaselineTokens::ZERO)
-            .as_uncalibrated_billed()
-            .get()
-    }
-
-    fn fixed_tokens(&self) -> u64 {
-        self.fixed().as_uncalibrated_billed().get()
     }
 }
 
@@ -3113,19 +3090,16 @@ mod tests {
         .expect("build");
         let omitted = OmittedBlocks::default();
         let costs = RequestCosts::count(&built.request, &omitted, &PerChar::default());
-        assert_eq!(costs.fixed_tokens(), FIXED_TOKENS);
+        assert_eq!(costs.fixed().get(), FIXED_TOKENS);
         let per_entry: Vec<u64> = fixture
             .path
             .entries()
             .into_iter()
-            .map(|entry| costs.entry_tokens(entry))
+            .map(|entry| costs.entries.get(&entry.id()).map_or(0, |t| t.get()))
             .collect();
         // The scope marker shows nothing, so it costs nothing.
         assert_eq!(per_entry, [M + 12, M + 5 + 17, 0, ACK, M + 8]);
-        assert_eq!(
-            verona_model::pressure::estimate(&fixture.path, &costs),
-            OPEN_SCOPE_TOKENS
-        );
+        assert_eq!(costs.total_tokens().get(), OPEN_SCOPE_TOKENS);
     }
 
     #[test]

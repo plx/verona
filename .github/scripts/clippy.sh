@@ -14,6 +14,10 @@ trap 'rm -f "$log"' EXIT
 if [[ -t 1 ]]; then export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}"; fi
 
 cargo clippy --workspace --all-targets "$@" -- -D warnings 2>&1 | tee "$log"
+# --all-targets turns on the features that dev-dependencies enable, such as
+# test-support. Lint the binary without them, so that code that only a test
+# helper uses is found (#1437). This lints its workspace dependencies too.
+cargo clippy -p verona-cli "$@" -- -D warnings 2>&1 | tee -a "$log"
 cargo clippy -p verona-provider-cloud --all-features --all-targets "$@" -- -D warnings 2>&1 | tee -a "$log"
 cargo clippy --workspace --all-features --all-targets "$@" -- -D warnings 2>&1 | tee -a "$log"
 # A stale ban in clippy.toml only warns, even under -D warnings.

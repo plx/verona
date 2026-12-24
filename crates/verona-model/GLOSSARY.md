@@ -73,7 +73,7 @@ in the [root glossary](../../GLOSSARY.md); this file adds this crate's words.
   `rebuild::Disposition` (`crates/verona-model/src/rebuild.rs`): why an
   entry has no place in a new epoch.
 - **Measurement**: two types. `pressure::Measurement`
-  (`crates/verona-model/src/pressure.rs`) is one path's estimated request
+  (`crates/verona-model/src/pressure.rs`) is one request's estimated
   size against `PressureThresholds`, with its `PressureTier`: `fits`,
   `soft` or `hard`. `policy::Measurement`
   (`crates/verona-model/src/policy.rs`) is a value derived from the journal
