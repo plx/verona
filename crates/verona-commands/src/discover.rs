@@ -1,7 +1,8 @@
-//! Discover local command definitions in the user and project directories (#180).
+//! Discover local command definitions in the user and project directories (#180, #1276).
 
-use crate::agent::{self, Agent};
-use crate::command::{self, Command};
+use crate::agent::{Agent, AgentError};
+use crate::claude::ClaudeImportError;
+use crate::command::{Command, CommandError};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -64,19 +65,86 @@ pub enum Cause {
     Io(#[from] io::Error),
     /// File was readable but its definition was invalid.
     #[error(transparent)]
-    Definition(#[from] command::CommandError),
+    Definition(#[from] CommandError),
     /// A named agent file has invalid metadata or prompt.
     #[error(transparent)]
-    Agent(#[from] agent::AgentError),
+    Agent(#[from] AgentError),
     /// A Claude command or subagent includes malformed or unsupported behavior.
     #[error(transparent)]
-    Claude(#[from] crate::claude::ClaudeImportError),
+    Claude(#[from] ClaudeImportError),
     /// The source resolves outside the user configuration or project boundary.
     #[error("command source resolves outside its discovery boundary")]
     Outside,
     /// The source cannot be read as a regular Markdown file.
     #[error("expected a regular command file")]
     NotFile,
+}
+
+impl Cause {
+    /// Why the source was skipped, without the value of any field.
+    ///
+    /// The error's own message can quote a value, such as the name of a model,
+    /// or show an excerpt of the file. This text has only the names of fields
+    /// and a line number. A field's name is still text from the file, so escape
+    /// it for a terminal.
+    #[must_use]
+    pub fn without_values(&self) -> String {
+        match self {
+            Self::Io(error) => error.to_string(),
+            Self::Outside => "resolves outside the project or user directory that holds it".into(),
+            Self::NotFile => "not a regular file".into(),
+            Self::Definition(error)
+            | Self::Agent(AgentError::Format(error))
+            | Self::Claude(ClaudeImportError::Format(error)) => match error {
+                CommandError::Name => "the file name is not a valid name".into(),
+                CommandError::Delimiter(_) => error.to_string(),
+                CommandError::Yaml(error) => yaml_without_values(error),
+                CommandError::Empty(field) => empty(field),
+                CommandError::Contract(_) => "invalid field result_contract".into(),
+                CommandError::Template(_) => "invalid template".into(),
+            },
+            Self::Agent(AgentError::Yaml(error)) | Self::Claude(ClaudeImportError::Yaml(error)) => {
+                yaml_without_values(error)
+            }
+            Self::Agent(AgentError::Empty(field)) => empty(field),
+            Self::Claude(ClaudeImportError::Field(field)) => {
+                format!("missing or invalid field {field}")
+            }
+            Self::Claude(ClaudeImportError::Unsupported(names)) => {
+                format!("Verona does not support {}", names.join(", "))
+            }
+            Self::Claude(ClaudeImportError::Model(_)) => {
+                "the field model names a model that Verona does not know".into()
+            }
+            Self::Claude(ClaudeImportError::DeniedTool(_)) => {
+                "the field disallowedTools names a tool that Verona does not know".into()
+            }
+            // The message names the unrecognized field and the limit.
+            Self::Claude(error @ ClaudeImportError::Misspelled { .. }) => error.to_string(),
+        }
+    }
+}
+
+fn empty(field: &str) -> String {
+    format!("{field} must contain non-whitespace text")
+}
+
+fn yaml_without_values(error: &serde_saphyr::Error) -> String {
+    use serde_saphyr::Error;
+    let reason = match error.without_snippet() {
+        Error::SerdeUnknownField { field, .. } => format!("unrecognized field {field}"),
+        // Its location is the whole front matter.
+        Error::SerdeMissingField { field, .. } => return format!("missing field {field}"),
+        // The repeated name can belong to a mapping inside a value.
+        Error::DuplicateMappingKey { .. } => "repeated field".into(),
+        // Other messages can quote a value.
+        _ => "invalid front matter".into(),
+    };
+    match error.location() {
+        // The front matter starts on the second line of the file.
+        Some(at) => format!("{reason} at line {}", at.line() + 1),
+        None => reason,
+    }
 }
 
 /// Discovers immediate Markdown files in `.verona/commands` and the user
