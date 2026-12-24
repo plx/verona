@@ -191,8 +191,21 @@ fn checks() -> Result<Registry, Box<dyn Error>> {
 The command gets empty stdin and only explicitly configured environment
 entries. Exit 0 accepts the candidate. A nonzero exit requests another
 turn with the status and up to 4 KiB of combined diagnostics. Launch
-errors, signals and timeouts fail the operation without forcing a turn.
-Verification skips other stop reasons.
+errors, signals, timeouts and the exit statuses 126 and 127 fail the
+operation without forcing a turn. Verification skips other stop reasons.
+
+A shell exits with 127 when it cannot find a command and with 126 when it
+cannot run one. So a wrong path in the settings costs no extra turn, and the
+log gets a [warning](../../docs/configuration.md#when-a-hook-fails). This also
+applies when the check itself starts and then ends with one of these statuses,
+for example because a tool that it calls is not installed. To report a failed
+check, exit with another status.
+
+Verona does not look for a missing script in the output, because a real check
+can print `No such file` for good reasons. An interpreter such as `python3`
+exits with 2 when its script does not exist, and that requests another turn.
+To avoid this, make the script executable, start it with a `#!` line and set
+its own path as the command.
 
 The default allowance is one extra turn per run, shared by all stop
 handlers. Zero allows observations only. The model invocation guard and

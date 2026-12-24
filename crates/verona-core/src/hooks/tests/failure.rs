@@ -137,6 +137,25 @@ async fn a_missing_stop_script_warns_in_its_own_words_without_its_path() {
     assert_warns(hook, failure, record).await;
 }
 
+/// The shell writes the path to its error output (#1417).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_that_the_shell_cannot_run_warns_with_its_status_and_not_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join(PRIVATE);
+    // A new file has no right to run.
+    let file = dir.path().join(format!("{PRIVATE}-file"));
+    std::fs::write(&file, PRIVATE).unwrap();
+    for (path, failure) in [
+        (missing, "exited with status 127"),
+        (file, "exited with status 126"),
+    ] {
+        let line = CommandSpec::shell(format!("'{}'", path.display()));
+        let check = VerifyUntilGreen::new(line.timeout(Duration::from_secs(20))).unwrap();
+        assert_warns(Arc::new(check), failure, "could not run verification").await;
+    }
+}
+
 /// Nothing else tells the person that the program of a hook without `args`
 /// does not exist (#1366).
 #[cfg(unix)]
