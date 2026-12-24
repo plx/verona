@@ -2,7 +2,7 @@
 //! a session that already has a preamble replays it (#1282). The preamble of a
 //! child is for the model that the child starts on (#1294), and so is the
 //! preamble of a session that a client starts on a server (#1329). A Claude agent with
-//! `disallowedTools` loses only those (#1328).
+//! `disallowedTools` loses only those (#1328, #1383).
 
 use super::catalog_resume::resume_and_send;
 use super::search_epoch::{check, later_epochs};
@@ -1034,8 +1034,10 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
         ("anthropic", LOCAL, "Edit", edit),
         ("anthropic", LOCAL, "archive_load", &["archive_load"]),
         ("anthropic", LOCAL, "load_skill", &["load_skill"]),
+        ("anthropic", LOCAL, "Skill", &["load_skill"]),
         ("anthropic", LOCAL, "call_tool", &["call_tool"]),
         ("anthropic", LOCAL, "tool_search", &["tool_search"]),
+        ("anthropic", LOCAL, "ToolSearch", &["tool_search"]),
         ("anthropic", LOCAL, "[tool_search, call_tool]", neither),
         // The window of the parent's model does not matter.
         (LOCAL, LOCAL, "[tool_search, call_tool]", neither),
@@ -1091,6 +1093,35 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
         );
         let refused = skill.contains("unknown tool");
         assert_eq!(refused, denied.contains(&"load_skill"), "{denial}: {skill}");
+    }
+}
+
+/// Claude Code's `Skill` and `ToolSearch` stand for Verona's tools in `tools`
+/// too (#1383). On this window Verona holds back tools that these lists leave
+/// out, so it adds `tool_search` only for the list that has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_agent_gets_the_skill_and_search_tools_that_it_lists() {
+    let steps = vec![("load_skill", json!({"name":"guide"}))];
+    let project = Project::new(json!({"task":TASK,"agent":"worker"}), steps).await;
+    project.git(&["init", "--quiet"]);
+    project.split("anthropic", LOCAL);
+    for (listed, expected) in [
+        ("Edit", &["edit", "multi_edit"][..]),
+        ("Edit, Skill", &["edit", "multi_edit", "load_skill"]),
+        (
+            "Edit, Skill, ToolSearch",
+            &["edit", "multi_edit", "load_skill", "tool_search"],
+        ),
+    ] {
+        project.restore();
+        let agent = format!("---\nname: worker\ndescription: Work\ntools: {listed}\n---\nWork.");
+        project.write(".claude/agents/worker.md", agent);
+        let (_, sent) = project.send(Start::Run, DELEGATE).await;
+        let sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
+        assert_eq!(sent[0].tools(), expected, "{listed}");
+        let (loaded, _) = &sent.last().expect("a request").results()[0];
+        let refused = loaded.contains("unknown tool");
+        assert_eq!(refused, listed == "Edit", "{listed}: {loaded}");
     }
 }
 

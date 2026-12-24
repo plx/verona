@@ -1,4 +1,4 @@
-//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276, #1328, #1371).
+//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276, #1328, #1371, #1383).
 
 mod arguments;
 mod discovery;
@@ -26,9 +26,9 @@ pub struct Sources {
     /// The Verona tools that the host registers. A deny-list without an
     /// allow-list allows these and [`Self::engine_tools`], except the denied ones.
     pub tools: BTreeSet<String>,
-    /// The tools that the engine adds itself. The importer maps a Claude Code
-    /// name, `Agent`, only to the child tools, so a deny-list can also use the
-    /// Verona names of these tools (#1328).
+    /// The tools that the engine adds itself. Claude Code has names only for
+    /// some of them, such as `Agent` and `Skill`, so a deny-list can also use
+    /// the Verona names of these tools (#1328).
     pub engine_tools: BTreeSet<String>,
     /// The models that this host resolves short names to, such as `sonnet`.
     /// [`agent()`] looks here first. A name that is not here can still be a full
@@ -64,7 +64,8 @@ pub enum ClaudeImportError {
     /// The selected model is not one that the host can resolve.
     #[error("cannot import Claude definition with unsupported model {0}")]
     Model(String),
-    /// The deny list names a tool that Verona cannot map.
+    /// The deny list names a tool that Verona cannot map, or only some uses of
+    /// `Skill` or `ToolSearch`.
     #[error("cannot import Claude definition with unsupported disallowedTools: {0}")]
     DeniedTool(String),
     /// An unrecognized field could be one that limits the command or agent.

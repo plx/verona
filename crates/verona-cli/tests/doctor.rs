@@ -1158,7 +1158,13 @@ const AGENT_FILES: &[[&str; 4]] = &[
         "project/.claude",
         "e-denied",
         "name: fixture\ndescription: Test\ndisallowedTools: private-value",
-        "skipped: the field disallowedTools names a tool that Verona does not know",
+        "skipped: the field disallowedTools names a tool, or some uses of one, that Verona cannot deny",
+    ],
+    [
+        "project/.claude",
+        "e-skill",
+        "name: fixture\ndescription: Test\ndisallowedTools: Skill(private-value)",
+        "skipped: the field disallowedTools names a tool, or some uses of one, that Verona cannot deny",
     ],
     [
         "project/.claude",
