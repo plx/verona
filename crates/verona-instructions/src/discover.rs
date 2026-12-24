@@ -1,7 +1,8 @@
 //! Owned by #60: Discover and load AGENTS.md and CLAUDE.md.
 //!
 //! Discovery decides which instruction files apply to a working directory,
-//! and in what order, without reading their contents.
+//! and in what order. It reads a file only to see that an
+//! `AGENTS.override.md` is blank, and asks the [`FileGate`] first.
 //!
 //! # Order
 //!
@@ -80,13 +81,31 @@ impl InstructionScope {
     }
 }
 
-/// An instruction file that exists and is a regular file.
+/// An instruction file that exists and is a regular file, or an import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
-    /// The file's path as discovered, under resolved directories.
+    /// The file's path as discovered: under resolved directories for a file of
+    /// the project, and under the directory that the host named for one of the
+    /// user. An import has its path as the importing file spells it, joined to
+    /// that file's directory.
     pub path: PathBuf,
-    /// Where the file came from.
+    /// Where the file came from. An import has the scope of the file that
+    /// names it.
     pub scope: InstructionScope,
+    /// The resolved path of the file whose `@` import names this one. `None`
+    /// for a file that discovery found.
+    pub importer: Option<PathBuf>,
+}
+
+impl Candidate {
+    /// A file that discovery found.
+    pub(crate) fn found(path: PathBuf, scope: InstructionScope) -> Self {
+        Self {
+            path,
+            scope,
+            importer: None,
+        }
+    }
 }
 
 /// An instruction file name that exists but could not be used.
@@ -164,7 +183,8 @@ pub struct SearchPlan {
     pub root: PathBuf,
     /// The resolved working directory.
     pub cwd: PathBuf,
-    /// The user configuration directory, if any, resolved when it exists.
+    /// The user configuration directory, if any, as the host named it. It is
+    /// not resolved, so that a [`FileGate`] sees each link on the way.
     pub user_dir: Option<PathBuf>,
 }
 
@@ -189,12 +209,10 @@ impl SearchPlan {
         let root = explicit
             .or_else(|| find_git_root(&cwd))
             .unwrap_or_else(|| cwd.clone());
-        let user_dir =
-            user_dir.map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into()));
         Ok(Self {
             root,
             cwd,
-            user_dir,
+            user_dir: user_dir.map(Path::to_path_buf),
         })
     }
 
@@ -222,25 +240,21 @@ impl SearchPlan {
         dirs
     }
 
-    /// Finds the instruction files for this plan, in load order.
-    #[must_use]
-    pub fn discover(&self) -> Discovery {
-        self.discover_ordered(&InstructionSettings::default(), &HarnessHomes::default())
-    }
-
-    pub(crate) fn discover_ordered(
+    /// Finds the instruction files for this plan, in load order. `gate` decides
+    /// whether an override may be opened to see that it is blank.
+    pub(crate) fn discover(
         &self,
         settings: &InstructionSettings,
         homes: &HarnessHomes,
+        gate: &dyn FileGate,
     ) -> Discovery {
-        let every_file = |_: &Candidate| Verdict::Load;
         let mut seen = HashSet::new();
         let mut discovery = Discovery::default();
         for family in settings.precedence.file_names() {
             let user = match family {
                 AGENTS_MD if settings.sources.codex => {
                     let codex = homes.codex.as_deref();
-                    codex.map(|dir| (dir, agents_name(dir, InstructionScope::User, &every_file)))
+                    codex.map(|dir| (dir, agents_name(dir, InstructionScope::User, gate)))
                 }
                 CLAUDE_MD if settings.sources.claude => {
                     homes.claude.as_deref().map(|dir| (dir, CLAUDE_MD))
@@ -272,7 +286,7 @@ impl SearchPlan {
             );
         }
         for dir in self.project_dirs() {
-            probe_project(&dir, settings, &every_file, &mut seen, &mut discovery);
+            probe_project(&dir, settings, gate, &mut seen, &mut discovery);
         }
         discovery
     }
@@ -378,7 +392,7 @@ fn agents_name(dir: &Path, scope: InstructionScope, gate: &dyn FileGate) -> &'st
     match probe(&path) {
         Probe::Absent => AGENTS_MD,
         Probe::File(_) => {
-            let file = Candidate { path, scope };
+            let file = Candidate::found(path, scope);
             let opened = gate.verdict(&file) == Verdict::Load;
             if opened && matches!(is_blank(&file.path), Ok(true)) {
                 AGENTS_MD
@@ -449,7 +463,7 @@ fn probe_names(
         match probe(&path) {
             Probe::Absent => {}
             Probe::File(resolved) => {
-                let root = Candidate { path, scope };
+                let root = Candidate::found(path, scope);
                 out.roots.push(root.clone());
                 if seen.insert(resolved) {
                     out.files.push(root);

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use verona_instructions::{
     Candidate, InstructionFile, InstructionLoad, InstructionLoader, InstructionScope,
-    InstructionSnapshot, SkippedFile, Truncation, Verdict, digest_bytes,
+    InstructionSnapshot, LoadError, SkippedFile, Truncation, Verdict, digest_bytes,
 };
 use verona_types::ByteSize;
 
@@ -51,6 +51,22 @@ fn paths(snapshot: &InstructionSnapshot) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The gate that lets every file through.
+fn every_file(_: &Candidate) -> Verdict {
+    Verdict::Load
+}
+
+/// The files at the start, without the rest of the record.
+trait Load {
+    fn load(&self) -> Result<InstructionSnapshot, LoadError>;
+}
+
+impl Load for InstructionLoader {
+    fn load(&self) -> Result<InstructionSnapshot, LoadError> {
+        Ok(self.load_at_start(&every_file)?.snapshot)
+    }
+}
+
 /// What a session with `loads` loads when it reaches `path`, with a gate that
 /// lets every file through.
 fn reach(
@@ -58,7 +74,6 @@ fn reach(
     path: impl AsRef<Path>,
     loads: &[InstructionLoad],
 ) -> Option<InstructionLoad> {
-    let every_file = |_: &Candidate| Verdict::Load;
     loader
         .load_reached(path.as_ref(), loads, &every_file)
         .expect("load reached")
@@ -241,6 +256,7 @@ fn stored_truncation_and_snapshot_keep_their_bytes() {
     let file = Candidate {
         path: PathBuf::from("AGENTS.md"),
         scope: InstructionScope::Project,
+        importer: None,
     };
     let snapshot =
         InstructionSnapshot::assemble(vec![(file, "ééé".as_bytes().to_vec())], vec![], 5);
@@ -423,7 +439,7 @@ fn a_reached_path_loads_each_new_file_outermost_first() {
     let inner = tmp.write("crates/x/AGENTS.md", "crate x\n");
     tmp.write("crates/x/src/lib.rs", "\n");
     let loader = InstructionLoader::new(tmp.path());
-    let start = [loader.load_at_start().expect("load")];
+    let start = [loader.load_at_start(&every_file).expect("load")];
     assert_eq!(
         paths(&start[0].snapshot),
         std::slice::from_ref(&root_agents)
@@ -471,7 +487,7 @@ fn a_file_that_the_gate_skips_is_reported_and_its_imports_are_not_followed() {
     let two = tmp.write("sub/two.md", "two\n");
     tmp.write("sub/three.md", "three\n");
     let loader = InstructionLoader::new(tmp.path());
-    let start = [loader.load_at_start().unwrap()];
+    let start = [loader.load_at_start(&every_file).unwrap()];
     let asked = std::cell::RefCell::new(Vec::new());
     let gate = |file: &Candidate| {
         asked.borrow_mut().push(file.path.clone());
@@ -504,7 +520,7 @@ fn a_skipped_instruction_file_is_loaded_once_it_can_be() {
     let agents = tmp.write("sub/AGENTS.md", "sub agents\n");
     let claude = tmp.write("sub/CLAUDE.md", "sub claude\n");
     let loader = InstructionLoader::new(tmp.path());
-    let mut loads = vec![loader.load_at_start().unwrap()];
+    let mut loads = vec![loader.load_at_start(&every_file).unwrap()];
     let gate = |file: &Candidate| {
         if file.path == agents {
             let reason = "not this one".into();
@@ -534,7 +550,7 @@ fn an_override_that_the_gate_skips_is_not_opened_and_agents_md_stays_unused() {
     let agents = tmp.write("sub/AGENTS.md", "sub agents\n");
     let blank = tmp.write("sub/AGENTS.override.md", " \n");
     let loader = InstructionLoader::new(tmp.path());
-    let start = [loader.load_at_start().unwrap()];
+    let start = [loader.load_at_start(&every_file).unwrap()];
     let found = reach(&loader, "sub", &start).expect("new files");
     assert_eq!(paths(&found.snapshot), [agents]);
     let gate = |file: &Candidate| {
@@ -553,6 +569,93 @@ fn an_override_that_the_gate_skips_is_not_opened_and_agents_md_stays_unused() {
     assert_eq!(found.snapshot.skipped, [skipped]);
 }
 
+/// The start asks about each file as a later load does, about the user's too,
+/// and says which file names an import.
+#[test]
+fn the_gate_decides_about_each_file_at_the_start() {
+    use verona_instructions::layouts::HarnessHomes;
+
+    let tmp = TempRoot::new();
+    let blank = tmp.write("home/.codex/AGENTS.override.md", " \n");
+    tmp.write("home/.codex/AGENTS.md", "replaced\n");
+    let user = tmp.write("home/.claude/CLAUDE.md", "user @notes.md\n");
+    let notes = tmp.write("home/.claude/notes.md", "notes\n");
+    let agents = tmp.write("repo/AGENTS.override.md", "\n");
+    let claude = tmp.write("repo/CLAUDE.md", "claude @one.md\n");
+    let one = tmp.write("repo/one.md", "one @two.md\n");
+    let two = tmp.write("repo/two.md", "two\n");
+    let asked = std::cell::RefCell::new(Vec::new());
+    let gate = |file: &Candidate| {
+        asked.borrow_mut().push(file.clone());
+        if [&blank, &notes, &agents, &two].contains(&&file.path) {
+            let reason = "not this one".into();
+            Verdict::Skip { reason }
+        } else {
+            Verdict::Load
+        }
+    };
+    let loader = InstructionLoader::new(tmp.path().join("repo"))
+        .with_harness_homes(HarnessHomes::under(tmp.path().join("home")));
+    let load = loader.load_at_start(&gate).unwrap();
+    assert_eq!(
+        paths(&load.snapshot),
+        [&user, &claude, &one].map(Clone::clone)
+    );
+    assert_eq!(load.names, [user.clone(), claude.clone()]);
+    let skipped: Vec<_> = load
+        .snapshot
+        .skipped
+        .iter()
+        .map(|file| &file.path)
+        .collect();
+    assert_eq!(skipped, [&blank, &notes, &agents, &two]);
+
+    let (person, project) = (InstructionScope::User, InstructionScope::Project);
+    let file = |path: &Path, scope, importer: Option<&Path>| Candidate {
+        path: path.to_owned(),
+        scope,
+        importer: importer.map(Path::to_owned),
+    };
+    let expected = [
+        // Whether an override is blank takes opening it.
+        file(&blank, person, None),
+        file(&agents, project, None),
+        file(&blank, person, None),
+        file(&user, person, None),
+        file(&notes, person, Some(&user)),
+        file(&agents, project, None),
+        file(&claude, project, None),
+        file(&one, project, Some(&claude)),
+        file(&two, project, Some(&one)),
+    ];
+    assert_eq!(asked.into_inner(), expected);
+}
+
+/// The text goes by the name that let it in, and not by an earlier one for the
+/// same file that the gate skipped.
+#[cfg(unix)]
+#[test]
+fn a_name_that_the_gate_skips_does_not_stand_for_the_text() {
+    let tmp = TempRoot::new();
+    let claude = tmp.write("project/CLAUDE.md", "project rules\n");
+    tmp.mkdir("user");
+    let alias = tmp.path().join("user/CLAUDE.md");
+    std::os::unix::fs::symlink(&claude, &alias).unwrap();
+    let gate = |file: &Candidate| match file.scope {
+        InstructionScope::User => Verdict::Skip {
+            reason: "not this one".into(),
+        },
+        InstructionScope::Project => Verdict::Load,
+    };
+    let loader =
+        InstructionLoader::new(tmp.path().join("project")).with_user_dir(tmp.path().join("user"));
+    let load = loader.load_at_start(&gate).unwrap();
+    assert_eq!(paths(&load.snapshot), std::slice::from_ref(&claude));
+    assert_eq!(load.snapshot.files[0].scope, InstructionScope::Project);
+    assert_eq!(load.names, [claude]);
+    assert_eq!(load.snapshot.skipped[0].path, alias);
+}
+
 /// The names of a load are followed once, so an import that did not fit then
 /// does not come in when the same directory is reached again.
 #[test]
@@ -565,7 +668,7 @@ fn reaching_a_directory_again_does_not_retry_an_import_that_did_not_fit() {
     let one = tmp.write("sub/inner/one", &"1".repeat(30));
     let two = tmp.write("sub/inner/two", &"2".repeat(30));
     let loader = InstructionLoader::new(tmp.path()).with_cap_bytes(50);
-    let mut loads = vec![loader.load_at_start().unwrap()];
+    let mut loads = vec![loader.load_at_start(&every_file).unwrap()];
     assert!(loads[0].snapshot.contains(&a) && !loads[0].snapshot.contains(&b));
     assert_eq!(reach(&loader, "sub/file", &loads), None);
     let found = reach(&loader, "sub/inner/file", &loads).unwrap();
@@ -588,7 +691,7 @@ fn the_files_of_a_stored_load_are_known_in_another_checkout() {
     write(&old);
     let inner = write(&new);
     let loader = InstructionLoader::new(old.path());
-    let mut loads = vec![loader.load_at_start().unwrap()];
+    let mut loads = vec![loader.load_at_start(&every_file).unwrap()];
     loads.push(reach(&loader, "sub/file", &loads).unwrap());
     assert_eq!(loads[1].snapshot.files.len(), 2);
     assert_eq!(loads[1].snapshot.skipped.len(), 1);
@@ -613,7 +716,7 @@ fn a_broken_file_in_a_reached_directory_is_reported_once() {
     let dangling = tmp.path().join("child/AGENTS.md");
     symlink(tmp.path().join("missing"), &dangling).expect("symlink");
     let loader = InstructionLoader::new(tmp.path());
-    let mut loads = vec![loader.load_at_start().expect("load")];
+    let mut loads = vec![loader.load_at_start(&every_file).expect("load")];
 
     let found = reach(&loader, "child/new.rs", &loads).expect("a skipped record");
     assert!(found.snapshot.is_empty());
@@ -655,7 +758,7 @@ fn a_later_load_respects_precedence_and_excludes_loaded_imports() {
         precedence: Precedence::AgentsLast,
         ..InstructionSettings::default()
     });
-    let start = [loader.load_at_start().unwrap()];
+    let start = [loader.load_at_start(&every_file).unwrap()];
     assert_eq!(paths(&start[0].snapshot), [root, shared, agents]);
     let later = reach(&loader, tmp.path().join("sub/file.rs"), &start).unwrap();
     assert_eq!(paths(&later.snapshot), [sub_claude, sub_agents]);
@@ -780,7 +883,7 @@ fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports()
     let big = tmp.write("big", &"x".repeat(25));
     tmp.write("sub/CLAUDE.md", "@../d @../big");
     let loader = InstructionLoader::new(tmp.path()).with_cap_bytes(30);
-    let start = [loader.load_at_start().unwrap()];
+    let start = [loader.load_at_start(&every_file).unwrap()];
     let startup = &start[0].snapshot;
     assert!(startup.skipped.iter().any(|s| s.reason.contains("4 hops")));
     assert!(
@@ -839,7 +942,7 @@ fn touching_an_imported_claude_file_promotes_it_to_a_fresh_discovery_root() {
     tmp.write("sub/CLAUDE.md", "@rules");
     let rules = tmp.write("sub/rules", "Deep instructions");
     let loader = InstructionLoader::new(tmp.path());
-    let mut loads = vec![loader.load_at_start().unwrap()];
+    let mut loads = vec![loader.load_at_start(&every_file).unwrap()];
     assert!(!loads[0].snapshot.contains(&rules));
     let fresh = reach(&loader, "sub/file.rs", &loads).unwrap();
     assert_eq!(paths(&fresh.snapshot), [rules]);
@@ -881,7 +984,7 @@ fn a_new_claude_alias_can_expand_previously_loaded_agents_content() {
     tmp.mkdir("sub");
     symlink(old, tmp.path().join("sub/CLAUDE.md")).unwrap();
     let loader = InstructionLoader::new(tmp.path());
-    let mut loads = vec![loader.load_at_start().unwrap()];
+    let mut loads = vec![loader.load_at_start(&every_file).unwrap()];
     assert_eq!(loads[0].snapshot.skipped, vec![]);
     assert!(!loads[0].snapshot.contains(&rules));
     let fresh = reach(&loader, "sub/touched.rs", &loads).unwrap();
@@ -989,7 +1092,7 @@ fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_an
     let nested = tmp.write("repo/sub/.claude/CLAUDE.md", "@notes.md");
     let note = tmp.write("repo/sub/.claude/notes.md", "nested note");
     let loader = InstructionLoader::new(&root).with_harness_homes(HarnessHomes::under(&home));
-    let start = [loader.load_at_start().unwrap()];
+    let start = [loader.load_at_start(&every_file).unwrap()];
     let snapshot = &start[0].snapshot;
     for file in [&global, &user, &local_rule, &override_path] {
         assert!(snapshot.contains(file), "{file:?}");
@@ -1012,7 +1115,7 @@ fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_an
         },
         ..Default::default()
     });
-    let start = [loader.load_at_start().unwrap()];
+    let start = [loader.load_at_start(&every_file).unwrap()];
     assert_eq!(paths(&start[0].snapshot), [ordinary]);
     assert_eq!(reach(&loader, root.join("sub/next.txt"), &start), None);
 }
@@ -1113,7 +1216,7 @@ fn an_already_loaded_hidden_instruction_still_allows_a_new_parent_instruction() 
     tmp.mkdir(".git");
     tmp.write("sub/.claude/CLAUDE.md", "sub rules");
     let loader = InstructionLoader::new(tmp.path().join("sub"));
-    let start = [loader.load_at_start().unwrap()];
+    let start = [loader.load_at_start(&every_file).unwrap()];
     let new = tmp.write("AGENTS.md", "new parent rules");
     let fresh = reach(&loader, "next.rs", &start).unwrap();
     assert_eq!(paths(&fresh.snapshot), [new]);

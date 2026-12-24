@@ -30,7 +30,7 @@
 //! those values, so the same files at the same paths always give the same
 //! digest.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -232,17 +232,17 @@ pub struct InstructionLoad {
     pub snapshot: InstructionSnapshot,
 }
 
-/// Decides about each file that [`InstructionLoader::load_reached`] finds.
+/// Decides about each file that an [`InstructionLoader`] finds.
 ///
-/// The files come from a directory that the session reached by itself, so the
-/// host has not looked at them. A closure that takes the file is a gate too.
+/// Most of the files come from a checkout, which nobody has to have looked at,
+/// so a file can lead to anything on the disk. A closure that takes the file is
+/// a gate too.
 pub trait FileGate {
-    /// Whether to load `file`, which is an instruction file or an import. An
-    /// import has its path as the importing file spells it, joined to that
-    /// file's directory.
+    /// Whether to load `file`, which is an instruction file or an import.
     ///
     /// The loader asks before it opens the file and acts on the answer
-    /// alone. It neither shows a skipped file nor follows its imports.
+    /// alone. It neither shows a skipped file nor follows its imports. Text
+    /// that is loaded already can get another name without a question.
     fn verdict(&self, file: &Candidate) -> Verdict;
 }
 
@@ -309,11 +309,17 @@ pub enum LoadError {
 /// Loads instruction files for a working directory.
 ///
 /// ```no_run
-/// use verona_instructions::InstructionLoader;
+/// use verona_instructions::{Candidate, InstructionLoader, InstructionScope, Verdict};
 ///
+/// // The engine's own gate asks what the `read` tool may read.
+/// let gate = |file: &Candidate| match file.scope {
+///     InstructionScope::User => Verdict::Load,
+///     InstructionScope::Project => Verdict::Skip { reason: "not reviewed".into() },
+/// };
 /// let snapshot = InstructionLoader::new("/work/repo/crate")
 ///     .with_user_dir("/home/me/.config/verona")
-///     .load()?;
+///     .load_at_start(&gate)?
+///     .snapshot;
 /// println!("{} ({} files)", snapshot.digest.to_prefixed(), snapshot.files.len());
 /// # Ok::<(), verona_instructions::LoadError>(())
 /// ```
@@ -406,29 +412,20 @@ impl InstructionLoader {
         )?)
     }
 
-    /// Discovers and reads the instruction files for the working directory.
+    /// Discovers and reads the instruction files for the working directory,
+    /// with the record that a session keeps for its later loads. `gate`
+    /// decides about each file before it is opened.
     ///
-    /// A file that cannot be read is recorded in
+    /// A file that the gate skips or that cannot be read is recorded in
     /// [`InstructionSnapshot::skipped`] rather than failing the load.
     ///
     /// # Errors
     ///
     /// Returns an error if the working directory cannot be resolved.
-    pub fn load(&self) -> Result<InstructionSnapshot, LoadError> {
-        Ok(self.load_at_start()?.snapshot)
-    }
-
-    /// Loads what [`load`](Self::load) does, with the record that a session
-    /// keeps for its later loads.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the working directory cannot be resolved.
-    pub fn load_at_start(&self) -> Result<InstructionLoad, LoadError> {
+    pub fn load_at_start(&self, gate: &dyn FileGate) -> Result<InstructionLoad, LoadError> {
         let plan = self.plan()?;
-        let discovery = plan.discover_ordered(&self.import_settings, &self.harness_homes);
-        let every_file = |_: &Candidate| Verdict::Load;
-        let (names, snapshot) = self.read(&plan, discovery, HashSet::new(), &every_file);
+        let discovery = plan.discover(&self.import_settings, &self.harness_homes, gate);
+        let (names, snapshot) = self.read(&plan, discovery, HashSet::new(), gate);
         Ok(InstructionLoad {
             directory: plan.cwd.clone(),
             names,
@@ -466,11 +463,11 @@ impl InstructionLoader {
         (names, snapshot)
     }
 
-    /// The files outside the project that the host lets an import name, by
-    /// their resolved paths. One that is not there is left out.
-    #[must_use]
-    pub fn external_files(&self) -> BTreeSet<PathBuf> {
-        self.import_settings.external_files()
+    /// The files outside the project that the host lets an instruction file
+    /// lead to, as the host names them. An entry that is not absolute counts
+    /// for nothing and is left out.
+    pub fn external_imports(&self) -> impl Iterator<Item = &Path> {
+        self.import_settings.listed()
     }
 
     /// Loads the instruction files that apply to `path`, a file or directory

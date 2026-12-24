@@ -27,11 +27,14 @@ to `verona-instructions`.
 - The crate reads no process environment: the caller passes the home and
   harness directories (`HarnessHomes::under`, `with_claude_dir` and
   `with_codex_dir`).
-- `InstructionLoader::load_reached` asks its `FileGate` before it opens each
-  new file, a discovered one or an import (`Reader::visit`, `src/imports.rs`),
-  and before it looks whether an override is blank (`agents_name`,
-  `src/discover.rs`). A file that the gate skips is reported, and its imports
-  are not followed.
+- `InstructionLoader::load_at_start` and `load_reached` ask their `FileGate`
+  before they open each file, a discovered one or an import (`Reader::visit`,
+  `src/imports.rs`), and before they look whether an override is blank
+  (`agents_name`, `src/discover.rs`). A file that the gate skips is reported,
+  its imports are not followed, and its name does not stand for text that came
+  in by another one. No public function reads a file without a gate (#1385).
+- The gate can only judge what it is told. A `Candidate` keeps the links in its
+  path, also those of a user directory, and names the file that imports it.
 - A session loads nothing twice. What it has is known by the names and files
   of its earlier `InstructionLoad`s, taken below the current project root. The
   name of a skipped file is not among them, so the file is tried again. A

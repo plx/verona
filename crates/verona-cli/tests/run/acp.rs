@@ -297,6 +297,34 @@ async fn editor_can_approve_an_actual_tool_see_its_diff_and_reload_the_saved_ses
     restored.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_editor_session_goes_without_files_that_read_could_not_show_unasked() {
+    use super::serve::startup_instructions::{check, plant};
+
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let fixture = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    plant(&fixture.root, outside.path());
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let opened = editor
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await;
+    let prompt = json!([{"type":"text","text":"Greet me."}]);
+    let prompt = json!({"sessionId":opened["sessionId"],"prompt":prompt});
+    editor.request(3, "session/prompt", prompt).await;
+    editor.close().await;
+    let requests = provider.received_requests().await.unwrap();
+    check(&requests[0].body_json().unwrap());
+}
+
 #[tokio::test]
 async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() {
     let provider = write_provider(1).await;

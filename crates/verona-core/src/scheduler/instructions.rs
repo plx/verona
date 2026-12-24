@@ -1,20 +1,43 @@
-//! Loads the instruction files of the directories that a session reaches
-//! after its start.
+//! Loads the instruction files of a session: those that it starts with, and
+//! those of the directories that it reaches later.
 //!
-//! Owned by #797: Nested instruction files.
+//! Owned by #797: Nested instruction files. The check on what may load is from
+//! #1385.
 //!
 //! A session starts with the instruction files from the project root down to
-//! its working directory, in its preamble. When one of its tools uses a path
+//! its working directory, in its preamble
+//! ([`SchedulerConfig::load_instructions`]). When one of its tools uses a path
 //! below another directory, the files that apply there join the context.
+//!
+//! # What may load
+//!
+//! [`Access`] decides, for both loads. The files come from the checkout, which
+//! nobody has to trust first, so one of them can be a link to any file on the
+//! disk or import one. The text goes to the provider without a question.
+//!
+//! - A file from the checkout, and each file that it imports, loads only if
+//!   the `read` tool could read it without asking anyone ([`UnaskedReads`],
+//!   and the ignore files). Each hop of a link counts. Trust in the workspace
+//!   makes no difference.
+//! - At the start the whole project counts as readable, because a session in a
+//!   subdirectory follows the files above it too. The rules and the ignore
+//!   files of the project hold there. Later only the working directory does.
+//!   Otherwise the model could write an instruction file that imports what
+//!   `read` refuses to show it.
+//! - A file that the host names loads whatever `read` may do: the user's own
+//!   files with their imports, and the files in `external_imports`. Each can be
+//!   a link, as long as the checkout has no say in where it leads. A file of
+//!   the user counts as one of the checkout from the first name on the way that
+//!   lies in the project. So nothing in a checkout passes for the user's when
+//!   the project is the home directory, for example.
+//! - Known credentials are taken out of the text, as they are out of what a
+//!   tool returns.
+//!
+//! # Later loads
 //!
 //! - **Trigger.** A successful call of a built-in file tool, by the canonical
 //!   path that the path policy allowed ([`AgentLoop::reached_by`]). The files
 //!   load before the next request is prepared.
-//! - **Trust.** The files come from the checkout, like those at the start,
-//!   and load under the same rules. An import stays in the project unless the
-//!   host lists the file. On top of that, a file loads only if the `read` tool
-//!   could read it without asking anyone ([`Access`]). Known credentials are
-//!   taken out of the text, as they are out of what a tool returns.
 //! - **Decision.** [`decide`] alone says whether a file that may be read is
 //!   loaded.
 //! - **Record.** Each load is a `snapshot.recorded` event with its
@@ -36,8 +59,11 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use verona_exec::env::Roots;
-use verona_instructions::{Candidate, FileGate, InstructionLoad, LoadError, Verdict};
+use verona_exec::env::{EnvError, Roots};
+use verona_instructions::{
+    Candidate, FileGate, InstructionLoad, InstructionLoader, InstructionScope, InstructionSnapshot,
+    LoadError, Verdict,
+};
 use verona_model::apply::Payload;
 use verona_model::capability::{self, Manual};
 use verona_model::entry::{CapabilityAction, EntryBody, Retention};
@@ -45,16 +71,20 @@ use verona_model::event::SnapshotRecorded;
 use verona_model::id::ObjectRef;
 use verona_model::refs::ActorRef;
 use verona_model::transition::{Append, load_capability};
-use verona_permissions::paths::CheckedPath;
+use verona_permissions::matcher::MatcherError;
+use verona_permissions::paths::{
+    CheckedPath, PathPolicyError, PathViolation, first_inside, resolve,
+};
 use verona_permissions::provenance::Observations;
-use verona_telemetry::init::Redact as _;
+use verona_permissions::rule::RuleSet;
+use verona_telemetry::init::{Redact as _, SecretList};
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolResult;
 use verona_tools_fs::visibility::{AgentAccess, PathVisibility};
 use verona_tools_patch::tool::PatchAccess;
 
-use super::file_changes::UnaskedReads;
-use super::{AgentLoop, Arc, LSP, LoopError, Pending, ToolInfo};
+use super::reads::{NotUnasked, UnaskedReads};
+use super::{AgentLoop, Arc, LSP, LoopError, Pending, ScheduleError, SchedulerConfig, ToolInfo};
 use crate::api::blocking;
 use crate::controls::{SettingsError, read_object};
 use crate::session::{EventDraft, Session, SessionError};
@@ -89,20 +119,141 @@ fn decide(_file: &Candidate) -> Verdict {
     Verdict::Load
 }
 
-/// Puts what the model may read in front of [`decide`].
+/// Why the instruction files of a session could not be looked for.
+#[derive(Debug, thiserror::Error)]
+pub enum InstructionError {
+    /// The working directory could not be resolved.
+    #[error(transparent)]
+    Load(#[from] LoadError),
+    /// A permission rule could not be compiled.
+    #[error(transparent)]
+    Rules(#[from] MatcherError),
+    /// An execution root could not be protected.
+    #[error(transparent)]
+    Paths(#[from] PathPolicyError),
+    /// The project root is not one that the model can have.
+    #[error(transparent)]
+    Root(#[from] EnvError),
+}
+
+impl SchedulerConfig {
+    /// Loads the instruction files that a new session starts with, for
+    /// [`RequestPreamble::set_instructions`](crate::prepare::RequestPreamble::set_instructions).
+    /// It needs no session, so a host can also ask it which files one would
+    /// get.
+    ///
+    /// A file from the checkout, and each file that it imports, loads only if
+    /// the `read` tool could read it without asking anyone. The whole project
+    /// counts as readable for this. The user's own files and those that the
+    /// loader's settings list load in any case, unless the way to one leads
+    /// through the project. A file that is left out is among the skipped ones,
+    /// with the reason. The known credentials in [`secrets`](Self::secrets) are
+    /// taken out of the text.
+    ///
+    /// `roots` are those of the environment that the session gets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a directory cannot be resolved, or a permission
+    /// rule cannot be compiled.
+    pub fn load_instructions(
+        &self,
+        loader: &InstructionLoader,
+        roots: &Roots,
+    ) -> Result<InstructionLoad, InstructionError> {
+        let access = Access::new(self, &self.rules, loader, roots, When::Start)?;
+        let mut load = loader.load_at_start(&access)?;
+        redact(&self.secrets, &mut load.snapshot);
+        Ok(load)
+    }
+}
+
+/// When a load happens, which says how far it may read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum When {
+    /// Before the first request, with no result of a tool in the context.
+    Start,
+    /// After a call has reached a directory. Its result is in the context.
+    Reached,
+}
+
+/// What a session may load. The [module docs](self) state the rule.
 struct Access {
     reads: UnaskedReads,
     visibility: PathVisibility,
+    /// The directories whose ignore files count.
     roots: Roots,
+    /// The resolved project root.
+    project: PathBuf,
+    /// The files that the host lists, by their resolved paths.
+    listed: Vec<PathBuf>,
 }
 
 impl Access {
+    fn new(
+        config: &SchedulerConfig,
+        rules: &RuleSet,
+        loader: &InstructionLoader,
+        roots: &Roots,
+        when: When,
+    ) -> Result<Self, InstructionError> {
+        let project = loader.plan()?.root;
+        let mut roots = roots.clone();
+        let mut paths = Arc::unwrap_or_clone(config.path_policy(&roots)?);
+        let (also, observations) = match when {
+            When::Start => {
+                roots = roots.with_additional(&project)?;
+                paths = paths.admit_reads(project.clone());
+                (Some(project.as_path()), Observations::Absent)
+            }
+            When::Reached => (None, Observations::Present),
+        };
+        let listed = loader.external_imports().filter_map(|entry| {
+            // An entry that cannot be resolved names no file. Neither does one
+            // whose way leads through a link in the project, because the
+            // checkout can point that link at any file.
+            let (file, _) = resolve(entry).ok()?;
+            let entered = first_inside(entry, &project).ok()?;
+            entered.is_none_or(|name| name == file).then_some(file)
+        });
+        let listed = listed.collect();
+        let home = config.home.as_deref();
+        let reads = UnaskedReads::new(rules, home, Arc::new(paths), also, observations)?;
+        Ok(Self {
+            reads,
+            visibility: config.visibility.clone(),
+            roots,
+            project,
+            listed,
+        })
+    }
+
+    /// The name by which the checkout answers for `file`, or `None` for a file
+    /// that the host names.
+    fn name_in_checkout(&self, file: &Candidate) -> Result<Option<PathBuf>, PathViolation> {
+        let (end, _) = resolve(&file.path)?;
+        if self.listed.contains(&end) {
+            return Ok(None);
+        }
+        let importer = file.importer.as_deref();
+        match file.scope {
+            InstructionScope::Project => Ok(Some(file.path.clone())),
+            InstructionScope::User => Ok(first_inside(&file.path, &self.project)?.or_else(|| {
+                let named_there = importer.is_some_and(|by| by.starts_with(&self.project));
+                named_there.then(|| file.path.clone())
+            })),
+        }
+    }
+
     /// Why the `read` tool could not read `path` without asking. Every hop on
     /// the way to the file counts.
     fn refusal(&self, path: &Path) -> Option<String> {
         let checked = match self.reads.check(path) {
             Ok(checked) => checked,
-            Err(refusal) => return Some(refusal.reason().to_owned()),
+            Err(NotUnasked::Path(PathViolation::OutsideWorkspace { path: outside })) => {
+                return Some(self.outside(path, &outside));
+            }
+            Err(refusal) => return Some(refusal.reason()),
         };
         let route = checked.route().iter().map(PathBuf::as_path);
         let names = route.chain([checked.canonical()]);
@@ -113,14 +264,47 @@ impl Access {
             .refusal(&shown, exclusion, AgentAccess::Read, false);
         Some(refusal.to_string())
     }
+
+    /// Says that `outside`, where `path` leads or a link on the way there, is
+    /// out of reach, and what the host can do about it. Both loads say the same
+    /// about a file outside the project, so that a later one does not report it
+    /// again.
+    fn outside(&self, path: &Path, outside: &Path) -> String {
+        let place = if outside.starts_with(&self.project) {
+            "working directory"
+        } else {
+            "project"
+        };
+        let is_the_end = resolve(path).is_ok_and(|(end, _)| end == outside);
+        let outside = outside.display();
+        if is_the_end {
+            format!(
+                "{outside} is outside the {place}: list it in `external_imports`, in your own \
+                 [instructions] settings, to allow it"
+            )
+        } else {
+            format!("the way there leads through {outside}, which is outside the {place}")
+        }
+    }
 }
 
 impl FileGate for Access {
     fn verdict(&self, file: &Candidate) -> Verdict {
-        match self.refusal(&file.path) {
-            Some(reason) => Verdict::Skip { reason },
-            None => decide(file),
-        }
+        let refusal = match self.name_in_checkout(file) {
+            Ok(None) => None,
+            Ok(Some(name)) => self.refusal(&name),
+            Err(violation) => Some(NotUnasked::Path(violation).reason()),
+        };
+        refusal.map_or(Verdict::Load, |reason| Verdict::Skip { reason })
+    }
+}
+
+/// Takes the known credentials out of the text of a load. What `read` returns
+/// goes through `redact::result`, and this text does not.
+fn redact(secrets: &SecretList, snapshot: &mut InstructionSnapshot) {
+    if let Cow::Owned(clean) = secrets.redact(&snapshot.text) {
+        snapshot.text = clean;
+        snapshot.digest = snapshot.compute_digest();
     }
 }
 
@@ -262,10 +446,14 @@ impl AgentLoop {
         let Some(mut loads) = loads_in_context(&self.session)? else {
             return Ok(());
         };
+        let gate = move |file: &Candidate| match access.verdict(file) {
+            Verdict::Load => decide(file),
+            skip @ Verdict::Skip { .. } => skip,
+        };
         let found = blocking::run("the instruction files", move || {
             let known = loads.len();
             for path in reached {
-                loads.extend(loader.load_reached(&path, &loads, &access)?);
+                loads.extend(loader.load_reached(&path, &loads, &gate)?);
             }
             Ok::<_, LoadError>(loads.split_off(known))
         });
@@ -284,41 +472,27 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// What the model may read now. `None` without files on this host.
-    fn instruction_access(
-        &self,
-        loader: &verona_instructions::InstructionLoader,
-    ) -> Result<Option<Access>, LoopError> {
+    /// What the session may load now. `None` without files on this host.
+    fn instruction_access(&self, loader: &InstructionLoader) -> Result<Option<Access>, LoopError> {
         let Some(env) = self.shared_environment().filter(|env| env.has_host_files()) else {
             return Ok(None);
         };
-        let mut paths = match self.tool_paths() {
-            Ok(Some(paths)) => paths,
-            Ok(None) => return Ok(None),
-            Err(_) => {
+        let rules = self.tool_rules()?;
+        match Access::new(&self.scheduler, &rules, loader, env.roots(), When::Reached) {
+            Ok(access) => Ok(Some(access)),
+            Err(InstructionError::Rules(error)) => Err(ScheduleError::from(error).into()),
+            Err(
+                InstructionError::Load(_) | InstructionError::Paths(_) | InstructionError::Root(_),
+            ) => {
                 warn_not_searched();
-                return Ok(None);
+                Ok(None)
             }
-        };
-        for file in loader.external_files() {
-            paths = Arc::new(Arc::unwrap_or_clone(paths).admit_reads(file));
         }
-        Ok(Some(Access {
-            // The result of the call that led here is in the context by now.
-            reads: UnaskedReads::new(self, env, paths, Observations::Present)?,
-            visibility: self.scheduler.visibility.clone(),
-            roots: env.roots().clone(),
-        }))
     }
 
     /// Commits a later load: its snapshot, and the entry that shows its text.
     fn record_reached(&mut self, mut load: InstructionLoad) -> Result<(), LoopError> {
-        // What `read` returns goes through `redact::result`. This text does not,
-        // so take out the known credentials here.
-        if let Cow::Owned(clean) = self.scheduler.secrets.redact(&load.snapshot.text) {
-            load.snapshot.text = clean;
-            load.snapshot.digest = load.snapshot.compute_digest();
-        }
+        redact(&self.scheduler.secrets, &mut load.snapshot);
         let session = &self.session;
         let below = load
             .directory
