@@ -48,6 +48,8 @@
 //!   also when a type alias hides it.
 //! - R11 ([`rules::r11`], #909): only `verona-cli` builds a Tokio runtime with
 //!   `runtime::Builder`, in test code too, except at reviewed sites.
+//! - R12 ([`rules::r12`], #911): a crate's code names every dependency in the
+//!   crate's manifest, and production code names those in `[dependencies]`.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code. Every backticked `crates/...` path in
@@ -407,6 +409,11 @@ fn public_functions_return_typed_errors() {
 #[test]
 fn only_the_cli_builds_a_tokio_runtime() {
     check("R11");
+}
+
+#[test]
+fn every_dependency_is_named_by_the_code_it_serves() {
+    check("R12");
 }
 
 #[test]

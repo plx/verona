@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 /// The enforced rule families. Each has a test in main.rs, and every baseline
 /// line belongs to one. R0 has no baseline, so it is not here.
 pub(crate) const FAMILIES: &[&str] = &[
-    "R1", "R2", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "glossary",
+    "R1", "R2", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "glossary",
 ];
 
 /// Every enforced code, including rules that have no remaining debt.
