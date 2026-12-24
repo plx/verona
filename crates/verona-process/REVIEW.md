@@ -14,8 +14,10 @@ to `verona-process`.
   adds a test that fails without it.
 - Code that sends `SIGKILL` to a group sends `SIGSTOP` first, through
   `kill_group` or `begin_kill` (`crates/verona-process/src/tree.rs`). On macOS
-  that also kills the leader before the rest. Linux signals a group as one, so
-  its tests also pass without either step (#863, #1446).
+  that also kills the leader before the rest, but only in launchd's session: in
+  any other, the leader's early exit lets a process that ignores `SIGHUP` run
+  on. Linux signals a group as one, so its tests also pass without either step
+  (#863, #1446).
 - `stop_runs` kills every tree that `run` has running or is starting, and
   `run` starts nothing after it. A tree is forgotten after `run` has killed
   it and before its main process is reaped, so a reused group ID is never

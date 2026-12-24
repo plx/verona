@@ -105,8 +105,8 @@ async fn terminate_without_grace_kills_at_once() {
 #[tokio::test]
 async fn killing_a_tree_of_one_process_succeeds() {
     let dir = tempfile::tempdir().expect("scratch dir");
-    // On macOS the leader is killed ahead of its group, which can then be
-    // empty when its own turn comes (#1446).
+    // On macOS the leader can be killed ahead of its group, which can then
+    // be empty when its own turn comes (#1446).
     for round in 0..50 {
         let leader = [Leader::Session, Leader::Group][round % 2];
         let script = "echo started; exec sleep 30";
