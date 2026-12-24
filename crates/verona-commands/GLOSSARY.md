@@ -37,8 +37,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   the colon-separated name for commands.
 - **Agent definition**: `Agent` (`crates/verona-commands/src/agent.rs`), a
   child-agent profile selected by its `AgentName`: a prompt, a `role` (default `child`), an optional
-  `ModelPin`, `inherit_overrides`, and `tools`, an exact allow list.
-  `ModelPin.provider` is a `ProviderId`, a
+  `AgentModel`, `inherit_overrides`, and `tools`, an exact allow list.
+  An `AgentModel` is a `ModelPin` or the model of the parent, which only an
+  imported file can ask for. `ModelPin.provider` is a `ProviderId`, a
   [registration key](../../GLOSSARY.md#provider).
 - **Claude import**: `claude::command` and `claude::agent`
   (`crates/verona-commands/src/claude.rs`) read Claude Code files into the

@@ -1,4 +1,7 @@
 //! Real process pipes, shutdown, read-only replay and Unix clients (#295, #1066, #1071).
+#[cfg(unix)]
+#[path = "agent_model.rs"]
+mod agent_model;
 #[path = "approval_timeout.rs"]
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
