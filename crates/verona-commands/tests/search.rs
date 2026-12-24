@@ -248,6 +248,28 @@ fn a_file_with_several_links_is_one_agent_unless_the_path_names_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_link_with_a_bad_name_does_not_cost_the_file_its_other_paths() {
+    let (_temp, project) = root();
+    let agents = project.join(".claude/agents");
+    let good = agent(agents.join("good.md"), "good");
+    // An agent's file name can have no space. This path comes first.
+    let bad = agents.join("a b.md");
+    std::os::unix::fs::symlink("good.md", &bad).unwrap();
+    // This file is bad under each of its names, so one report is enough.
+    let broken = write(agents.join("x.md"), "No front matter.");
+    std::os::unix::fs::symlink("x.md", agents.join("y.md")).unwrap();
+
+    let report = find(&project, None);
+    assert_eq!(paths(&report), [good]);
+    let expected = [
+        (&*bad, "the file name is not a valid name".to_owned()),
+        (&*broken, "missing or invalid field name".to_owned()),
+    ];
+    assert_eq!(refused(&report.problems), expected);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_file_that_the_project_refuses_still_loads_for_the_user() {
     use std::os::unix::fs::symlink;
     let (_temp, home) = root();

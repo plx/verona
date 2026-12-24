@@ -287,8 +287,9 @@ pub(crate) struct Search {
     /// Each directory searched so far, and the boundary for its files. Both
     /// are canonical.
     searched: Vec<(PathBuf, PathBuf)>,
-    /// The canonical path of each file loaded so far, with its path below the
-    /// searched directory if that gives the name.
+    /// The canonical path of each file read so far, with its path below the
+    /// searched directory if that gives the name. A file whose path is no valid
+    /// name is not here.
     loaded: HashSet<(PathBuf, Option<PathBuf>)>,
 }
 
@@ -351,10 +352,20 @@ impl Search {
             let relative = path.strip_prefix(directory).map_err(|_| Cause::Outside)?;
             let relative = (self.kind != Kind::ClaudeAgent).then(|| relative.to_owned());
             let result = locate(&path, &boundary).and_then(|file| {
-                if !self.loaded.insert((file.clone(), relative)) {
+                let key = (file, relative);
+                if self.loaded.contains(&key) {
                     return Ok(());
                 }
-                load(&path, &fs::read_to_string(file)?)
+                let text = fs::read_to_string(&key.0).map_err(Cause::from);
+                let result = text.and_then(|text| load(&path, &text));
+                // Another path to the file can still have a valid name.
+                if !matches!(
+                    result,
+                    Err(Cause::Claude(ClaudeImportError::Format(CommandError::Name)))
+                ) {
+                    self.loaded.insert(key);
+                }
+                result
             });
             if let Err(cause) = result {
                 self.problems.push(Problem { path, cause });
