@@ -41,13 +41,16 @@ Shared terms, including the two command ids, and the Types table are in the
   describe, such as a server tool call.
 - **Wire mirror**: a protocol type that repeats a domain type for clients.
   Of the workspace crates, this one depends only on `verona-model`,
-  `verona-content` and `verona-types`. Three mirrors convert with `From`
+  `verona-content` and `verona-types`. Four mirrors convert with `From`
   impls here. `Effort` with `ReasoningEffort` and `PermissionMode` with
   `PermissionMode` have one each way
   (`crates/verona-protocol/src/command.rs`). `Disposition` converts from
   the model's `ClosureDisposition`, through an impl beside it
   (`crates/verona-protocol/src/event.rs`) that names every variant, so a
-  new one fails to compile. `verona-core` converts each other mirror:
+  new one fails to compile. `LineRange` holds the `LineRange` of
+  `verona-types` and converts into it
+  (`crates/verona-protocol/src/command.rs`). `verona-core` converts each
+  other mirror:
   - `ApprovalAnswer` and `RememberScope` to permissions' types
     (`crates/verona-core/src/api/approvals.rs`).
   - `StopReason`, `Usage` and `ErrorKind` from the provider's `StopReason`,

@@ -57,7 +57,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, error::ErrorChain};
+use verona_types::{ByteSize, LineNumber, error::ErrorChain};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
 use crate::glob::unless_cancelled;
@@ -803,7 +803,7 @@ impl Collector {
 
     /// Adds one line in content mode, marked `:` for a match or `-` for
     /// context.
-    fn push_line(&mut self, path: &str, number: u64, marker: char, bytes: &[u8]) -> bool {
+    fn push_line(&mut self, path: &str, number: LineNumber, marker: char, bytes: &[u8]) -> bool {
         match self.admit() {
             Admit::Full => return false,
             Admit::Skip => {
@@ -1136,9 +1136,12 @@ impl FileSink<'_> {
                 }
             };
             if self.collector.mode == OutputMode::Content
-                && !self
-                    .collector
-                    .push_line(self.path, i as u64 + 1, marker, text.as_bytes())
+                && !self.collector.push_line(
+                    self.path,
+                    LineNumber::FIRST.saturating_add(i as u64),
+                    marker,
+                    text.as_bytes(),
+                )
             {
                 self.stopped = true;
                 break;
@@ -1146,6 +1149,15 @@ impl FileSink<'_> {
         }
         Ok(())
     }
+}
+
+/// The line number that the searcher gave a result. Only content mode shows
+/// lines, and [`Search::searcher`] turns the numbers on for it. A number that
+/// is missing or 0 is a bug, so the search of the file fails.
+fn searched_line(number: Option<u64>) -> io::Result<LineNumber> {
+    number
+        .and_then(|number| LineNumber::new(number).ok())
+        .ok_or_else(|| io::Error::other("the searcher gave a line no number"))
 }
 
 impl Sink for FileSink<'_> {
@@ -1165,8 +1177,9 @@ impl Sink for FileSink<'_> {
                 Ok(true)
             }
             OutputMode::Content => {
-                let first = found.line_number().unwrap_or(0);
-                for (number, line) in (first..).zip(found.lines()) {
+                let first = searched_line(found.line_number())?;
+                for (index, line) in (0..).zip(found.lines()) {
+                    let number = first.saturating_add(index);
                     self.matching_lines += 1;
                     if !self.collector.push_line(self.path, number, ':', line) {
                         self.stopped = true;
@@ -1186,7 +1199,7 @@ impl Sink for FileSink<'_> {
         if self.cancel.is_cancelled() {
             return Ok(false);
         }
-        let number = context.line_number().unwrap_or(0);
+        let number = searched_line(context.line_number())?;
         if !self
             .collector
             .push_line(self.path, number, '-', context.bytes())
@@ -1388,6 +1401,15 @@ mod tests {
         let repo = sample_repo();
         let out = text(&tool(), &repo, json!({"pattern": "add"})).await;
         assert_eq!(out, with_one_left_out("README.md\nsrc/lib.rs\nsrc/main.rs"));
+    }
+
+    #[test]
+    fn a_searched_line_without_a_number_is_an_error() {
+        assert_eq!(searched_line(Some(1)).unwrap(), LineNumber::FIRST);
+        for number in [None, Some(0)] {
+            let error = searched_line(number).unwrap_err();
+            assert_eq!(error.to_string(), "the searcher gave a line no number");
+        }
     }
 
     #[tokio::test]

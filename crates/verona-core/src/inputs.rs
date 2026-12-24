@@ -23,7 +23,7 @@ use verona_protocol::{
     command::InputPart,
     event::{ErrorInfo, ErrorKind},
 };
-use verona_types::{LineNumber, LineRange, error::ErrorChain};
+use verona_types::error::ErrorChain;
 
 /// Resolve the content from a recorded user receipt, even after a carry.
 /// Notices and peer messages can also be rendered in the user role (#665, #666).
@@ -137,14 +137,10 @@ impl Incoming {
                     let path = path.into();
                     let mention = match lines {
                         None => Mention::Path { path },
-                        Some(lines) => {
-                            let lines = LineNumber::new(lines.start())
-                                .ok()
-                                .zip(LineNumber::new(lines.end()).ok())
-                                .and_then(|(start, end)| LineRange::new(start, end).ok())
-                                .ok_or_else(|| invalid(AttachmentError::Range.to_string()))?;
-                            Mention::Selection { path, lines }
-                        }
+                        Some(lines) => Mention::Selection {
+                            path,
+                            lines: (*lines).into(),
+                        },
                     };
                     (env, mention)
                 }
@@ -255,6 +251,7 @@ mod tests {
     use super::*;
     use verona_exec::local::LocalEnvironment;
     use verona_prompt::attachments::Origin;
+    use verona_types::{LineNumber, LineRange};
 
     fn text(incoming: &Incoming) -> String {
         incoming

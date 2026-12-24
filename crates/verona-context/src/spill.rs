@@ -59,7 +59,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_suffix, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
-use verona_types::{BaselineTokens, ByteSize, LineNumber, MediaType, ZeroLineNumber};
+use verona_types::{BaselineTokens, ByteSize, LineNumber, LineRange, MediaType, ZeroLineNumber};
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///
@@ -219,10 +219,83 @@ pub struct TruncationRecord {
     pub head_bytes: u64,
     /// Bytes kept from the end of the original.
     pub tail_bytes: u64,
-    /// The first elided line, counting from 1.
-    pub first_elided_line: u64,
-    /// The last elided line, counting from 1.
-    pub last_elided_line: u64,
+    /// The lines that were left out. They serialize as two integers of this
+    /// record, `first_elided_line` and `last_elided_line`.
+    #[serde(flatten)]
+    pub elided_lines: ElidedLines,
+}
+
+/// The lines that a truncation left out.
+///
+/// The record and the marker write them as a first and a last line. For an
+/// empty middle the last line is one less than the first, so it can be 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ElidedLineFields", into = "ElidedLineFields")]
+pub enum ElidedLines {
+    /// The elided middle holds text from each of these lines.
+    Lines(LineRange),
+    /// The elided middle is empty.
+    Empty {
+        /// The line that the tail starts on, right after the head.
+        at: LineNumber,
+    },
+}
+
+impl ElidedLines {
+    /// The lines from `first` to `last`, or none when `last` is before
+    /// `first`.
+    fn between(first: LineNumber, last: u64) -> Self {
+        LineNumber::new(last)
+            .ok()
+            .and_then(|last| LineRange::new(first, last).ok())
+            // Both errors mean a last line before the first, which is how the
+            // record and the marker write an empty middle.
+            .map_or(Self::Empty { at: first }, Self::Lines)
+    }
+}
+
+/// The two numbers that the record and the marker write for [`ElidedLines`].
+#[derive(Serialize, Deserialize)]
+struct ElidedLineFields {
+    first_elided_line: LineNumber,
+    last_elided_line: u64,
+}
+
+impl From<ElidedLines> for ElidedLineFields {
+    fn from(lines: ElidedLines) -> Self {
+        let (first, last) = match lines {
+            ElidedLines::Lines(lines) => (lines.start(), lines.end().get()),
+            ElidedLines::Empty { at } => (at, at.get() - 1),
+        };
+        Self {
+            first_elided_line: first,
+            last_elided_line: last,
+        }
+    }
+}
+
+impl TryFrom<ElidedLineFields> for ElidedLines {
+    type Error = ReversedElidedLines;
+
+    fn try_from(fields: ElidedLineFields) -> Result<Self, Self::Error> {
+        let ElidedLineFields {
+            first_elided_line: first,
+            last_elided_line: last,
+        } = fields;
+        if last < first.get() - 1 {
+            return Err(ReversedElidedLines { first, last });
+        }
+        Ok(Self::between(first, last))
+    }
+}
+
+/// The error for a recorded truncation whose last elided line is more than
+/// one line before its first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("elided lines cannot start at line {first} and end at line {last}")]
+struct ReversedElidedLines {
+    first: LineNumber,
+    last: u64,
 }
 
 /// Truncated text and the record of what was left out.
@@ -513,7 +586,11 @@ impl Spiller {
 
         // Reserve room for the largest marker this text could need: every
         // number in it is at most the original's.
-        let reserve = framed_marker(&handle, original, original.lines, original.lines, original);
+        let last_line = ElidedLines::between(
+            LineNumber::FIRST.saturating_add(original.lines.saturating_sub(1)),
+            original.lines,
+        );
+        let reserve = framed_marker(&handle, original, last_line, original);
         let reserve_size = TextSize::measure(&reserve, estimator);
         let budget_bytes = limits.max_bytes.get().saturating_sub(reserve_size.bytes);
         let budget_tokens = limits.max_tokens.saturating_sub(reserve_size.tokens);
@@ -561,20 +638,13 @@ impl Spiller {
         let tail = &text[tail_start..];
         let middle = &text[head_end..tail_start];
 
-        let first_elided_line = newlines(head) + 1;
-        let last_elided_line = if middle.is_empty() {
-            first_elided_line.saturating_sub(1)
-        } else {
-            first_elided_line + line_count(middle) - 1
-        };
-        let elided = TextSize::measure(middle, estimator);
-        let marker = framed_marker(
-            &handle,
-            elided,
-            first_elided_line,
-            last_elided_line,
-            original,
+        let whole_lines = newlines(head);
+        let elided_lines = ElidedLines::between(
+            LineNumber::FIRST.saturating_add(whole_lines),
+            whole_lines + line_count(middle),
         );
+        let elided = TextSize::measure(middle, estimator);
+        let marker = framed_marker(&handle, elided, elided_lines, original);
         let marker = if head.is_empty() || head.ends_with('\n') {
             marker.strip_prefix('\n').unwrap_or(&marker).to_owned()
         } else {
@@ -598,8 +668,7 @@ impl Spiller {
             output: TextSize::measure(&output, estimator),
             head_bytes: ByteSize::from_len(head.len()).get(),
             tail_bytes: ByteSize::from_len(tail.len()).get(),
-            first_elided_line,
-            last_elided_line,
+            elided_lines,
         };
         Spilled {
             text: output,
@@ -614,12 +683,15 @@ impl Spiller {
 fn framed_marker(
     handle: &verona_types::SpillHandle,
     elided: TextSize,
-    first_line: u64,
-    last_line: u64,
+    lines: ElidedLines,
     original: TextSize,
 ) -> String {
+    let ElidedLineFields {
+        first_elided_line,
+        last_elided_line,
+    } = lines.into();
     format!(
-        "\n[... {} bytes elided (lines {first_line}-{last_line}, about {} tokens). \
+        "\n[... {} bytes elided (lines {first_elided_line}-{last_elided_line}, about {} tokens). \
          The full output ({} bytes, {} lines) is saved as {handle}; read that handle \
          to see the elided part.]\n",
         elided.bytes, elided.tokens, original.bytes, original.lines,
@@ -680,7 +752,10 @@ mod tests {
 
     use serde_json::json;
     use verona_store::objects::MemoryObjectStore;
-    use verona_tokens::heuristic::HeuristicEstimator;
+    use verona_tokens::{
+        estimator::{Precision, TokenEstimate, TokenizerFamily},
+        heuristic::HeuristicEstimator,
+    };
     use verona_types::{Blake3Digest, SpillHandle};
 
     use super::*;
@@ -712,6 +787,12 @@ mod tests {
             .spill_text(tool, text)
             .expect("spills")
             .expect("over the limit")
+    }
+
+    /// The two line numbers that the record writes.
+    fn first_and_last(record: &TruncationRecord) -> (u64, u64) {
+        let fields = ElidedLineFields::from(record.elided_lines);
+        (fields.first_elided_line.get(), fields.last_elided_line)
     }
 
     /// Checks every invariant a truncation must keep.
@@ -751,10 +832,8 @@ mod tests {
                 .count_text(&format!("{}{}", &text[..head], &text[text.len() - tail..]))
                 .tokens
         );
-        assert_eq!(
-            record.last_elided_line - record.first_elided_line + 1,
-            record.elided.lines
-        );
+        let (first, last) = first_and_last(record);
+        assert_eq!(last + 1 - first, record.elided.lines);
     }
 
     #[test]
@@ -794,6 +873,77 @@ mod tests {
             out.text,
             "[... 400 bytes elided (lines 1-40, about 134 tokens). The full output (400 bytes, 40 lines) is saved as spill:87da16d7bbd433af18220941a9583b1b07f577e38c8908fb7bc321bf5de5f313; read that handle to see the elided part.]\n"
         );
+    }
+
+    /// Counts a text of up to 400 bytes as free and a longer one as over any
+    /// limit, so a head and a tail can hold a whole text that is over.
+    #[derive(Debug)]
+    struct FreeInParts(TokenizerFamily);
+
+    impl TokenEstimator for FreeInParts {
+        fn family(&self) -> &TokenizerFamily {
+            &self.0
+        }
+
+        fn count_text(&self, text: &str) -> TokenEstimate {
+            let tokens = if text.len() <= 400 { 0 } else { 1_000 };
+            TokenEstimate::new(tokens, Precision::Heuristic)
+        }
+    }
+
+    #[test]
+    fn a_truncation_that_leaves_out_no_line_keeps_its_bytes() {
+        let spiller = Spiller::new(
+            Arc::new(MemoryObjectStore::new()),
+            Arc::new(FreeInParts(TokenizerFamily::new("free-in-parts"))),
+            SpillPolicy::new(test_limits(u64::MAX, 500)),
+        );
+        let text = numbered(60);
+        let out = spill(&spiller, "shell", &text);
+        // Captured before the elided lines had a type (#940).
+        let stored = r#"{"tool":"shell","handle":"spill:88dfd9f6f03491bdb2cd67eab52a24a147d655b820b05b8f8f59af583cf64d2e","limits":{"max_bytes":18446744073709551615,"max_tokens":500,"head_percent":50},"original":{"bytes":600,"tokens":1000,"lines":60},"kept":{"bytes":600,"tokens":1000,"lines":60},"elided":{"bytes":0,"tokens":0,"lines":0},"output":{"bytes":815,"tokens":1000,"lines":61},"head_bytes":400,"tail_bytes":200,"first_elided_line":41,"last_elided_line":40}"#;
+        assert_eq!(serde_json::to_string(&out.record).unwrap(), stored);
+        assert_eq!(
+            serde_json::from_str::<TruncationRecord>(stored).unwrap(),
+            out.record
+        );
+        assert_eq!(
+            out.record.elided_lines,
+            ElidedLines::Empty {
+                at: LineNumber::new(41).unwrap()
+            }
+        );
+        let (head, tail) = text.split_at(400);
+        assert_eq!(
+            out.text,
+            format!(
+                "{head}[... 0 bytes elided (lines 41-40, about 0 tokens). The full output (600 bytes, 60 lines) is saved as spill:88dfd9f6f03491bdb2cd67eab52a24a147d655b820b05b8f8f59af583cf64d2e; read that handle to see the elided part.]\n{tail}"
+            )
+        );
+    }
+
+    #[test]
+    fn elided_lines_read_and_write_two_numbers() {
+        for (first, last) in [(1, 0), (1, 1), (5, 4), (5, 5), (5, 9)] {
+            let json = format!(r#"{{"first_elided_line":{first},"last_elided_line":{last}}}"#);
+            let lines: ElidedLines = serde_json::from_str(&json).unwrap();
+            assert_eq!(matches!(lines, ElidedLines::Empty { .. }), last < first);
+            assert_eq!(serde_json::to_string(&lines).unwrap(), json);
+        }
+        for (first, last, message) in [
+            (0, 3, ZeroLineNumber.to_string()),
+            (
+                5,
+                3,
+                "elided lines cannot start at line 5 and end at line 3".to_owned(),
+            ),
+        ] {
+            let error = serde_json::from_value::<ElidedLines>(
+                json!({"first_elided_line": first, "last_elided_line": last}),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[test]
@@ -838,14 +988,15 @@ mod tests {
         // Cut on line breaks: the head and tail hold whole lines.
         assert_eq!(record.head_bytes % 10, 0);
         assert_eq!(record.tail_bytes % 10, 0);
-        assert_eq!(record.first_elided_line, record.head_bytes / 10 + 1);
-        assert_eq!(record.last_elided_line, 500 - record.tail_bytes / 10);
+        let (first, last) = first_and_last(record);
+        assert_eq!(first, record.head_bytes / 10 + 1);
+        assert_eq!(last, 500 - record.tail_bytes / 10);
         assert_eq!(record.kept.lines + record.elided.lines, 500);
         assert!(out.text.starts_with("line 0001\n"));
         assert!(out.text.ends_with("line 0500\n"));
         assert!(out.text.contains(&format!(
-            "\n[... {} bytes elided (lines {}-{},",
-            record.elided.bytes, record.first_elided_line, record.last_elided_line
+            "\n[... {} bytes elided (lines {first}-{last},",
+            record.elided.bytes
         )));
     }
 
@@ -897,7 +1048,7 @@ mod tests {
         let out = spill(&spiller, "shell", &text);
         assert_consistent(&spiller, &text, &out);
         assert_eq!(out.record.head_bytes, 0);
-        assert_eq!(out.record.first_elided_line, 1);
+        assert_eq!(first_and_last(&out.record).0, 1);
         assert!(out.text.starts_with("[... "));
         assert!(out.text.ends_with("line 0100\n"));
     }
