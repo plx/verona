@@ -152,6 +152,10 @@ async fn shutting_down_a_stdio_source_kills_the_servers_process_tree() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test awaits the call it cancels"
+)]
 async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_exit() {
     let dir = tempfile::tempdir().unwrap();
     let source = Arc::new(

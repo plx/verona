@@ -14,6 +14,7 @@ fn quiet_session() {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
 fn unobserved_first_use_does_not_disable_a_scoped_writer() {
     let early = verona_log::current();
     let subscriber = LogConfig {

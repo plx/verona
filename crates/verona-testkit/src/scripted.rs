@@ -1683,6 +1683,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task that cancels"
+    )]
     async fn cancelling_ends_a_delay() {
         let provider = one(Turn::new()
             .text("first")

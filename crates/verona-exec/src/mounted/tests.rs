@@ -202,6 +202,10 @@ async fn failed_create_does_not_run_and_failed_teardown_never_reports_success() 
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test aborts and awaits the caller"
+)]
 async fn dropping_during_creation_finishes_teardown_without_execution() {
     let f = Fixture::new();
     f.mark("hold");
@@ -217,6 +221,7 @@ async fn dropping_during_creation_finishes_teardown_without_execution() {
 }
 
 #[tokio::test]
+#[expect(clippy::disallowed_methods, reason = "the test awaits the caller")]
 async fn time_in_creation_counts_toward_the_command_budget() {
     let f = Fixture::new();
     f.mark("hold");
@@ -238,6 +243,10 @@ async fn time_in_creation_counts_toward_the_command_budget() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test aborts and awaits the caller"
+)]
 async fn dropping_an_active_command_still_cleans_up() {
     let f = Fixture::new();
     f.mark("wait");

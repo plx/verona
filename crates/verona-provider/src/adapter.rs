@@ -730,6 +730,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the waiter")]
     async fn cancelling_wakes_a_waiting_task() {
         let token = CancellationToken::new();
         let waiter = tokio::spawn({

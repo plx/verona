@@ -1951,6 +1951,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the thread that cancels"
+    )]
     fn cancelling_stops_the_stream() {
         // Cancelled before anything arrives: the error comes alone.
         let cancel = CancellationToken::new();

@@ -1234,6 +1234,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the writer and the reader"
+    )]
     async fn concurrent_readers_never_see_a_partial_write() {
         let tmp = tempfile::tempdir().unwrap();
         let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(tmp.path()).unwrap());

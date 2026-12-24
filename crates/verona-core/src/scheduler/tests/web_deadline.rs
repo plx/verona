@@ -34,6 +34,10 @@ async fn no_new_allowance_after_a_slow_download() {
     );
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the server answers one request and ends, at the latest with the test's runtime"
+)]
 async fn page() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -211,6 +215,10 @@ impl Tool for CancelledAfterReturn {
         self.0.meta()
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the task cancels the context only after this call has returned"
+    )]
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let result = self.0.call(ctx, args).await;
         let token = ctx.cancellation().clone();

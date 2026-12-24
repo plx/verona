@@ -1083,6 +1083,7 @@ mod tests {
 
     /// Runs `rounds` races. In each, every writer reads the same head and then
     /// tries to extend it. Returns how many writers won each round.
+    #[expect(clippy::disallowed_methods, reason = "the function joins every writer")]
     fn race(journals: &[Arc<SqliteJournal>], rounds: u64) -> Vec<usize> {
         let barrier = Arc::new(Barrier::new(journals.len()));
         let writers = u64::try_from(journals.len()).expect("writers fit u64");
