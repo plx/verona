@@ -98,7 +98,8 @@ pub enum CloseReason {
     /// that exits also ends the connection this way.
     #[error("the server closed its output")]
     OutputClosed,
-    /// The server broke the framing or JSON-RPC rules.
+    /// The server broke the framing or JSON-RPC rules, so nobody knows which
+    /// request the message answers, if any.
     #[error("{0}")]
     Protocol(&'static str),
     /// The server sent a message that is not JSON, so nobody knows which

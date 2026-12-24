@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use async_lsp::{AnyNotification, AnyRequest, ErrorCode, ResponseError};
 use lsp_types::{
-    ConfigurationParams, OptionalVersionedTextDocumentIdentifier, ProgressToken,
-    PublishDiagnosticsParams, WorkDoneProgressCreateParams, WorkspaceFolder,
+    ConfigurationParams, ProgressToken, PublishDiagnosticsParams, Uri,
+    WorkDoneProgressCreateParams, WorkspaceFolder,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -66,8 +66,8 @@ impl Undecoded {
 }
 
 /// Handles one message. A message that does not decode is lost, and the
-/// connection goes on (#1448). Only a failed write or a reply that breaks the
-/// JSON-RPC rules ends it.
+/// connection goes on (#1448). Only a failed write or a reply whose id is not
+/// one that a request can have ends it.
 pub(super) async fn dispatch(
     connection: &Connection,
     activity: &watch::Sender<Activity>,
@@ -143,13 +143,15 @@ fn notified(activity: &watch::Sender<Activity>, message: Value) -> Result<(), Un
 /// instead of at its deadline. If its URI does not decode, nobody knows which
 /// document it was for, and every wait goes on.
 fn published(activity: &watch::Sender<Activity>, params: &Value) -> Result<(), Undecoded> {
-    let document = OptionalVersionedTextDocumentIdentifier::deserialize(params);
-    let document = decoded(document, Undecoded::Diagnostics)?;
+    let uri = decoded(Uri::deserialize(&params["uri"]), Undecoded::Diagnostics)?;
     let publication = PublishDiagnosticsParams::deserialize(params).map_err(Arc::new);
     let lost = publication.is_err();
-    let file = FileKey::from(&document.uri);
+    // If the version is what does not decode, nothing says that the publication
+    // is an old one, as for one without a version.
+    let version = i32::deserialize(&params["version"]).ok();
+    let file = FileKey::from(&uri);
     activity.send_if_modified(|a| {
-        if let (Some(version), Some(current)) = (document.version, a.versions.get(&file))
+        if let (Some(version), Some(current)) = (version, a.versions.get(&file))
             && version < *current
         {
             return false;
@@ -170,8 +172,10 @@ fn answer(
     folders: &[WorkspaceFolder],
     settings: &Value,
 ) -> Result<Value, ResponseError> {
-    let invalid =
-        |e: serde_json::Error| ResponseError::new(ErrorCode::INVALID_PARAMS, e.to_string());
+    let invalid = |e: serde_json::Error| {
+        Undecoded::Request.log();
+        ResponseError::new(ErrorCode::INVALID_PARAMS, e.to_string())
+    };
     match request.method.as_str() {
         "workspace/configuration" => {
             let params: ConfigurationParams =

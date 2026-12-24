@@ -53,7 +53,8 @@ while (msg := receive()) is not None:
     elif method == "initialize":
         init = ident
         send(id="settings", method="workspace/configuration", params={"items": [
-            {"section": "editor.theme", "scopeUri": "file:///workspace/[a]|b"}, {"section": "missing"}]})
+            {"section": "editor.theme",
+             "scopeUri": "1:private" if "--bad-uris" in sys.argv else "file:///workspace/[a]|b"}, {"section": "missing"}]})
         send(id="folders", method="workspace/workspaceFolders")
         send(id="unknown", method="verona/unknown", params={})
     elif "--never-publish" in sys.argv and method in ("textDocument/didOpen", "textDocument/didChange"):
@@ -74,8 +75,8 @@ while (msg := receive()) is not None:
             {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 1}},
              "severity": 1, "source": "fixture", "message": "type mismatch in edited file",
              # A URI may not hold these characters here either (#1433, #1448).
-             # With `--bad-link` it is no URI even when they are encoded.
-             "codeDescription": {"href": "1:private" if "--bad-link" in sys.argv
+             # With `--bad-uris` it is no URI even when they are encoded.
+             "codeDescription": {"href": "1:private" if "--bad-uris" in sys.argv
                                  else "https://example.org/rules/[type] ø^{}#a|b"}}
             for line, source in enumerate(text.splitlines()) if "bad_type" in source
         ]
@@ -122,6 +123,12 @@ while (msg := receive()) is not None:
         if params == "bad error":
             # An error must be an object.
             send(id=ident, error="refused at file:///workspace/private")
+            continue
+        if params == "no payload":
+            send(id=ident)
+            continue
+        if params == "bad id":
+            send(id="other", result=None)
             continue
         if isinstance(params, dict):
             # Send this message, then answer.

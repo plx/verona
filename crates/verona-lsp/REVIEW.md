@@ -29,8 +29,9 @@ to `verona-lsp`.
   message. `uri::accept` never changes text or `data`.
 - A message from the server that is JSON but does not decode loses only
   itself, not the connection (`src/client/incoming.rs`). A request that it
-  answers fails with the decoding error, and so does a wait for the document
-  whose diagnostics it holds. No caller waits for any other lost message, so
+  answers fails with the cause, and so does a wait for the document whose
+  diagnostics it holds. Only a message that is not JSON-RPC 2.0 or a reply
+  without a usable id closes the connection. No caller waits for any other lost message, so
   the client logs its kind, never its URI, its text or the decoding error,
   which can quote both.
 - LSP positions use zero-based lines and UTF-16 columns. The tool and edit

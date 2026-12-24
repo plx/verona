@@ -240,6 +240,16 @@ async fn a_bad_header_is_a_protocol_failure() {
     );
 }
 
+/// Nobody can tell which request it was for.
+#[tokio::test]
+async fn a_reply_without_a_usable_id_is_a_protocol_failure() {
+    let reason = end_connection(&mut fixture().await, "bad id").await;
+    assert!(
+        matches!(*reason, CloseReason::Protocol("invalid response id")),
+        "{reason:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_message_that_is_not_json_keeps_the_decoding_error() {
     let reason = end_connection(&mut fixture().await, "not json").await;
@@ -281,14 +291,22 @@ async fn a_message_that_does_not_decode_loses_only_that_message() {
     let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
     assert_eq!(snapshot["responses"]["lost"]["error"]["code"], -32600);
 
-    // A request whose error does not decode fails with the decoding error.
-    let (held, failed) = tokio::join!(client.request::<Probe>(json!([1])), async {
+    // A reply that is wrong fails its request with the cause.
+    let (held, (failed, empty)) = tokio::join!(client.request::<Probe>(json!([1])), async {
         let failed = client.request::<Probe>(json!("bad error")).await;
+        let empty = client.request::<Probe>(json!("no payload")).await;
         client.request::<Probe>(json!([2])).await.unwrap();
-        failed
+        (failed, empty)
     });
     assert_eq!(held.unwrap(), json!([1]));
     assert!(matches!(failed, Err(ClientError::Json(_))), "{failed:?}");
+    assert!(
+        matches!(
+            empty,
+            Err(ClientError::Protocol("invalid response payload"))
+        ),
+        "{empty:?}"
+    );
     client.wait_for_idle(Duration::ZERO).await.unwrap();
     client.shutdown().await.unwrap();
 }
@@ -328,6 +346,13 @@ async fn a_wait_for_diagnostics_that_do_not_decode_fails_with_the_cause() {
     // The next publication takes its place.
     client.replace(&uri, "third".into()).unwrap();
     assert_eq!(wait(&client).await.unwrap().version, Some(3));
+
+    // The document is known, even if the version is what does not decode.
+    let lost = json!({"method":"textDocument/publishDiagnostics",
+        "params":{"uri":uri,"version":"3","diagnostics":[]}});
+    client.request::<Probe>(lost).await.unwrap();
+    let error = wait(&client).await.unwrap_err();
+    assert!(matches!(error, ClientError::Diagnostics(_)), "{error:?}");
     client.shutdown().await.unwrap();
 }
 

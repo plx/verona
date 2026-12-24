@@ -661,27 +661,31 @@ pub(crate) mod tests {
     // server that the `verona-lsp` tests use.
     #[cfg(unix)]
     #[tokio::test]
-    async fn diagnostics_that_do_not_decode_are_logged_without_their_uris() {
+    async fn messages_that_do_not_decode_are_logged_without_their_uris() {
         const PEER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../verona-lsp/tests/server.py");
         for (target, expected) in [
             // The client says what it lost, and the edit why it has no report.
             (
                 "verona_lsp::client::incoming",
-                json!({
-                    "message": "ignored a language server's message that does not decode",
-                    "kind": "Diagnostics",
-                }),
+                ["Request", "Diagnostics"]
+                    .map(|kind| {
+                        json!({
+                            "message": "ignored a language server's message that does not decode",
+                            "kind": kind,
+                        })
+                    })
+                    .to_vec(),
             ),
             (
                 "verona_core::diagnostics",
-                warning("before", "server_protocol_error"),
+                vec![warning("before", "server_protocol_error")],
             ),
         ] {
             let dir = tempfile::tempdir().expect("workspace");
             let root = dir.path().canonicalize().expect("resolve workspace");
             let definitions = serde_json::from_value(json!({"test":{
                 "command":"/bin/sh",
-                "args":["-c", r#"exec python3 "$1" --edit-diagnostics --bad-link"#, "sh", PEER],
+                "args":["-c", r#"exec python3 "$1" --edit-diagnostics --bad-uris"#, "sh", PEER],
                 "languages":{"fixture":["diag"]},
             }}))
             .expect("server definition");
@@ -693,7 +697,7 @@ pub(crate) mod tests {
             let check = observe(&filter, target, "WARN");
             assert!(feedback.before(path).await.is_none());
             check(
-                &[expected],
+                &expected,
                 &["private", "href", "unexpected", &root.to_string_lossy()],
             );
         }
