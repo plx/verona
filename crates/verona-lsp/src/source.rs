@@ -19,7 +19,8 @@ pub(crate) enum Source {
 /// Why a source file that may exist could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
-    /// The metadata lookup failed for a reason other than a missing file.
+    /// The metadata lookup failed, or the path could not be resolved again
+    /// after the read, for a reason other than a missing file.
     #[error("could not inspect the source file")]
     Metadata(#[source] io::Error),
     /// The file could not be opened.
@@ -58,6 +59,16 @@ async fn read_with<R: AsyncRead + Unpin>(
         return Ok(Source::Unsupported);
     }
     Ok(String::from_utf8(bytes).map_or(Source::Unsupported, Source::Text))
+}
+
+/// Whether `path` leads to `file`, a canonical path. A path that leads nowhere
+/// does not.
+pub(crate) fn leads_to(path: &Path, file: &Path) -> Result<bool, SourceError> {
+    match path.canonicalize() {
+        Ok(real) => Ok(real == file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(SourceError::Metadata(error)),
+    }
 }
 
 #[cfg(test)]

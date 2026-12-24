@@ -89,10 +89,11 @@ impl AuthorizedFile {
 
 /// A lazy language-server pool and a symbol-level tool for one local workspace.
 ///
-/// When the server fails a query, the model sees only a fixed text. The
-/// [`ToolError`]'s `source()` is then the [`ManagerError`], which can name host
-/// paths and quote the server. When the source file cannot be read, it is the
-/// [`SourceError`].
+/// When the server fails a query, or Verona cannot find out which server
+/// handles the file, the model sees only a fixed text. The [`ToolError`]'s
+/// `source()` is then the [`ManagerError`], which can name host paths and quote
+/// the server. When the source file cannot be read or found again after the
+/// read, it is the [`SourceError`].
 #[derive(Debug)]
 pub struct SymbolTool {
     root: PathBuf,
@@ -156,9 +157,8 @@ struct Arguments {
 
 impl Arguments {
     fn parse(value: Value) -> Result<Self, ToolError> {
-        let args: Self = serde_json::from_value(value).map_err(|_| {
-            ToolError::invalid_arguments("Expected a valid LSP operation and path.")
-        })?;
+        let args: Self = serde_json::from_value(value)
+            .map_err(|error| ToolError::invalid_arguments(error.to_string()))?;
         let name =
             |s: &String| !s.trim().is_empty() && s.len() <= 1024 && !s.contains(['\0', '\n', '\r']);
         let named = !matches!(
@@ -202,6 +202,7 @@ impl Scope {
         off_runtime(move || build(&scope)).await?
     }
 
+    /// The path to show for a location, or `None` to leave the location out.
     fn visible(&self, uri: &Uri) -> Option<String> {
         let url = url::Url::parse(uri.as_str()).ok()?;
         if url.scheme() != "file"
@@ -213,6 +214,10 @@ impl Scope {
         }
         let path = url.to_file_path().ok()?;
         path.strip_prefix(&self.root).ok()?;
+        // Where an unresolved location leads cannot be checked against the
+        // ignore files, so treat it as hidden and leave it out. Say nothing of
+        // it: a note or a count would tell that a file which may be hidden
+        // mentions the symbol (`REVIEW.md`).
         let real = path.canonicalize().ok()?;
         let relative = real.strip_prefix(&self.root).ok()?;
         if (path != self.file || real != self.file)
@@ -299,16 +304,16 @@ impl SymbolTool {
                 .visibility
                 .refusal(&shown, exclusion, access, false));
         }
-        if !manager.handles(approved) {
+        if !manager.handles(approved).map_err(unavailable)? {
             return Err(ToolError::failed(
                 "No managed language server handles this file.",
             ));
         }
         let text = source_text(source::read(approved).await)?;
-        if named.canonicalize().ok().as_deref() != Some(approved)
-            || approved.canonicalize().ok().as_deref() != Some(approved)
-        {
-            return Err(denied());
+        for path in [&named, approved] {
+            if !source::leads_to(path, approved).map_err(unreadable)? {
+                return Err(denied());
+            }
         }
         let scope = Scope {
             root: self.root.clone(),
@@ -357,8 +362,7 @@ async fn off_runtime<T: Send + 'static>(
         .map_err(|panicked| ToolError::failed_with_cause("The query failed.", panicked))
 }
 
-// The model learns which of the cases it met. The operating system's reason
-// for a failed read is for the host, so it stays in the source.
+// The model learns which of the cases it met.
 fn source_text(read: Result<Source, SourceError>) -> Result<String, ToolError> {
     match read {
         Ok(Source::Text(text)) => Ok(text),
@@ -369,11 +373,13 @@ fn source_text(read: Result<Source, SourceError>) -> Result<String, ToolError> {
             "Expected a UTF-8 source file of at most {}.",
             source::LIMIT
         ))),
-        Err(error) => Err(ToolError::failed_with_cause(
-            "The source file could not be read.",
-            error,
-        )),
+        Err(error) => Err(unreadable(error)),
     }
+}
+
+// The operating system's reason is for the host, so it stays in the source.
+fn unreadable(error: SourceError) -> ToolError {
+    ToolError::failed_with_cause("The source file could not be read.", error)
 }
 
 // The model sees a fixed text, because the error can name host paths and
@@ -433,8 +439,14 @@ impl Tool for SymbolTool {
         tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
-            result = tokio::time::timeout(DEADLINE, self.execute(ctx, &args)) =>
-                result.map_err(|_| timed_out())?,
+            result = tokio::time::timeout(DEADLINE, self.execute(ctx, &args)) => {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which the tool's error says with its length"
+                )]
+                let answered = result.map_err(|_| timed_out())?;
+                answered
+            }
         }
     }
 }

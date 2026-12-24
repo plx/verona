@@ -23,7 +23,7 @@ impl Loggable for SymbolFailure<'_> {
     type Policy = Rules<Public>;
 
     fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
-        use ManagerError::{Client, Install, Io, Path, Registry, Unmanaged};
+        use ManagerError::{Client, Install, Io, Path, Registry, Unmanaged, Uri};
         out.text(match self.0 {
             Registry(RegistryError::Missing(_)) => "server_executable_missing",
             Client(ClientError::Timeout(_)) => "timeout",
@@ -34,6 +34,7 @@ impl Loggable for SymbolFailure<'_> {
             Client(ClientError::Protocol(_) | ClientError::Json(_)) => "server_protocol_error",
             Client(ClientError::Closed(_)) => "server_disconnected",
             Path(_) => "path_unresolved",
+            Uri(_) => "path_unsupported",
             Client(ClientError::Io(_) | ClientError::Busy)
             | Registry(RegistryError::Config(_) | RegistryError::Invalid(_))
             | Unmanaged(_)

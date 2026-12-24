@@ -17,7 +17,9 @@ to `verona-lsp`.
   withheld, and nothing applies an edit or runs a server command. The tool
   asks its `PathVisibility` about the file and each result, at every link on the
   way, whatever the read filter says. It gives no count of what it left out,
-  because one would tell whether a hidden file mentions the symbol.
+  because one would tell whether a hidden file mentions the symbol. A
+  location that cannot be resolved may be hidden, so it is left out the same
+  way.
   `AuthorizedFile::new` takes only a `CheckedPath`. ([GLOSSARY.md](GLOSSARY.md))
 - LSP positions use zero-based lines and UTF-16 columns. The tool and edit
   diagnostics display both from 1. Conversions go through `src/position.rs`.
@@ -42,11 +44,14 @@ to `verona-lsp`.
   the three out. `RegistryError::Invalid` quotes only a server's name or a
   file extension.
 - The model may see a generic "unavailable", but the cause is not lost.
+  Only a file outside the roots or without a known language has no server:
+  `Manager::handles` returns any other failure to choose one.
   Edit diagnostics return a `CollectionError`. The symbol tool's
   `ToolError` has the `ManagerError` as its source, or the `SourceError`
-  if the source file could not be read. `verona-core` logs only a category
-  for each, never server text, a path or the operating system's error. A
-  diagnostics failure leaves the edit result intact.
+  if the source file could not be read or found again after the read.
+  `verona-core` logs only a category for each, never server text, a path or
+  the operating system's error. A diagnostics failure leaves the edit result
+  intact.
 - A change to the client or the server protocol runs the clangd test,
   which is `#[ignore]`d and runs only in CI:
   `cargo test -p verona-lsp --locked --test client -- --ignored`.

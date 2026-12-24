@@ -24,6 +24,7 @@ use verona_tools::{
     registry::{ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
 };
+use verona_tools_fs::visibility::PathVisibility;
 
 /// Allows every file but `denied.sym`, and is never asked on the thread that
 /// made it, which runs the async runtime.
@@ -47,6 +48,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(mode: &str) -> Self {
+        Self::seeing(mode, PathVisibility::default())
+    }
+
+    fn seeing(mode: &str, visibility: PathVisibility) -> Self {
         let dir = tempfile::tempdir().expect("workspace");
         let root = dir.path().canonicalize().expect("canonical directory");
         let source = root.join("names #1.sym");
@@ -68,18 +73,14 @@ impl Fixture {
         let registry = Registry::new(defs)
             .expect("registry")
             .with_search_path(search);
-        let tool = SymbolTool::new(registry, &root).expect("symbol tool");
+        let tool = SymbolTool::new(registry, &root)
+            .expect("symbol tool")
+            .with_visibility(visibility);
         let mut tools = ToolRegistry::new();
         tools
             .register(ToolOrigin::Builtin, Arc::new(tool))
             .expect("register tool");
-        let checked = PathPolicy::new(&root)
-            .expect("path policy")
-            .check(&source, Access::Read)
-            .expect("authorized source");
-        let ctx = ToolContext::new(test_operation_id(1))
-            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
-            .with_read_filter(Arc::new(Filter(thread::current().id())));
+        let ctx = authorized(&root, &source);
         Self {
             root,
             tools,
@@ -136,6 +137,17 @@ impl Fixture {
         .await
         .expect("fixture signal");
     }
+}
+
+/// The context of a call that may read `file`.
+fn authorized(root: &Path, file: &Path) -> ToolContext {
+    let checked = PathPolicy::new(root)
+        .expect("path policy")
+        .check(file, Access::Read)
+        .expect("authorized source");
+    ToolContext::new(test_operation_id(1))
+        .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
+        .with_read_filter(Arc::new(Filter(thread::current().id())))
 }
 
 /// The client's error, which the tool error keeps as its source.
@@ -207,6 +219,12 @@ async fn locations_in_a_file_the_model_may_not_see_are_left_out() {
     // whether a hidden file mentions the symbol.
     assert_eq!(seen["truncated"], false);
     assert_eq!(seen.as_object().unwrap().len(), 2);
+    // Nor of a location that it cannot resolve, which may be hidden (#1361).
+    fs::remove_file(f.root.join(".veronaignore")).unwrap();
+    fs::remove_file(f.root.join("other.sym")).unwrap();
+    assert_eq!(f.query(references.clone()).await, seen);
+    fs::write(f.root.join("other.sym"), "\n\ngreet()\n").unwrap();
+    fs::write(f.root.join(".veronaignore"), "other.sym\n").unwrap();
     // A rename that would change a hidden file is not previewed at all.
     let rename = json!({
         "operation":"rename","symbol":"greet","new_name":"welcome","path":"names #1.sym"
@@ -456,6 +474,103 @@ async fn invalid_inputs_and_changed_targets_are_rejected_before_startup() {
     ] {
         assert!(f.tools.try_call(NAME, &f.ctx, args).await.is_err());
     }
+    assert!(!f.root.join("server-started").exists());
+}
+
+#[tokio::test]
+async fn arguments_that_do_not_decode_are_refused_with_the_reason() {
+    let f = Fixture::new("--record");
+    for (args, reason) in [
+        (
+            json!({"operation":"hover","path":"names #1.sym","line":3}),
+            "unknown field `line`",
+        ),
+        (
+            json!({"operation":"rename_all","path":"names #1.sym"}),
+            "unknown variant `rename_all`",
+        ),
+        (json!({"operation":"hover"}), "missing field `path`"),
+    ] {
+        let error = f.tools.try_call(NAME, &f.ctx, args).await.unwrap_err();
+        assert!(
+            matches!(&error, ToolError::InvalidArguments { message, .. } if message.contains(reason)),
+            "{error:?}"
+        );
+    }
+}
+
+/// The path of the call is resolved again once the approved file is read.
+#[tokio::test]
+async fn a_path_that_no_longer_leads_to_the_approved_file_is_told_from_a_failed_lookup() {
+    let f = Fixture::new("--record");
+    let ask = async |path: &str| {
+        let args = json!({"operation":"document_symbols","path":path});
+        f.tools.try_call(NAME, &f.ctx, args).await.unwrap_err()
+    };
+    for changed in ["other.sym", "gone.sym"] {
+        let error = ask(changed).await;
+        assert!(
+            matches!(&error, ToolError::PermissionDenied { .. }),
+            "{error:?}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        let error = ask("other.sym/below").await;
+        assert_eq!(
+            error.clone().into_result(),
+            ToolResult::error("The source file could not be read.")
+        );
+        let source = error.source().and_then(|source| source.downcast_ref());
+        assert!(
+            matches!(
+                source,
+                Some(SourceError::Metadata(cause))
+                    if cause.kind() == std::io::ErrorKind::NotADirectory
+            ),
+            "{error:?}"
+        );
+    }
+    assert!(!f.root.join("server-started").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_path_that_cannot_be_resolved_is_not_reported_as_a_file_without_a_server() {
+    use std::{io::ErrorKind, os::unix::fs::PermissionsExt};
+    use verona_permissions::paths::PathViolation;
+
+    // With ignore files on, a directory that cannot be searched is refused
+    // before this, since an ignore file in it might hide the file.
+    let f = Fixture::seeing("--record", PathVisibility::everything());
+    let folder = f.root.join("folder");
+    let file = folder.join("source.sym");
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, SOURCE).unwrap();
+    let ctx = authorized(&f.root, &file);
+    let expect = async |kind| {
+        let args = json!({"operation":"document_symbols","path":"folder/source.sym"});
+        let error = f.tools.try_call(NAME, &ctx, args).await.unwrap_err();
+        assert_eq!(error.clone().into_result(), ToolResult::error(UNAVAILABLE));
+        let source = error.source().and_then(|source| source.downcast_ref());
+        assert!(
+            matches!(
+                source,
+                Some(ManagerError::Path(PathViolation::Unresolvable { source, .. }))
+                    if source.kind() == kind
+            ),
+            "{error:?}"
+        );
+    };
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root can search any directory.
+    if fs::metadata(&file).is_err() {
+        expect(ErrorKind::PermissionDenied).await;
+    }
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(&folder, "a regular file").unwrap();
+    expect(ErrorKind::NotADirectory).await;
     assert!(!f.root.join("server-started").exists());
 }
 

@@ -55,6 +55,10 @@ pub(super) async fn read_frame(
             .split_once(':')
             .ok_or_else(|| invalid("malformed LSP header"))?;
         if key.eq_ignore_ascii_case("Content-Length") {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the parser's error says only that the value is not a length, as the reason does"
+            )]
             let size = value
                 .trim()
                 .parse::<usize>()
@@ -161,6 +165,10 @@ impl Connection {
     }
 
     pub(super) async fn writable(&self) -> Result<(), ClientError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a closed channel's error says only that, and `closed` gives the reason that the connection recorded"
+        )]
         let permit = self.outgoing.reserve().await.map_err(|_| self.closed())?;
         drop(permit);
         Ok(())
@@ -178,8 +186,10 @@ impl Connection {
     }
 
     pub(super) async fn reply(&self, value: Value) -> Result<(), CloseReason> {
-        // The queue closes after a failed write, whose own error is already
-        // recorded and stays the reason.
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the queue closes after a failed write, whose own error is already recorded and stays the reason"
+        )]
         self.outgoing
             .send(value)
             .await
@@ -243,6 +253,10 @@ impl Connection {
         message["id"] = json!(id);
         self.send(message)?;
         guard.cancel = Some(cancel);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, and a closed channel's only that, while `closed` gives the reason that the connection recorded"
+        )]
         let response = timeout(limit, rx)
             .await
             .map_err(|_| ClientError::Timeout(R::METHOD))?

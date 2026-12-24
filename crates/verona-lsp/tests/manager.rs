@@ -178,12 +178,40 @@ async fn a_path_that_cannot_be_resolved_is_not_reported_as_unmanaged() {
         ),
         "{error:?}"
     );
+    for path in [&looped, &below] {
+        let handled = manager.handles(path);
+        assert!(
+            matches!(&handled, Err(ManagerError::Path(_))),
+            "{handled:?}"
+        );
+    }
     // A path that resolves can still have no server.
     let other = space.root.join("text.unknown");
     let error = manager.open(&other, "text".into()).await.unwrap_err();
     assert!(
         matches!(&error, ManagerError::Unmanaged(path) if *path == other),
         "{error:?}"
+    );
+}
+
+#[test]
+fn only_a_file_outside_the_roots_or_without_a_language_is_not_handled() {
+    let space = Workspace::new();
+    let manager = Manager::new(registry(definition()), [space.root.clone()]).unwrap();
+    let outside = space.root.parent().unwrap().join("text.txt");
+    for (path, expected) in [
+        (space.root.join("text.txt"), true),
+        (space.root.join("text.unknown"), false),
+        (outside, false),
+    ] {
+        assert_eq!(manager.handles(&path).unwrap(), expected, "{path:?}");
+    }
+    // The URI parser takes no brackets in a path, though a server could.
+    let bracketed = space.root.join("[id].txt");
+    let handled = manager.handles(&bracketed);
+    assert!(
+        matches!(&handled, Err(ManagerError::Uri(path)) if *path == bracketed),
+        "{handled:?}"
     );
 }
 
