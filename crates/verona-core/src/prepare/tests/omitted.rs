@@ -61,6 +61,7 @@ fn conversation(provider: Option<&BindingNamespace>) -> Fixture {
     let cited = ContentBlock::Text(TextBlock {
         text: CITED.into(),
         citations: provider.map(|_| citation).into_iter().collect(),
+        native: None,
     });
     let search: Vec<_> = provider.into_iter().flat_map(search).collect();
     let mut fixture = Fixture::new();
