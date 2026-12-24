@@ -497,7 +497,6 @@ fn assemble(
                 cwd,
                 output_contract,
                 layout,
-                project,
                 config,
                 host,
                 rules,
@@ -545,7 +544,7 @@ fn assemble(
         config: LoopConfig::new(ModelConfig::new(selection.model.clone())),
     }
     .with_scope_tools()?;
-    let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
+    let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
     let assignment = assignment(&paths, &cwd)?;
     let (opening, structured) = opening(recorded, &args, &selection.provider);
     let scheduler = SchedulerConfig {
