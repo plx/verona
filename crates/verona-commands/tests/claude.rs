@@ -287,6 +287,51 @@ fn disallowed_edit_and_read_remove_every_verona_interface_for_them() {
 }
 
 #[test]
+fn a_deny_list_keeps_the_tools_of_the_engine_and_can_name_them() {
+    let sources = Sources {
+        tools: tools(&["edit", "read"]),
+        engine_tools: tools(&["child_spawn", "load_skill", "tool_search"]),
+        ..Sources::default()
+    };
+    let import = |limits: &str| {
+        let source = format!("---\nname: limited\ndescription: Limited.\n{limits}\n---\nWork.");
+        agent(Path::new("limited.md"), &source, &sources).map(|agent| agent.value)
+    };
+    for (limits, allowed) in [
+        (
+            "disallowedTools: Edit",
+            &["child_spawn", "load_skill", "read", "tool_search"][..],
+        ),
+        (
+            "disallowedTools: [Agent, tool_search]",
+            &["edit", "load_skill", "read"],
+        ),
+        (
+            "disallowedTools: load_skill",
+            &["child_spawn", "edit", "read", "tool_search"],
+        ),
+        (
+            "tools: Read\ndisallowedTools: load_skill",
+            &["read", "view_image"],
+        ),
+    ] {
+        let agent = import(limits).unwrap();
+        assert_eq!(agent.metadata.tools, Some(tools(allowed)), "{limits}");
+    }
+    // A host that adds a tool to the list has to know what the file denies.
+    let agent = import("tools: Read\ndisallowedTools: [Agent, tool_search]").unwrap();
+    assert_eq!(agent.metadata.tools, Some(tools(&["read", "view_image"])));
+    let denied = ["child_send", "child_spawn", "child_wait", "tool_search"];
+    assert_eq!(agent.denied_tools, tools(&denied));
+    assert_eq!(import("tools: Read").unwrap().denied_tools, tools(&[]));
+    // `edit` alone would leave the other tools that Claude Code's `Edit` covers.
+    for unclear in ["edit", "load_skills"] {
+        let error = import(&format!("disallowedTools: {unclear}")).unwrap_err();
+        assert!(error.to_string().contains(unclear), "{error}");
+    }
+}
+
+#[test]
 fn a_field_that_could_be_a_misspelled_limit_rejects_the_agent() {
     let sources = Sources {
         tools: tools(&["read", "shell", "write"]),

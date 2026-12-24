@@ -1172,6 +1172,13 @@ const AGENT_FILES: &[[&str; 4]] = &[
         "name: fixture\ndescription: Test\ncolor: [private-value",
         "skipped: invalid front matter at line 4",
     ],
+    // The engine adds this tool to a session itself.
+    [
+        "project/.claude",
+        "g-engine-tool",
+        "name: fixture\ndescription: Test\ndisallowedTools: load_skill",
+        "",
+    ],
     [
         "home/.claude",
         "missing",
