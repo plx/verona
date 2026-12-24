@@ -936,7 +936,8 @@ impl AgentLoop {
         self.steering = RunInput::default();
         self.enter(LoopState::Idle);
         if let Err(LoopError::Role(error)) = &stop {
-            self.events.role_error(&self.session, error);
+            let message = self.providers.describe(&self.session, error);
+            self.events.role_error(&self.session, message);
         }
         let stop = stop?;
         self.observe_stop(&mut stops, &stop, None, 0).await?;

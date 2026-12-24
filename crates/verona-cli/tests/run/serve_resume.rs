@@ -1,5 +1,5 @@
 //! A server resumes a session on what the session recorded, also while no
-//! provider can serve a new one (#1283).
+//! provider can serve a new one (#1283, #1337).
 
 use super::{
     BufReader, Child, ChildStdin, ChildStdout, Client, DEADLINE, Fixture, Mock, MockServer,
@@ -172,6 +172,35 @@ impl Server {
 
     /// Has `session` answer a message.
     async fn ask(&mut self, project: &Project, session: &str) {
+        self.send(project, session).await;
+        self.client
+            .until(|n| {
+                n["params"]["session"] == session
+                    && n["params"]["event"]["type"] == "invocation_finished"
+            })
+            .await;
+    }
+
+    /// Sends `session` a message that no provider can answer, and returns the
+    /// error of its turn.
+    async fn fail(&mut self, project: &Project, session: &str) -> String {
+        self.send(project, session).await;
+        let mut message = None;
+        self.client
+            .matching(|n| {
+                let event = &n["params"]["event"];
+                if n["params"]["session"] == session && event["type"] == "error" {
+                    assert_eq!(event["error"]["kind"], "role_resolution", "{n}");
+                    message = event["error"]["message"].as_str().map(str::to_owned);
+                }
+                message.is_some()
+            })
+            .await;
+        message.expect("an error message")
+    }
+
+    /// Subscribes to `session` and sends it a message.
+    async fn send(&mut self, project: &Project, session: &str) {
         let events = crate::session_events(&project.fixture, session);
         let after = events.last().expect("events").seq.get();
         let subscribe = json!({"session":session,"after":after});
@@ -184,12 +213,13 @@ impl Server {
         let (id, mut message) = (self.id, message);
         message["command_id"] = json!(format!("command-{id}"));
         self.client.send(id, "session/send_message", message).await;
-        self.client
-            .until(|n| {
-                n["params"]["session"] == session
-                    && n["params"]["event"]["type"] == "invocation_finished"
-            })
-            .await;
+    }
+
+    /// Ends the server without a normal stop. Use this after a turn failed. The
+    /// client sees the error before the turn has ended, and a stop in between
+    /// makes the server report that error and exit with code 1.
+    async fn kill(mut self) {
+        self.child.kill().await.expect("kill the server");
     }
 
     async fn stop(mut self) {
@@ -326,6 +356,101 @@ async fn a_client_moves_a_session_whose_provider_has_no_key_to_another_model() {
     server.ask(&project, &session).await;
     assert_eq!(project.models().await, [GPT, MAIN]);
     server.stop().await;
+}
+
+/// What the errors of `verona serve` end with, because an open session keeps
+/// the providers that it has.
+const RESTART: &str = "; restart `verona serve` after you fix this";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_turn_of_a_session_whose_provider_has_no_key_names_the_key_as_the_command_line_does() {
+    let project = Project::new().await;
+    let pinned = project.record(&["--model", GPT]).await;
+    // This session pins no model. Google has a key here, and no model for
+    // `main` that the catalog knows.
+    let order = "providers.priority.global=['google', 'openai']";
+    let google = "providers.google.roles.main.model='no-such-model'";
+    let unpinned = project.record(&["-c", order, "-c", google]).await;
+    assert_eq!(project.models().await, [GPT, GPT]);
+
+    let resumed = |session: String| {
+        let url = project.server.uri();
+        let mut command = project.fixture.subcommand(&url, "sessions");
+        command.args(["resume", &session, "--prompt", "Again."]);
+        async move {
+            let output = command.output().await.expect("resume");
+            assert!(!output.status.success(), "{output:?}");
+            let error = String::from_utf8(output.stderr).expect("UTF-8");
+            let error = error.strip_prefix("verona sessions: ").expect("one error");
+            error.trim_end().to_owned()
+        }
+    };
+    let mut server = project.serve().await;
+    for (session, expected) in [
+        (
+            &pinned,
+            "session override for role `main` on openai cannot serve it: unavailable (no \
+             credentials for provider `openai`; checked environment variable OPENAI_API_KEY",
+        ),
+        (
+            &unpinned,
+            "no provider can serve role `main` or its fallbacks: google: no-such-model is not \
+             in the catalog, so requirements cannot be checked; openai: unavailable (no \
+             credentials for provider `openai`; checked environment variable OPENAI_API_KEY",
+        ),
+    ] {
+        assert_eq!(opened(&server.resume(session).await), session);
+        let error = server.fail(&project, session).await;
+        assert!(error.starts_with(expected), "{error}");
+        assert_eq!(error, resumed(session.clone()).await + RESTART);
+    }
+
+    // The open session does not find a key that is added now, as the error says.
+    let key = project.config.join("openai-key");
+    std::fs::write(&key, "fixture-only-key").expect("write the key");
+    let key = format!("credentials.openai.file = '{}'\n", key.display());
+    project.configure("['anthropic', 'openai']", &key);
+    assert_eq!(opened(&server.resume(&pinned).await), pinned);
+    let error = server.fail(&project, &pinned).await;
+    assert!(error.ends_with(RESTART), "{error}");
+    let commands = server.id;
+    server.kill().await;
+
+    let mut server = project.serve().await;
+    // The session remembers the command ids of the first server.
+    server.id = commands;
+    assert_eq!(opened(&server.resume(&pinned).await), pinned);
+    server.ask(&project, &pinned).await;
+    assert_eq!(project.models().await, [GPT, GPT, GPT]);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_and_a_command_name_a_failed_credential_helper_without_its_output() {
+    let project = Project::new().await;
+    let session = project.record(&["--model", GPT]).await;
+    let helper = "credentials.openai.helper = \
+                  ['sh', '-c', 'echo helper-secret; echo helper-secret >&2; exit 1']\n";
+    project.configure("['anthropic', 'openai']", helper);
+    let commands = project.fixture.root.join(".verona/commands");
+    std::fs::create_dir_all(&commands).expect("commands directory");
+    // Only a command with a result contract checks its role at once.
+    let check =
+        "---\ndescription: Check\nrole: main\nresult_contract: {type: boolean}\n---\nCheck.";
+    std::fs::write(commands.join("check.md"), check).expect("write the command");
+    let mut server = project.serve().await;
+    assert_eq!(opened(&server.resume(&session).await), session);
+    let invoke = json!({"session":session,"name":"check"});
+    let reply = server.request("session/invoke_command", invoke).await;
+    let rejected = refused(&reply, "invalid_command");
+    let failed = server.fail(&project, &session).await;
+    assert_eq!(failed, rejected);
+    assert!(
+        failed.contains("helper `sh` for provider `openai` failed") && failed.ends_with(RESTART),
+        "{failed}"
+    );
+    assert!(!failed.contains("helper-secret"), "{failed}");
+    server.kill().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
