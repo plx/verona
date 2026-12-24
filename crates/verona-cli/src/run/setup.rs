@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1329, #1353).
+//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1329, #1330, #1353).
 
 use crate::{
     args::{self, LoggingArgs, RunArgs},
@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -535,11 +535,10 @@ fn assemble(
         store.clone(),
         registration,
     )?;
-    let main = PromptModel::new(&selection, &chat);
     let setup = LoopSetup {
         adapter: selected.adapter,
         credentials: selected.credentials,
-        preamble: prompts.preamble(main)?,
+        preamble: prompts.preamble(PromptModel::new(&selection, &chat), None)?,
         tools: prompts.tools.clone(),
         environment: Some(EnvironmentHandle::new(environment)),
         config: LoopConfig::new(ModelConfig::new(selection.model.clone())),
@@ -575,7 +574,7 @@ fn assemble(
             .with_archive_tools()
             .with_hooks(settings::hooks(&config, &host, &cwd)?)
             .with_child_tools(profiles)
-            .preambles(move |session| session_preamble(&prompts, &chat, main, session))
+            .preambles(move |session| session_preamble(&prompts, &chat, session))
             .output_contract(output_contract)
             .roles(providers.registry)
             .config(config)
@@ -1062,16 +1061,10 @@ impl PromptModel {
 fn session_preamble(
     prompts: &Prompts,
     chat: &settings::providers::chat::Clients,
-    main: PromptModel,
     session: NewSession<'_>,
 ) -> Result<RequestPreamble, ErrorInfo> {
-    let mut model = PromptModel::new(session.model, chat);
-    // A child that can't load a deferred tool loses it, so its own window alone
-    // takes no tool from it. If the window of `main` is small too, such a child
-    // never had the tool. All of its tools might not fit in the window.
-    model.small_window &= session.loads_deferred_tools || main.small_window;
     let mut preamble = prompts
-        .preamble(model)
+        .preamble(PromptModel::new(session.model, chat), session.tools)
         .map_err(|error| ErrorInfo::new(ErrorKind::Internal, format!("{error:#}")))?;
     preamble.declare_scope_tools();
     Ok(preamble)
@@ -1134,12 +1127,24 @@ impl Prompts {
         })
     }
 
-    fn preamble(&self, model: PromptModel) -> Result<RequestPreamble> {
+    /// The preamble for a session on `model`. If the session is limited to the
+    /// tools in `listed`, the prompt describes no other tool (#1330).
+    fn preamble(
+        &self,
+        model: PromptModel,
+        listed: Option<&BTreeSet<String>>,
+    ) -> Result<RequestPreamble> {
         let PromptModel {
             family,
             small_window,
         } = model;
-        let tools = &*self.tools;
+        let mut offered = (*self.tools).clone();
+        if let Some(listed) = listed {
+            for name in self.tools.names().filter(|name| !listed.contains(*name)) {
+                offered.unregister(name);
+            }
+        }
+        let tools = &offered;
         // For small local windows, reuse the frozen catalogue and ordinary
         // authorization path. Keep lifecycle and edit-policy tools inline.
         let mut deferred = verona_mcp::catalog::deferred_names(tools);
