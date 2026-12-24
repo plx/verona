@@ -64,16 +64,20 @@ fn a_damaged_later_event_does_not_affect_the_selected_prefix() {
     damaged.id = s.next_id::<EventId>();
     damaged.payload = b"PRIVATE_BAD_PAYLOAD".to_vec();
     store.append(&s.id(), s.head(), &[damaged]).unwrap();
-    let s_id = s.id();
+    let database = store.session_path(&s.id()).display().to_string();
     drop(s);
 
-    let failed = fixture.run(&["decisions", "--session", &id, "--json"]);
-    assert!(!failed.status.success());
-    assert_eq!(failed.stdout, b"");
-    let diagnostic = String::from_utf8(failed.stderr).unwrap();
-    assert!(diagnostic.contains("cannot read session"));
-    assert!(diagnostic.contains(&store.session_path(&s_id).display().to_string()));
-    assert!(!diagnostic.contains("PRIVATE_BAD_PAYLOAD"));
+    // Each view finds the damage while it reads the events, after it has
+    // opened the file.
+    for view in ["decisions", "settings", "cache", "context"] {
+        let failed = fixture.run(&[view, "--session", &id, "--json"]);
+        assert!(!failed.status.success());
+        assert_eq!(failed.stdout, b"");
+        let diagnostic = String::from_utf8(failed.stderr).unwrap();
+        let named = format!("reading session {id} from {database}: ");
+        assert!(diagnostic.contains(&named), "{view}: {diagnostic}");
+        assert!(!diagnostic.contains("PRIVATE_BAD_PAYLOAD"));
+    }
     assert_eq!(fixture.json(&prefix), before);
 }
 

@@ -1380,7 +1380,10 @@ async fn refused(engine: &verona_core::api::Engine, session: SessionId) -> (Erro
 
 #[tokio::test]
 async fn a_client_can_tell_an_unfinished_session_from_a_damaged_one() {
-    use verona_store::journal::SqliteJournal;
+    use verona_model::event::EventKind;
+    use verona_protocol::wire::{Subscribe, WireEngine};
+    use verona_store::journal::{Journal, NewEvent, SqliteJournal};
+    use verona_types::time::Timestamp;
 
     let f = Fixture::new();
     let engine = f.builder(Script::new()).build();
@@ -1405,6 +1408,32 @@ async fn a_client_can_tell_an_unfinished_session_from_a_damaged_one() {
     assert!(
         message.starts_with(&format!("reading session {damaged}: ")),
         "{message}"
+    );
+
+    // If one event is damaged, the subscription opens and its feed fails.
+    let session = SystemIdGen.next_id::<SessionId>();
+    let event = NewEvent {
+        id: SystemIdGen.next_id(),
+        kind: EventKind::SessionCreated,
+        schema_version: 1,
+        recorded_at: Timestamp::from_millis(1),
+        payload: b"not an event".to_vec(),
+    };
+    store.append(&session, Seq::ZERO, &[event]).unwrap();
+    let request = Subscribe {
+        session,
+        after: Seq::ZERO,
+    };
+    let subscription = engine.subscribe(request, false).await.expect("opens");
+    let read = subscription.feed.try_collect::<Vec<_>>().await;
+    let error = read.expect_err("the feed fails");
+    assert_eq!(error.kind, ErrorKind::Storage);
+    assert!(
+        error
+            .message
+            .starts_with(&format!("reading session {session}: ")),
+        "{}",
+        error.message
     );
 }
 
