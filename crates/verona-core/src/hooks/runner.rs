@@ -5,7 +5,9 @@ use std::{collections::BTreeSet, panic::AssertUnwindSafe};
 use futures::FutureExt;
 use serde_json::{Value, json};
 use verona_content::item::{Item, Role};
-use verona_hooks::{Event, FailurePolicy, Handler, HandlerName, Outcome, Point, Request, Stop};
+use verona_hooks::{
+    Event, FailurePolicy, Handler, HandlerError, HandlerName, Outcome, Point, Request, Stop,
+};
 use verona_model::{
     apply::Payload,
     operation::{OperationRecord, OperationSettled, OperationStarted},
@@ -13,6 +15,7 @@ use verona_model::{
 };
 use verona_telemetry::init::Redact;
 
+use super::failure::FailedRun;
 use crate::{
     inputs::Incoming,
     r#loop::{AgentLoop, LoopError},
@@ -135,11 +138,17 @@ impl AgentLoop {
         self.session.commit(vec![requested, started])?;
 
         let result = self.invoke_handler(request, handler).await;
+        if let Err(FailedRun {
+            kind: Some(kind), ..
+        }) = &result
+        {
+            self.hooks.failures.report(request, *kind);
+        }
         let result_ref = match &result {
             Ok(outcome) => self.session.put_json(outcome)?,
-            Err(reason) => self
+            Err(failed) => self
                 .session
-                .put_json(&json!({"error": self.scheduler.secrets.redact(reason)}))?,
+                .put_json(&json!({"error": self.scheduler.secrets.redact(&failed.recorded)}))?,
         };
         let settled = OperationSettled {
             operation_id: id,
@@ -174,17 +183,16 @@ impl AgentLoop {
         Ok(result.ok())
     }
 
-    /// Runs `handler` within the engine's own limits. The error is the text
-    /// that the journal records, so it leaves out a handler error's causes.
+    /// Runs `handler` within the engine's own limits.
     async fn invoke_handler(
         &mut self,
         request: &Request,
         handler: &dyn Handler,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, FailedRun> {
         // A host's own error type writes its message, so that can panic too.
         let future = AssertUnwindSafe(async {
             let result = handler.run(request).await;
-            result.map_err(|error| error.to_string())
+            result.map_err(FailedRun::from)
         })
         .catch_unwind();
         let bounded = tokio::time::timeout(self.scheduler.timeout, future);
@@ -199,15 +207,15 @@ impl AgentLoop {
                 self.steering
                     .wait(&mut self.session, invocation, bounded)
                     .await
-                    .ok_or("handler interrupted")?
+                    .ok_or_else(FailedRun::interrupted)?
             }
         };
         let mut outcome = result
-            .map_err(|_| "handler timed out")?
-            .map_err(|_| "handler panicked")??;
+            .map_err(|_| FailedRun::out_of_time())?
+            .map_err(|_| FailedRun::panicked())??;
         outcome
             .validate(request.event.point())
-            .map_err(|error| error.to_string())?;
+            .map_err(HandlerError::from)?;
         if let Some(text) = outcome.message_mut() {
             *text = self.scheduler.secrets.redact(text).into_owned();
         }

@@ -1,4 +1,4 @@
-//! Claude command/agent compatibility tests (#238, #744, #1234).
+//! Claude command/agent compatibility tests (#238, #744, #1234, #1275).
 
 use proptest::prelude::*;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -250,7 +250,7 @@ fn disallowed_edit_and_read_remove_every_verona_interface_for_them() {
 }
 
 #[test]
-fn a_field_that_could_be_a_misspelled_tool_limit_rejects_the_agent() {
+fn a_field_that_could_be_a_misspelled_limit_rejects_the_agent() {
     let sources = Sources {
         tools: tools(&["read", "shell", "write"]),
         ..Sources::default()
@@ -275,6 +275,19 @@ fn a_field_that_could_be_a_misspelled_tool_limit_rejects_the_agent() {
         ("dtools", "tools"),
         ("isallowedTools", "disallowedTools"),
         ("idsallowedTools", "disallowedTools"),
+        ("pemissionMode", "permissionMode"),
+        ("permission-mode", "permissionMode"),
+        ("permissionMoed", "permissionMode"),
+        ("isolaton", "isolation"),
+        ("Isolation", "isolation"),
+        ("hook", "hooks"),
+        ("hokos", "hooks"),
+        ("maxTurn", "maxTurns"),
+        ("max_turns", "maxTurns"),
+        ("mcpServer", "mcpServers"),
+        ("mcpSevrers", "mcpServers"),
+        ("skill", "skills"),
+        ("skiills", "skills"),
     ] {
         // A correct limit in the same file does not make up for the other one.
         for correct in ["", "tools: [Read, Bash]\n"] {
@@ -284,9 +297,7 @@ fn a_field_that_could_be_a_misspelled_tool_limit_rejects_the_agent() {
             let error = agent(Path::new("limited.md"), &source, &sources).expect_err(written);
             assert_eq!(
                 error.to_string(),
-                format!(
-                    "unrecognized field {written} could be a misspelled tools or disallowedTools"
-                )
+                format!("unrecognized field {written} could be a misspelled {meant}")
             );
             let ClaudeImportError::Misspelled { field, limit } = error else {
                 panic!("{written}: {error:?}");
@@ -297,8 +308,8 @@ fn a_field_that_could_be_a_misspelled_tool_limit_rejects_the_agent() {
 }
 
 #[test]
-fn an_unrecognized_field_that_is_not_a_tool_limit_only_warns_and_is_named() {
-    // Claude Code documents all but the last four, which are close to a limit
+fn an_unrecognized_agent_field_that_is_not_a_limit_only_warns_and_is_named() {
+    // Claude Code documents all but the last six, which are close to a limit
     // or to a name that it could add.
     for field in [
         "autoCompactWindow",
@@ -313,11 +324,80 @@ fn an_unrecognized_field_that_is_not_a_tool_limit_only_warns_and_is_named() {
         "disallowedModels",
         "rules",
         "tooth",
+        "maxTokens",
+        "permissions",
     ] {
         let source = format!("---\nname: open\ndescription: Open.\n{field}: fixture\n---\nWork.");
         let imported = agent(Path::new("open.md"), &source, &Sources::default()).expect(field);
         assert_eq!(imported.warnings, tools(&[field]));
         assert_eq!(imported.value.metadata.tools, None);
+    }
+}
+
+#[test]
+fn a_field_that_could_be_a_misspelled_limit_rejects_the_command() {
+    for (written, meant) in [
+        ("disalowed-tools", "disallowed-tools"),
+        ("disallowed-tool", "disallowed-tools"),
+        ("disallowed_tools", "disallowed-tools"),
+        ("disallowedTools", "disallowed-tools"),
+        ("Disallowed-Tools", "disallowed-tools"),
+        ("disallowed-tolls", "disallowed-tools"),
+        ("idsallowed-tools", "disallowed-tools"),
+        ("denied-tools", "disallowed-tools"),
+        ("contextt", "context"),
+        ("Context", "context"),
+        ("agnet", "agent"),
+        ("agents", "agent"),
+        ("hook", "hooks"),
+        ("userInvocable", "user-invocable"),
+        ("user-invocabel", "user-invocable"),
+        ("path", "paths"),
+    ] {
+        // An allowance in the same file does not make up for the lost limit.
+        for allowance in ["", "allowed-tools: Read\n"] {
+            let source = format!("---\n{allowance}{written}: Write\n---\nWork.");
+            let error =
+                command(Path::new("limited.md"), &source, &Sources::default()).expect_err(written);
+            assert_eq!(
+                error.to_string(),
+                format!("unrecognized field {written} could be a misspelled {meant}")
+            );
+            let ClaudeImportError::Misspelled { field, limit } = error else {
+                panic!("{written}: {error:?}");
+            };
+            assert_eq!((field.as_str(), limit), (written, meant));
+        }
+    }
+}
+
+#[test]
+fn an_unrecognized_command_field_that_is_not_a_limit_only_warns_and_is_named() {
+    // Claude Code documents all but the last six. The first four of those can
+    // only be a misspelled `allowed-tools`, or an agent's `tools`. Neither
+    // limits a command.
+    for field in [
+        "name",
+        "when_to_use",
+        "disable-model-invocation",
+        "model",
+        "effort",
+        "background",
+        "shell",
+        "metadata",
+        "license",
+        "compatibility",
+        "allowed-tols",
+        "allowed_tools",
+        "allowedTools",
+        "tools",
+        "color",
+        "invocable",
+    ] {
+        let source = format!("---\n{field}: fixture\n---\nWork.");
+        let imported = command(Path::new("open.md"), &source, &Sources::default()).expect(field);
+        assert_eq!(imported.warnings, tools(&[field]));
+        assert_eq!(imported.value.metadata().tool_grants, [""; 0]);
     }
 }
 
