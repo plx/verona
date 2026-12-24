@@ -42,6 +42,12 @@ conversions to the client protocol.
   commit and calls no model or tool. A frozen object is read through
   `controls::read_object`, which keeps missing, corrupt and undecodable apart.
   ([spec 13.1](../../docs/spec/data-model.md))
+- A request that the harness makes for itself, such as a page summary or a
+  compaction handoff, records what it is for as its first source, before any
+  context entry. `last_conversation_input` (`src/prepare.rs`) tells it apart
+  by this. Code that asks for the last request of a session uses that
+  function, and never the role or the model.
+  ([#1395](https://github.com/plx/verona/issues/1395))
 - The scheduler journals each call's permission decision before the tool
   runs, gives only allowed calls `operation.started`, and commits results
   in the model's call order, even when a batch of reads finishes out of

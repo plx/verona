@@ -146,6 +146,18 @@ impl Fixture {
             .kill_on_drop(true);
         command
     }
+    /// What `verona inspect context` shows for the latest session.
+    async fn context(&self, url: &str) -> Value {
+        let mut command = self.subcommand(url, "inspect");
+        let shown = command.args(["context", "--json"]).output().await;
+        let shown = shown.expect("inspect the context");
+        assert!(
+            shown.status.success(),
+            "{}",
+            String::from_utf8_lossy(&shown.stderr)
+        );
+        serde_json::from_slice(&shown.stdout).expect("context as JSON")
+    }
     async fn run(&self, url: &str, format: &str) -> Output {
         let mut child = self
             .command(url)

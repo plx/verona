@@ -4,8 +4,8 @@ use super::materialize::{StoreMaterializer, recorded_dialect};
 use crate::controls::read_object;
 use crate::r#loop::LoopError;
 use crate::prepare::{
-    FrozenModelConfig, PrepareError, RequestCosts, RequestView, entry_of, select_with_positions,
-    sequence,
+    FrozenModelConfig, PrepareError, RequestCosts, RequestView, entry_of, last_conversation_input,
+    select_with_positions, sequence,
 };
 use crate::session::Session;
 use std::collections::BTreeSet;
@@ -64,12 +64,7 @@ fn estimate(
         }
     }
 
-    let latest = state
-        .invocations
-        .records()
-        .filter(|r| r.model_received() && r.input.epoch_id == live.epoch_id())
-        .max_by_key(|r| r.input.observed_through_seq);
-    let Some(input) = latest.map(|r| &r.input) else {
+    let Some(input) = last_conversation_input(state, live.epoch_id()) else {
         return Ok(cost);
     };
 
