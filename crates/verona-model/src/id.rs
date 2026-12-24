@@ -377,7 +377,8 @@ define_id! {
     ExportId, "exp";
 }
 
-/// The id of the approval request about an operation: the operation id's text.
+/// The id of every approval request about an operation: the operation id's
+/// text.
 ///
 /// This is the one place that makes an approval id from an operation. The
 /// engine uses it to ask, the sandbox to match an answer to its operation,

@@ -270,10 +270,12 @@ The spec defines these. Their ids are in `verona_model::id`.
   the tool call id (`crates/verona-acp/src/events.rs`).
 - **Approval id**: `ApprovalId` (`crates/verona-types/src/approval.rs`) names
   one approval request; the answer names the same id. The engine makes it from
-  the operation id's text, but the two are separate identities. The one
-  conversion is `From<OperationId>` in `crates/verona-model/src/id.rs`, which
-  the engine, the sandbox and ACP share. `verona-protocol` re-exports the type
-  as `verona_protocol::event::ApprovalId`.
+  the operation id's text, but the two are separate identities. A scope tool
+  can ask twice, for permission and then for the change to the scope, and both
+  questions have the same id. The one conversion is `From<OperationId>` in
+  `crates/verona-model/src/id.rs`, which the engine, the sandbox and ACP
+  share. `verona-protocol` re-exports the type as
+  `verona_protocol::event::ApprovalId`.
 - **Command id**: two types name a command.
   - `verona_model::id::CommandId` (`cmd_`) is generated.
     `Session::with_command` (`crates/verona-core/src/session.rs`) mints a new
