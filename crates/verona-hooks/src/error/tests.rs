@@ -88,6 +88,7 @@ fn an_unusable_command_keeps_its_recorded_text() {
             HandlerError::CombinedOutput,
             "command hook output streams were combined",
         ),
+        (HandlerError::CheckNotRun(127), "could not run verification"),
         (HandlerError::NoOutput, "missing verification output"),
         (
             HandlerError::OutputTooLarge,

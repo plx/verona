@@ -443,6 +443,9 @@ session resumable.
 
 Use `type = "verify_until_green"` without a point to check a natural turn
 ending. A failed check requests another invocation with a short diagnostic.
+A check that exits with 126 or 127 counts as one that could not run, as when a
+shell cannot find the command. That is a [failed hook](#when-a-hook-fails) and
+requests nothing.
 `max_continuations` limits extra turns for the whole run. The default is one
 and zero allows observation only. A final failing check at the limit stays
 visible in the journal. See [bounded continuation](../crates/verona-hooks/README.md#stop-checks-and-bounded-continuation).
@@ -501,7 +504,7 @@ hook, as in `claude.user.PreToolUse.0.0`. The `failure` field gives the reason:
 | `could not start (OS error 20)`, or another number | The operating system could not start the program for another reason. |
 | `timed out` | The hook's own timeout passed. |
 | `stopped at the engine's time limit` | The engine's deadline for a handler came before the hook's timeout. |
-| `exited with status 127`, or another number | A command left with a status other than 0 or 2. If it also printed a JSON reply, the reply counts and the run has not failed, except at `before_tool` with the failure policy `"block"`. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `exited with status 127`, or another number | A command left with a status other than 0 or 2. For a `verify_until_green` check, only 126 and 127 are a failed run. If a `command` hook also printed a JSON reply, the reply counts and the run has not failed, except at `before_tool` with the failure policy `"block"`. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
 | `exited with status 2, probably because its script is missing` | A `stop` command left with status 2, printed nothing to its standard output and wrote `No such file` or `can't open` to its error output. Correct the path of the script. If the hook asks for another turn on purpose, see [how to give such a reason](../crates/verona-hooks/README.md#command-hooks). |
 | `ended by a signal` | The command ended without a status. |
 | `connection refused` | Nothing listens at the address of an HTTP hook. |
