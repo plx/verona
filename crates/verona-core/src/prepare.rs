@@ -72,14 +72,15 @@ use verona_model::capability::CapabilityError;
 use verona_model::entry::{CapabilityAction, ContextEntry};
 use verona_model::epoch::Epoch;
 use verona_model::id::{
-    AttemptId, EntryId, InvocationId, NoteId, ObjectRef, OutcomeId, ProjectionId, RevisionId, Seq,
-    SessionId,
+    AttemptId, EntryId, EpochId, InvocationId, NoteId, ObjectRef, OutcomeId, ProjectionId,
+    RevisionId, Seq, SessionId,
 };
 use verona_model::invocation::InvocationInput;
 use verona_model::pressure::{
     Measurement, PressureThresholds, PressureTier, ThresholdError, TokenCosts, measure,
 };
 use verona_model::refs::{EntryRef, EventRef, SourceRef};
+use verona_model::state::SessionState;
 use verona_model::tree::{Path, StackError};
 use verona_permissions::provenance::Observations;
 use verona_prompt::system::SystemPrompt;
@@ -1367,9 +1368,9 @@ pub enum PrepareError {
     #[error("the path is in epoch {path}, not {epoch}")]
     ForeignPath {
         /// The path's epoch.
-        path: verona_model::id::EpochId,
+        path: EpochId,
         /// The epoch being prepared for.
-        epoch: verona_model::id::EpochId,
+        epoch: EpochId,
     },
     /// The preamble is not the one the epoch recorded.
     #[error("the preamble is {actual}, but the epoch recorded {expected}")]
@@ -1528,6 +1529,11 @@ pub struct BuiltRequest {
     /// The entries that produced items, in order, one per item.
     pub item_entries: Vec<EntryId>,
     /// The sources of the included content, in order, without repeats.
+    ///
+    /// A request of the session's own conversation starts with a context
+    /// entry. A request that the harness makes for itself starts with what it
+    /// is for, such as its instruction. [`last_conversation_input`] tells the
+    /// two apart by this.
     pub included_source_refs: Vec<SourceRef>,
     /// Item indices at the resume points of the open attempts.
     pub resume_points: Vec<usize>,
@@ -1637,6 +1643,30 @@ pub(crate) fn select_with_positions(
         resume_points,
     };
     Ok((built, items_through))
+}
+
+/// The input of the last request of the session's own conversation that a model
+/// received in `epoch`.
+///
+/// The harness also makes requests for itself: the summary of a fetched page
+/// and the handoff of a compaction. They are recorded in the same epoch, but
+/// they can run on another model and hold only a part of the context. They do
+/// not count here (#1395).
+#[must_use]
+pub fn last_conversation_input(state: &SessionState, epoch: EpochId) -> Option<&InvocationInput> {
+    let received = state.invocations.records().filter(|r| r.model_received());
+    received
+        .map(|record| &record.input)
+        .filter(|input| input.epoch_id == epoch && is_conversation(input))
+        .max_by_key(|input| input.observed_through_seq)
+}
+
+/// Whether the request carries the session's own conversation. Its role does
+/// not tell, because a user can select any role for the conversation.
+fn is_conversation(input: &InvocationInput) -> bool {
+    // An input without sources names no other purpose.
+    let first = input.included_source_refs.first();
+    first.is_none_or(|source| matches!(source, SourceRef::Entry { .. }))
 }
 
 /// Source references in first-seen order, without repeats.
@@ -1961,7 +1991,7 @@ mod tests {
     use verona_content::item::Role;
     use verona_model::entry::{EntryBase, EntryBody, Retention};
     use verona_model::epoch::EpochReason;
-    use verona_model::id::{EpochId, EventId, IdGen, SequentialIdGen};
+    use verona_model::id::{EventId, IdGen, SequentialIdGen};
     use verona_model::invocation::{DispatchStatus, InvocationRecord};
     use verona_model::tree::EntryTree;
     use verona_provider::adapter::Credentials;

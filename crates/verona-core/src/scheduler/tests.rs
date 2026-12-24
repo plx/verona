@@ -17,6 +17,7 @@ mod stored_grants;
 mod symbols;
 mod web_deadline;
 mod web_search;
+mod web_summary_cost;
 
 use std::sync::Mutex;
 
