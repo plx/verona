@@ -57,6 +57,7 @@ use crate::ratelimit::{
 };
 use crate::retry::Retryable;
 use verona_types::ProviderRequestId;
+use verona_types::escape::Escaped;
 use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::time::{Clock, SystemClock, Timestamp};
 
@@ -178,6 +179,10 @@ impl Default for HttpConfig {
 }
 
 /// A non-success HTTP response, with the details retry and adapters need.
+///
+/// The fields hold what the server sent. The message shows the request id and
+/// the body through [`Escaped::line`], so neither can add a line to it or
+/// control a terminal (#1404). Classify by the fields, never by the message.
 #[derive(Debug, Clone)]
 pub struct HttpStatusError {
     /// The response status.
@@ -201,10 +206,10 @@ impl fmt::Display for HttpStatusError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "HTTP {}", self.status)?;
         if let Some(id) = &self.request_id {
-            write!(f, " (request id {id})")?;
+            write!(f, " (request id {})", Escaped::line(id))?;
         }
         if !self.body.is_empty() {
-            write!(f, ": {}", self.body)?;
+            write!(f, ": {}", Escaped::line(&self.body))?;
         }
         Ok(())
     }
@@ -1123,6 +1128,26 @@ mod tests {
         assert!(error(503, None).is_retryable());
         assert!(!error(503, Some(false)).is_retryable());
         assert!(error(400, Some(true)).is_retryable());
+    }
+
+    #[test]
+    fn the_message_of_a_status_error_escapes_what_the_server_sent() {
+        let body = "é\u{1b}[2J\u{202e}\r\n\tForged line";
+        let error = HttpError::Status(Box::new(HttpStatusError {
+            status: StatusCode::NOT_FOUND,
+            headers: HeaderMap::new(),
+            request_id: Some("req\t1".into()),
+            retry_after: None,
+            should_retry: None,
+            body: body.to_owned(),
+        }));
+        assert_eq!(
+            error.to_string(),
+            r"HTTP 404 Not Found (request id req\t1): é\u001B[2J\u202E\r\n\tForged line"
+        );
+        // An adapter classifies the response by its fields.
+        assert_eq!(error.request_id(), Some(&"req\t1".into()));
+        assert!(matches!(&error, HttpError::Status(response) if response.body == body));
     }
 
     #[test]

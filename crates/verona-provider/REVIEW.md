@@ -10,6 +10,11 @@ every adapter builds on.
   `Cancelled` on cancellation, and no retry inside a stream. Every decoder
   runs through the reader in `src/sse.rs` (`decoded_stream`), which checks
   the order with `ResponseAccumulator`; a new decoder does too.
+- An error whose message shows a response's body or header shows it through
+  `Escaped::line`, as `HttpStatusError` does (`src/http.rs`), and its fields
+  keep the original text. Code classifies by the fields, never by the message.
+  The message of an `ErrorDetail` stays as the provider wrote it, because JSON
+  output returns it. A command escapes it when it prints it (#1404).
 - HTTP and stream paths classify the same provider error alike. Keep the
   recognized code and safe parse diagnostics. Check that a malformed
   response cannot expose credentials or private input through its error.
