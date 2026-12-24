@@ -49,9 +49,14 @@ to `verona-commands`.
 - Precedence is fixed. A built-in command beats a file and the first file
   wins; the others stay in `shadowed`. Within a scope a native agent
   profile beats a Claude one, and project beats personal. Project agent
-  directories come closest to the working directory first. A rejected file
+  directories come closest to the working directory first, and below one
+  directory the file that is fewer levels down. A rejected file
   stays in the report's problems with its path, never dropped.
 - Every file that discovery reads is a regular file whose canonical path
   `PathBoundary` (`crates/verona-config/src/boundary.rs`) found inside the
   project or the user's directory. A missing directory is no problem; a
   dangling link to a file is one.
+- Every search goes through `Search` (`src/discover.rs`), which gives each
+  file once and keeps `MAX_LEVELS` and `MAX_ENTRIES`. It never enters a
+  linked directory. Does a host need a filter of its own for repeated files?
+  Fix the search instead.

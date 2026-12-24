@@ -1,4 +1,5 @@
 //! Claude command/agent compatibility tests (#238, #744, #1234, #1275, #1371).
+//! `search.rs` covers which files discovery finds.
 
 use proptest::prelude::*;
 use std::{collections::BTreeSet, fs, path::Path};

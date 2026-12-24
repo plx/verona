@@ -1226,7 +1226,9 @@ fn every_agent_file_that_is_skipped_or_imported_in_part_is_listed_without_its_va
     let mut expected = Vec::new();
     for [dir, name, header, reason] in AGENT_FILES {
         let path = format!("{dir}/agents/{name}.md");
-        write_agent(setup.root.join(&path), header);
+        // Give each agent a name of its own, so that no other one hides it.
+        let header = header.replace("name: fixture\n", &format!("name: claude-{name}\n"));
+        write_agent(setup.root.join(&path), &header);
         if !reason.is_empty() {
             expected.push(format!("/{path} ({reason})"));
         }
@@ -1264,7 +1266,9 @@ fn an_agent_file_outside_the_project_is_listed_and_not_read() {
     let mut expected = Vec::new();
     for dir in [".verona", ".claude"] {
         let agents = project.join(dir).join("agents");
-        fs::create_dir_all(agents.join("directory.md")).unwrap();
+        fs::create_dir_all(&agents).unwrap();
+        // A search for Claude Code's files would enter a real directory.
+        std::os::unix::fs::symlink(".", agents.join("directory.md")).unwrap();
         std::os::unix::fs::symlink(&outside, agents.join("link.md")).unwrap();
         for (file, reason) in [
             ("directory.md", "not a regular file"),

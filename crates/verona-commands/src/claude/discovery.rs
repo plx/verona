@@ -1,13 +1,14 @@
-//! Discover project and personal Claude definitions with path-specific diagnostics (#238, #1370).
+//! Discover project and personal Claude definitions with path-specific diagnostics (#238, #1370, #1372).
 
 use super::{Imported, Sources, agent, command};
-use crate::discover::{Cause, LocatedAgent, LocatedCommand, Origin, Problem, scan};
+use crate::discover::{Cause, Kind, LocatedAgent, LocatedCommand, Origin, Problem, Search};
 use std::path::{Path, PathBuf};
 use verona_types::layout::CLAUDE_DIR;
 
 /// Imported files and path-specific diagnostics. Ordering is project first,
-/// in the order of the searched directories, then personal, with paths sorted
-/// within each directory.
+/// in the order of the searched directories, then personal. Within each of these
+/// the files closest to it come first, and those at one level are sorted by path.
+/// Each file is here once, under the first path that leads to it.
 #[derive(Debug)]
 pub struct Report<T> {
     /// Successfully converted definitions.
@@ -27,7 +28,8 @@ pub struct Warning {
     pub message: String,
 }
 
-/// Imports Markdown commands from the project's and user's Claude `commands/` directories.
+/// Imports Markdown commands from the project's and user's Claude `commands/`
+/// directories, with their subdirectories.
 /// `personal` is the Claude configuration directory, ordinarily `~/.claude`.
 #[must_use]
 pub fn discover_commands(
@@ -40,7 +42,7 @@ pub fn discover_commands(
         &[project.to_owned()],
         personal,
         "commands",
-        true,
+        Kind::ClaudeCommand,
         |origin, base, path, text| {
             let relative = path.strip_prefix(base).map_err(|_| Cause::Outside)?;
             let Imported { value, warnings } = command(relative, text, sources)?;
@@ -58,7 +60,8 @@ pub fn discover_commands(
 
 /// Imports Markdown subagent profiles from the `.claude/agents` directory of
 /// each of the project's `directories` and from the user's Claude `agents/`
-/// directory.
+/// directory. It reads their subdirectories too, which have no part in a
+/// profile's name.
 ///
 /// A caller that selects the first profile with a name passes the directory
 /// that wins first. For Claude Code that is the one closest to the working
@@ -76,7 +79,7 @@ pub fn discover_agents(
         directories,
         personal,
         "agents",
-        false,
+        Kind::ClaudeAgent,
         |origin, _, path, text| {
             let Imported { value, warnings } = agent(path, text, sources)?;
             Ok(Imported {
@@ -96,14 +99,12 @@ fn collect<T>(
     directories: &[PathBuf],
     personal: Option<&Path>,
     subdir: &str,
-    recursive: bool,
+    kind: Kind,
     mut parse: impl FnMut(Origin, &Path, &Path, &str) -> Result<Imported<T>, Cause>,
 ) -> Report<T> {
-    let mut report = Report {
-        definitions: Vec::new(),
-        problems: Vec::new(),
-        warnings: Vec::new(),
-    };
+    let mut definitions = Vec::new();
+    let mut warnings = Vec::new();
+    let mut search = Search::new(kind);
     let local = directories.iter().map(|directory| {
         let directory = directory.join(CLAUDE_DIR).join(subdir);
         (Origin::Project, project, directory)
@@ -111,26 +112,19 @@ fn collect<T>(
     for (origin, boundary, base) in
         local.chain(personal.map(|dir| (Origin::User, dir, dir.join(subdir))))
     {
-        let result = scan(
-            &mut report.problems,
-            boundary,
-            &base,
-            recursive,
-            |path, text| {
-                let imported = parse(origin, &base, path, text)?;
-                report.definitions.push(imported.value);
-                report
-                    .warnings
-                    .extend(imported.warnings.into_iter().map(|message| Warning {
-                        path: path.to_owned(),
-                        message,
-                    }));
-                Ok(())
-            },
-        );
-        if let Err(cause) = result {
-            report.problems.push(Problem { path: base, cause });
-        }
+        search.scan(boundary, &base, |path, text| {
+            let imported = parse(origin, &base, path, text)?;
+            definitions.push(imported.value);
+            warnings.extend(imported.warnings.into_iter().map(|message| Warning {
+                path: path.to_owned(),
+                message,
+            }));
+            Ok(())
+        });
     }
-    report
+    Report {
+        definitions,
+        warnings,
+        problems: search.problems,
+    }
 }
