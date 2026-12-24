@@ -126,7 +126,10 @@ fn approve(url: &Url) {
     let redirect = Url::parse(&field("redirect_uri")).unwrap();
     let state = field("state");
     let address = redirect.socket_addrs(|| None).unwrap()[0];
-    // The listener answers once this function has returned.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the listener answers once this function has returned, and the test awaits the sign-in"
+    )]
     std::thread::spawn(move || {
         let mut stream = TcpStream::connect(address).unwrap();
         let path = redirect.path();
