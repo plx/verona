@@ -27,6 +27,7 @@ use verona_core::{
     prepare::{ModelConfig, RequestPreamble},
     roles::RoleProvider,
     scheduler::SchedulerConfig,
+    session::SessionError,
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
@@ -115,7 +116,8 @@ impl ServerError {
 
     fn session(error: &anyhow::Error) -> Self {
         let kind = match error.downcast_ref::<Unusable>() {
-            Some(Unusable::NotFound(_)) => ErrorKind::UnknownSession,
+            Some(Unusable::NotFound(_) | Unusable::NoEvents(_)) => ErrorKind::UnknownSession,
+            Some(Unusable::Unreadable { .. }) => ErrorKind::Storage,
             Some(Unusable::Sealed(_) | Unusable::OtherProject(_)) => ErrorKind::InvalidCommand,
             None => ErrorKind::Internal,
         };
@@ -853,6 +855,16 @@ fn load_instructions(loader: &InstructionLoader) -> Result<InstructionLoad> {
 enum Unusable {
     #[error("session {0} was not found in this project")]
     NotFound(SessionId),
+    #[error("session {0} has no events")]
+    NoEvents(SessionId),
+    /// Has the session's ID and not its file's path, because a client of
+    /// `verona serve` sees the message.
+    #[error("reading session {id}")]
+    Unreadable {
+        id: SessionId,
+        #[source]
+        source: SessionError,
+    },
     #[error("session {0} is sealed")]
     Sealed(SessionId),
     #[error("session {0} belongs to a different project")]
@@ -879,7 +891,10 @@ impl Recorded {
         );
         let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
         let env = verona_core::session::SessionEnv::new(store.clone(), store.objects().clone());
-        let session = verona_core::session::Session::open(env, id)?;
+        let session = verona_core::session::Session::open(env, id).map_err(|e| match e {
+            SessionError::NotFound(id) => Unusable::NoEvents(id),
+            source => Unusable::Unreadable { id, source },
+        })?;
         anyhow::ensure!(!session.state().session.is_sealed(), Unusable::Sealed(id));
         if let Some(assignment) = &session.state().session.project {
             anyhow::ensure!(
