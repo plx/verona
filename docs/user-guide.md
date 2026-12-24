@@ -797,6 +797,9 @@ The built-in file tools treat a matching path as off limits:
   change one.
 - Verona collects no diagnostics for an excluded file after an edit, and
   `lsp_diagnostics` refuses to report on one.
+- Verona does not load an excluded
+  [instruction file](configuration.md#which-instruction-files-a-session-may-load)
+  of the project.
 
 A listing ends with a notice when it left something out, so that the agent
 does not take it for complete:
@@ -1166,7 +1169,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version"
 
 Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple same-user connections. Supply an existing parent directory. Each client initializes its own connection. A running turn continues when a socket client disconnects, and another client can subscribe, catch up, and answer a pending approval. Initialization and read-only replay work without provider credentials. The first request to open a writer loads the project's host configuration, registered commands, tools and configured provider credentials, and starts configured MCP servers. Opens that arrive while this runs wait for it and share its result. If it fails, they report the error, unless it is only about the session of another client, and the next open loads everything again, so you can fix the cause without restarting the server. Unless it can only resume sessions, as described next, a successful load is used until the server stops. Restart the server to reload it.
 
-A resumed session continues on the model, settings and catalog that it recorded, so it opens even if no provider can serve the [role](roles.md) `main` with your current configuration. A new session needs `main`. If no provider can serve it, the error gives the reason for each provider, and the next new session loads everything again. If a session cannot be resumed because its provider has no key, the error says which key it needs, and the next attempt loads everything again. Sessions that are open already keep running when the server loads again. While `main` works, the server does not load again, and such a session opens. Its next turn then fails unless the client chooses another model for it. [Wire methods and frame examples](protocol.md)
+A resumed session continues on the model, settings and catalog that it recorded, so it opens even if no provider can serve the [role](roles.md) `main` with your current configuration. A new session needs `main`. If no provider can serve it, the error gives the reason for each provider, and the next new session loads everything again. If a session cannot be resumed because its provider has no key, the error says which key it needs, and the next attempt loads everything again. Sessions that are open already keep running when the server loads again. While `main` works, the server does not load again, and such a session opens. Its next turn then fails unless the client chooses another model for it. The turn's error gives the same reason as `verona run`, such as the environment variable that holds the missing key. An open session does not find a key that you add later, so restart the server to use one. [Wire methods and frame examples](protocol.md)
 
 Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. It kills a credential helper that is still running. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
 
@@ -1301,6 +1304,9 @@ Verona also logs each instruction file that a new session skips or cuts:
 
 - an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
   read
+- a file or import of the project that
+  [the `read` tool could not read without asking you](configuration.md#which-instruction-files-a-session-may-load),
+  such as a symbolic link to a file outside the project
 - an [`@` import](configuration.md#instruction-files-and-imports) that is
   missing, cyclic, too deep, too large or outside the allowed directories, or
   that starts with `~` when Verona has no home directory
@@ -1318,8 +1324,10 @@ loaded until it stops.
 
 The log gives the scope, `user` or `project`, and for a cut file its size and
 the bytes kept. It hides the path and the reason. Run `verona doctor` with
-the same `-C` and `-c` options to see both. An `@name` in the plain text of
-`CLAUDE.md` counts as an import. Write it in backticks if it is not one.
+the same `-C` and `-c` options to see both. For a file outside the project, it
+also says that you can allow it with `external_imports`. An `@name` in the
+plain text of `CLAUDE.md` counts as an import. Write it in backticks if it is
+not one.
 
 A session can load
 [more instruction files](configuration.md#instruction-files-in-other-directories)

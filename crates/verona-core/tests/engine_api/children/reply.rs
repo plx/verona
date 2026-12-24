@@ -7,11 +7,13 @@ use verona_content::{
 };
 use verona_core::{
     api::{ChildRole, ChildStatus},
+    controls::ModelOverride,
     r#loop::{LoopStop, RunOutcome},
     roles::RoleProviders,
     structured::OutputContract,
 };
 use verona_model::{event::EventKind, operation::OperationState, state::SentMessage};
+use verona_protocol::event::Ephemeral;
 use verona_provider::event::{DecodedResponse, StopReason};
 use verona_tools_fs::read::ReadTool;
 
@@ -363,4 +365,80 @@ async fn a_child_can_answer_in_a_role_named_compaction() {
     assert_eq!(result.status, ChildStatus::Completed);
     assert_eq!(result.text, "Public answer");
     assert_eq!(provider.canonical_requests()[0].model.as_str(), "compact");
+}
+
+/// The advice is for the person who runs the host, and the parent's model could
+/// not follow it (#1337).
+#[tokio::test]
+async fn only_the_client_of_a_child_without_a_key_gets_the_advice_of_the_host() {
+    let f = Fixture::new();
+    let provider = ScriptedProvider::new(Script::new());
+    let mut roles = RoleProviders::new(verona_catalog::model::Catalog::default());
+    roles.set_unavailable("other", "checked OTHER_KEY");
+    roles.advise_unavailable("restart the host");
+    let config = verona_config::load::Loader::new()
+        .defaults(toml::toml! {
+            [roles.child]
+            [providers.priority]
+            global = ["other"]
+            [providers.other.roles.child]
+            model = "child-model"
+        })
+        .load()
+        .expect("configure the role of the child");
+    let engine = f.builder_with_provider(provider.clone());
+    let engine = engine.roles(roles).config(config).build();
+    let parent = engine.open(start()).await.expect("open the parent");
+    let pinned = ChildRole {
+        model: Some(ModelOverride {
+            provider: "other".into(),
+            model: "pinned-model".into(),
+            effort: None,
+        }),
+        ..ChildRole::default()
+    };
+    let unserved = "no provider can serve role `child` or its fallbacks";
+    let rejected = "session override for role `child` on other cannot serve it: \
+                    unavailable (checked OTHER_KEY)";
+    for (selection, to_parent, to_client) in [
+        (
+            ChildRole::default(),
+            unserved,
+            format!("{unserved}: other: unavailable (checked OTHER_KEY)"),
+        ),
+        (pinned, rejected, rejected.to_owned()),
+    ] {
+        let child = engine
+            .spawn_child_with_role(&parent, SystemIdGen.next_id(), "task", selection)
+            .await
+            .expect("start the child");
+        let result = child.join().await.expect("the child's outcome");
+        assert_eq!(result.status, ChildStatus::Failed);
+        assert_eq!(result.reason.as_deref(), Some(to_parent));
+
+        let handle = child.handle();
+        let mut events = handle
+            .reader()
+            .subscribe(Seq::ZERO)
+            .await
+            .expect("subscribe to the child");
+        handle
+            .submit(message(handle))
+            .await
+            .expect("message the child");
+        let error = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let event = events.try_next().await.expect("event").expect("open feed");
+                if let ClientEvent::Ephemeral(frame) = event
+                    && let Ephemeral::Error { error } = frame.event
+                {
+                    break error;
+                }
+            }
+        })
+        .await
+        .expect("the error of the turn");
+        assert_eq!(error.message, format!("{to_client}; restart the host"));
+    }
+    provider.assert_finished();
 }
