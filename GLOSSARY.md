@@ -332,7 +332,7 @@ The spec defines these. Their ids are in `verona_model::id`.
   `BilledTokens`. Provider wire fields convert once on input. Server tool
   requests count requests, and `UsageTotals` uses `u128` to sum billed
   tokens across invocations.
-- `verona-model`'s `TokenCosts`, `Measurement`, `PressureThresholds` and
+- `verona-model`'s `Measurement`, `PressureThresholds` and
   `TransitionCost.tokens_billed_again` stay `u64`, because spec 10.1 and 17
   give them as numbers and do not say which kind they hold; `verona-core`
   converts with `get()`.

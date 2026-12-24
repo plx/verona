@@ -7,7 +7,6 @@ use super::*;
 use crate::api::{PreviewError, entry_costs};
 use crate::prepare::RequestCosts;
 use verona_model::invocation::WireDialect as RecordedDialect;
-use verona_model::pressure::TokenCosts;
 use verona_permissions::provenance::TOOL_NOTICE;
 use verona_provider::request::{RequestItem, ToolLoad};
 use verona_tokens::{estimator::TokenEstimator, heuristic::HeuristicEstimator};
@@ -52,13 +51,20 @@ fn checked(s: &Session) -> (Costs, RequestCosts) {
     (counted, request)
 }
 
+/// What preparation charges to `entry`.
+fn charged(request: &RequestCosts, entry: &ContextEntry) -> BaselineTokens {
+    request
+        .kept_tokens(|kept| kept == entry.id())
+        .saturating_sub(request.kept_tokens(|_| false))
+}
+
 /// Every entry costs exactly what preparation charges to it.
 fn same_as_prepared(s: &Session) -> Costs {
     let (counted, request) = checked(s);
     for entry in s.state().context.head().unwrap().entries() {
         assert_eq!(
-            counted[&entry.id()].as_uncalibrated_billed().get(),
-            request.entry_tokens(entry),
+            counted[&entry.id()],
+            charged(&request, entry),
             "{:?}",
             entry.body
         );
@@ -194,10 +200,7 @@ fn a_replayed_trace_costs_every_item_it_expands_to() {
     let entries = s.state().context.head().unwrap().entries();
     let (result, earlier) = entries.split_last().unwrap();
     for entry in earlier {
-        assert_eq!(
-            counted[&entry.id()].as_uncalibrated_billed().get(),
-            request.entry_tokens(entry)
-        );
+        assert_eq!(counted[&entry.id()], charged(&request, entry));
     }
     // The input names the entry of each item, also of the fact, so none of them
     // counts as new in the next request (#1394).

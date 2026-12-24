@@ -1,16 +1,11 @@
-//! Context pressure: measuring the live path against a budget and reporting a
-//! tier (spec 10.1, 10.2). Owned by #98.
+//! Context pressure: comparing a request's estimated size with a budget and
+//! reporting a tier (spec 10.1, 10.2). Owned by #98.
 //!
 //! A context revision may be larger than the model's window. Only a prepared
 //! request must fit, so an oversized context is another not-ready state, like
-//! a context waiting on tool results (spec 10.1, 4.4). This module measures a
-//! [`Path`] through a [`TokenCosts`] the caller supplies, compares the
-//! estimate with [`PressureThresholds`], and reports a [`PressureTier`].
-//!
-//! The measurement is a pure function of the path and the costs: the same
-//! path and the same costs always give the same [`Measurement`]. The data
-//! model does not count tokens itself. A tokenizer, a provider's counting
-//! endpoint, or a cached per-entry estimate all fit behind [`TokenCosts`].
+//! a context waiting on tool results (spec 10.1, 4.4). The data model does
+//! not count tokens. The caller estimates the prepared request, and
+//! [`PressureThresholds`] gives the [`PressureTier`] of that estimate.
 //!
 //! A [`PressureMeasured`] record carries the measurement into the journal as
 //! `context.pressure_measured`, so experiments can read it, and the session
@@ -23,103 +18,16 @@
 //! | [`Hard`](PressureTier::Hard) | The next request cannot be prepared | Relief before the next invocation, or deferral when nothing is waiting |
 //!
 //! ```
-//! use verona_model::entry::{ContextEntry, EntryBase, EntryBody, Retention};
-//! use verona_model::id::{IdGen, ObjectRef, SequentialIdGen};
-//! use verona_model::pressure::{measure, PressureThresholds, PressureTier};
-//! use verona_model::refs::EventRef;
-//! use verona_model::tree::EntryTree;
+//! use verona_model::pressure::{PressureThresholds, PressureTier};
 //!
-//! let ids = SequentialIdGen::new();
-//! let epoch = ids.next_id();
-//! let defined_by = EventRef { session_id: ids.next_id(), event_id: ids.next_id() };
-//! let mut tree = EntryTree::new(epoch);
-//! let entry = ContextEntry {
-//!     base: EntryBase {
-//!         id: ids.next_id(),
-//!         epoch_id: epoch,
-//!         parent: None,
-//!         retention: Retention::Region,
-//!         derived_from: vec![],
-//!         defined_by,
-//!     },
-//!     body: EntryBody::Content {
-//!         content_ref: ObjectRef::of(b"hello"),
-//!         source_refs: vec![],
-//!         origin_attempt_id: None,
-//!         protocol_group_id: None,
-//!     },
-//! };
-//! let root = tree.root();
-//! let path = tree.extend(&root, vec![entry]).unwrap();
-//!
-//! // Every entry costs 900 tokens in this example.
-//! let costs = |_: &ContextEntry| 900_u64;
 //! let thresholds = PressureThresholds::new(800, 1_000).unwrap();
-//! let measured = measure(&path, &costs, thresholds);
-//! assert_eq!(measured.estimated_tokens, 900);
-//! assert_eq!(measured.tier, PressureTier::Soft);
+//! assert_eq!(thresholds.tier(900), PressureTier::Soft);
+//! assert!(!thresholds.tier(1_001).can_prepare());
 //! ```
 
 use serde::{Deserialize, Serialize};
 
-use crate::entry::ContextEntry;
 use crate::id::{ObjectRef, RevisionId};
-use crate::tree::Path;
-
-/// What each entry of a path costs, in tokens, for one model configuration.
-///
-/// The caller supplies this. The estimate should be what the entry adds to a
-/// prepared request for the model being measured against, so entries with no
-/// model-visible tokens, such as scope markers by default (spec 4.1), cost
-/// zero.
-///
-/// Any `Fn(&ContextEntry) -> u64` is a `TokenCosts` with no fixed overhead.
-pub trait TokenCosts {
-    /// The tokens one entry adds to a prepared request.
-    fn entry_tokens(&self, entry: &ContextEntry) -> u64;
-
-    /// Tokens every request carries whatever the path holds, such as the
-    /// epoch's preamble and the lowering's fixed framing (spec 4.3, 13.2).
-    /// Defaults to zero.
-    fn fixed_tokens(&self) -> u64 {
-        0
-    }
-}
-
-impl<F> TokenCosts for F
-where
-    F: Fn(&ContextEntry) -> u64,
-{
-    fn entry_tokens(&self, entry: &ContextEntry) -> u64 {
-        self(entry)
-    }
-}
-
-/// The estimated size of a prepared request for this path: the fixed tokens
-/// plus every entry's cost. Saturates at `u64::MAX` instead of overflowing.
-#[must_use]
-pub fn estimate<C: TokenCosts + ?Sized>(path: &Path, costs: &C) -> u64 {
-    path.iter_rev().fold(costs.fixed_tokens(), |total, entry| {
-        total.saturating_add(costs.entry_tokens(entry))
-    })
-}
-
-/// Measure a path against thresholds (spec 10.1).
-///
-/// A pure function of the path, the costs, and the thresholds.
-#[must_use]
-pub fn measure<C: TokenCosts + ?Sized>(
-    path: &Path,
-    costs: &C,
-    thresholds: PressureThresholds,
-) -> Measurement {
-    let estimated_tokens = estimate(path, costs);
-    Measurement {
-        estimated_tokens,
-        budget_tokens: thresholds.budget_tokens(),
-        tier: thresholds.tier(estimated_tokens),
-    }
-}
 
 /// The pressure tier of a measurement (spec 10.1).
 ///
@@ -325,7 +233,8 @@ pub enum ThresholdError {
     },
 }
 
-/// The result of measuring a path, before it is tied to a revision.
+/// A request's estimated size against a budget, before it is tied to a
+/// revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Measurement {
     /// The estimated size of a prepared request.
@@ -387,73 +296,7 @@ impl PressureMeasured {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entry::{EntryBase, EntryBody, Retention};
-    use crate::id::{AttemptId, EpochId, IdGen, SequentialIdGen};
-    use crate::refs::EventRef;
-    use crate::tree::EntryTree;
-
-    fn content(ids: &SequentialIdGen, epoch: EpochId, bytes: &[u8]) -> ContextEntry {
-        ContextEntry {
-            base: EntryBase {
-                id: ids.next_id(),
-                epoch_id: epoch,
-                parent: None,
-                retention: Retention::Region,
-                derived_from: vec![],
-                defined_by: EventRef {
-                    session_id: ids.next_id(),
-                    event_id: ids.next_id(),
-                },
-            },
-            body: EntryBody::Content {
-                content_ref: ObjectRef::of(bytes),
-                source_refs: vec![],
-                origin_attempt_id: None,
-                protocol_group_id: None,
-            },
-        }
-    }
-
-    fn open(ids: &SequentialIdGen, epoch: EpochId) -> ContextEntry {
-        let mut entry = content(ids, epoch, b"");
-        let attempt_id: AttemptId = ids.next_id();
-        entry.body = EntryBody::ScopeOpen { attempt_id };
-        entry
-    }
-
-    /// Every content entry costs the same; scope markers cost nothing.
-    struct Costs {
-        per_content: u64,
-        fixed: u64,
-    }
-
-    impl TokenCosts for Costs {
-        fn entry_tokens(&self, entry: &ContextEntry) -> u64 {
-            match entry.body {
-                EntryBody::Content { .. } => self.per_content,
-                _ => 0,
-            }
-        }
-
-        fn fixed_tokens(&self) -> u64 {
-            self.fixed
-        }
-    }
-
-    fn path_of(n: usize) -> (EntryTree, Path) {
-        let ids = SequentialIdGen::new();
-        let epoch = ids.next_id();
-        let mut tree = EntryTree::new(epoch);
-        let mut entries = vec![open(&ids, epoch)];
-        for i in 0..n {
-            let mut entry = content(&ids, epoch, &[u8::try_from(i % 256).unwrap()]);
-            entry.base.parent = entries.last().map(ContextEntry::id);
-            entries.push(entry);
-        }
-        let root = tree.root();
-        let path = tree.extend(&root, entries).unwrap();
-        (tree, path)
-    }
+    use crate::id::{IdGen, SequentialIdGen};
 
     #[test]
     fn tier_boundaries() {
@@ -490,55 +333,6 @@ mod tests {
                 budget_tokens: 100
             })
         );
-    }
-
-    #[test]
-    fn measurement_sums_entries_and_fixed_tokens() {
-        let (_tree, path) = path_of(3);
-        let costs = Costs {
-            per_content: 10,
-            fixed: 5,
-        };
-        let t = PressureThresholds::new(30, 40).unwrap();
-        let m = measure(&path, &costs, t);
-        assert_eq!(m.estimated_tokens, 35);
-        assert_eq!(m.budget_tokens, 40);
-        assert_eq!(m.tier, PressureTier::Soft);
-    }
-
-    #[test]
-    fn measurement_is_pure() {
-        let (_tree, path) = path_of(5);
-        let costs = Costs {
-            per_content: 7,
-            fixed: 1,
-        };
-        let t = PressureThresholds::new(10, 30).unwrap();
-        let first = measure(&path, &costs, t);
-        let second = measure(&path, &costs, t);
-        assert_eq!(first, second);
-        assert_eq!(first.tier, PressureTier::Hard);
-        let parent = path.parent();
-        assert_eq!(measure(&parent, &costs, t).estimated_tokens, 29);
-        assert_eq!(measure(&parent, &costs, t).tier, PressureTier::Soft);
-    }
-
-    #[test]
-    fn empty_path_costs_only_fixed_tokens() {
-        let ids = SequentialIdGen::new();
-        let tree = EntryTree::new(ids.next_id());
-        let costs = Costs {
-            per_content: 10,
-            fixed: 3,
-        };
-        assert_eq!(estimate(&tree.root(), &costs), 3);
-        assert_eq!(estimate(&tree.root(), &|_: &ContextEntry| 9_u64), 0);
-    }
-
-    #[test]
-    fn estimate_saturates() {
-        let (_tree, path) = path_of(2);
-        assert_eq!(estimate(&path, &|_: &ContextEntry| u64::MAX), u64::MAX);
     }
 
     #[test]

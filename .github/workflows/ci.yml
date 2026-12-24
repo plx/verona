@@ -46,7 +46,7 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: Lint full and partial builds and verify resolved logging bans
+      - name: Lint full, partial and plain binary builds and verify resolved logging bans
         run: bash .github/scripts/clippy.sh
 
   logging:
