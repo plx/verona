@@ -173,8 +173,8 @@ impl Manager {
     /// Open a document with its current in-memory text.
     ///
     /// # Errors
-    /// Reports unmanaged paths, paths that cannot be resolved, duplicate opens
-    /// and server failures.
+    /// Reports unmanaged paths, paths that cannot be resolved or named to a
+    /// server, duplicate opens and server failures.
     pub async fn open(&mut self, path: &Path, text: String) -> Result<(), ManagerError> {
         let route = self.route(path)?;
         let instance = self.instance(route.key.clone()).await?;

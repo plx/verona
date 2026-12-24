@@ -152,10 +152,10 @@ impl EditDiagnostics {
     ///
     /// # Errors
     /// Reports why a file that expects a report has no baseline: a path that
-    /// cannot be resolved, an unreadable file, a server that could not start,
-    /// accept the document or publish its diagnostics, or the configured
-    /// deadline. `Ok(None)` means no report is expected; [`CollectionError`]
-    /// lists those cases.
+    /// cannot be resolved or named to a server, an unreadable file, a server
+    /// that could not start, accept the document or publish its diagnostics,
+    /// or the configured deadline. `Ok(None)` means no report is expected;
+    /// [`CollectionError`] lists those cases.
     pub async fn before(&mut self, path: PathBuf) -> Result<Option<Baseline>, CollectionError> {
         if !self
             .manager

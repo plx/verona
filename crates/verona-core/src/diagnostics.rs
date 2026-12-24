@@ -265,6 +265,8 @@ pub(crate) mod tests {
     use std::time::Duration;
     use verona_lsp::{client::CloseReason, diagnostics::Settings};
     use verona_model::id::{IdGen, SequentialIdGen};
+    #[cfg(unix)]
+    use verona_permissions::paths::PathViolation;
     use verona_telemetry::{LogConfig, init::FileSink};
     use verona_types::{Millis, error::ErrorChain};
 
@@ -523,11 +525,32 @@ pub(crate) mod tests {
         for path in ["private/main.diag", "[private].diag", "private.txt"] {
             assert!(feedback.before(root.join(path)).await.is_none());
         }
-        // No server handles the last file, which is not a failure.
+        // The path can also change while the document is being synchronized.
+        let path = root.join("private.diag");
+        let unresolved = || {
+            ManagerError::from(PathViolation::SymlinkLoop {
+                path: root.join("private"),
+            })
+        };
+        let unsupported = || ManagerError::Uri(root.join("private"));
+        for error in [
+            CollectionError::Synchronize(unresolved()),
+            CollectionError::Client(unresolved()),
+            CollectionError::Synchronize(unsupported()),
+            CollectionError::Client(unsupported()),
+        ] {
+            let settled = feedback.settle::<Report>(&path, EditPhase::After, Err(error));
+            assert!(settled.is_none());
+        }
+        // No server handles `private.txt`, which is not a failure.
         check(
             &[
                 warning("before", "path_unresolved"),
                 warning("before", "path_unsupported"),
+                warning("after", "path_unresolved"),
+                warning("after", "path_unresolved"),
+                warning("after", "path_unsupported"),
+                warning("after", "path_unsupported"),
             ],
             &["private", "language server", &root.to_string_lossy()],
         );
