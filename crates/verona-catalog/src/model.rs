@@ -670,7 +670,7 @@ mod tests {
 
     #[test]
     fn the_newest_claude_model_has_the_latest_release_date_and_then_the_highest_version() {
-        // An older line can get a model after a newer line did.
+        // A model with a lower version can come out after one with a higher one.
         let dates = [
             ("claude-opus-5", Some("2026-07")),
             ("claude-opus-4-9", Some("2026-07-24")),

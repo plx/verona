@@ -522,12 +522,12 @@ A Claude Code agent file can have a `model` field. Verona reads the [values that
 
 **Short names.** Verona looks for the newest model in [the model catalog in use](roles.md#which-catalog-is-in-use) and compares the release dates. So a name can mean another model after `verona models refresh` or an upgrade. A family that the catalog gains gets a name in the same way. To stay on one version, write its full ID. Claude Code differs here: if the parent runs on an older model of the family, it uses that one for the child. Verona still uses the newest.
 
-**`inherit` or no field.** With `inherit` the child runs on the provider and the model that asked for it, even if that is not a Claude model. If a child starts another child, the first child is the parent. The child takes only the model from its parent, not the effort. Without the field, Claude Code also uses the parent's model, but Verona uses the `child` role. By default that role has a mid-sized model, so the child of a session on Claude Opus 5.6 runs on Claude Sonnet 5.6. Write `model: inherit` to keep the parent's model.
+**`inherit` or no field.** With `inherit` the child runs on the provider and the model that asked for it, even if that is not a Claude model. If a child starts another child, the first child is the parent. The child takes only the model from its parent. Claude Code also gives it the effort level that you picked for the session, and Verona does not. Without the field, Claude Code also uses the parent's model, but Verona uses the `child` role. By default that role has a mid-sized model, so the child of a session on Claude Opus 5.6 runs on Claude Sonnet 5.6. Write `model: inherit` to keep the parent's model.
 
 **The same rules as for a full ID.** A short name and a full ID always mean a model from Anthropic. If the model cannot run, the child fails and `child_wait` gives the parent the reason. Verona never uses another model or provider instead. This happens in these cases, among others:
 
 - You have not set up Anthropic. The agent stays in the list, but it cannot run.
-- Your [data policy](roles.md#data-retention) rules out the model. With `retention = "zero"`, `opus` fails as long as the newest Opus model needs data retention. Write the full ID of a model that needs none, or add the newest one to `zero_retention_models` if Anthropic has approved your organization for it.
+- Your [data policy](roles.md#data-retention) rules out the model. With `retention = "zero"`, `opus` and `fable` fail as long as the newest model of the family needs data retention. Write the full ID of a model that needs none, or add the newest one to `zero_retention_models` if Anthropic has approved your organization for it.
 
 A child with `inherit` follows your current data policy too. A [cost limit](#set-spending-and-time-limits) counts the prices of the model that the child runs on, whichever way the file names it.
 
