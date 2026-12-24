@@ -18,6 +18,9 @@ to `verona-commands`.
 - Does the change refuse another agent field? Give it a label in
   `Field::limit` (`crates/verona-cli/src/run/profiles.rs`), or the log shows
   its misspelling as `Other`.
+- `Cause::without_values` (`src/discover.rs`) never quotes a field's value,
+  because `verona doctor` prints its text. Does a new error hold text from
+  the file? Only a field's name may go in.
 - Claude tool groups come from `verona_permissions::claude`. Disallowing
   `Edit` on an agent removes `edit`, `multi_edit` and `apply_patch`.
   `Write` is separate. An `Edit` permission in a command's `allowed-tools`

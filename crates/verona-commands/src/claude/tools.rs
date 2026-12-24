@@ -79,7 +79,7 @@ pub(super) fn names(
             } else if let Some(tools) = group(name) {
                 result.extend(tools.iter().map(|tool| (*tool).to_owned()));
             } else if denied {
-                return Err(ClaudeImportError::Unsupported(format!("{field}: {name}")));
+                return Err(ClaudeImportError::DeniedTool(name.to_owned()));
             } else {
                 warnings.insert(format!("{field}: unknown tool {name}"));
             }
