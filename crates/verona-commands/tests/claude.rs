@@ -134,7 +134,7 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
     let dir = tmp.path().join(".claude/agents");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("profile.md"), source).unwrap();
-    let report = discover_agents(tmp.path(), None, &sources);
+    let report = discover_agents(tmp.path(), &[tmp.path().to_owned()], None, &sources);
     assert!(report.problems.is_empty());
     let profile = &report.definitions[0].agent;
     assert_eq!(profile.name.as_str(), "investigator");

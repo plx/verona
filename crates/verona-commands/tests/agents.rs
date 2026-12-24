@@ -1,4 +1,4 @@
-//! Discovery, allow-list and keyless model resolution for named agents (#209).
+//! Discovery, allow-list and keyless model resolution for named agents (#209, #1370).
 
 use proptest::prelude::*;
 use std::{
@@ -9,7 +9,8 @@ use std::{
 use tempfile::tempdir;
 use verona_commands::{
     agent::Agent,
-    discover::{Origin, discover_agents},
+    claude::{self, Sources},
+    discover::{Cause, Origin, discover_agents},
 };
 use verona_config::paths::StorageLayout;
 use verona_roles::{
@@ -47,7 +48,7 @@ fn listed_profiles_resolve_their_own_roles_and_pins_without_modifying_the_parent
     )
     .unwrap();
     fs::write(local.join("empty.md"), "---\ndescription: x\n---\n").unwrap();
-    let found = discover_agents(&layout, &project);
+    let found = discover_agents(&layout, &project, std::slice::from_ref(&project));
     assert_eq!(found.problems.len(), 1);
     assert_eq!(found.problems[0].path, local.join("empty.md"));
     let mut input = ResolverInput::default();
@@ -96,6 +97,59 @@ fn listed_profiles_resolve_their_own_roles_and_pins_without_modifying_the_parent
     assert!(found.agents[1].agent.allows_tool("write"));
     assert!(!found.agents[2].agent.allows_tool("read"));
     assert_eq!(input.overrides["reviewer"].model.as_str(), "parent-model");
+}
+
+#[test]
+fn directories_are_searched_in_the_order_given_with_the_project_as_their_boundary() {
+    let temp = tempdir().unwrap();
+    let project = temp.path().join("project");
+    let nested = project.join("crates/tool");
+    let layout = StorageLayout::under_home(temp.path().join("home"));
+    let write = |path: &Path| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, definition("name: review\n")).unwrap();
+        path.to_owned()
+    };
+    // A Verona profile has no field `name`, so each of its files is a problem.
+    let native = [&nested, &project].map(|dir| write(&dir.join(".verona/agents/a.md")));
+    let imported = [&nested, &project].map(|dir| write(&dir.join(".claude/agents/a.md")));
+    let sources = Sources::default();
+    let find = |directories: &[_]| {
+        let found = discover_agents(&layout, &project, directories);
+        assert!(found.agents.is_empty());
+        let report = claude::discover_agents(&project, directories, None, &sources);
+        assert!(report.problems.is_empty());
+        (
+            found.problems.into_iter().map(|p| p.path).collect(),
+            report.definitions.into_iter().map(|d| d.path).collect(),
+        )
+    };
+    let found: (Vec<_>, Vec<_>) = find(&[nested.clone(), project.clone()]);
+    assert_eq!(found, (native.to_vec(), imported.to_vec()));
+    let found: (Vec<_>, Vec<_>) = find(std::slice::from_ref(&nested));
+    assert_eq!(found, (native[..1].to_vec(), imported[..1].to_vec()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_nested_directory_must_stay_inside_the_project() {
+    let temp = tempdir().unwrap();
+    let project = temp.path().join("project");
+    let nested = project.join("crates/tool");
+    let layout = StorageLayout::under_home(temp.path().join("home"));
+    let agents = nested.join(".verona/agents");
+    fs::create_dir_all(&agents).unwrap();
+    for (target, link) in [(&project, "inside.md"), (&temp.path().into(), "outside.md")] {
+        let target = target.join("shared.md");
+        fs::write(&target, definition("")).unwrap();
+        std::os::unix::fs::symlink(target, agents.join(link)).unwrap();
+    }
+    let found = discover_agents(&layout, &project, &[nested]);
+    let names: Vec<_> = found.agents.iter().map(|a| a.agent.name.as_str()).collect();
+    assert_eq!(names, ["inside"]);
+    assert_eq!(found.problems.len(), 1);
+    assert_eq!(found.problems[0].path, agents.join("outside.md"));
+    assert!(matches!(found.problems[0].cause, Cause::Outside));
 }
 
 #[test]

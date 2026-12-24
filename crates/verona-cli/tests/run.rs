@@ -6,6 +6,8 @@
     reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment"
 )]
 
+#[path = "run/agent_search.rs"]
+mod agent_search;
 #[path = "run/ask_user.rs"]
 mod ask_user;
 #[path = "run/chat.rs"]
