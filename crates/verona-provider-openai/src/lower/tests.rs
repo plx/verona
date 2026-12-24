@@ -3,8 +3,8 @@ use super::*;
 use crate::client::OpenAiClient;
 use proptest::prelude::*;
 use verona_catalog::model::Modality;
-use verona_content::block::{ImageBlock, OpaqueBlock, ProviderBinding, ToolCallBlock};
-use verona_content::item::{Item, Role};
+use verona_content::block::{ImageBlock, OpaqueBlock, ProviderBinding, TextBlock, ToolCallBlock};
+use verona_content::item::Item;
 use verona_provider::adapter::{Credentials, ProviderAdapter};
 use verona_provider::request::{ReasoningControls, SystemBlock, ToolDefinition};
 use verona_types::OPENAI_NAMESPACE;
@@ -363,9 +363,85 @@ fn only_an_assistant_message_holds_output_text() {
     }
 }
 
+/// Text from an answer of `provider`, with the phase of its message.
+fn phased(provider: &BindingNamespace, phase: &str, text: &str) -> ContentBlock {
+    TextBlock {
+        native: Some(crate::wire::phase_payload(provider.clone(), phase)),
+        ..TextBlock::new(text)
+    }
+    .into()
+}
+
+#[test]
+fn a_phase_labels_its_own_message_and_goes_only_to_the_provider_that_sent_it() {
+    let text = |text: &str| json!({"type":"output_text","text":text});
+    let sent = |phase: Option<&str>, content: &[Value]| {
+        let mut message = json!({"type":"message","role":"assistant","content":content});
+        if let Some(phase) = phase {
+            message["phase"] = json!(phase);
+        }
+        message
+    };
+    for from in responses_adapters() {
+        let provider = BindingNamespace::for_adapter(&from.id);
+        let answer = Item::assistant(vec![
+            phased(&provider, "commentary", "One."),
+            phased(&provider, "commentary", "Two."),
+            phased(&provider, "final_answer", "Three."),
+            ContentBlock::text("Four."),
+        ]);
+        // A copy keeps its text, and so the label of the text.
+        for item in [
+            RequestItem::new("a", answer.clone()),
+            RequestItem::copy("a", answer),
+        ] {
+            let mut r = base();
+            r.items.push(item);
+            for to in responses_adapters() {
+                let frozen = lower_for(&r, to.clone(), false).unwrap();
+                let body: Value = serde_json::from_slice(&frozen.body).unwrap();
+                let whole = [text("One."), text("Two."), text("Three."), text("Four.")];
+                let (expected, third) = if from == to {
+                    let labeled = json!([
+                        sent(Some("commentary"), &whole[..2]),
+                        sent(Some("final_answer"), &whole[2..3]),
+                        sent(None, &whole[3..]),
+                    ]);
+                    (labeled, "/input/1/content/0")
+                } else {
+                    (json!([sent(None, &whole)]), "/input/0/content/2")
+                };
+                assert_eq!(body["input"], expected, "{from:?} to {to:?}");
+                assert_eq!(frozen.source_map.resolve(third).unwrap().block, Some(2));
+                assert_eq!(frozen.unaccounted_sources(&r).len(), 0);
+                // The text is whole without the label, so nothing was lost.
+                assert_eq!(frozen.transformations, []);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_an_assistant_message_has_a_phase_and_the_sdk_reads_it() {
+    let labeled = phased(&OPENAI_NAMESPACE, "commentary", "Looking.");
+    let mut r = base();
+    r.items = vec![
+        RequestItem::new("q", Item::user(vec![labeled.clone()])),
+        RequestItem::new("a", Item::assistant(vec![labeled])),
+    ];
+    let (_, body) = checked(&r);
+    check_sdk_types(&body);
+    assert_eq!(body["input"][0].get("phase"), None);
+    let message: sdk::EasyInputMessage = serde_json::from_value(json!({
+        "type":"message","role":"assistant","content":"Looking.","phase":body["input"][1]["phase"],
+    }))
+    .unwrap();
+    assert_eq!(message.phase, Some(sdk::MessagePhase::Commentary));
+}
+
 #[test]
 fn an_assistant_message_refuses_media_and_records_what_it_changes() {
-    let mut cited = verona_content::block::TextBlock::new("Cited.");
+    let mut cited = TextBlock::new("Cited.");
     cited.citations = serde_json::from_value(
         json!([{"target":{"kind":"url","url":"https://example.org/serde"}}]),
     )
@@ -797,7 +873,8 @@ async fn a_frozen_v1_tool_pdf_survives_a_catalog_change_on_the_wire() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     // Captured from lower() at 592e7cfc before native media checks (#1048).
-    // Version 2 changed only the text of assistant messages (#1260).
+    // Version 2 changed only the text of assistant messages (#1260), and
+    // version 3 only those that had a phase (#1268).
     const V1_BODY: &str = concat!(
         r#"{"model":"gpt-5","stream":true,"store":false,"include":["reasoning.encrypted_content"],"#,
         r#""input":[{"arguments":"{\"path\":\"manual\"}","call_id":"a","name":"read","#,
@@ -808,7 +885,7 @@ async fn a_frozen_v1_tool_pdf_survives_a_catalog_change_on_the_wire() {
     let frozen = lower_with_catalog(&request, &media_catalog(Modality::Pdf)).unwrap();
     assert_eq!(
         frozen.adapter,
-        AdapterInfo::new(OPENAI_ADAPTER.clone(), "2")
+        AdapterInfo::new(OPENAI_ADAPTER.clone(), "3")
     );
     assert_eq!(frozen.headers, []);
     assert_eq!(std::str::from_utf8(&frozen.body).unwrap(), V1_BODY);

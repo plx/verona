@@ -53,8 +53,8 @@ are in the [root glossary](../../GLOSSARY.md).
   reports it. `Dialect` (`crates/verona-provider/src/output_schema.rs`)
   covers only the structured-output grammar.
 - **Block index**: `BlockIndex` (`crates/verona-types/src/index.rs`), the
-  `index` of `ProviderEvent::BlockStart`, `BlockDelta`, `BlockStop` and
-  `ReasoningMetadata` and of `DecodedResponse.incomplete`
+  `index` of `ProviderEvent::BlockStart`, `BlockDelta`, `BlockStop`,
+  `ReasoningMetadata` and `TextMetadata` and of `DecodedResponse.incomplete`
   (`crates/verona-provider/src/event.rs`), counted from zero in the order
   blocks start. The client protocol carries the same value. A decoder mints
   it with `BlockIndex::checked_next` and fails the stream when none is left.

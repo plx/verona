@@ -202,6 +202,11 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
+An excluded directory excludes everything in it, as in Git, and a later `!`
+pattern brings none of it back. With `secrets/` and `!*.md`, `secrets/notes.md`
+stays excluded. To bring some files back, exclude what is in the directory and
+not the directory: `secrets/*` and `!secrets/*.md`.
+
 On macOS and Windows, the patterns in the files that either list names ignore
 letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 `secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
@@ -209,9 +214,12 @@ letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 an `e` with an accent after it. Elsewhere case counts, unless the ignore file
 is in a directory that ignores case, such as one on a mounted Windows drive.
 For the paths that the model names, the name on the disk counts too, in case
-the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
-always counted, can hold files that are excluded now. A restore
-[leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
+the disk takes yet another spelling for it.
+
+A file checkpoint from an earlier version can hold files that are excluded now.
+For those versions, case always counted, or a `!` pattern could bring back a
+file in an excluded directory. A restore
+[leaves such files alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then
@@ -1259,7 +1267,7 @@ follow [SubQ's terms](https://subq.ai/terms) on model development.
 
 New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
 
-Headless runs also offer named subagents from the project's `.claude/agents/` and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
+Headless runs also offer named subagents from the project's `.claude/agents/` directories and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. Verona looks for the project's agent files in the working directory and in each directory above it, up to the repository root. Outside a repository it looks only in the working directory. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Among the project's files of one kind, the closest to the working directory wins. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
 
 Each compatibility source is enabled by default. To disable one, use the effective configuration or a command-line override such as `-c instructions.sources.claude=false`.
 
