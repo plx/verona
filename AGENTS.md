@@ -229,9 +229,9 @@ Each crate has an `AGENTS.md` with the rules for working in it, a
     ([AGENTS.md guide](https://learn.chatgpt.com/docs/agent-configuration/agents-md),
     "How Codex discovers guidance").
   - Verona reads both files in each directory from the project root down
-    to its working directory, once when a session starts
-    (`crates/verona-instructions/src/discover.rs`). #797 adds the files of
-    directories it touches later.
+    to its working directory when a session starts, and those down to
+    another directory once a file tool reaches it
+    (`crates/verona-instructions/src/discover.rs`).
 - Every tool reads a crate's file after this one. Codex lets the later file
   override, and Claude Code may follow either of two conflicting
   instructions, so neither resolves a conflict in this file's favor.

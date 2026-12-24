@@ -1,6 +1,6 @@
 //! Recursive CLAUDE.md imports and same-directory instruction precedence (#170).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -9,8 +9,8 @@ use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::Deserialize;
 
 use crate::{
-    AGENTS_MD, CLAUDE_MD, Candidate, Discovery, InstructionScope, InstructionSnapshot, SearchPlan,
-    SkippedFile,
+    AGENTS_MD, CLAUDE_MD, Candidate, Discovery, FileGate, InstructionScope, InstructionSnapshot,
+    SearchPlan, SkippedFile, Verdict,
 };
 
 /// Maximum number of import edges from a discovered CLAUDE.md.
@@ -38,20 +38,46 @@ impl Precedence {
 }
 
 /// Instruction-file settings from the host and project.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InstructionSettings {
     /// External harness layouts available for discovery.
     pub sources: crate::layouts::HarnessSources,
     /// Same-directory order for discovered files.
     pub precedence: Precedence,
+    /// Whether a session also loads the files that apply to a directory it
+    /// reaches later (#797). The host reads this. The loader does not.
+    pub nested: bool,
     /// Individual absolute files the host permits outside the importing scope.
     pub external_imports: Vec<PathBuf>,
 }
 
+impl Default for InstructionSettings {
+    fn default() -> Self {
+        Self {
+            sources: crate::layouts::HarnessSources::default(),
+            precedence: Precedence::default(),
+            nested: true,
+            external_imports: Vec::new(),
+        }
+    }
+}
+
+impl InstructionSettings {
+    /// The files in `external_imports` that are there, by their resolved
+    /// paths.
+    pub(crate) fn external_files(&self) -> BTreeSet<PathBuf> {
+        self.external_imports
+            .iter()
+            .filter(|p| p.is_absolute())
+            .filter_map(|p| p.canonicalize().ok())
+            .collect()
+    }
+}
+
 /// Reads the discovered files and expands their `@` imports. A leading `~`
 /// in an import expands to `home`, the host's home directory; with no home,
-/// such an import is skipped.
+/// such an import is skipped. `gate` decides about each file that is opened.
 pub(crate) fn read(
     plan: &SearchPlan,
     discovery: Discovery,
@@ -59,6 +85,7 @@ pub(crate) fn read(
     home: Option<&Path>,
     excluded: HashSet<PathBuf>,
     cap: u64,
+    gate: &dyn FileGate,
 ) -> InstructionSnapshot {
     let direct: HashMap<_, _> = discovery
         .roots
@@ -74,16 +101,12 @@ pub(crate) fn read(
         loaded: HashMap::new(),
         active: Vec::new(),
         expanded: HashMap::new(),
-        external: settings
-            .external_imports
-            .iter()
-            .filter(|p| p.is_absolute())
-            .filter_map(|p| p.canonicalize().ok())
-            .collect(),
+        external: settings.external_files(),
         home: home.map(Path::to_owned),
         groups: vec![Vec::new(); discovery.roots.len()],
         skipped: discovery.skipped,
         import_budget: cap,
+        gate,
     };
     for (i, file) in discovery.roots.into_iter().enumerate() {
         let expand = file
@@ -119,20 +142,21 @@ struct Entry {
     new: bool,
 }
 
-struct Reader {
+struct Reader<'a> {
     direct: HashMap<PathBuf, (usize, Candidate)>,
     excluded: HashSet<PathBuf>,
     loaded: HashMap<PathBuf, (usize, usize)>,
     expanded: HashMap<(PathBuf, Option<PathBuf>), usize>,
     active: Vec<PathBuf>,
-    external: HashSet<PathBuf>,
+    external: BTreeSet<PathBuf>,
     home: Option<PathBuf>,
     groups: Vec<Vec<Entry>>,
     skipped: Vec<SkippedFile>,
     import_budget: u64,
+    gate: &'a dyn FileGate,
 }
 
-impl Reader {
+impl Reader<'_> {
     fn visit(
         &mut self,
         file: Candidate,
@@ -172,6 +196,10 @@ impl Reader {
         {
             (location, group)
         } else {
+            if let Verdict::Skip { reason } = self.gate.verdict(&file) {
+                self.skip(file, reason);
+                return;
+            }
             let bytes = match self.bytes(&path) {
                 Ok(bytes) => bytes,
                 Err(e) => {
