@@ -130,7 +130,8 @@ pub(crate) fn run(args: &InspectArgs, out: &mut Output<impl Write>) -> Result<()
         writeln!(
             out,
             "Commit  {}",
-            git.commit.as_deref().unwrap_or("(unborn)")
+            git.commit
+                .map_or_else(|| "(unborn)".to_owned(), |id| id.to_string())
         )?;
         writeln!(out, "{git}")?;
         return Ok(());

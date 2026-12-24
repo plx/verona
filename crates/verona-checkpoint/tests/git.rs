@@ -73,7 +73,10 @@ fn unborn_then_staged_unstaged_and_ignored_changes_preserve_the_index() {
     fs::write(root.join("ignored"), "ignored").unwrap();
     let before = fs::read(root.join(".git/index")).unwrap();
     let state = inspect(&root.join("sub")).unwrap().expect("a checkout");
-    assert_eq!(state.commit.as_deref(), Some(commit.as_str()));
+    assert_eq!(state.commit, Some(commit.parse().unwrap()));
+    // `verona inspect git --json` prints this.
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(json["commit"], *commit);
     assert_eq!(
         state.staged,
         DiffSummary {
@@ -106,7 +109,7 @@ fn unborn_then_staged_unstaged_and_ignored_changes_preserve_the_index() {
     );
     let other = inspect(&linked).unwrap().expect("a linked worktree");
     assert_eq!(other.branch, None);
-    assert_eq!(other.commit, Some(commit));
+    assert_eq!(other.commit, Some(commit.parse().unwrap()));
     assert!(other.is_clean());
 }
 

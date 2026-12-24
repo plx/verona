@@ -328,18 +328,21 @@ impl CheckpointStore for Failing {
     }
 }
 
+/// A snapshot with the number `tree` as the id of its tree.
+fn snapshot(tree: usize) -> Snapshot {
+    Snapshot {
+        tree: format!("{tree:040x}").parse().unwrap(),
+        skipped: vec![],
+        exclusions: "0".repeat(40).parse().unwrap(),
+    }
+}
+
 #[test]
 fn a_failed_restore_keeps_the_backend_error_and_journals_only_a_code() {
     let project = Project::new();
     let mut s = project.start();
     let mut host = Failing {
-        capture: || {
-            Ok(Snapshot {
-                tree: "tree".into(),
-                skipped: vec![],
-                exclusions: "exclusions".into(),
-            })
-        },
+        capture: || Ok(snapshot(0)),
         compare: || Ok(Vec::new()),
         restore: || {
             Err(CheckpointError::Inspect {
@@ -440,11 +443,7 @@ fn a_failed_comparison_logs_its_kind_and_leaves_the_paths_out_of_the_notice() {
     let mut host = Failing {
         capture: || {
             static TREES: AtomicUsize = AtomicUsize::new(1);
-            Ok(Snapshot {
-                tree: TREES.fetch_add(1, Ordering::Relaxed).to_string(),
-                skipped: vec![],
-                exclusions: "exclusions".into(),
-            })
+            Ok(snapshot(TREES.fetch_add(1, Ordering::Relaxed)))
         },
         compare: || {
             Err(CheckpointError::Inspect {

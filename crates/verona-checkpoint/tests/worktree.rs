@@ -377,6 +377,37 @@ fn unmanaged_or_replaced_checkouts_are_never_removed() {
     assert!(root.join("shared").is_file());
 }
 
+/// Markers from before #783 have the same bytes. One whose commit is not a Git
+/// object id cannot be read, and the checkout stays.
+#[test]
+fn a_marker_keeps_its_stored_bytes_and_must_name_a_commit() {
+    let f = Fixture::new();
+    let store = f.open();
+    let id = SystemIdGen.next_id();
+    let root = f.create(&store, id);
+    let base = git(&f.checkout, &["rev-parse", "HEAD"]);
+    let marker = f
+        .checkout
+        .join(".git/worktrees")
+        .join(id.to_string())
+        .join("verona-session.json");
+    let stored = fs::read_to_string(&marker).unwrap();
+    let recorded = serde_json::to_string(&root).unwrap();
+    assert_eq!(
+        stored,
+        format!(r#"{{"id":"{id}","root":{recorded},"base":"{base}"}}"#)
+    );
+
+    fs::write(&marker, stored.replace(&base, "main")).unwrap();
+    let error = remove(&store, id).unwrap_err();
+    assert!(matches!(error, WorktreeError::Record(_)), "{error:?}");
+    assert!(root.join("shared").is_file());
+
+    fs::write(&marker, stored).unwrap();
+    remove(&store, id).unwrap();
+    assert!(!root.exists());
+}
+
 #[test]
 fn unborn_and_occupied_destinations_never_record_a_session() {
     let f = Fixture::new();

@@ -23,7 +23,10 @@ use verona_store::{
 };
 use verona_types::error::ErrorChain;
 
-use crate::git::{GitCommandError, InspectError, command, open_for_status};
+use crate::{
+    git::{GitCommandError, InspectError, command, open_for_status},
+    oid::GitOid,
+};
 
 /// Why a session worktree could not be created or removed.
 #[derive(Debug, thiserror::Error)]
@@ -112,9 +115,6 @@ pub enum WorktreeError {
     /// Verona's record of the worktree could not be written or read as JSON.
     #[error("encoding or decoding the session worktree record")]
     Record(#[from] serde_json::Error),
-    /// The commit in Verona's record is not a Git object id.
-    #[error("reading the session worktree's recorded commit")]
-    RecordedCommit(#[source] gix::Error),
     /// The record names another session or directory.
     #[error("worktree belongs to another session")]
     OtherSession,
@@ -154,7 +154,7 @@ pub fn create_session(
         .workdir()
         .ok_or(WorktreeError::NotACheckout)?
         .canonicalize()?;
-    let base = source.head_id().map_err(InspectError::Head)?.to_string();
+    let base = GitOid::from(source.head_id().map_err(InspectError::Head)?.detach());
     let root = destination(store, id)?;
     if root.starts_with(&source_root) || root.starts_with(source.common_dir().canonicalize()?) {
         return Err(WorktreeError::Overlap);
@@ -176,7 +176,7 @@ pub fn create_session(
     let mut add = git(&source_root);
     add.args(["worktree", "add", "--quiet", "--detach"])
         .arg(&root)
-        .arg(&base);
+        .arg(base.to_string());
     if let Err(error) = run(add) {
         let _ = fs::remove_dir(&root); // only succeeds if empty
         return Err(error);
@@ -254,7 +254,7 @@ const MARKER: &str = "verona-session.json";
 struct Owner {
     id: SessionId,
     root: PathBuf,
-    base: String,
+    base: GitOid,
 }
 
 fn linked_checkout(root: &Path) -> Result<gix::Repository, WorktreeError> {
@@ -284,10 +284,8 @@ fn remove_owned(root: &Path, id: SessionId) -> Result<(), WorktreeError> {
     if owner.id != id || owner.root != root {
         return Err(WorktreeError::OtherSession);
     }
-    let base =
-        gix::ObjectId::from_hex(owner.base.as_bytes()).map_err(WorktreeError::RecordedCommit)?;
     if repo.head_name().map_err(InspectError::Head)?.is_some()
-        || repo.head_id().map_err(InspectError::Head)? != base
+        || repo.head_id().map_err(InspectError::Head)? != owner.base.object_id()
     {
         return Err(WorktreeError::HeadChanged);
     }
@@ -351,4 +349,16 @@ fn a_failed_cleanup_shows_the_creation_failure_and_then_its_own_cause() {
         "session creation failed (session writer lease: disk full), cleanup failed: \
          worktree contains changes"
     );
+}
+
+/// The marker of a version before #783, when `base` was a string.
+#[test]
+fn an_earlier_marker_keeps_its_bytes() {
+    let json = concat!(
+        r#"{"id":"ses_0123456789abcdef0123456789abcdef","#,
+        r#""root":"/data/session-worktrees/ses_0123456789abcdef0123456789abcdef","#,
+        r#""base":"4b825dc642cb6eb9a060e54bf8d69288fbee4904"}"#,
+    );
+    let owner: Owner = serde_json::from_str(json).unwrap();
+    assert_eq!(serde_json::to_string(&owner).unwrap(), json);
 }
