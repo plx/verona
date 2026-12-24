@@ -12,7 +12,7 @@ use verona_instructions::{InstructionLoad, InstructionLoader, InstructionScope, 
 use verona_model::apply::AnyEvent;
 use verona_model::entry::Retention;
 use verona_model::id::{IdGen, SystemIdGen};
-use verona_permissions::rule::ArgPattern;
+use verona_permissions::rule::{ArgPattern, ExampleCall};
 use verona_provider::adapter::AdapterInfo;
 use verona_script::{fixture::MemoryRuntime, tools::RUN};
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
@@ -44,6 +44,13 @@ impl Checkout {
         checkout
     }
 
+    /// The same files, for a session in `dir` below the project root.
+    fn below(mut self, dir: &str) -> Self {
+        self.root.push(dir);
+        self.loader = InstructionLoader::new(&self.root);
+        self
+    }
+
     fn write(&self, path: &str, text: &str) {
         let path = self.root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -70,7 +77,7 @@ impl Checkout {
             default: Some(EditStyle::Patch),
             ..EditPolicy::default()
         }));
-        preamble.set_instructions(Arc::new(self.loader.load_at_start().unwrap()));
+        preamble.set_instructions(Arc::new(self.start_load(&SchedulerConfig::default())));
         let environment: SharedEnvironment = Arc::new(LocalEnvironment::new(&self.root).unwrap());
         LoopSetup {
             adapter: provider.clone(),
@@ -80,6 +87,12 @@ impl Checkout {
             environment: Some(EnvironmentHandle::new(environment)),
             config: LoopConfig::new(ModelConfig::new("scripted")),
         }
+    }
+
+    /// What a session with `config` starts with.
+    fn start_load(&self, config: &SchedulerConfig) -> InstructionLoad {
+        let roots = Roots::new(&self.root).unwrap();
+        config.load_instructions(&self.loader, &roots).unwrap()
     }
 
     /// `agent` with the tools allowed and the loads turned on, and a prompt.
@@ -484,7 +497,10 @@ async fn a_file_that_read_may_not_show_without_asking_is_not_loaded() {
             "to a path a .veronaignore file excludes",
         ),
         ("route/AGENTS.md", "follows symbolic links through a path"),
-        ("away/AGENTS.md", "is outside the workspace"),
+        (
+            "away/AGENTS.md",
+            "is outside the project: list it in `external_imports`",
+        ),
         (
             "imports/../vault/hidden.md",
             "is excluded by a .veronaignore file",
@@ -510,7 +526,11 @@ async fn a_file_that_read_may_not_show_without_asking_is_not_loaded() {
 /// call that led here is such evidence.
 #[tokio::test]
 async fn a_rule_for_untrusted_observations_holds_a_file_back() {
-    let checkout = Checkout::new(&[("sub/AGENTS.md", "Sub rules."), ("sub/file.rs", "")]);
+    let checkout = Checkout::new(&[
+        ("AGENTS.md", "Root rules."),
+        ("sub/AGENTS.md", "Sub rules."),
+        ("sub/file.rs", ""),
+    ]);
     let (mut agent, provider) = checkout.start(reads(&["sub/file.rs"]));
     let rule = Rule::ask(ToolSelector::name("read"))
         .with_arg(ArgPattern::workspace_path("**/AGENTS.md"))
@@ -519,6 +539,131 @@ async fn a_rule_for_untrusted_observations_holds_a_file_back() {
     agent.run().await.unwrap();
     let last = provider.canonical_requests().pop().unwrap();
     assert_eq!(count(&last, "Sub rules."), 0);
+    // There is none at the start.
+    let start = checkout.start_load(&agent.scheduler).snapshot;
+    assert!(start.text.contains("Root rules."), "{start:?}");
+}
+
+/// The files above the working directory belong to a session too. The rules and
+/// the ignore files hold for them as they do in a session at the project root,
+/// and those of the working directory still hold.
+#[test]
+fn a_start_below_the_project_root_reads_the_project_by_the_rules_of_both() {
+    let checkout = Checkout::new(&[
+        (".veronaignore", "/hidden.md\n"),
+        ("hidden.md", "Secret rules."),
+        ("denied/a.md", "Secret rules."),
+        ("open.md", "Open rules."),
+        (
+            "CLAUDE.md",
+            "Root rules. @hidden.md @denied/a.md @open.md @sub/denied/b.md",
+        ),
+        ("sub/denied/b.md", "Secret rules."),
+        ("sub/AGENTS.md", "Sub rules."),
+    ])
+    .below("sub");
+    let deny = Rule::deny(ToolSelector::name("read"));
+    let deny = deny.with_arg(ArgPattern::workspace_path("denied/**"));
+    let config = SchedulerConfig {
+        rules: RuleSet::new().with(Layer::User, deny),
+        ..SchedulerConfig::default()
+    };
+    let snapshot = checkout.start_load(&config).snapshot;
+    for rules in ["Root rules.", "Open rules.", "Sub rules."] {
+        assert!(snapshot.text.contains(rules), "{rules}: {snapshot:?}");
+    }
+    assert!(!snapshot.text.contains("Secret"), "{snapshot:?}");
+    let project = checkout.root.parent().unwrap();
+    let skipped: Vec<_> = snapshot.skipped.iter().map(|file| &file.path).collect();
+    let expected = ["hidden.md", "denied/a.md", "sub/denied/b.md"].map(|path| project.join(path));
+    assert_eq!(skipped, expected.iter().collect::<Vec<_>>());
+}
+
+/// An example in a rule is about the session's own directory. It stops no
+/// session because it does not hold at the project root.
+#[test]
+fn a_rule_with_an_example_that_holds_only_below_the_project_root_stops_no_start() {
+    let checkout = Checkout::new(&[
+        ("denied/AGENTS.md", "Secret rules."),
+        ("CLAUDE.md", "Root rules. @denied/AGENTS.md"),
+        ("sub/AGENTS.md", "Sub rules."),
+    ]);
+    let above = checkout.root.join("denied/AGENTS.md");
+    let checkout = checkout.below("sub");
+    let mut deny = Rule::deny(ToolSelector::name("read"));
+    deny = deny.with_arg(ArgPattern::workspace_path("denied/**"));
+    deny.examples.not_matches.push(ExampleCall {
+        tool: "read".into(),
+        args: json!({"path": above}),
+        command_arg: None,
+        path_args: vec!["path".into()],
+    });
+    let config = SchedulerConfig {
+        rules: RuleSet::new().with(Layer::User, deny),
+        ..SchedulerConfig::default()
+    };
+    let snapshot = checkout.start_load(&config).snapshot;
+    assert_eq!(snapshot.files.len(), 2, "{snapshot:?}");
+    assert_eq!(snapshot.skipped.len(), 1, "{snapshot:?}");
+}
+
+/// The model can write a `CLAUDE.md` in its working directory and then reach
+/// it. That must not show it what `read` may not.
+#[tokio::test]
+async fn a_later_load_imports_nothing_from_above_the_working_directory() {
+    let checkout = Checkout::new(&[
+        ("private.md", "Secret rules."),
+        ("sub/near.md", "Near rules."),
+        ("sub/new/CLAUDE.md", "@../../private.md @../near.md"),
+        ("sub/new/file.rs", ""),
+    ])
+    .below("sub");
+    let (_, request) = checkout.after(&[read("new/file.rs")]).await;
+    assert_eq!(count(&request, "Near rules."), 1);
+    assert_eq!(count(&request, "Secret rules."), 0);
+}
+
+/// The host names one file with an entry in `external_imports`, also one that
+/// `read` may not show. If a link in the checkout is on the way, the checkout
+/// says which file it is, so such an entry names nothing.
+#[cfg(unix)]
+#[test]
+fn an_external_import_loads_unless_a_link_of_the_checkout_leads_to_it() {
+    let outside = tempfile::tempdir().unwrap();
+    let outside = std::fs::canonicalize(outside.path()).unwrap();
+    // Files with this ending are protected.
+    let notes = outside.join("notes.key");
+    std::fs::write(&notes, "Outside rules.").unwrap();
+    let checkout = Checkout::new(&[("CLAUDE.md", "Root rules. @listed.md")]);
+    let link = checkout.root.join("listed.md");
+    std::os::unix::fs::symlink(&notes, &link).unwrap();
+    for (entry, loads) in [(link, false), (notes, true)] {
+        let loader = checkout.loader.clone().with_settings(InstructionSettings {
+            external_imports: vec![entry],
+            ..InstructionSettings::default()
+        });
+        let roots = Roots::new(&checkout.root).unwrap();
+        let load = SchedulerConfig::default().load_instructions(&loader, &roots);
+        let snapshot = load.unwrap().snapshot;
+        assert!(snapshot.text.contains("Root rules."), "{snapshot:?}");
+        assert_eq!(snapshot.text.contains("Outside rules."), loads);
+        assert_eq!(snapshot.skipped.is_empty(), loads, "{snapshot:?}");
+    }
+}
+
+/// A later load says the same about a file that the start left out, so it adds
+/// no second report.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_the_start_skipped_is_not_reported_again_later() {
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let checkout = Checkout::new(&[("sub/AGENTS.md", "Sub rules."), ("sub/file.rs", "")]);
+    std::os::unix::fs::symlink(outside.path(), checkout.root.join("AGENTS.md")).unwrap();
+    let (agent, request) = checkout.after(&[read("sub/file.rs")]).await;
+    assert_eq!(count(&request, "Sub rules."), 1);
+    let [start, later] = recorded_loads(&agent).try_into().expect("two loads");
+    assert_eq!(start.1.snapshot.skipped.len(), 1);
+    assert_eq!(later.1.snapshot.skipped, []);
 }
 
 /// A file that is skipped is recorded once, and nothing enters the context.
@@ -697,7 +842,7 @@ fn a_start_that_cannot_be_recorded_is_left_out() {
     use std::os::unix::ffi::OsStrExt;
 
     let checkout = Checkout::new(&[("AGENTS.md", "Root rules.")]);
-    let mut load = checkout.loader.load_at_start().unwrap();
+    let mut load = checkout.start_load(&SchedulerConfig::default());
     load.names
         .push(std::ffi::OsStr::from_bytes(b"/home/\xff").into());
     let provider = Arc::new(ScriptedProvider::new(Script::new()));

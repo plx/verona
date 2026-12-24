@@ -111,11 +111,18 @@ conversions to the client protocol.
   retry states the goal itself, in the message that opens the attempt. A
   new way to rebuild the context does the same, and counts them in its size.
   ([spec 6.1](../../docs/spec/data-model.md#61-records), #1320, #1352)
-- An instruction file that joins the context after the start passes `Access`
-  and then `decide`
-  ([`src/scheduler/instructions.rs`](src/scheduler/instructions.rs)).
-  `Access` refuses what the `read` tool could not read without asking.
-  `decide` alone says whether any other file is loaded, so no caller assumes
+- An instruction file loads only through `Access`
+  ([`src/scheduler/instructions.rs`](src/scheduler/instructions.rs)), at the
+  start (`SchedulerConfig::load_instructions`) and later. It refuses a file of
+  the checkout that the `read` tool could not read without asking, at any hop.
+  The module docs say what counts as the user's file, and why a later load
+  reads less of the project than the start. A change there has a test for a
+  checkout that holds the user's directory, one inside it and one that the
+  user's links lead into. A new load of text from a checkout that no tool call
+  asks for goes through `UnaskedReads`
+  ([`src/scheduler/reads.rs`](src/scheduler/reads.rs)) too. (#1385)
+- A file that joins the context after the start also passes `decide`, which
+  alone says whether a file that may be read is loaded, so no caller assumes
   its answer. What a session has loaded comes from its journal and its live
   context, and is kept nowhere else.
   ([spec 4.6](../../docs/spec/data-model.md#46-retention-classes-and-carry),
