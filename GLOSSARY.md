@@ -426,7 +426,10 @@ Given and resolved paths are `PathBuf` or `&Path`.
   root, or the working directory when there is none (`config_root(cwd)`,
   `crates/verona-cli/src/settings.rs`). Project configuration and commands are
   found from the config root, not the working directory; PR #487 fixed a
-  lookup that used the working directory. #770 adds `ConfigRoot`.
+  lookup that used the working directory. Agent files and skills are found in
+  each directory from the working directory up to the config root
+  (`SearchPlan`, `crates/verona-instructions/src/discover.rs`). #770 adds
+  `ConfigRoot`.
 
 ### Front matter
 
@@ -825,7 +828,8 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   `crates/verona-skills/src/snapshot.rs`); an MCP server's tool list
   (`Snapshot`, `crates/verona-mcp/src/catalog.rs`), which a
   `snapshot.recorded` event references (`SnapshotRecorded`,
-  `crates/verona-model/src/event.rs`); a paused script interpreter
+  `crates/verona-model/src/event.rs`), as such events reference each
+  instruction load; a paused script interpreter
   (`Snapshot`, `crates/verona-script/src/lib.rs`); or the models.dev copy
   compiled into the model catalog (`SNAPSHOT_JSON`,
   `crates/verona-catalog/src/snapshot.rs`), which is not a session's frozen
@@ -845,8 +849,9 @@ shared vocabulary, defined in this file, and the second's few terms are
 defined once, in its module docs.
 
 - [`verona-model`](crates/verona-model/GLOSSARY.md): event forms, reducer,
-  path, copy, retention and carry, scope markers, legal cut, transition
-  operations, approval mode, dispositions, measurements.
+  path, copy, retention and carry, scope markers, scope status message,
+  legal cut, transition operations, approval mode, dispositions,
+  measurements.
 - [`verona-content`](crates/verona-content/GLOSSARY.md): content block,
   item, provider-bound block, format provider, native payload, opaque
   block, toolset, media source.
@@ -893,7 +898,8 @@ defined once, in its module docs.
   and attachment.
 - [`verona-instructions`](crates/verona-instructions/GLOSSARY.md):
   instruction file and scope, project root, load order, import, cap,
-  instruction snapshot, provenance header, harness layout, closest load.
+  instruction snapshot, provenance header, harness layout, instruction load,
+  file gate.
 - [`verona-context`](crates/verona-context/GLOSSARY.md): entry cost and path
   account, model limits and input budget, headroom, spill, cache placement,
   deferred tools, tool search and dispatch, archive tools, compaction

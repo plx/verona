@@ -25,9 +25,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A change to what the snapshot digest covers or how it is encoded
   changes `SNAPSHOT_DIGEST_DOMAIN`. The encoding writes each file's digest
   in the `blake3:` form.
-- Docs describe production, which loads once at session start. Today the
-  crate docs say `InstructionLoader::load_closest` loads files for paths
-  touched later, but only tests call it (#797).
+- A later load (`InstructionLoader::load_reached`) asks its `FileGate`
+  before it opens a file, an import too, and acts on the answer alone.
+  Keep the decision out of this crate.
 
 ## Types
 

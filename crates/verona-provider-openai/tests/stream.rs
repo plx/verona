@@ -6,14 +6,19 @@ use futures::{StreamExt, executor::block_on, stream};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use verona_content::block::ContentBlock;
+use verona_content::{
+    block::{ContentBlock, ToolResultBlock},
+    item::{Item, Role},
+};
 use verona_provider::{
+    adapter::AdapterInfo,
     error::{ErrorDetail, MALFORMED_STREAM, ProviderError},
-    event::{ProviderEvent, ResponseAccumulator, StopReason},
+    event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason},
+    request::{CanonicalRequest, RequestItem},
     sse::SseEvent,
 };
-use verona_provider_openai::stream::StreamDecoder;
-use verona_types::BilledTokens;
+use verona_provider_openai::{lower::lower_for, stream::StreamDecoder};
+use verona_types::{AdapterId, BilledTokens, OPENAI_ADAPTER};
 
 const INTERLEAVED: &str = include_str!("fixtures/stream/interleaved.sse");
 const SNAPSHOT: &str = include_str!("fixtures/stream/snapshot-only.sse");
@@ -362,5 +367,200 @@ fn interrupted_completed_tool_round_keeps_finalized_reasoning_for_replay() {
     assert_eq!(
         block.native.as_ref().unwrap().value["encrypted_content"],
         "encrypted-fixture"
+    );
+}
+
+const LAB: &str = "lab";
+
+/// Decode these frames for the built-in adapter or for the `lab` deployment.
+fn decode(adapter: &AdapterId, frames: &[Value]) -> (Vec<ProviderEvent>, DecodedResponse) {
+    let mut decoder = StreamDecoder::new();
+    if *adapter != *OPENAI_ADAPTER {
+        decoder = decoder.with_provider(adapter);
+    }
+    let mut accumulator = ResponseAccumulator::new();
+    let mut events = Vec::new();
+    for value in frames {
+        for event in decoder.decode(&frame(value)).expect("valid frame") {
+            accumulator.apply(&event).expect("valid canonical event");
+            events.push(event);
+        }
+    }
+    (events, accumulator.finish())
+}
+
+fn message(id: &str, phase: Option<&str>, text: &str) -> Value {
+    let mut item = json!({"type":"message","id":id,"role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":text,"annotations":[]}]});
+    if let Some(phase) = phase {
+        item["phase"] = json!(phase);
+    }
+    item
+}
+
+/// The frames that stream a message, with the phase on its first or only on
+/// its last snapshot.
+fn message_frames(i: usize, id: &str, phase: &str, text: &str, early: bool) -> Vec<Value> {
+    let mut start = message(id, early.then_some(phase), "");
+    start["content"] = json!([]);
+    let at = json!({"output_index":i,"item_id":id,"content_index":0});
+    let event = |kind: &str, field: &str, value: Value| {
+        let mut event = at.clone();
+        event["type"] = json!(kind);
+        event[field] = value;
+        event
+    };
+    let part = |text: &str| json!({"type":"output_text","text":text,"annotations":[]});
+    vec![
+        json!({"type":"response.output_item.added","output_index":i,"item":start}),
+        event("response.content_part.added", "part", part("")),
+        event("response.output_text.delta", "delta", json!(text)),
+        event("response.content_part.done", "part", part(text)),
+        json!({"type":"response.output_item.done","output_index":i,
+            "item":message(id, (!early).then_some(phase), text)}),
+    ]
+}
+
+#[test]
+fn the_next_request_repeats_the_phase_of_each_streamed_message() {
+    let call = json!({"type":"function_call","id":"fc","call_id":"c1","name":"read",
+        "arguments":r#"{"path":"a.rs"}"#,"status":"completed"});
+    let output = [
+        message("m1", Some("commentary"), "Looking."),
+        call.clone(),
+        message("m2", Some("final_answer"), "Found it."),
+    ];
+    for adapter in [OPENAI_ADAPTER.clone(), AdapterId::new(LAB)] {
+        for early in [true, false] {
+            let mut frames = vec![json!({"type":"response.created","response":{"id":"r"}})];
+            frames.extend(message_frames(0, "m1", "commentary", "Looking.", early));
+            frames.push(json!({"type":"response.output_item.done","output_index":1,"item":call}));
+            frames.extend(message_frames(2, "m2", "final_answer", "Found it.", early));
+            frames.push(json!({"type":"response.completed","response":{"id":"r","output":output}}));
+            let (events, response) = decode(&adapter, &frames);
+            let late = events
+                .iter()
+                .filter(|event| matches!(event, ProviderEvent::TextMetadata { .. }))
+                .count();
+            assert_eq!(late, if early { 0 } else { 2 });
+            assert!(response.is_complete());
+
+            // The journal holds the answer as JSON.
+            let recorded = serde_json::to_string(&Item::assistant(response.blocks)).unwrap();
+            let answer: Item = serde_json::from_str(&recorded).unwrap();
+            let mut request = CanonicalRequest::new("fixture-model");
+            request.items = vec![
+                RequestItem::new("q", Item::text(Role::User, "Read a.rs.")),
+                RequestItem::new("a", answer),
+                RequestItem::new(
+                    "r",
+                    Item::user(vec![
+                        ToolResultBlock::new("c1", vec![ContentBlock::text("fn a() {}")]).into(),
+                    ]),
+                ),
+            ];
+            let lowered = lower_for(&request, AdapterInfo::new(adapter.clone(), "1"), false)
+                .expect("valid history");
+            let body: Value = serde_json::from_slice(&lowered.body).unwrap();
+            let sent = |phase: &str, text: &str| {
+                json!({"type":"message","role":"assistant","phase":phase,
+                    "content":[{"type":"output_text","text":text}]})
+            };
+            let input = body["input"].as_array().unwrap();
+            assert_eq!(input.len(), 5, "{adapter}, early: {early}");
+            assert_eq!(input[1], sent("commentary", "Looking."));
+            assert_eq!(input[2]["type"], "function_call");
+            assert_eq!(input[3], sent("final_answer", "Found it."));
+            assert_eq!(input[4]["type"], "function_call_output");
+        }
+    }
+}
+
+#[test]
+fn a_late_phase_reaches_a_finished_block_and_a_missing_one_changes_nothing() {
+    let native = |response: &DecodedResponse| {
+        let [ContentBlock::Text(text)] = response.blocks.as_slice() else {
+            panic!("one text block")
+        };
+        text.native.clone().map(|native| native.value)
+    };
+    let start = json!({"type":"response.created","response":{"id":"r"}});
+    let done = |phase| json!({"type":"response.output_item.done","output_index":0,"item":message("m", phase, "Hi.")});
+    let end = |phase| json!({"type":"response.completed","response":{"id":"r","output":[message("m", phase, "Hi.")]}});
+    for (item, terminal, expected) in [
+        (None, None, None),
+        (None, Some("final_answer"), Some("final_answer")),
+        (Some("commentary"), None, Some("commentary")),
+        (
+            Some("commentary"),
+            Some("final_answer"),
+            Some("final_answer"),
+        ),
+        // A phase that a later API adds is kept as it came.
+        (Some("later"), Some("later"), Some("later")),
+    ] {
+        let (_, response) = decode(&OPENAI_ADAPTER, &[start.clone(), done(item), end(terminal)]);
+        assert!(response.is_complete());
+        assert_eq!(
+            native(&response),
+            expected.map(|phase| json!({"phase":phase})),
+            "{item:?}, {terminal:?}"
+        );
+    }
+
+    // A refusal is part of a labeled message too.
+    let refusal = json!({"type":"message","id":"m","role":"assistant","phase":"final_answer",
+        "content":[{"type":"refusal","refusal":"No."}]});
+    let terminal = json!({"type":"response.completed","response":{"id":"r","output":[refusal]}});
+    let (_, response) = decode(&OPENAI_ADAPTER, &[start, terminal]);
+    assert_eq!(native(&response), Some(json!({"phase":"final_answer"})));
+}
+
+#[test]
+fn a_late_phase_reaches_text_and_refusals_and_skips_a_part_that_verona_does_not_model() {
+    let message = |phase: Option<&str>| {
+        let mut item = message("m", phase, "Hi.");
+        let parts = item["content"].as_array_mut().unwrap();
+        parts.push(json!({"type":"refusal","refusal":"No."}));
+        parts.push(json!({"type":"future_part","data":1}));
+        item
+    };
+    let frames = [
+        json!({"type":"response.created","response":{"id":"r"}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":message(None)}),
+        json!({"type":"response.completed",
+            "response":{"id":"r","output":[message(Some("final_answer"))]}}),
+    ];
+    let (_, response) = decode(&OPENAI_ADAPTER, &frames);
+    assert!(response.is_complete());
+    let [
+        ContentBlock::Text(text),
+        ContentBlock::Text(refusal),
+        ContentBlock::Opaque(part),
+    ] = response.blocks.as_slice()
+    else {
+        panic!("text, a refusal and an unknown part")
+    };
+    for block in [text, refusal] {
+        let native = block.native.as_ref().expect("the late phase");
+        assert_eq!(native.value, json!({"phase":"final_answer"}));
+    }
+    assert_eq!(part.raw, json!({"type":"future_part","data":1}));
+}
+
+#[test]
+fn an_interrupted_message_keeps_its_phase() {
+    let mut frames = vec![json!({"type":"response.created","response":{"id":"r"}})];
+    frames.extend(message_frames(0, "m", "commentary", "Looking.", true));
+    frames.truncate(4);
+    let (_, response) = decode(&OPENAI_ADAPTER, &frames);
+    assert!(!response.is_complete());
+    let [ContentBlock::Text(text)] = response.blocks.as_slice() else {
+        panic!("one text block")
+    };
+    assert_eq!(text.text, "Looking.");
+    assert_eq!(
+        text.native.as_ref().unwrap().value,
+        json!({"phase":"commentary"})
     );
 }

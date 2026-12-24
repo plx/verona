@@ -61,6 +61,18 @@ disallowed-methods = [
     { path = "reqwest::blocking::ClientBuilder::new", reason = "build blocking HTTP clients through verona_provider::http::BlockingHttpClient" },
     { path = "reqwest::blocking::get", reason = "build blocking HTTP clients through verona_provider::http::BlockingHttpClient" },
 
+    # HTTP bodies (#968). These readers buffer a whole body of any size, so a
+    # server chooses how much memory a reply takes. HttpResponse has no
+    # blocking counterpart, so a blocking caller limits its own read.
+    { path = "reqwest::Response::bytes", reason = "reads a body of any size: use bytes_limited or text_limited on verona_provider::http::HttpResponse, or loop over chunk() with a named limit" },
+    { path = "reqwest::Response::text", reason = "reads a body of any size: use bytes_limited or text_limited on verona_provider::http::HttpResponse, or loop over chunk() with a named limit" },
+    { path = "reqwest::Response::text_with_charset", reason = "reads a body of any size: use bytes_limited or text_limited on verona_provider::http::HttpResponse, or loop over chunk() with a named limit" },
+    { path = "reqwest::Response::json", reason = "reads a body of any size: use bytes_limited or text_limited on verona_provider::http::HttpResponse, or loop over chunk() with a named limit" },
+    { path = "reqwest::blocking::Response::bytes", reason = "reads a body of any size: read it through std::io::Read::take with a named limit and refuse a longer body" },
+    { path = "reqwest::blocking::Response::text", reason = "reads a body of any size: read it through std::io::Read::take with a named limit and refuse a longer body" },
+    { path = "reqwest::blocking::Response::text_with_charset", reason = "reads a body of any size: read it through std::io::Read::take with a named limit and refuse a longer body" },
+    { path = "reqwest::blocking::Response::json", reason = "reads a body of any size: read it through std::io::Read::take with a named limit and refuse a longer body" },
+
     # The process environment. verona-config and verona-credentials resolve
     # environment variables and pass the values in, so the rest of the
     # workspace reads none itself.

@@ -3242,6 +3242,12 @@ mod tests {
                     native: None,
                 },
             ],
+            // The label of another provider. The text is whole without it, so
+            // leaving it out is no omission (#1268).
+            native: Some(NativePayload {
+                provider: "openai".into(),
+                value: json!({"phase": "final_answer"}),
+            }),
         };
         let request = request(vec![
             RequestItem::new(
@@ -3251,6 +3257,7 @@ mod tests {
                     TextBlock {
                         text: "Quote this.".into(),
                         citations: cited.citations.clone(),
+                        ..TextBlock::default()
                     }
                     .into(),
                     OpaqueBlock::new("openai", json!({"type": "input_file"})).into(),

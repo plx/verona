@@ -9,6 +9,11 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   of one provider, looked up by `Catalog::get(provider, model)`.
   `Catalog::get` matches the id or one of the model's `aliases`, and
   prefers an id match over an alias.
+- **Newest Claude model**: the model of a
+  [model line](../../GLOSSARY.md#model-id-and-model-family) that has the latest
+  release date and is not deprecated, from `Catalog::newest_claude_models`
+  (`crates/verona-catalog/src/model.rs`). An agent file for Claude Code names
+  it by the line, such as `opus`.
 - **Model kind**: `ModelKind` (`crates/verona-catalog/src/model.rs`), `llm` or
   `decision`: what a catalog model is used for, and the kind of model a role
   needs (`RoleDef.kind`, `crates/verona-roles/src/role.rs`).
