@@ -687,17 +687,10 @@ impl PathPolicy {
     /// it, so this differs only where one directory has several spellings
     /// without links, as letter case gives it on macOS.
     fn location(&self, link: &Path) -> Result<PathBuf, PathViolation> {
-        let (None, Some(parent), Some(name)) =
-            (self.root_of(link), link.parent(), link.file_name())
-        else {
+        if self.root_of(link).is_some() {
             return Ok(link.to_path_buf());
-        };
-        let parent =
-            std::fs::canonicalize(parent).map_err(|source| PathViolation::Unresolvable {
-                path: link.to_path_buf(),
-                source,
-            })?;
-        Ok(parent.join(name))
+        }
+        stored_name(link)
     }
 
     fn check_boundary(&self, path: &Path, access: Access) -> Result<(), PathViolation> {
@@ -763,16 +756,63 @@ struct Followed {
 /// Returns [`PathViolation::ParentOfMissing`], [`PathViolation::SymlinkLoop`],
 /// or [`PathViolation::Unresolvable`].
 pub fn resolve(path: &Path) -> Result<(PathBuf, bool), PathViolation> {
-    let followed = if path.is_absolute() {
-        follow(path, None)?
-    } else {
-        let cwd = std::env::current_dir().map_err(|source| PathViolation::Unresolvable {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        follow(&cwd.join(path), None)?
-    };
+    let followed = follow_from_cwd(path)?;
     Ok((followed.canonical, followed.exists))
+}
+
+/// Follows `path`, which can be relative to the process's current directory.
+fn follow_from_cwd(path: &Path) -> Result<Followed, PathViolation> {
+    if path.is_absolute() {
+        return follow(path, None);
+    }
+    let cwd = std::env::current_dir().map_err(|source| PathViolation::Unresolvable {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    follow(&cwd.join(path), None)
+}
+
+/// The first name on the way to `path` that lies in `dir`, a canonical
+/// directory. `None` when the way does not lead into it.
+///
+/// Whoever can change what is in `dir` decides where the path leads from that
+/// name on. What counts is where each symlink is and where the path ends, not
+/// how a link spells its target. The name is either a symlink in `dir`, with
+/// the rest of the path below it, or the canonical path.
+///
+/// This asks nothing about access. A policy checks the name that it returns.
+/// A relative `path` is taken as [`resolve`] takes it.
+///
+/// # Errors
+///
+/// Returns the errors of [`resolve`], when the way cannot be followed.
+pub fn first_inside(path: &Path, dir: &Path) -> Result<Option<PathBuf>, PathViolation> {
+    let followed = follow_from_cwd(path)?;
+    for hop in followed.hops {
+        let at = match hop.kind {
+            HopKind::Link => stored_name(&hop.path)?,
+            HopKind::Final => followed.canonical.clone(),
+            HopKind::Spelled | HopKind::Target => continue,
+        };
+        if at.starts_with(dir) {
+            let whole = hop.rest.as_os_str().is_empty();
+            return Ok(Some(if whole { at } else { at.join(hop.rest) }));
+        }
+    }
+    Ok(None)
+}
+
+/// Where the symlink `link` really is, when no link is left above it. This
+/// gives its directory the stored letter case.
+fn stored_name(link: &Path) -> Result<PathBuf, PathViolation> {
+    let (Some(parent), Some(name)) = (link.parent(), link.file_name()) else {
+        return Ok(link.to_path_buf());
+    };
+    let parent = std::fs::canonicalize(parent).map_err(|source| PathViolation::Unresolvable {
+        path: link.to_path_buf(),
+        source,
+    })?;
+    Ok(parent.join(name))
 }
 
 /// Follows `path`, an absolute path, from below `root` when that holds it.
@@ -1612,6 +1652,42 @@ mod tests {
                 policy.check(Path::new(&over), Access::Read),
                 Err(PathViolation::SymlinkLoop { path }) if path == ws.join(&over)
             ));
+        }
+
+        /// Where the way enters the directory, whatever it does before and
+        /// after that.
+        #[test]
+        fn finds_the_first_name_inside_a_directory() {
+            let (_tmp, ws, outside) = fixture();
+            let file = ws.join("src/main.rs");
+            let secret = outside.join("secret.txt");
+            let link = |target: &Path, at: PathBuf| {
+                symlink(target, &at).expect("symlink");
+                at
+            };
+            // Out of the directory again, and through a directory in it.
+            let out = link(&secret, ws.join("out"));
+            let dir = link(&outside, ws.join("dir"));
+            let into = link(&file, outside.join("into"));
+            let through = link(&out, outside.join("through"));
+            let whole = link(&ws, outside.join("ws"));
+            for (path, expected) in [
+                (file.clone(), Some(file.clone())),
+                (ws.join("new.rs"), Some(ws.join("new.rs"))),
+                (into, Some(file.clone())),
+                (whole.join("src/main.rs"), Some(file)),
+                (out.clone(), Some(out.clone())),
+                (through, Some(out)),
+                (dir.join("secret.txt"), Some(dir.join("secret.txt"))),
+                (secret, None),
+                (whole.join("../secret.txt"), None),
+            ] {
+                let found = first_inside(&path, &ws).expect("the way can be followed");
+                assert_eq!(found, expected, "{}", path.display());
+            }
+            let end = link(Path::new("loop"), outside.join("loop"));
+            let failed = first_inside(&end, &ws);
+            assert!(matches!(failed, Err(PathViolation::SymlinkLoop { .. })));
         }
 
         #[test]

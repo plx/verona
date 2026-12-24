@@ -2,10 +2,7 @@
 
 pub(crate) mod chat;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 use anyhow::Result;
 use verona_catalog::model::Catalog;
@@ -15,7 +12,7 @@ use verona_config::{
 };
 use verona_core::{
     controls::SessionSettings,
-    roles::{RoleError, RoleProviders, resolver_input},
+    roles::{RoleError, RoleProviders, Unserved, resolver_input},
 };
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
@@ -26,7 +23,7 @@ use verona_roles::{
     prefs::SessionOverride,
     resolve::{
         Availability, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
-        SkipReason, TraceStep,
+        SkipReason,
     },
 };
 use verona_types::{
@@ -256,16 +253,10 @@ pub(crate) enum SelectModelError {
     Refused(#[from] Refused),
     /// Without `--model`, every provider tried for the role or for a role it
     /// falls back to was skipped.
-    #[error(
-        "no provider can serve role `{}` or its fallbacks: {}{}",
-        Escaped::line(role),
-        Escaped::line(skips(role, skipped)),
-        .advice.map_or_default(|advice| format!("; {advice}"))
-    )]
+    #[error("{reasons}{}", .advice.map_or_default(|advice| format!("; {advice}")))]
     Unserved {
-        role: RoleId,
-        /// Each provider with the role it was tried for, in the order tried.
-        skipped: Vec<(RoleId, ProviderId, SkipReason)>,
+        /// Why each provider was skipped.
+        reasons: Unserved,
         /// From [`refresh_advice`].
         advice: Option<&'static str>,
     },
@@ -273,22 +264,6 @@ pub(crate) enum SelectModelError {
     /// resumed session pins the role to a provider that cannot serve it.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
-}
-
-/// Lists why providers were skipped for `requested`, and names the role when
-/// it is a fallback.
-fn skips(requested: &RoleId, skipped: &[(RoleId, ProviderId, SkipReason)]) -> String {
-    skipped
-        .iter()
-        .map(|(role, provider, reason)| {
-            if role == requested {
-                format!("{provider}: {reason}")
-            } else {
-                format!("{provider} for role `{role}`: {reason}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 /// The providers refused for a role and model, in priority order.
@@ -311,7 +286,6 @@ pub(crate) struct HeadlessProviders {
     catalog: Arc<Catalog>,
     /// Whether a refresh may add a model to `catalog`, for [`refresh_advice`].
     pub(crate) refreshable: bool,
-    unavailable: BTreeMap<ProviderId, String>,
 }
 
 impl HeadlessProviders {
@@ -332,7 +306,6 @@ impl HeadlessProviders {
         // Lowering and role resolution must agree on what each model supports.
         let shared = Arc::new(catalog.clone());
         let mut registry = RoleProviders::new(catalog);
-        let mut unavailable = BTreeMap::new();
         let mut rebuilds = Vec::new();
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
             let id = ProviderId::new(provider);
@@ -344,14 +317,14 @@ impl HeadlessProviders {
                         Ok(pair) => pair,
                         Err(error) => {
                             let reason = transport_failure(&id, error);
-                            unavailable.insert(id, reason);
+                            registry.set_unavailable(id, reason);
                             continue;
                         }
                     };
                 rebuilds.push((provider, rebuild));
                 transport
             } else {
-                unavailable.insert(id, format!("invalid {provider} transport settings"));
+                registry.set_unavailable(id, format!("invalid {provider} transport settings"));
                 continue;
             };
             if chat.anonymous(provider) {
@@ -361,7 +334,8 @@ impl HeadlessProviders {
             let key = match resolver.resolve(&id) {
                 Ok(key) => key,
                 Err(error) => {
-                    unavailable.insert(id, ErrorChain::new(&error).to_string());
+                    // These messages name the credential's source, never its value.
+                    registry.set_unavailable(id, ErrorChain::new(&error).to_string());
                     continue;
                 }
             };
@@ -378,7 +352,6 @@ impl HeadlessProviders {
             secret_env,
             catalog: shared,
             refreshable,
-            unavailable,
         })
     }
 
@@ -413,8 +386,8 @@ impl HeadlessProviders {
         let role = settings.role();
         match self.registry.candidates(settings, role) {
             Ok(candidates) => Ok(candidates.primary),
-            // The registry cannot say why a provider is not registered, so
-            // resolve again with the reasons that `load` kept.
+            // The resolver's own error leaves out most of the reasons, so
+            // resolve again to give each of them.
             Err(RoleError::Resolve(_)) => Ok(self.resolve(&resolver_input(settings)?, role)?),
             Err(error) => Err(error.into()),
         }
@@ -435,74 +408,15 @@ impl HeadlessProviders {
                 | ResolveError::OverrideRejected { .. }),
             ) => return Err(error.into()),
         };
-        let role = role.clone();
-        let mut skipped: Vec<(RoleId, ProviderId, SkipReason)> = Vec::new();
-        for step in trace.steps() {
-            // A policy that ruled out the preferred model is why its
-            // substitute was tried, so its reason comes first.
-            let (TraceStep::Skip {
-                role: tried,
-                provider,
-                reason,
-            }
-            | TraceStep::Substitute {
-                role: tried,
-                provider,
-                reason,
-                ..
-            }) = step
-            else {
-                continue;
-            };
-            let reason = self
-                .skip_with_credentials(input, &role, tried, provider)
-                .unwrap_or_else(|| reason.clone());
-            // A role and its fallback often share a reason, such as a missing
-            // key, so give it once.
-            if !skipped
-                .iter()
-                .any(|(_, p, seen)| p == provider && *seen == reason)
-            {
-                skipped.push((tried.clone(), provider.clone(), reason));
-            }
-        }
-        Err(if skipped.is_empty() {
-            SelectModelError::NoPriority { role }
+        let reasons = self.registry.unserved(input, role, &trace);
+        Err(if reasons.is_empty() {
+            SelectModelError::NoPriority { role: role.clone() }
         } else {
-            let reasons = skipped.iter().map(|(_, _, reason)| reason);
             SelectModelError::Unserved {
-                advice: refresh_advice(self.refreshable, reasons),
-                role,
-                skipped,
+                advice: refresh_advice(self.refreshable, reasons.reasons()),
+                reasons,
             }
         })
-    }
-
-    /// Why an unavailable `provider` would be skipped for `tried`, which is
-    /// `requested` or one of its fallbacks, even if it were available.
-    ///
-    /// The resolver checks availability first, so a missing key hides a
-    /// missing preference or an unsuitable model, which a key would not fix.
-    fn skip_with_credentials(
-        &self,
-        input: &ResolverInput,
-        requested: &RoleId,
-        tried: &RoleId,
-        provider: &ProviderId,
-    ) -> Option<SkipReason> {
-        if !self.unavailable.contains_key(provider) {
-            return None;
-        }
-        let only = BTreeSet::from([provider.clone()]);
-        let outcome = Resolver::new(input, &only, &self.registry).resolve(requested);
-        let trace = match &outcome {
-            Ok(choice) => &choice.trace,
-            Err(error) => error.trace(),
-        };
-        trace
-            .skipped()
-            .find(|&(role, skipped, _)| role == tried && skipped == provider)
-            .map(|(_, _, reason)| reason.clone())
     }
 
     /// Pin `role` to the first provider in its priority order that can serve
@@ -613,7 +527,7 @@ impl HeadlessProviders {
     /// Whether [`load`](Self::load) considered `provider`, even if its
     /// credentials or settings then made it unavailable.
     fn has_transport(&self, provider: &ProviderId) -> bool {
-        self.registry.get(provider).is_some() || self.unavailable.contains_key(provider)
+        self.registry.get(provider).is_some() || self.registry.unavailable(provider).is_some()
     }
 }
 
@@ -624,10 +538,10 @@ impl ProviderAvailability for HeadlessProviders {
         } else {
             Availability::Unavailable {
                 reason: self
-                    .unavailable
-                    .get(provider)
-                    .cloned()
-                    .unwrap_or_else(|| "no headless transport registered for this provider".into()),
+                    .registry
+                    .unavailable(provider)
+                    .unwrap_or("no headless transport registered for this provider")
+                    .into(),
             }
         }
     }

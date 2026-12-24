@@ -390,7 +390,7 @@ Use the other scope tools when the next step changes the direction of the work.
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. If the handle is unknown, the refusal lists the open ones. A signal from the root attempt goes to the user. |
 | `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
-| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. Replacing a result is refused if the parent has done work since. Your own messages and the status messages that Verona adds do not count. The new attempt starts with what the scope opened with: its skill, or a command's manuals. It also sees the result contract that applies now, even if `scope_succeed` brought it. Permissions granted to the earlier attempt end with it. |
+| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. Replacing a result is refused if the parent has done work since. Your own messages and the status messages that Verona adds do not count. It is also refused if the result is no longer in the context, as after a compaction, and then only the fresh try at the head works. The new attempt starts with what the scope opened with: its skill, or a command's manuals. It also sees the result contract that applies now, even if `scope_succeed` brought it. Permissions granted to the earlier attempt end with it. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
 | `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
@@ -799,6 +799,9 @@ The built-in file tools treat a matching path as off limits:
   change one.
 - Verona collects no diagnostics for an excluded file after an edit, and
   `lsp_diagnostics` refuses to report on one.
+- Verona does not load an excluded
+  [instruction file](configuration.md#which-instruction-files-a-session-may-load)
+  of the project.
 
 A listing ends with a notice when it left something out, so that the agent
 does not take it for complete:
@@ -894,9 +897,12 @@ workspace when the agent must not reach them at all.
 
 An embedding application passes one `PathVisibility` value to every tool,
 through `with_visibility` or the tool's configuration, and to the scheduler,
-in `SchedulerConfig::visibility`. File checkpoints have a list of ignore files
-of their own, which also holds only `.veronaignore` by default and applies only
-at the workspace root.
+in `SchedulerConfig::visibility`. One that takes file checkpoints also passes it
+to `Checkpoints::new`, so that
+[the notice after a rewind](workspace-references.md#using-a-session) names no
+excluded file. File checkpoints have a list of ignore files of their own, which
+also holds only `.veronaignore` by default and applies only at the workspace
+root.
 [What gets captured](../crates/verona-checkpoint/README.md#what-gets-captured)
 
 ## Changes to files you have read
@@ -1165,7 +1171,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version"
 
 Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple same-user connections. Supply an existing parent directory. Each client initializes its own connection. A running turn continues when a socket client disconnects, and another client can subscribe, catch up, and answer a pending approval. Initialization and read-only replay work without provider credentials. The first request to open a writer loads the project's host configuration, registered commands, tools and configured provider credentials, and starts configured MCP servers. Opens that arrive while this runs wait for it and share its result. If it fails, they report the error, unless it is only about the session of another client, and the next open loads everything again, so you can fix the cause without restarting the server. Unless it can only resume sessions, as described next, a successful load is used until the server stops. Restart the server to reload it.
 
-A resumed session continues on the model, settings and catalog that it recorded, so it opens even if no provider can serve the [role](roles.md) `main` with your current configuration. A new session needs `main`. If no provider can serve it, the error gives the reason for each provider, and the next new session loads everything again. If a session cannot be resumed because its provider has no key, the error says which key it needs, and the next attempt loads everything again. Sessions that are open already keep running when the server loads again. While `main` works, the server does not load again, and such a session opens. Its next turn then fails unless the client chooses another model for it. [Wire methods and frame examples](protocol.md)
+A resumed session continues on the model, settings and catalog that it recorded, so it opens even if no provider can serve the [role](roles.md) `main` with your current configuration. A new session needs `main`. If no provider can serve it, the error gives the reason for each provider, and the next new session loads everything again. If a session cannot be resumed because its provider has no key, the error says which key it needs, and the next attempt loads everything again. Sessions that are open already keep running when the server loads again. While `main` works, the server does not load again, and such a session opens. Its next turn then fails unless the client chooses another model for it. The turn's error gives the same reason as `verona run`, such as the environment variable that holds the missing key. An open session does not find a key that you add later, so restart the server to use one. [Wire methods and frame examples](protocol.md)
 
 Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. It kills a credential helper that is still running. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
 
@@ -1300,6 +1306,9 @@ Verona also logs each instruction file that a new session skips or cuts:
 
 - an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
   read
+- a file or import of the project that
+  [the `read` tool could not read without asking you](configuration.md#which-instruction-files-a-session-may-load),
+  such as a symbolic link to a file outside the project
 - an [`@` import](configuration.md#instruction-files-and-imports) that is
   missing, cyclic, too deep, too large or outside the allowed directories, or
   that starts with `~` when Verona has no home directory
@@ -1317,8 +1326,10 @@ loaded until it stops.
 
 The log gives the scope, `user` or `project`, and for a cut file its size and
 the bytes kept. It hides the path and the reason. Run `verona doctor` with
-the same `-C` and `-c` options to see both. An `@name` in the plain text of
-`CLAUDE.md` counts as an import. Write it in backticks if it is not one.
+the same `-C` and `-c` options to see both. For a file outside the project, it
+also says that you can allow it with `external_imports`. An `@name` in the
+plain text of `CLAUDE.md` counts as an import. Write it in backticks if it is
+not one.
 
 A session can load
 [more instruction files](configuration.md#instruction-files-in-other-directories)

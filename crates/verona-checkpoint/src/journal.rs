@@ -2,6 +2,11 @@
 //!
 //! The session object store retains a small descriptor and any size omissions.
 //! File contents and the names of excluded files stay in the project database.
+//!
+//! A rewind notice shows the changed and skipped paths to the model, so the
+//! host says which of them it may see (#1374). A checkpoint can hold a file that
+//! is hidden now: its own ignore files apply only at the workspace root, and a
+//! person can change them after a capture.
 
 use std::cell::OnceCell;
 
@@ -13,7 +18,7 @@ use verona_model::{
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_types::MediaType;
 
-use crate::snapshot::{CheckpointError, CheckpointStore, Snapshot};
+use crate::snapshot::{CheckpointError, CheckpointPath, CheckpointStore, Snapshot};
 
 const KIND: &str = "git_tree";
 
@@ -38,6 +43,32 @@ pub enum EvidenceError {
     /// The descriptor describes another capture than the reference.
     #[error("workspace descriptor does not match observation")]
     Mismatch,
+    /// An ignore file that might hide a path from the model cannot be read, so
+    /// nobody can tell which paths it may see.
+    #[error("reading the ignore file `{file}`: {problem}")]
+    IgnoreFile {
+        /// The ignore file.
+        file: String,
+        /// What is wrong with it. It quotes nothing in the file.
+        problem: String,
+    },
+}
+
+/// Which workspace paths the model may see. The host answers with the filter
+/// that its file tools have, or with a function.
+pub trait VisiblePaths {
+    /// Whether the model may see this path now.
+    ///
+    /// # Errors
+    /// Fails if nobody can tell, with [`EvidenceError::IgnoreFile`] for an
+    /// ignore file that cannot be read.
+    fn shows(&self, path: &CheckpointPath) -> Result<bool, EvidenceError>;
+}
+
+impl<F: Fn(&CheckpointPath) -> Result<bool, EvidenceError>> VisiblePaths for F {
+    fn shows(&self, path: &CheckpointPath) -> Result<bool, EvidenceError> {
+        self(path)
+    }
 }
 
 /// A single observation boundary. Supply a fresh ID and the current journal
@@ -48,6 +79,7 @@ pub struct Evidence<'a> {
     objects: &'a dyn ObjectStore,
     history: &'a WorkspaceHistory,
     id: WorkspaceRefId,
+    visible: &'a dyn VisiblePaths,
     captured: Option<(WorkspaceRef, ObjectRef)>,
     capture_error: Option<EvidenceError>,
     paths_error: OnceCell<EvidenceError>,
@@ -63,18 +95,23 @@ impl std::fmt::Debug for Evidence<'_> {
 
 impl<'a> Evidence<'a> {
     /// Bind the host's workspace backend to this session's evidence.
+    ///
+    /// The path lists leave out each path that is not `visible` to the model,
+    /// and are unavailable if nobody can tell.
     #[must_use]
     pub const fn new(
         files: &'a dyn CheckpointStore,
         objects: &'a dyn ObjectStore,
         history: &'a WorkspaceHistory,
         id: WorkspaceRefId,
+        visible: &'a dyn VisiblePaths,
     ) -> Self {
         Self {
             files,
             objects,
             history,
             id,
+            visible,
             captured: None,
             capture_error: None,
             paths_error: OnceCell::new(),
@@ -172,17 +209,27 @@ impl<'a> Evidence<'a> {
     ) -> Result<Vec<String>, EvidenceError> {
         let from = self.snapshot(before)?;
         let to = self.snapshot(now)?;
-        let changed = self.files.changed_paths(&from, &to)?;
-        // These names only describe drift. A name that is not UTF-8 is shown
-        // with replacement characters rather than hiding every other change.
-        Ok(changed
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect())
+        self.shown(&self.files.changed_paths(&from, &to)?)
     }
 
-    fn skipped(&self, object: ObjectRef) -> Result<Vec<String>, EvidenceError> {
-        Ok(serde_json::from_slice(&self.read(object)?)?)
+    /// The descriptor has the exact names, and an ignore file might match only
+    /// those. The object in `skipped_ref` has them for display.
+    fn skipped(&self, observation: &WorkspaceRef) -> Result<Vec<String>, EvidenceError> {
+        self.shown(&self.snapshot(observation)?.skipped)
+    }
+
+    /// The names of those paths that the model may see.
+    fn shown(&self, paths: &[CheckpointPath]) -> Result<Vec<String>, EvidenceError> {
+        let mut names = Vec::new();
+        for path in paths {
+            if self.visible.shows(path)? {
+                // These names only describe drift. A name that is not UTF-8 is
+                // shown with replacement characters rather than hiding every
+                // other change.
+                names.push(path.to_string_lossy().into_owned());
+            }
+        }
+        Ok(names)
     }
 }
 
@@ -207,8 +254,8 @@ impl Workspace for Evidence<'_> {
         self.paths(self.changed(before, now))
     }
 
-    fn skipped_paths(&self, object: ObjectRef) -> Option<Vec<String>> {
-        self.paths(self.skipped(object))
+    fn skipped_paths(&self, observation: &WorkspaceRef) -> Option<Vec<String>> {
+        self.paths(self.skipped(observation))
     }
 }
 
@@ -240,6 +287,8 @@ pub fn restore(
     history: &WorkspaceHistory,
     reference: &WorkspaceRef,
 ) -> Result<(), EvidenceError> {
-    let evidence = Evidence::new(files, objects, history, reference.id);
+    // A restore shows no path to the model.
+    let visible = |_: &CheckpointPath| Ok(false);
+    let evidence = Evidence::new(files, objects, history, reference.id, &visible);
     Ok(files.restore(&evidence.snapshot(reference)?)?)
 }

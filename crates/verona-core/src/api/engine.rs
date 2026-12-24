@@ -1263,7 +1263,7 @@ impl SessionHandle {
                     agent
                         .providers
                         .candidates_at(&settings, role, agent.session.env().clock.now())
-                        .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?;
+                        .map_err(|e| invalid(agent.providers.describe(&agent.session, &e)))?;
                 }
                 let setup = &agent.setup;
                 agent
