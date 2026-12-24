@@ -46,6 +46,10 @@
 //! - R10 ([`rules::r10`], #790): a public function or a public trait's method
 //!   in a library crate does not return a `Result` whose error is a string,
 //!   also when a type alias hides it.
+//! - R11 ([`rules::r11`], #909): only `verona-cli` builds a Tokio runtime with
+//!   `runtime::Builder`, in test code too, except at reviewed sites.
+//! - R12 ([`rules::r12`], #911): a crate's code names every dependency in the
+//!   crate's manifest, and production code names those in `[dependencies]`.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code. Every backticked `crates/...` path in
@@ -102,8 +106,9 @@
 //!
 //! Fix a finding rather than recording it. An exception that is meant to
 //! stay goes in [`ALLOWED`] with its reason and exact positive count (#1030).
-//! R9 lists its reviewed infrastructure separately in [`rules::r9::infrastructure`].
-//! [`allowed`] passes both lists through the same exception checks.
+//! R9 lists its reviewed infrastructure separately in [`rules::r9::infrastructure`],
+//! and R11 its reviewed sites in [`rules::r11`].
+//! [`allowed`] passes all three lists through the same exception checks.
 //! Take the rule, subject and key from `just conventions-report`. For R1
 //! these identify one binding in one file, and for R7 one literal in one
 //! crate. Line numbers can change. An extra occurrence fails, as does a
@@ -250,6 +255,7 @@ fn allowed() -> Vec<Exception> {
         .iter()
         .copied()
         .chain(rules::r9::infrastructure::reviewed())
+        .chain(rules::r11::reviewed())
         .collect()
 }
 
@@ -398,6 +404,16 @@ fn error_messages_leave_out_their_source() {
 #[test]
 fn public_functions_return_typed_errors() {
     check("R10");
+}
+
+#[test]
+fn only_the_cli_builds_a_tokio_runtime() {
+    check("R11");
+}
+
+#[test]
+fn every_dependency_is_named_by_the_code_it_serves() {
+    check("R12");
 }
 
 #[test]

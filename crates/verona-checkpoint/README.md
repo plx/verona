@@ -108,6 +108,21 @@ the way stops restoration before edits begin. A later filesystem error can
 leave a multi-file restore partially applied. Capture while writers are idle
 to obtain a consistent view across files.
 
+On a disk that ignores case, such as the default on macOS, two spellings of a
+name are one file. After `git mv readme.md README.md`, a restore gives that
+file its captured content and then renames it to `readme.md`. It never removes
+the file first, so a failure in between leaves it under one of the two names.
+It does the same for directories. Three things follow:
+
+- A skipped or excluded file stays, also if its name now has another case.
+- The restore leaves a name alone that Git still spells as the checkpoint
+  does. When a tracked file is renamed without `git mv`, Git keeps the old
+  spelling in its index, so a checkpoint does not know the name on the disk.
+- Some disks do not rename a file when only the case changes. The file then
+  keeps its new name and has the captured content.
+
+On a disk that keeps case apart, two such names are two files.
+
 Checkpoints from earlier versions can hold files that are excluded now, for two
 reasons:
 

@@ -96,6 +96,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the command and checks its panic"
+    )]
     async fn a_command_that_panics_gives_up_its_place() {
         let line = Arc::new(Line::default());
         let (first, second) = (line.join(), line.join());

@@ -112,6 +112,10 @@ fn an_unusable_command_keeps_its_recorded_text() {
             "command hook exited unsuccessfully",
         ),
         (
+            HandlerError::MissingScript,
+            "command hook script seems to be missing",
+        ),
+        (
             HandlerError::CommandReply(json_error("{")),
             "invalid command hook JSON",
         ),

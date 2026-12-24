@@ -1444,3 +1444,329 @@ fn a_checkpoint_follows_the_case_rule_of_the_disk() {
         assert_eq!(p.read(name), expected.as_bytes(), "{name}");
     }
 }
+
+/// The names in a directory as the disk spells them.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .expect("list fixture directory")
+        .map(|child| child.expect("fixture entry").file_name())
+        .map(|name| name.into_string().expect("fixture name"))
+        .filter(|name| name != ".git")
+        .collect();
+    names.sort();
+    names
+}
+
+/// Whether the fixture's disk finds a file under a name in another case.
+fn disk_ignores_case(p: &Project) -> bool {
+    p.write("case probe", "");
+    let found = p.root.join("CASE PROBE").exists();
+    fs::remove_file(p.root.join("case probe")).expect("remove probe");
+    found
+}
+
+/// Renames by way of another name, since the two are one on some disks.
+fn respell(p: &Project, from: &str, to: &str) {
+    fs::rename(p.root.join(from), p.root.join("moving")).expect("rename fixture");
+    fs::rename(p.root.join("moving"), p.root.join(to)).expect("rename fixture");
+}
+
+/// `git mv readme.md README.md` leaves one file on a disk that ignores case,
+/// and CI runs this on one on macOS. The results are the same on every disk.
+#[test]
+fn a_rename_that_changes_only_the_case_is_undone() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    for name in ["readme.md", "same.md", "Docs/guide/a.md", "Docs/b.md"] {
+        p.write(name, "before");
+    }
+    git(&p.root, &["add", "."]);
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+
+    git(&p.root, &["mv", "readme.md", "README.md"]);
+    git(&p.root, &["mv", "same.md", "Same.md"]);
+    git(&p.root, &["mv", "Docs", "moving"]);
+    git(&p.root, &["mv", "moving", "docs"]);
+    git(&p.root, &["mv", "docs/guide/a.md", "docs/guide/A.md"]);
+    p.write("README.md", "after");
+    p.write("docs/guide/A.md", "after");
+    p.write("docs/added.md", "after");
+    let index = git(&p.root, &["ls-files", "-s"]);
+    store.restore(&saved).unwrap();
+
+    for name in ["readme.md", "same.md", "Docs/guide/a.md", "Docs/b.md"] {
+        assert_eq!(p.read(name), b"before", "{name}");
+    }
+    let mut expected = vec!["Docs", "readme.md", "same.md"];
+    if !disk_ignores_case(&p) {
+        // Another directory there. A restore leaves an empty one.
+        assert!(contents(&p.root.join("docs")).is_empty());
+        expected.insert(1, "docs");
+    }
+    assert_eq!(names(&p.root), expected);
+    assert_eq!(names(&p.root.join("Docs")), ["b.md", "guide"]);
+    assert_eq!(names(&p.root.join("Docs/guide")), ["a.md"]);
+    assert_eq!(git(&p.root, &["ls-files", "-s"]), index);
+}
+
+/// Without a Git index, the names come from the disk. A second restore has
+/// nothing left to do.
+#[test]
+fn a_restored_plain_directory_has_the_captured_tree_after_a_case_rename() {
+    let p = Project::new();
+    for name in ["notes.txt", "Sub/one", "Sub/\u{e9}tude"] {
+        p.write(name, "before");
+    }
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    respell(&p, "notes.txt", "Notes.TXT");
+    respell(&p, "Sub/\u{e9}tude", "Sub/\u{c9}tude");
+    respell(&p, "Sub", "SUB");
+    p.write("SUB/one", "after");
+    for _ in 0..2 {
+        store.restore(&saved).unwrap();
+        assert_eq!(store.snapshot().unwrap().tree, saved.tree);
+    }
+}
+
+/// A file can take the place of a directory whose name differs only in case,
+/// and the other way around.
+#[test]
+fn a_file_and_a_directory_in_another_case_replace_each_other() {
+    let p = Project::new();
+    p.write("One", "before");
+    p.write("Two/file", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    fs::remove_file(p.root.join("One")).unwrap();
+    fs::remove_dir_all(p.root.join("Two")).unwrap();
+    p.write("one/file", "after");
+    p.write("two", "after");
+    store.restore(&saved).unwrap();
+    assert_eq!(store.snapshot().unwrap().tree, saved.tree);
+}
+
+/// The captured path has two more names below the one that is no directory now.
+#[test]
+fn a_directory_comes_back_when_a_file_or_a_link_took_its_place() {
+    let p = Project::new();
+    p.write("dir/sub/file", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    let outside = p.data.join("outside");
+    fs::create_dir_all(outside.join("sub")).unwrap();
+    fs::write(outside.join("sub/file"), "external").unwrap();
+    let dir = p.root.join("dir");
+    for link in [false, true] {
+        fs::remove_dir_all(&dir).unwrap();
+        if link {
+            std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        } else {
+            p.write("dir", "after");
+        }
+        store.restore(&saved).unwrap();
+        assert_eq!(store.snapshot().unwrap(), saved);
+        assert_eq!(p.read("dir/sub/file"), b"before");
+    }
+    assert_eq!(fs::read(outside.join("sub/file")).unwrap(), b"external");
+}
+
+/// Git can list one file under two names. The second is no covered addition.
+#[test]
+fn a_second_name_for_a_captured_file_in_the_index_does_not_remove_it() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write("Makefile", "before");
+    git(&p.root, &["add", "."]);
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    let blob = git(&p.root, &["hash-object", "Makefile"]);
+    let entry = format!("100644,{blob},makefile");
+    git(&p.root, &["update-index", "--add", "--cacheinfo", &entry]);
+    assert_eq!(git(&p.root, &["ls-files"]), "Makefile\nmakefile");
+    let both = store.snapshot().unwrap();
+
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("Makefile"), b"before");
+
+    // The checkpoint can have the two names as well.
+    git(&p.root, &["rm", "-q", "--cached", "Makefile"]);
+    p.write("Makefile", "after");
+    if disk_ignores_case(&p) {
+        store.restore(&both).unwrap();
+        assert_eq!(p.read("Makefile"), b"before");
+        assert_eq!(names(&p.root), ["Makefile"]);
+    }
+}
+
+/// A file that the capture left out is still left alone when its name has
+/// another case now and Git tracks it.
+#[test]
+fn a_skipped_or_excluded_file_stays_after_a_case_rename() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write(".git/info/exclude", "Build/\n");
+    p.write("large.bin", "more than eight bytes");
+    p.write("Build/out", "mine");
+    let store = p.store().with_untracked_limit(8);
+    let saved = store.snapshot().unwrap();
+    assert_eq!(saved.skipped.len(), 1);
+    if !disk_ignores_case(&p) {
+        // They would be additions there.
+        return;
+    }
+    respell(&p, "large.bin", "Large.bin");
+    respell(&p, "Build", "build");
+    p.write("added", "after");
+    git(&p.root, &["add", "-f", "."]);
+    store.restore(&saved).unwrap();
+    assert_eq!(names(&p.root), ["Large.bin", "build"]);
+    assert_eq!(p.read("Large.bin"), b"more than eight bytes");
+    assert_eq!(p.read("build/out"), b"mine");
+}
+
+/// Git keeps the name in its index when only the disk has another case, so a
+/// checkpoint does not know the name on the disk. The restore leaves it.
+#[test]
+fn a_name_that_git_spells_as_the_checkpoint_does_stays_on_the_disk() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write("Plain", "before");
+    p.write("Sub/file", "before");
+    git(&p.root, &["add", "."]);
+    if !disk_ignores_case(&p) {
+        // Git sees a deletion and an addition there.
+        return;
+    }
+    respell(&p, "Plain", "plain");
+    respell(&p, "Sub", "sub");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    p.write("plain", "after");
+    fs::remove_file(p.root.join("sub/file")).unwrap();
+    p.write("sub/other", "after");
+    git(&p.root, &["add", "sub/other"]);
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("plain"), b"before");
+    assert_eq!(p.read("sub/file"), b"before");
+    assert_eq!(names(&p.root), ["plain", "sub"]);
+    assert_eq!(names(&p.root.join("sub")), ["file"]);
+}
+
+/// Where case counts, two names are two files, even when they are links to one
+/// file, and each has its own place in the checkpoint.
+#[test]
+fn a_disk_that_keeps_case_apart_keeps_two_names_apart() {
+    let p = Project::new();
+    if disk_ignores_case(&p) {
+        return;
+    }
+    p.write("readme", "before");
+    p.write("README", "BEFORE");
+    p.write("linked", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    p.write("readme", "after");
+    p.write("README", "AFTER");
+    fs::hard_link(p.root.join("linked"), p.root.join("Linked")).unwrap();
+    store.restore(&saved).unwrap();
+    assert_eq!(names(&p.root), ["README", "linked", "readme"]);
+    assert_eq!(p.read("README"), b"BEFORE");
+    assert_eq!(p.read("readme"), b"before");
+    assert_eq!(p.read("linked"), b"before");
+
+    // An excluded file under the other name is not in the way.
+    fs::remove_file(p.root.join("linked")).unwrap();
+    p.write(".veronaignore", "/Linked\n");
+    p.write("Linked", "mine");
+    store.case_insensitive(false).restore(&saved).unwrap();
+    assert_eq!(p.read("linked"), b"before");
+    assert_eq!(p.read("Linked"), b"mine");
+}
+
+/// The restore looks for the name on the disk in the list of the directory. A
+/// directory can refuse the list and still give access to its files.
+#[cfg(unix)]
+#[test]
+fn a_restore_reaches_a_file_in_a_directory_that_it_cannot_list() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write("closed/file", "before");
+    git(&p.root, &["add", "."]);
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    p.write("closed/file", "after");
+    let closed = p.root.join("closed");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o311)).unwrap();
+    let result = store.restore(&saved);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    result.unwrap();
+    assert_eq!(p.read("closed/file"), b"before");
+}
+
+/// An excluded file can be in a directory that has closed since the capture.
+/// The restore has nothing to do there. A process with every right gets in.
+#[cfg(unix)]
+#[test]
+fn a_closed_directory_with_excluded_files_does_not_stop_a_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write(".git/info/exclude", "private/\n");
+    p.write("private/deep/file", "mine");
+    p.write("covered", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    let private = p.root.join("private");
+    // Neither the list nor the files, and then the list alone.
+    for mode in [0o000, 0o600] {
+        p.write("covered", "after");
+        p.write("added", "after");
+        fs::set_permissions(&private, fs::Permissions::from_mode(mode)).unwrap();
+        let result = store.restore(&saved);
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+        assert_eq!(p.read("covered"), b"before");
+        assert_eq!(names(&p.root), ["covered", "private"]);
+        assert_eq!(p.read("private/deep/file"), b"mine");
+    }
+}
+
+/// The renamed file is never gone, not even when the restore fails before it
+/// gets to it. A process with every right gets past the failure.
+#[cfg(unix)]
+#[test]
+fn a_restore_that_fails_does_not_lose_a_file_renamed_in_case() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    // Restored before `README.md`, by the order of the names.
+    p.write("Locked/file", "before");
+    p.write("readme.md", "before");
+    git(&p.root, &["add", "."]);
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    if !disk_ignores_case(&p) {
+        return;
+    }
+    git(&p.root, &["mv", "readme.md", "README.md"]);
+    p.write("README.md", "after");
+    p.write("Locked/file", "after");
+    let locked = p.root.join("Locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = store.restore(&saved);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if let Err(error) = result {
+        assert!(matches!(error, CheckpointError::Io(_)), "{error:?}");
+        assert_eq!(p.read("Locked/file"), b"after");
+        assert_eq!(p.read("README.md"), b"after");
+        store.restore(&saved).unwrap();
+    }
+    assert_eq!(p.read("readme.md"), b"before");
+    assert_eq!(names(&p.root), ["Locked", "readme.md"]);
+}

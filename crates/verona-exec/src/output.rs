@@ -546,6 +546,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the pump")]
     async fn pump_returns_when_stopped() {
         let (stop_tx, stop) = oneshot::channel();
         let (_writer, reader) = tokio::io::duplex(64);

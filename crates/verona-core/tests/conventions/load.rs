@@ -22,8 +22,13 @@
 //! a `#[cfg(test)]` module, is test code. A file reached both ways is
 //! production code. A file belongs to the crate whose directory holds it.
 //!
+//! The names that a file uses ([`Facts::names`]) belong instead to each crate
+//! whose roots reach it, because that crate's dependencies are the ones it
+//! can name (#911).
+//!
 //! The load also reads which workspace crates each crate depends on from its
-//! manifest ([`Facts::deps`]), for R1 (#727).
+//! manifest ([`Facts::deps`]), for R1 (#727), and every dependency that a
+//! manifest declares ([`Facts::dependencies`]), for R12.
 //!
 //! R0 has no baseline: every finding fails.
 
@@ -31,7 +36,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::rules::Finding;
+use crate::rules::{Finding, r12};
+use crate::scan::names::{self, Area, FileNames};
 use crate::scan::{self, Facts, Literal, ModDecl, Source};
 
 pub(crate) use crate::metadata::OUTSIDE_WORKSPACE;
@@ -59,6 +65,7 @@ struct Parsed {
     lines: usize,
     mods: Vec<ModDecl>,
     facts: Facts,
+    names: FileNames,
     error: Option<(usize, String)>,
 }
 
@@ -161,28 +168,32 @@ fn find_files(
     }
 }
 
-/// The crate roots in a crate's directory, and whether each is test code.
-fn crate_roots(dir: &Path) -> Vec<(PathBuf, bool)> {
+/// The crate roots in a crate's directory, and the area each belongs to.
+fn crate_roots(dir: &Path) -> Vec<(PathBuf, Area)> {
     let mut roots = Vec::new();
-    for file in ["src/lib.rs", "src/main.rs", "build.rs"] {
+    for (file, area) in [
+        ("src/lib.rs", Area::Production),
+        ("src/main.rs", Area::Production),
+        ("build.rs", Area::Build),
+    ] {
         if dir.join(file).is_file() {
-            roots.push((dir.join(file), false));
+            roots.push((dir.join(file), area));
         }
     }
-    for (sub, test) in [
-        ("src/bin", false),
-        ("tests", true),
-        ("benches", true),
-        ("examples", true),
+    for (sub, area) in [
+        ("src/bin", Area::Production),
+        ("tests", Area::Test),
+        ("benches", Area::Test),
+        ("examples", Area::Test),
     ] {
         let Ok(entries) = std::fs::read_dir(dir.join(sub)) else {
             continue;
         };
         for path in entries.map(|e| e.expect("directory entry").path()) {
             if path.is_file() && is_rust(&path) {
-                roots.push((path, test));
+                roots.push((path, area));
             } else if path.join("main.rs").is_file() {
-                roots.push((path.join("main.rs"), test));
+                roots.push((path.join("main.rs"), area));
             }
         }
     }
@@ -195,18 +206,18 @@ fn crate_roots(dir: &Path) -> Vec<(PathBuf, bool)> {
         .and_then(|lib| lib.get("path"))
         .and_then(toml::Value::as_str)
     {
-        roots.push((dir.join(path), false));
+        roots.push((dir.join(path), Area::Production));
     }
-    for (section, test) in [
-        ("bin", false),
-        ("test", true),
-        ("bench", true),
-        ("example", true),
+    for (section, area) in [
+        ("bin", Area::Production),
+        ("test", Area::Test),
+        ("bench", Area::Test),
+        ("example", Area::Test),
     ] {
         let targets = manifest.get(section).and_then(toml::Value::as_array);
         for target in targets.into_iter().flatten() {
             if let Some(path) = target.get("path").and_then(toml::Value::as_str) {
-                roots.push((dir.join(path), test));
+                roots.push((dir.join(path), area));
             }
         }
     }
@@ -264,6 +275,7 @@ fn parse(root: &Path, file: &Path) -> Parsed {
                 path: &rel,
             };
             parsed.facts = scan::file(src, &ast);
+            parsed.names = names::file(&ast);
         }
         Err(err) => parsed.error = Some((scan::line(err.span()), err.to_string())),
     }
@@ -327,34 +339,56 @@ fn parse_all(root: &Path, files: &[PathBuf]) -> Vec<Parsed> {
         .collect()
 }
 
-/// Walks every crate's module tree from its roots. Returns whether each
-/// reached file is test code.
+/// The crates that compile a file, by directory name, and the area each
+/// reaches it in. One crate can reach a file in two areas.
+type Reach = BTreeSet<(String, Area)>;
+
+/// A file that the walk has yet to visit.
+struct Module {
+    file: PathBuf,
+    /// The directory that the file's own `mod` declarations resolve in.
+    dir: PathBuf,
+    krate: String,
+    area: Area,
+}
+
+/// Walks every crate's module tree from its roots, and returns what reaches
+/// each file.
 fn walk(
     root: &Path,
     crate_dirs: &[PathBuf],
     files: &[PathBuf],
     parsed: &[Parsed],
     out: &mut Vec<Finding>,
-) -> BTreeMap<usize, bool> {
+) -> BTreeMap<usize, Reach> {
     let index: BTreeMap<&Path, usize> = files
         .iter()
         .enumerate()
         .map(|(i, f)| (f.as_path(), i))
         .collect();
-    let mut reached: BTreeMap<usize, bool> = BTreeMap::new();
-    // Each entry is a module's file, the directory its own `mod`
-    // declarations resolve in, and whether it is test code.
-    let mut stack: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+    let mut reached: BTreeMap<usize, Reach> = BTreeMap::new();
+    let mut stack: Vec<Module> = Vec::new();
     for dir in crate_dirs {
-        for (file, test) in crate_roots(dir) {
+        for (file, area) in crate_roots(dir) {
             let module_dir = file
                 .parent()
                 .expect("a crate root has a parent")
                 .to_path_buf();
-            stack.push((file, module_dir, test));
+            stack.push(Module {
+                file,
+                dir: module_dir,
+                krate: crate_of(&relative(root, dir)).to_owned(),
+                area,
+            });
         }
     }
-    while let Some((file, module_dir, test)) = stack.pop() {
+    while let Some(module) = stack.pop() {
+        let Module {
+            file,
+            dir: module_dir,
+            krate,
+            area,
+        } = module;
         let Some(&i) = file
             .canonicalize()
             .ok()
@@ -375,17 +409,24 @@ fn walk(
             }
             continue;
         };
-        if reached.get(&i).is_some_and(|&seen| seen <= test) {
+        if !reached.entry(i).or_default().insert((krate.clone(), area)) {
             continue;
         }
-        reached.insert(i, test);
         let file_dir = files[i].parent().expect("a source file has a parent");
         for decl in &parsed[i].mods {
             let dir = decl
                 .inline
                 .iter()
                 .fold(module_dir.clone(), |d, m| d.join(m));
-            let test = test || decl.test;
+            let area = if decl.test { Area::Test } else { area };
+            let mut push = |file: PathBuf, dir: PathBuf| {
+                stack.push(Module {
+                    file,
+                    dir,
+                    krate: krate.clone(),
+                    area,
+                });
+            };
             let name = &decl.name;
             if let Some(path) = &decl.path {
                 // Outside inline modules, `#[path]` is relative to the
@@ -398,14 +439,14 @@ fn walk(
                 let child = base.join(path);
                 if child.is_file() {
                     let child_dir = child.parent().expect("a module has a parent").to_path_buf();
-                    stack.push((child, child_dir, test));
+                    push(child, child_dir);
                     continue;
                 }
             } else if dir.join(format!("{name}.rs")).is_file() {
-                stack.push((dir.join(format!("{name}.rs")), dir.join(name), test));
+                push(dir.join(format!("{name}.rs")), dir.join(name));
                 continue;
             } else if dir.join(name).join("mod.rs").is_file() {
-                stack.push((dir.join(name).join("mod.rs"), dir.join(name), test));
+                push(dir.join(name).join("mod.rs"), dir.join(name));
                 continue;
             }
             out.push(problem(
@@ -454,7 +495,7 @@ pub(crate) fn workspace() -> Workspace {
             problems.push(unparsed(rel, line, &error));
             continue;
         }
-        let Some(&test) = reached.get(&i) else {
+        let Some(reach) = reached.get(&i) else {
             problems.push(problem(
                 "R0.unreached",
                 rel,
@@ -466,10 +507,15 @@ pub(crate) fn workspace() -> Workspace {
         };
         workspace.files += 1;
         workspace.lines += parsed.lines;
+        for (krate, area) in reach {
+            workspace.facts.names.add(krate, *area, &parsed.names);
+        }
+        let test = reach.iter().all(|(_, area)| *area == Area::Test);
         workspace.facts.extend(parsed.facts, test);
     }
     workspace.facts.resolve();
     workspace.facts.logging_dependencies = crate::metadata::backend_edges();
+    workspace.facts.dependencies = r12::declared(&crate::metadata::metadata());
     workspace.facts.separate_literals = separate_literals(&root, &mut problems);
     let names: BTreeSet<String> = crate_dirs
         .iter()
@@ -482,4 +528,62 @@ pub(crate) fn workspace() -> Workspace {
     problems.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     workspace.problems = problems;
     workspace
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Area, Facts, parse_all, walk};
+
+    /// The names of a file count for the crates that compile it, not for the
+    /// one whose directory holds it (#911).
+    #[test]
+    fn a_file_counts_for_each_crate_and_area_that_reaches_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for (path, text) in [
+            ("crates/a/Cargo.toml", ""),
+            ("crates/a/src/lib.rs", "mod used; #[cfg(test)] mod checks;"),
+            ("crates/a/src/used.rs", "use in_used::X;"),
+            ("crates/a/src/checks.rs", "use in_checks::X;"),
+            ("crates/a/build.rs", "#[path = \"src/used.rs\"] mod used;"),
+            ("crates/a/shared/mod.rs", "mod inner;"),
+            ("crates/a/shared/inner.rs", "use in_shared::X;"),
+            (
+                "crates/b/Cargo.toml",
+                "[[test]]\nname = 't'\npath = '../a/shared/mod.rs'",
+            ),
+            (
+                "crates/b/src/main.rs",
+                "#[path = \"../../a/shared/mod.rs\"] mod shared;",
+            ),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let crates = ["a", "b"].map(|name| root.join("crates").join(name));
+        let mut files = Vec::new();
+        let mut problems = Vec::new();
+        super::find_files(&root, &root.join("crates"), 0, &mut files, &mut problems);
+        let parsed = parse_all(&root, &files);
+        let reached = walk(&root, &crates, &files, &parsed, &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        let mut facts = Facts::default();
+        for (i, reach) in &reached {
+            for (krate, area) in reach {
+                facts.names.add(krate, *area, &parsed[*i].names);
+            }
+        }
+        let areas = |krate, name| {
+            [Area::Build, Area::Production, Area::Test]
+                .into_iter()
+                .filter(|area| facts.names.has(krate, name, *area))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(areas("a", "in_used"), [Area::Build, Area::Production]);
+        assert_eq!(areas("a", "in_checks"), [Area::Test]);
+        assert_eq!(areas("a", "in_shared"), []);
+        assert_eq!(areas("b", "in_shared"), [Area::Production, Area::Test]);
+    }
 }

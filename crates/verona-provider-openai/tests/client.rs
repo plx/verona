@@ -3,7 +3,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the opt-in live test reads its key and model from the environment"
+    reason = "the opt-in live test reads its key and model from the environment, and the cancellation test awaits its task"
 )]
 
 use std::time::Duration;
@@ -56,6 +56,31 @@ fn local_client(server: &MockServer) -> OpenAiClient {
 
 fn api_key() -> Credentials {
     Credentials::ApiKey(Secret::new(KEY))
+}
+
+#[test]
+fn debug_output_summarizes_the_catalog() {
+    let catalog = verona_catalog::snapshot::bundled().expect("bundled catalog");
+    let client = OpenAiClient::new()
+        .expect("build Responses client")
+        .with_organization("org-fixture")
+        .expect("use fixture organization")
+        .with_project("proj-fixture")
+        .expect("use fixture project");
+    let debug = format!("{client:?}");
+    for shown in [
+        format!("catalog_models: {}", catalog.len()),
+        format!("catalog_snapshot_date: {:?}", catalog.snapshot_date()),
+        "api.openai.com".to_owned(),
+    ] {
+        assert!(debug.contains(&shown), "no {shown} in {debug}");
+    }
+    for model in catalog.models() {
+        assert!(!debug.contains(model.id.as_str()), "{} is listed", model.id);
+    }
+    for account in ["org-fixture", "proj-fixture"] {
+        assert!(!debug.contains(account), "{account} in {debug}");
+    }
 }
 
 async fn collect(

@@ -648,6 +648,10 @@ mod irregular_files {
     /// Runs a call and fails if it does not end soon. It runs on a thread that
     /// nothing waits for, because a walk that is blocked on a pipe also blocks
     /// the end of its runtime.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the thread is left behind if its call never ends, which recv_timeout reports"
+    )]
     fn call_in_time(
         tool: Box<dyn Tool>,
         ctx: ToolContext,

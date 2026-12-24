@@ -28,6 +28,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   restore with a Git checkout or reset.
 - Join a stored path to the workspace only as a `CheckpointPath`, which
   `tree::relative` and the decoding of `Snapshot.skipped` both check.
+- Compare paths in a restore by `DiskNames::stored`
+  (`crates/verona-checkpoint/src/snapshot/spelling.rs`). Two spellings can be
+  one file.
 - Keep the cause of a failed capture in `Evidence::capture_error`, and of a
   missing path list in `Evidence::paths_error`, so `verona-core` can log it.
 - Pass each path that `Evidence` gives the model through `VisiblePaths`.

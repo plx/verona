@@ -439,7 +439,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use tokio::sync::mpsc;
-    use verona_types::error::ErrorChain;
+    use verona_types::{error::ErrorChain, escape::Escaped};
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
     fn feed(input: u32) -> Value {
@@ -824,6 +824,67 @@ mod tests {
         let mut feed = priced(&json!(2));
         feed["example"]["models"]["embed"] = json!({"type":"embedding","limit":{"context":10,"output":1},"cost":{"input":-1,"output":0}});
         assert!(validate(&serde_json::to_vec(&feed).unwrap()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_name_in_a_refused_feed_cannot_add_a_line_to_the_error() {
+        const NAME: &str = "x\u{1b}\u{202e}\nForged line";
+        const SHOWN: &str = r"x\u001B\u202E\nForged line";
+        let limit = json!({"context":10,"output":1});
+        let cases = [
+            (
+                json!({NAME:{"models":{NAME:{}}}}),
+                format!("model {SHOWN}/{SHOWN} is invalid: "),
+            ),
+            (
+                json!({NAME:{"models":{"a":{"id":NAME,"limit":limit},"b":{"id":NAME,"limit":limit}}}}),
+                format!("model {SHOWN}/{SHOWN} appears more than once"),
+            ),
+            (
+                json!({NAME:{"models":{"a":{"limit":limit,"aliases":[NAME]},NAME:{"limit":limit}}}}),
+                format!("alias {SHOWN} of {SHOWN}/a is already taken"),
+            ),
+            (
+                json!({NAME:1}),
+                format!("catalog JSON has the wrong shape: provider {SHOWN}: "),
+            ),
+            // serde repeats a value that it does not know.
+            (
+                json!({"p":{"models":{"m":{"kind":NAME,"limit":limit}}}}),
+                format!("model p/m is invalid: unknown variant `{SHOWN}`"),
+            ),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = CatalogCache::new(tmp.path());
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        for (feed, expected) in cases {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = cache.refresh(&http, &server.uri(), None).await.unwrap_err();
+            let shown = ErrorChain::new(&error).to_string();
+            assert!(shown.starts_with(&expected), "{shown:?}");
+            assert_eq!(Escaped::line(&shown).to_string(), shown);
+        }
+    }
+
+    #[test]
+    fn a_stored_catalog_with_an_unknown_kind_escapes_it_in_the_error() {
+        let bytes = snapshot::from_models_dev_value(feed(1), None)
+            .unwrap()
+            .freeze()
+            .unwrap();
+        let mut stored: Value = serde_json::from_slice(&bytes).unwrap();
+        stored["models"][0]["kind"] = json!("x\nForged line");
+        let error = Catalog::thaw(&serde_json::to_vec(&stored).unwrap()).unwrap_err();
+        let shown = ErrorChain::new(&error).to_string();
+        assert!(
+            shown.starts_with(r"catalog JSON is invalid: unknown variant `x\nForged line`"),
+            "{shown:?}"
+        );
     }
 
     #[test]

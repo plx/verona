@@ -100,6 +100,26 @@ disallowed-methods = [
     { path = "std::fs::File::lock", reason = "waits for other processes: call it only on a blocking thread, or use File::try_lock" },
     { path = "std::fs::File::lock_shared", reason = "waits for other processes: call it only on a blocking thread, or use File::try_lock_shared" },
 
+    # Tokio runtimes and detached work (#909). A process has one runtime, which
+    # crates/verona-cli/src/runtime.rs builds (#792). A spawned task or thread
+    # keeps running once its handle is dropped, and no code learns that it
+    # panicked, so something owns the handle or the site says why nothing needs
+    # to (#794).
+    # Clippy resolves tokio::spawn to tokio::task::spawn, so one entry covers
+    # both. It reports a spawn whose handle is owned too, and the reason there
+    # names the owner. JoinSet::spawn, Handle::spawn, thread::Builder::spawn and
+    # scoped threads are other methods and stay legal.
+    #
+    # tokio::runtime::Builder::new_current_thread and new_multi_thread have no
+    # entry. #[tokio::test] and #[tokio::main] expand to them with spans in the
+    # caller's code, so Clippy would report every use of those macros. The
+    # conventions test reads the source as written and checks them instead
+    # (R11, crates/verona-core/tests/conventions/rules/r11.rs).
+    { path = "tokio::task::block_in_place", reason = "panics on a current-thread runtime, which crates/verona-cli/src/runtime.rs builds for some commands and #[tokio::test] by default: use tokio::task::spawn_blocking" },
+    { path = "tokio::runtime::Runtime::new", reason = "crates/verona-cli/src/runtime.rs builds the process's one runtime; a test uses #[tokio::test]" },
+    { path = "tokio::task::spawn", reason = "own the handle (tokio::task::JoinSet or tokio_util::task::AbortOnDropHandle), or say why detaching is correct" },
+    { path = "std::thread::spawn", reason = "own the handle and join it, or say why detaching is correct" },
+
     # Raw writes bypass field policy or the scoped dispatcher (#1067).
     { path = "tracing::Span::record", reason = "declare a typed late field with verona_log::span! and use its setter" },
     { path = "tracing::Span::record_all", reason = "declare typed late fields with verona_log::span! and use their setters" },

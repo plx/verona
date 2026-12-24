@@ -38,7 +38,9 @@ fn a_checkpoint_and_the_file_tools_agree_on_every_path() {
     let database = project.dir.path().join("files");
     let store = GitCheckpoints::open(&project.root, &database).unwrap();
     let empty = store.snapshot().unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
     proptest!(ProptestConfig::with_cases(64), |(
         paths in paths(),
         patterns in patterns(),

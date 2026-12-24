@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
-use verona_types::{BilledTokens, ModelId, ProviderId, time::Timestamp};
+use verona_types::{BilledTokens, ModelId, ProviderId, escape::Escaped, time::Timestamp};
 
 use crate::model::{
     Catalog, CatalogError, Features, Modalities, Modality, Model, ModelKind, ModelStatus, Pricing,
@@ -109,7 +109,7 @@ pub fn from_models_dev_value(
                 CatalogError::InvalidModel {
                     provider: provider_key.clone(),
                     model: model_key.clone(),
-                    source,
+                    source: Escaped::line(source),
                 }
             })?;
             if let Some(model) = raw_model.into_model(&provider, model_key) {

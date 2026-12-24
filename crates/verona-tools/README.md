@@ -16,7 +16,7 @@ Keep the source handle to query `health().await`, request a fresh connection wit
 
 ### Remote servers with OAuth
 
-Approve the remote endpoint, its canonical resource URI and its OAuth issuer in the host. Create a `verona_credentials::oauth::mcp::Target` from the issuer and resource. Pass the endpoint URL, target and optional Bearer challenge to `verona_mcp::authorization::discover` to obtain verified server metadata and initial scopes.
+Approve the remote endpoint, its canonical resource URI and its OAuth issuer in the host. Create a `verona_credentials::oauth::mcp::Target` from the issuer and resource. Pass the endpoint URL, target and optional Bearer challenge to `verona_mcp::authorization::discover` to obtain verified server metadata and initial scopes. The OAuth client that `discover` uses writes nothing to the log, because its messages repeat the URL, which can hold a token.
 
 Publish the host's HTTPS client ID metadata document and construct `ClientMetadata` with its URL and the host's name. Create a `TokenStore` from the Verona home's `CredentialStore`. The store keeps grants in the native OS keychain under their issuer and resource. Hosts can reuse a grant after reconnecting, and the store refreshes an expiring grant when the issuer provides a refresh token.
 

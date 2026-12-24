@@ -1051,6 +1051,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits each task")]
     async fn an_engine_session_commits_only_where_blocking_is_allowed() {
         fn rename(session: &mut Session, title: &str) {
             session
