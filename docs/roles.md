@@ -159,6 +159,8 @@ If a provider exhausts its transport retries for an overload, quota, network or 
 
 The failed transport attempt records the cause, originating session and invocation, and the earliest retry time. The next resolution trace explains why it skipped that provider. For a provider without a key, the trace names the sources that Verona checked, such as an environment variable, and never a key. A successful call after the cooldown records recovery. Shared registrations carry these observations between active sessions, and reopening a session restores observations for the same account and deployment. A replacement account or endpoint starts eligible. Adapters without a stable deployment identity share health only through their live registration. Request-specific errors and partial output keep their existing handling.
 
+If a cooldown leaves no provider for the role, the turn fails. Its error gives the reason for each provider, and the time in UTC when a cooldown ends.
+
 ## Summarizing a web page
 
 When `web_fetch` includes a nonblank `prompt` of up to 2,048 characters, Verona resolves `summarizer` after the authorized fetch succeeds. Run `verona models resolve summarizer --explain` to inspect the provider and model that would receive the page. Depending on your settings, this may be a different provider from `main`.

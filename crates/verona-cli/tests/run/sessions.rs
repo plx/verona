@@ -185,6 +185,100 @@ async fn a_session_resumed_without_its_providers_key_names_what_to_set() {
     }
 }
 
+/// A provider that is overloaded and asks for an hour's wait, so that its
+/// cooldown does not end while a test runs.
+async fn overloaded(requests: u64) -> MockServer {
+    let server = MockServer::start().await;
+    let error = json!({"type":"overloaded_error","message":"Busy."});
+    let reply = ResponseTemplate::new(529)
+        .insert_header("retry-after", "3600")
+        .set_body_json(json!({"type":"error","error":error}));
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(reply)
+        .expect(requests)
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Why the one failed request of `session` keeps its provider from being used.
+fn cooldown(f: &Fixture, session: &str) -> String {
+    use verona_core::{retry::TransportAttempt, roles::HealthChange};
+    use verona_model::id::ObjectRef;
+    use verona_store::objects::ObjectStore;
+    let store = project_store(f);
+    let events = session_events(f, session);
+    let [attempt] = events
+        .iter()
+        .filter_map(|event| event.data["progress"]["attempt_ref"].as_str())
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one request")
+    };
+    let attempt: ObjectRef = attempt.parse().expect("the recorded attempt");
+    let attempt = store.objects().get(attempt.as_digest()).unwrap();
+    let attempt: TransportAttempt = serde_json::from_slice(&attempt.bytes).unwrap();
+    let Some(HealthChange::CoolingDown(outage)) = attempt.provider_health else {
+        panic!("a cooldown")
+    };
+    // The error gives the first whole second at which the cooldown is over.
+    let end = (outage.retry_at.as_millis() + 999).div_euclid(1000);
+    format!(
+        "unavailable (overloaded on invocation {} in session {session}, cooling down until {})",
+        outage.invocation,
+        jiff::Timestamp::from_second(end).unwrap()
+    )
+}
+
+#[tokio::test]
+async fn a_session_resumed_during_a_cooldown_names_the_provider_and_when_it_ends() {
+    let f = Fixture::new();
+    let server = overloaded(2).await;
+    let url = server.uri();
+    // The command line also shows the path of a key file that is missing.
+    let key = f.root.join("no-such-key");
+    let config = f.root.join("home/config");
+    std::fs::create_dir_all(&config).unwrap();
+    let credentials = format!("credentials.openai.file = '{}'\n", key.display());
+    std::fs::write(config.join("config.toml"), credentials).unwrap();
+    let openai = format!(
+        "; openai: unavailable (cannot read key file {} for provider `openai`: ",
+        key.display()
+    );
+    let pin = ["--model", "claude-opus-5-5"];
+    for (args, start, others) in [
+        (
+            &[][..],
+            "no provider can serve role `main` or its fallbacks: anthropic: ",
+            openai.as_str(),
+        ),
+        (
+            &pin,
+            "session override for role `main` on anthropic cannot serve it: ",
+            "",
+        ),
+    ] {
+        let mut run = f.command(&url);
+        run.args(args).args(["hello", "-o", "json"]);
+        let run = run.output().await.unwrap();
+        assert_eq!(run.status.code(), Some(1));
+        let run: Value = serde_json::from_slice(&run.stdout).unwrap();
+        let session = run["session"].as_str().unwrap();
+        let expected = format!("{start}{}{others}", cooldown(&f, session));
+
+        let mut resume = sessions(&f, &url, false);
+        resume.args(["resume", session, "--prompt", "Again.", "--json"]);
+        let refused = resume.output().await.unwrap();
+        assert_eq!(refused.status.code(), Some(1));
+        let result: Value = serde_json::from_slice(&refused.stdout).unwrap();
+        let error = result["error"].as_str().unwrap();
+        assert!(error.starts_with(&expected), "{error}\n{expected}");
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert_eq!(stderr, format!("verona run: {error}\n"));
+    }
+}
+
 fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>) {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};

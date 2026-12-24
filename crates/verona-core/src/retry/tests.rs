@@ -693,7 +693,7 @@ async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline
     assert!(
         reason.contains("overloaded")
             && reason.contains(&failed.to_string())
-            && reason.contains("96000"),
+            && reason.contains("until 1970-01-01T00:01:36Z"),
         "{reason}"
     );
 

@@ -581,6 +581,14 @@ printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest 
 
 A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session whose model was chosen with `--model`, or later by a client, can use only the provider recorded with that choice. Any other session can use each provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
+After a provider fails, for example because the network is down, a session does not call it again for at least 30 seconds. This [cooldown](roles.md#runtime-provider-health) also applies when you resume the session. If no other provider can serve the role, the turn fails, and the error names each provider and says when its cooldown ends, in UTC:
+
+```text
+verona run: no provider can serve role `main` or its fallbacks: anthropic: unavailable (network failure on invocation inv_00000000000070008000000000000001 in session ses_00000000000070008000000000000000, cooling down until 2026-12-24T20:22:55Z)
+```
+
+Resume the session again after that time. A new `verona run` does not wait for the cooldown of an earlier one.
+
 The resumed session keeps the system prompt, instructions and tool definitions that it recorded. A change to your settings can still [turn off its web search](configuration.md#web-search). A new [child session](#delegate-to-a-child-session) that it starts gets its prompt, instructions and tools from your current files and configuration instead, for the model that the child starts on, as a child of a new session does. The child's permission mode is never wider than that of the resumed session.
 
 ## Confine the local shell

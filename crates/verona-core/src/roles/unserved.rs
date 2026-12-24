@@ -137,18 +137,28 @@ impl RoleProviders {
         }
     }
 
+    /// Why each provider was skipped, if `error`, which a turn or a command of
+    /// `session` met, says that none can serve a role. The reasons are whole, so
+    /// one can hold the path of a key file or of a helper.
+    pub(crate) fn why_unserved(&self, session: &Session, error: &RoleError) -> Option<Unserved> {
+        let RoleError::Resolve(ResolveError::Unresolved { role, trace }) = error else {
+            return None;
+        };
+        // The resolution that failed read these settings, so they load. If they
+        // ever do not, `error` still says what failed.
+        let settings = session.settings().ok()?;
+        let input = resolver_input(&settings).ok()?;
+        let unserved = self.unserved(&input, role, trace);
+        (!unserved.is_empty()).then_some(unserved)
+    }
+
     /// The message of `error`, which a turn or a command of `session` met, for
     /// a client. It gives the reason for each provider without paths, and the
     /// host's [advice](Self::advise_unavailable) if one of them is unavailable.
     pub(crate) fn describe(&self, session: &Session, error: &RoleError) -> String {
         let (message, unavailable) = match error {
-            RoleError::Resolve(ResolveError::Unresolved { role, trace }) => {
-                // The resolution that failed read these settings, so they
-                // load. If they ever do not, `error` still says what failed.
-                let input = session.settings().ok();
-                let input = input.and_then(|settings| resolver_input(&settings).ok());
-                let unserved = input.map(|input| self.unserved(&input, role, trace));
-                match unserved.filter(|unserved| !unserved.is_empty()) {
+            RoleError::Resolve(ResolveError::Unresolved { .. }) => {
+                match self.why_unserved(session, error) {
                     Some(mut unserved) => {
                         let mut unavailable = false;
                         for (_, provider, reason) in &mut unserved.skipped {

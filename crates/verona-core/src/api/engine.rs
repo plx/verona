@@ -94,12 +94,31 @@ fn finish_turn(
     agent: &mut AgentLoop,
     result: Result<RunOutcome, LoopError>,
 ) -> Result<Option<RunOutcome>, TurnError> {
-    let result = result.map(Some).map_err(|error| TurnError {
-        client: agent.client_error(&error),
-        broken: error.kind() == ErrorKind::Storage,
-        info: run_error(error),
-    });
-    let reply = result.clone().map_err(|error| error.info);
+    let (reply, result) = match result {
+        Ok(outcome) => (Ok(Some(outcome.clone())), Ok(Some(outcome))),
+        Err(error) => {
+            let client = agent.client_error(&error);
+            let broken = error.kind() == ErrorKind::Storage;
+            let unserved = if let LoopError::Role(error) = &error {
+                agent.providers.why_unserved(&agent.session, error)
+            } else {
+                None
+            };
+            // The model of the parent gets the error's own message. A caller in
+            // the process also gets the reason for each provider (#1458).
+            let reply = run_error(error);
+            let mut info = reply.clone();
+            if let Some(unserved) = unserved {
+                info.message = unserved.to_string();
+            }
+            let error = TurnError {
+                info,
+                client,
+                broken,
+            };
+            (Err(reply), Err(error))
+        }
+    };
     if let Err(info) = children::finish_turn(agent.session_mut(), &reply) {
         let error = TurnError::broken(info, "could not save the child's result");
         if result.is_ok() {
@@ -962,7 +981,9 @@ impl SessionHandle {
     ///
     /// # Errors
     ///
-    /// When the turn fails or the writer is gone.
+    /// When the turn fails or the writer is gone. If no provider could serve
+    /// the turn's role, the message gives the reason for each one, which can
+    /// hold the path of a key file.
     pub async fn wait_idle(&self) -> Result<Option<RunOutcome>, ErrorInfo> {
         self.turn_end().await.map_err(|error| error.info)
     }
