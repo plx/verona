@@ -73,16 +73,22 @@ fn refresh_replaces_ambient_layers_and_keeps_explicit_user_choices() {
     let cold = SessionReader::open(&env, reader.id()).unwrap();
     let old = cold.settings_at(before).unwrap();
     assert_eq!(old.ambient()["old"].as_bool(), Some(true));
-    assert_eq!(old.permission_mode(), PermissionMode::Plan);
+    assert_eq!(old.permission_mode(), verona_types::PermissionMode::Plan);
     let reset = cold.settings_at(refreshed).unwrap();
     assert!(!reset.ambient().contains_key("old"));
-    assert_eq!(reset.permission_mode(), PermissionMode::AcceptEdits);
+    assert_eq!(
+        reset.permission_mode(),
+        verona_types::PermissionMode::AcceptEdits
+    );
     let current = cold.settings_at(after).unwrap();
     assert_eq!(
         current.ambient()["permissions"]["default_mode"].as_str(),
         Some("bypass")
     );
-    assert_eq!(current.permission_mode(), PermissionMode::Plan);
+    assert_eq!(
+        current.permission_mode(),
+        verona_types::PermissionMode::Plan
+    );
     assert_eq!(current.catalog_ref(), Some(catalog));
     assert_eq!(
         current.loop_config().unwrap().model,

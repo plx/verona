@@ -363,7 +363,7 @@ async fn a_user_action_changes_the_mode_only_after_the_saved_plan_is_approved() 
     let mut cold = Session::open(session.env().clone(), session.id()).unwrap();
     assert_eq!(
         cold.settings().unwrap().permission_mode,
-        PermissionMode::AcceptEdits
+        verona_types::PermissionMode::AcceptEdits
     );
     assert_eq!(cold.plan().unwrap().items.len(), 3);
     assert!(!related.iter().any(|row| row.kind.as_str() == "grant.given"));

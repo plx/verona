@@ -186,7 +186,7 @@ async fn assert_messages_in_plan_mode(reader: &SessionReader, messages: usize) {
             .offload(move |reader| reader.settings_at(event.seq))
             .await
             .expect("read the settings");
-        if settings.permission_mode() != PermissionMode::Plan {
+        if settings.permission_mode() != verona_types::PermissionMode::Plan {
             other_modes.push(at);
         }
     }
