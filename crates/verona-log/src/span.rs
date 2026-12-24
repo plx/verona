@@ -1,5 +1,7 @@
 //! Native span lifetimes and checked late projections (#1063).
 
+mod silent;
+
 use std::{
     fmt,
     marker::PhantomData,
@@ -10,6 +12,7 @@ use std::{
 use tracing::{Dispatch, dispatcher, span::Id, subscriber::NoSubscriber};
 
 use crate::emit::Field;
+use silent::Silent;
 
 /// Create a native span with checked fields and a literal name.
 ///
@@ -86,12 +89,33 @@ impl Span {
         wrap_span(tracing::Span::none())
     }
 
+    /// An empty span that discards every event and span of the work it runs,
+    /// at every level and for every subscriber. Use it around a dependency
+    /// that logs a value it must not, and only there: a diagnostic that would
+    /// explain a failure is lost too. [`Self::in_scope`] covers the calls that
+    /// the work makes on this thread and [`Self::instrument`] every poll of
+    /// the future. Neither covers a task or thread that the work starts, or a
+    /// `log` record that goes to a plain logger.
+    ///
+    /// ```
+    /// use verona_log::Span;
+    /// let parsed = Span::silent().in_scope(|| "7".parse::<u32>());
+    /// assert_eq!(parsed, Ok(7));
+    /// ```
+    #[must_use]
+    pub fn silent() -> Self {
+        Self {
+            raw: tracing::Span::none(),
+            dispatch: Silent::dispatch(),
+        }
+    }
+
     /// Is a subscriber installed on this worker? Check before registering
     /// the first root when a different worker uses scoped tracing (#652).
     /// This does not predict whether any specific site will be enabled.
     #[must_use]
     pub fn has_subscriber() -> bool {
-        dispatcher::get_default(|d| !d.is::<NoSubscriber>())
+        dispatcher::get_default(|d| !d.is::<NoSubscriber>() && !d.is::<Silent>())
     }
 
     /// Returns true for an empty span or one rejected by native filtering.
