@@ -202,6 +202,11 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
+An excluded directory excludes everything in it, as in Git, and a later `!`
+pattern brings none of it back. With `secrets/` and `!*.md`, `secrets/notes.md`
+stays excluded. To bring some files back, exclude what is in the directory and
+not the directory: `secrets/*` and `!secrets/*.md`.
+
 On macOS and Windows, the patterns in the files that either list names ignore
 letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 `secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
@@ -209,9 +214,12 @@ letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 an `e` with an accent after it. Elsewhere case counts, unless the ignore file
 is in a directory that ignores case, such as one on a mounted Windows drive.
 For the paths that the model names, the name on the disk counts too, in case
-the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
-always counted, can hold files that are excluded now. A restore
-[leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
+the disk takes yet another spelling for it.
+
+A file checkpoint from an earlier version can hold files that are excluded now.
+For those versions, case always counted, or a `!` pattern could bring back a
+file in an excluded directory. A restore
+[leaves such files alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then
@@ -1108,6 +1116,34 @@ In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imp
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
 
+### Which instruction files a session may load
+
+The text of an instruction file goes to the model's provider and into the session's history, and nobody is asked first. The files of a project come from its checkout, which can hold a link to any file on your disk. So Verona checks each file before it opens it.
+
+**Files of the project.** A file, and each file that it imports, loads only if the `read` tool could read it without asking you. Verona leaves out:
+
+- a file outside the project, such as the target of an `AGENTS.md` that is a symbolic link, unless `external_imports` lists it
+- a file that matches a protected path, such as `.env`
+- a file that a [`.veronaignore`](#ignore-files) file hides, or may hide because Verona cannot read that ignore file
+- a file that a permission rule for `read` denies or asks about
+
+This counts at every step of a symbolic link, not only for the file at its end. A link to another file of the project still loads, such as an `AGENTS.md` that links to `CLAUDE.md`. [Trust](#workspace-trust) in the checkout makes no difference.
+
+When a session starts below the project root, the whole project counts as readable for the files that it starts with. The ignore files and the rules of the project hold there too, as they do for a session that starts at the root. A file that loads [later](#instruction-files-in-other-directories) must be in the working directory.
+
+**Your own files.** The files in your Verona, Claude and Codex directories load without this check, with their imports, and you can keep them as symbolic links. Verona makes one exception. If a file of yours is in the project, or a link to it leads through the project, the checkout can change it, so it counts as a file of the project. That is so when your home directory is itself the project, or when your files are links into the repository of dotfiles that you work in.
+
+**Files that you list.** `external_imports` allows single files outside the project, for imports and for links. Only [host settings](#host-only-sections) count. A listed file loads whatever the `read` tool may do, as your own files do. An entry that leads through a link in the project allows nothing, because the checkout could point the link at another file.
+
+If the `AGENTS.md` of a project links to a file outside it, sessions start without that file until you list the target:
+
+```toml
+[instructions]
+external_imports = ["/home/me/shared/AGENTS.md"]
+```
+
+Verona replaces the credentials that it knows in the text, as it does in the result of a tool. It [logs a warning](user-guide.md#understand-startup-warnings) for each file that it leaves out. `verona doctor` names the file and says why. A session that has recorded its prompt keeps it when you resume it.
+
 ### Instruction files in other directories
 
 A repository can keep instructions beside the code that they are about, such as a `crates/parser/AGENTS.md`. When the agent works there, Verona adds them to the conversation, once.
@@ -1116,7 +1152,7 @@ A repository can keep instructions beside the code that they are about, such as 
 
 **Which files.** Every instruction file from the project root down to that directory that the session does not have yet, the outermost first, with its imports. The order within a directory, the sources and the 32 KiB cap work as they do at the start. The cap applies to each load on its own. A call on a path outside the project root loads nothing.
 
-**What is left out.** These files come from the checkout, as those at the start do, and need no [workspace trust](#workspace-trust). A file loads only if the `read` tool could read it without asking you. So Verona skips one that a [`.veronaignore`](#ignore-files) file hides, one that a permission rule for `read` denies or asks about, one that matches a protected path such as `.env`, and one that a symbolic link takes out of the working directory. This holds for imports too, except that a file in `external_imports` can be anywhere. A `before_tool` [hook](#lifecycle-hooks) does not see these loads, so it cannot stop one. As in the result of a tool, Verona replaces the credentials that it knows. Verona [logs a warning](user-guide.md#understand-startup-warnings) for a load that skips or cuts a file. It tries a skipped instruction file again when a call next reaches its directory, but not a skipped import.
+**What is left out.** The [rule for the files of the project](#which-instruction-files-a-session-may-load) decides, as it does at the start, but only the working directory counts as readable and not the rest of the project. Otherwise the model could write a file that imports what `read` may not show it. A `before_tool` [hook](#lifecycle-hooks) does not see these loads, so it cannot stop one. Verona [logs a warning](user-guide.md#understand-startup-warnings) for a load that skips or cuts a file. It tries a skipped instruction file again when a call next reaches its directory, but not a skipped import.
 
 **What the session records.** Each load is a `snapshot.recorded` event with the source `instructions:` and the directory. It lists every file with its digest and size, whether the cap cut it, and what was skipped and why. A load that finds the same as the last one for that directory adds no second event. The files from the start are recorded under `instructions`. A resumed session goes by these records and loads nothing twice. A session from a version without them loads no more files.
 
@@ -1259,7 +1295,7 @@ follow [SubQ's terms](https://subq.ai/terms) on model development.
 
 New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
 
-Headless runs also offer named subagents from the project's `.claude/agents/` and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
+Headless runs also offer named subagents from the project's `.claude/agents/` directories and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. Verona looks for the project's agent files in the working directory and in each directory above it, up to the repository root. Outside a repository it looks only in the working directory. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Among the project's files of one kind, the closest to the working directory wins. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
 
 Each compatibility source is enabled by default. To disable one, use the effective configuration or a command-line override such as `-c instructions.sources.claude=false`.
 

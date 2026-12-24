@@ -31,7 +31,7 @@ pub(super) fn check(
     host: &Config,
 ) -> anyhow::Result<()> {
     let settings = settings::instruction_settings(config, host)?;
-    super::agents::check(report, cwd, layout, settings.sources.claude);
+    super::agents::check(report, cwd, layout, settings.sources.claude)?;
     let claude = settings::claude_execution(config, host)?;
     let homes = settings::harness_homes();
     let loader = settings::instruction_loader(cwd, layout, settings, homes.clone());
@@ -80,14 +80,23 @@ pub(super) fn check(
             None,
         );
     }
-    describe(report, paths, &loader.load()?, &inspection);
+    let home = settings::permission_home();
+    let snapshot = match settings::validate_permissions(config, host, cwd, home) {
+        Ok(rules) => {
+            let reads = settings::reads(rules, settings::visibility(config)?);
+            Some(settings::start_instructions(&loader, &reads, cwd)?.snapshot)
+        }
+        // The permissions check reports the error. No session starts with it.
+        Err(_) => None,
+    };
+    describe(report, paths, snapshot.as_ref(), &inspection);
     Ok(())
 }
 
 fn describe(
     report: &mut Report,
     layouts: LayoutReport,
-    snapshot: &InstructionSnapshot,
+    snapshot: Option<&InstructionSnapshot>,
     inspection: &Inspection,
 ) {
     let mut shown = BTreeSet::new();
@@ -114,6 +123,9 @@ fn describe(
     // The layouts leave out imports, project `AGENTS.md` files and Verona's
     // own configuration directory. Startup logs point here for all of them
     // (#1180).
+    let Some(snapshot) = snapshot else {
+        return;
+    };
     let skipped = snapshot
         .skipped
         .iter()
@@ -133,7 +145,7 @@ fn describe(
 
 fn usage(
     item: &LayoutPath,
-    snapshot: &InstructionSnapshot,
+    snapshot: Option<&InstructionSnapshot>,
     inspection: &Inspection,
 ) -> Result<String, String> {
     if !item.enabled {
@@ -144,6 +156,9 @@ fn usage(
     }
     match item.kind {
         LayoutKind::Instruction => {
+            let Some(snapshot) = snapshot else {
+                return Err("not checked, because the permission rules cannot be used".into());
+            };
             if let Some(file) = snapshot.files.iter().find(|f| f.path == item.path) {
                 Ok(if file.truncated {
                     CUT

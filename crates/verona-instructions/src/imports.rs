@@ -8,10 +8,15 @@ use std::path::{Path, PathBuf};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::Deserialize;
 
+use crate::discover::Discovery;
 use crate::{
-    AGENTS_MD, CLAUDE_MD, Candidate, Discovery, FileGate, InstructionScope, InstructionSnapshot,
-    SearchPlan, SkippedFile, Verdict,
+    AGENTS_MD, CLAUDE_MD, Candidate, FileGate, InstructionScope, InstructionSnapshot, SearchPlan,
+    SkippedFile, Verdict,
 };
+
+/// Why an import outside its importing file's root is skipped.
+const EXTERNAL: &str = "external import requires host authorization: list the file in \
+     `external_imports`, in your own [instructions] settings, to allow it";
 
 /// Maximum number of import edges from a discovered CLAUDE.md.
 pub const MAX_IMPORT_DEPTH: usize = 4;
@@ -66,18 +71,24 @@ impl Default for InstructionSettings {
 impl InstructionSettings {
     /// The files in `external_imports` that are there, by their resolved
     /// paths.
-    pub(crate) fn external_files(&self) -> BTreeSet<PathBuf> {
-        self.external_imports
-            .iter()
-            .filter(|p| p.is_absolute())
+    fn external_files(&self) -> BTreeSet<PathBuf> {
+        self.listed()
             .filter_map(|p| p.canonicalize().ok())
             .collect()
+    }
+
+    /// The entries of `external_imports` that count, which are the absolute
+    /// ones.
+    pub(crate) fn listed(&self) -> impl Iterator<Item = &Path> {
+        let listed = self.external_imports.iter().map(PathBuf::as_path);
+        listed.filter(|path| path.is_absolute())
     }
 }
 
 /// Reads the discovered files and expands their `@` imports. A leading `~`
 /// in an import expands to `home`, the host's home directory; with no home,
-/// such an import is skipped. `gate` decides about each file that is opened.
+/// such an import is skipped. `gate` decides about each file before it is
+/// opened, and cleans its text.
 pub(crate) fn read(
     plan: &SearchPlan,
     discovery: Discovery,
@@ -132,6 +143,7 @@ pub(crate) fn read(
             .collect(),
         reader.skipped,
         cap,
+        gate,
     )
 }
 
@@ -186,7 +198,7 @@ impl Reader<'_> {
         }
         if depth > 0 && !root.is_some_and(|r| path.starts_with(r)) && !self.external.contains(&path)
         {
-            self.skip(file, "external import requires host authorization".into());
+            self.skip(file, EXTERNAL.into());
             return;
         }
         if !expand && self.excluded.contains(&path) {
@@ -210,8 +222,11 @@ impl Reader<'_> {
                 }
             };
             // A directly discovered file keeps its own place in precedence
-            // order, even if an earlier file happens to import it first.
-            let (group, file) = self.direct.get(&path).cloned().unwrap_or((group, file));
+            // order, even if an earlier file happens to import it first. The
+            // place of a name that was skipped before is not taken, since the
+            // text did not come by that name.
+            let direct = self.direct.get(&path).filter(|(at, _)| *at >= group);
+            let (group, file) = direct.cloned().unwrap_or((group, file));
             let location = (group, self.groups[group].len());
             self.groups[group].push(Entry {
                 file,
@@ -236,14 +251,15 @@ impl Reader<'_> {
         let bytes = &self.groups[content_group][index].bytes;
         let paths = imports(&String::from_utf8_lossy(bytes));
         let parent = path.parent().unwrap_or(&path).to_owned();
-        self.active.push(path);
+        self.active.push(path.clone());
         for import in paths {
-            let path = if let Ok(relative) = import.strip_prefix("~") {
+            let named = if let Ok(relative) = import.strip_prefix("~") {
                 let Some(home) = &self.home else {
                     self.skip(
                         Candidate {
                             path: import,
                             scope,
+                            importer: Some(path.clone()),
                         },
                         "instruction import needs a home directory".into(),
                     );
@@ -254,7 +270,11 @@ impl Reader<'_> {
                 parent.join(import)
             };
             self.visit(
-                Candidate { path, scope },
+                Candidate {
+                    path: named,
+                    scope,
+                    importer: Some(path.clone()),
+                },
                 child_group,
                 true,
                 depth + 1,

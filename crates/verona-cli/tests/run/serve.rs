@@ -1,4 +1,7 @@
 //! Real process pipes, shutdown, read-only replay and Unix clients (#295, #1066, #1071).
+#[cfg(unix)]
+#[path = "agent_model.rs"]
+mod agent_model;
 #[path = "approval_timeout.rs"]
 mod approval_timeout;
 #[path = "catalog_resume.rs"]
@@ -35,6 +38,9 @@ mod search_withdrawal;
 #[cfg(unix)]
 #[path = "serve_resume.rs"]
 mod serve_resume;
+#[cfg(unix)]
+#[path = "startup_instructions.rs"]
+pub(super) mod startup_instructions;
 #[path = "telemetry/content.rs"]
 mod telemetry_content;
 #[cfg(unix)]

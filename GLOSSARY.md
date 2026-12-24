@@ -426,7 +426,10 @@ Given and resolved paths are `PathBuf` or `&Path`.
   root, or the working directory when there is none (`config_root(cwd)`,
   `crates/verona-cli/src/settings.rs`). Project configuration and commands are
   found from the config root, not the working directory; PR #487 fixed a
-  lookup that used the working directory. #770 adds `ConfigRoot`.
+  lookup that used the working directory. Agent files and skills are found in
+  each directory from the working directory up to the config root
+  (`SearchPlan`, `crates/verona-instructions/src/discover.rs`). #770 adds
+  `ConfigRoot`.
 
 ### Front matter
 
