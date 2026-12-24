@@ -30,6 +30,7 @@
 //! [`NormalizedPath::HOST_IGNORES_CASE`]: verona_types::NormalizedPath::HOST_IGNORES_CASE
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::iter;
 use std::path::{Path, PathBuf};
 
@@ -232,6 +233,14 @@ fn fold_path(path: &Path) -> PathBuf {
         .collect()
 }
 
+/// Whether two names differ at most in case and in composition, by the rule that
+/// the patterns follow. A disk can still tell the two apart.
+#[must_use]
+pub fn same_name(one: &OsStr, other: &OsStr) -> bool {
+    let [one, other] = [one, other].map(|name| fold_path(Path::new(name)));
+    one.as_os_str().eq_ignore_ascii_case(&other)
+}
+
 /// Whether the directory `dir`, which has an entry `name`, also finds it
 /// under a name in another case. This finds a directory that ignores case
 /// where the host does not by default, such as a mounted Windows drive on
@@ -278,6 +287,22 @@ mod tests {
         assert_ne!(fold("etude"), fold("\u{e9}tude"));
         // The matcher takes care of these.
         assert_eq!(fold("[[:upper:]]\\É*.KEY"), "[[:upper:]]\\é*.KEY");
+    }
+
+    #[test]
+    fn names_that_differ_in_case_or_composition_are_the_same() {
+        for (one, other, same) in [
+            ("readme.md", "README.md", true),
+            ("\u{e9}t\u{e9}.md", "E\u{301}T\u{c9}.MD", true),
+            ("readme.md", "readme.txt", false),
+            ("ete.md", "\u{e9}t\u{e9}.md", false),
+        ] {
+            assert_eq!(
+                same_name(one.as_ref(), other.as_ref()),
+                same,
+                "{one} {other}"
+            );
+        }
     }
 
     /// The path can be absolute, as the file tools have it, or relative to the

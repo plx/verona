@@ -1238,6 +1238,10 @@ mod tests {
 
     /// A loopback server that answers one request with a redirect, and the
     /// request head it read.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the server thread answers one request, reports it and ends"
+    )]
     fn redirecting_server() -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
 

@@ -475,6 +475,121 @@ fn projects_and_locations_keep_the_documented_lengths_and_characters() {
     assert_eq!(PROJECT.parse::<GcpProject>().expect("parse"), project());
 }
 
+/// Model ids by the publisher each selects, or `None` for one that is refused.
+const PUBLISHERS: &[(Option<Publisher>, &[&str])] = &[
+    (
+        Some(Publisher::Claude),
+        &[
+            "claude-sonnet-4-6",
+            "claude-3.7-sonnet",
+            "claude-haiku-4-5@20251001",
+            "claude-3-5-sonnet-v2@20241022",
+            "claude-sonnet-4-5-20250929",
+            "claude-sonnet-4-5-20250929@20250929",
+            "claude-3-5-sonnet-latest",
+            "claude-opus-4-6-v1",
+            "claude-Opus_4",
+            "claude-4",
+            // `ModelIdParts` reads a platform prefix in these.
+            "claude-sonnet.x",
+            "claude-sonnet.x@20250101",
+            "claude-sonnet.claude-opus-4",
+            "claude-sonnet.gemini-pro",
+        ],
+    ),
+    (
+        Some(Publisher::Gemini),
+        &[
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.0-flash-001",
+            "gemini-Pro_1",
+            "gemini-flash.x",
+            "gemini-flash.gemini-pro",
+            "gemini-flash.claude-opus-4",
+        ],
+    ),
+    (
+        None,
+        &[
+            // No family, another one, or nothing after it.
+            "",
+            "-",
+            "claude",
+            "gemini",
+            "claude-",
+            "gemini-",
+            "-claude-sonnet-4-6",
+            "Claude-sonnet-4-6",
+            "Gemini-2.5-flash",
+            "claudes-sonnet-4-6",
+            "claude3-sonnet",
+            "gpt-5",
+            "mistral-large@20240701",
+            // The name after the family starts with a letter or digit.
+            "claude--sonnet",
+            "claude-.x",
+            "claude-_x",
+            "claude-@20250101",
+            "gemini--flash",
+            "gemini-.x",
+            "gemini-@20250101",
+            // A Claude version is one 8-digit date; Gemini has none.
+            "claude-haiku-4-5@",
+            "claude-haiku-4-5@2025100",
+            "claude-haiku-4-5@202510011",
+            "claude-haiku-4-5@2025100x",
+            "claude-haiku-4-5@latest",
+            "claude-haiku-4-5@20251001@20251001",
+            "claude-haiku-4-5@\u{661}\u{661}\u{661}\u{661}",
+            "claude-sonnet-4-5-20250929@latest",
+            "claude-sonnet.x@latest",
+            "claude@20251001-x",
+            "gemini-2.5-flash@20251001",
+            "gemini-2.5-flash@",
+            "gemini-flash.x@20251001",
+            // Routing and platform prefixes belong to other providers and
+            // to resource names.
+            "anthropic/claude-sonnet-4-6",
+            "google/gemini-2.5-flash",
+            "publishers/anthropic/models/claude-sonnet-4-6",
+            "publishers/google/models/gemini-2.5-flash",
+            "claude-x/claude-sonnet-4-6",
+            "anthropic.claude-sonnet-4-6",
+            "us.anthropic.claude-sonnet-4-6",
+            "google.gemini-2.5-flash",
+            "claude.claude-sonnet-4-6",
+            "gemini.gemini-2.5-flash",
+            // Characters outside the set allowed in the URL path segment.
+            "claude-sonnet-4-6:thinking",
+            "claude-opus-4-6-v1:0",
+            "claude-sonnet:x@20250101",
+            "claude-sonnet 4",
+            "claude-sonnet%2F4",
+            "claude-sonnet?x",
+            "claude-sonnet#x",
+            "claude-sonnet\\x",
+            "claude-sonnet\n",
+            "claude-sonn\u{e9}t",
+            "claude-\u{e9}",
+            "claude-sonnet/../x",
+            "gemini-2.5-flash:x",
+            "gemini-2.5-flash?x",
+            "gemini-2.5-flash/x",
+            "gemini-fl\u{e4}sh",
+        ],
+    ),
+];
+
+#[test]
+fn model_ids_select_a_publisher_only_in_the_checked_forms() {
+    for &(publisher, ids) in PUBLISHERS {
+        for &id in ids {
+            assert_eq!(Publisher::for_model(&ModelId::new(id)), publisher, "{id:?}");
+        }
+    }
+}
+
 proptest! {
     #[test]
     fn identifiers_cannot_change_the_origin_or_resource(

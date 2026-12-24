@@ -5,7 +5,7 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the test builds the std commands that verona_process::run takes"
+    reason = "the test builds the std commands that verona_process::run takes, and joins the threads that run them"
 )]
 
 use std::os::unix::process::ExitStatusExt;

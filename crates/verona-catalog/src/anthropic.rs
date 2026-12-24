@@ -142,10 +142,9 @@ pub struct ModelCapabilities {
 }
 
 impl ModelCapabilities {
-    /// The capabilities of `deployment`, matched on its [base id](base_model_id):
-    /// a cloud prefix such as `us.anthropic.`, a `@` or `:` version, a `-v1`
-    /// suffix and a date suffix are ignored. `None` for a model the table does
-    /// not name.
+    /// The capabilities of `deployment`, matched on its [base id](base_model_id).
+    /// [`ModelIdParts`] lists the prefixes and suffixes that a base id leaves
+    /// out. `None` for a model the table does not name.
     #[must_use]
     #[expect(
         clippy::too_many_lines,

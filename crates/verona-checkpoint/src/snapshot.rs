@@ -6,6 +6,7 @@
 mod error;
 mod restore;
 mod select;
+mod spelling;
 mod tree;
 
 use std::{
@@ -153,6 +154,8 @@ pub trait CheckpointStore {
 
     /// Explicitly replace selected files with their saved versions and remove
     /// selected additions. This never resets the project's Git index or HEAD.
+    /// On a disk that ignores case, a file whose name now has another case is the
+    /// captured one and gets its captured name back.
     /// A captured file that is excluded now, and that the rules of an earlier
     /// version [did not exclude](GitCheckpoints::with_ignore_files), stays as it
     /// is.

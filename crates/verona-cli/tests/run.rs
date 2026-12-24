@@ -3,7 +3,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment"
+    reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment; the loopback servers end with the test's runtime, and read_begins opens a pipe on a thread that the runtime does not wait for"
 )]
 
 #[path = "run/agent_search.rs"]

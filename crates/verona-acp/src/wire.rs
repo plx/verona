@@ -414,6 +414,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the server")]
     async fn a_prompt_reading_its_start_position_leaves_the_reader_dispatching() {
         let session = SystemIdGen.next_id::<SessionId>();
         let attached = Attached {
@@ -458,6 +459,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the writer")]
     async fn withdrawing_a_permission_during_a_partial_write_preserves_every_frame() {
         let (output, mut input) = tokio::io::duplex(1);
         let (peer, receiver) = Peer::connect(2);
