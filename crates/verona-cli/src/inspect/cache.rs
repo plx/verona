@@ -1,8 +1,8 @@
 //! Read cache evidence from completed Messages requests in the selected session (#244).
 
 use super::{
-    FrozenModelConfig, InvocationId, Path, Result, SessionId, StoreOptions, Write, object,
-    open_read_only, session_events, session_file, write_json,
+    FrozenModelConfig, InvocationId, Path, Result, SessionId, Write, object, read_events,
+    write_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,11 +38,7 @@ pub(super) fn show(
     session: SessionId,
     objects: &Path,
 ) -> Result<()> {
-    let conn = open_read_only(
-        &project.join(session_file(&session)),
-        &StoreOptions::default(),
-    )?;
-    let events = session_events(&conn, &session)?;
+    let events = read_events(project, session)?;
     let mut requests = BTreeMap::<InvocationId, (InvocationInput, Timestamp)>::new();
     let mut history = CacheHistory::default();
     let mut reports = Vec::new();

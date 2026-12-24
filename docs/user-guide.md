@@ -543,6 +543,8 @@ The next model request includes an answer for each call in an interrupted round,
 
 A process that is killed while it creates a session can leave a file in the project's `sessions` directory that holds no session yet. `verona run`, `verona usage`, `verona sessions list` and `verona inspect` pass over it, unless you select it with `--session`. The session had accepted nothing, so nothing is lost. Verona leaves the file in place, because another process may be creating a session there at that moment. If one of these commands looks through the sessions and cannot read a file for another reason, such as damage, it stops and names the session.
 
+If you select such an unfinished session with `verona inspect --session` or `verona sessions show`, the command says that the session has no events. For a file that it cannot read, it gives the reason. Both messages name the session and its file.
+
 Several Verona processes can start in a new project at the same moment. If one is killed while it creates `catalog.db`, the project's index of its sessions, the file can stay behind without contents. `verona sessions list`, `verona sessions resume --latest` and `verona inspect` then find the sessions through their own files, and the next `verona run` uses the index as usual.
 
 ## Find and resume a session
