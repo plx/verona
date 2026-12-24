@@ -46,6 +46,8 @@
 //! - R10 ([`rules::r10`], #790): a public function or a public trait's method
 //!   in a library crate does not return a `Result` whose error is a string,
 //!   also when a type alias hides it.
+//! - R12 ([`rules::r12`], #911): a crate's code names every dependency in the
+//!   crate's manifest, and production code names those in `[dependencies]`.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code. Every backticked `crates/...` path in
@@ -398,6 +400,11 @@ fn error_messages_leave_out_their_source() {
 #[test]
 fn public_functions_return_typed_errors() {
     check("R10");
+}
+
+#[test]
+fn every_dependency_is_named_by_the_code_it_serves() {
+    check("R12");
 }
 
 #[test]
