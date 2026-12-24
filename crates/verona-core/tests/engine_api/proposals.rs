@@ -4,6 +4,8 @@ use super::{commands::approve_lifecycle, *};
 use verona_core::{scheduler::SchedulerConfig, session::SessionEnv};
 use verona_model::{
     control::ApprovalMode,
+    id::OperationId,
+    operation::OperationState,
     proposal::{Decision, ProposalKind, ResolutionVerdict},
     refs::ActorRef,
 };
@@ -213,6 +215,10 @@ async fn an_answer_to_the_first_question_of_a_call_never_settles_the_second() {
         .unwrap();
     let change = next(&permission.explanation).await;
     assert_eq!(change.tool, permission.tool);
+    let operation = OperationId::of_approval(&change.id).expect("the call's operation");
+    let state = replayed(&handle).await;
+    let asked = state.operations.get(operation).expect("recorded call");
+    assert_eq!(asked.state, OperationState::Running);
 
     // Another client still shows the first question, or this one repeats its
     // answer under a new command id.
@@ -231,4 +237,24 @@ async fn an_answer_to_the_first_question_of_a_call_never_settles_the_second() {
     let state = replayed(&handle).await;
     assert_eq!(state.context.proposals().len(), 1);
     assert_eq!(state.attempts.attempts().count(), 0);
+
+    // The call ran, so a client sees it fail. It was not refused.
+    let events = handle.reader().subscribe(Seq::ZERO).await.unwrap();
+    drop(handle);
+    let ends: Vec<_> = events
+        .try_filter_map(async |event| {
+            Ok(match event {
+                ClientEvent::Durable(row) => match row.event {
+                    Durable::ToolCallFinished {
+                        operation, status, ..
+                    } => Some((operation, status)),
+                    _ => None,
+                },
+                _ => None,
+            })
+        })
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(ends, [(operation, ToolCallStatus::Failed)]);
 }
