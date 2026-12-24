@@ -11,8 +11,7 @@ use verona_model::{
     id::{ObjectRef, Seq, SessionId},
     refs::{EventRef, SourceRef},
 };
-use verona_protocol::command::PermissionMode;
-use verona_types::{RoleId, escape::Escaped};
+use verona_types::{PermissionMode, RoleId, escape::Escaped};
 
 #[derive(Serialize)]
 struct Settings {

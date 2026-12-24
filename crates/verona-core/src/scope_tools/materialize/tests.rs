@@ -942,6 +942,39 @@ fn nested_closed_trace_answers_its_entering_call_once() {
     }
 }
 
+/// A nested trace is placed twice: once inside the trace that selects it,
+/// where its items get their first occurrence numbers, and once in the request.
+#[test]
+fn a_note_that_nested_traces_repeat_counts_every_placement_from_its_own_source() {
+    let mut s = session();
+    let before = s.state().context.head().unwrap().head_id().unwrap();
+    let chosen = round(&mut s, "read-a");
+    let note = legacy_note(&mut s);
+    let event = s.next_id();
+    let mut projection = trace(&s, event, &chosen, 0, false);
+    projection.stated_facts = vec![note, note];
+    fold_trace(&mut s, before, event, projection).unwrap();
+    let nested = s.state().context.head().unwrap().head_id().unwrap();
+    let event = s.next_id();
+    let mut projection = trace(&s, event, &[nested], 0, false);
+    projection.stated_facts.push(note);
+    fold_trace(&mut s, before, event, projection).unwrap();
+
+    let call = frozen(&s);
+    let base = format!("note/{}", note.note_id);
+    let placed: Vec<_> = call
+        .request
+        .items
+        .iter()
+        .map(|item| item.source.as_str())
+        .filter(|source| source.starts_with(&base))
+        .collect();
+    assert_eq!(
+        placed,
+        [base.clone(), format!("{base}#1"), format!("{base}#2")]
+    );
+}
+
 #[test]
 fn invalid_sources_are_atomic_and_incomplete_rounds_use_only_the_cached_rendering() {
     let mut s = session();

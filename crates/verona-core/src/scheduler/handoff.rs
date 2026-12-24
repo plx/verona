@@ -99,9 +99,9 @@ impl AgentLoop {
                 ToolResult::error("Plan approval is no longer current. Submit the plan again.");
             return Ok(ResultContext::Tool(None));
         }
-        let change = self
-            .session
-            .user_control_draft(Control::PermissionMode { mode: TARGET })?;
+        let change = self.session.user_control_draft(Control::PermissionMode {
+            mode: TARGET.into(),
+        })?;
         Ok(ResultContext::Action(vec![change], false))
     }
 }

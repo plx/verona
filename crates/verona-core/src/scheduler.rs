@@ -998,7 +998,7 @@ impl AgentLoop {
     }
 
     fn permission_mode(&self) -> Result<PermissionMode, LoopError> {
-        Ok(self.session.settings()?.permission_mode.into())
+        Ok(self.session.settings()?.permission_mode)
     }
 
     async fn execute_batch(

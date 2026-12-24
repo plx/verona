@@ -36,8 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `QuestionHost::ask` takes an `OperationId`. `TARGET` is the protocol's
-  `PermissionMode`.
+- `QuestionHost::ask` takes an `OperationId`. `TARGET` is a
+  `verona_types::PermissionMode`.
 
 ## Tests
 
