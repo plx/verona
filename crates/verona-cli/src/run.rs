@@ -30,13 +30,15 @@ mod setup;
 pub(crate) use setup::socket_logging;
 pub(crate) use setup::{ServerEngine, ServerError};
 
-/// Automatic discovery diagnostics share only these causes (#1071, #1234).
+/// Automatic discovery diagnostics share only these causes (#1071, #1234, #1372).
 /// A parser error can contain the entire rejected document.
 #[derive(verona_log::Loggable)]
 enum DiscoveryFailure {
     Read(std::io::ErrorKind),
     OutsideBoundary,
     NotFile,
+    /// A directory that the search does not enter.
+    NotSearched,
     Invalid,
     Unsupported,
     /// The unrecognized field as the file spells it. It can be any text, so
