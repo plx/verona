@@ -204,7 +204,7 @@ const CASES: [Case; 8] = [
             c.write("project/hidden.md", PRIVATE);
             c.link("hidden.md", "project/AGENTS.md");
         },
-        "a path a .veronaignore file excludes",
+        "project/.veronaignore` hides from the model",
     ),
     (
         "a file that an ignore file that cannot be used may hide",
@@ -213,7 +213,7 @@ const CASES: [Case; 8] = [
             c.write("project/docs/rules.md", PRIVATE);
             c.link("docs/rules.md", "project/AGENTS.md");
         },
-        "the ignore file `docs/.veronaignore` cannot be read",
+        "project/docs/.veronaignore` cannot be read",
     ),
     (
         "a file that a rule of the user denies",
@@ -268,6 +268,37 @@ async fn a_new_session_sends_no_file_that_read_could_not_show_without_asking() {
         let expected = format!("{} ({})", file.path.display(), file.reason);
         assert_eq!(checkout.doctor().await, [expected], "{name}");
     }
+}
+
+/// A person reads the output of `verona doctor`, so it names the ignore file to
+/// change and does not tell them to ask the user (#1402).
+#[tokio::test]
+async fn doctor_says_which_ignore_file_hides_an_instruction_file() {
+    let checkout = Checkout::new();
+    checkout.write("project/docs/.veronaignore", "hidden.md\n");
+    checkout.write("project/docs/hidden.md", PRIVATE);
+    checkout.write("project/bad/.veronaignore", "{one,two\n");
+    checkout.write("project/bad/rules.md", PRIVATE);
+    checkout.write("project/CLAUDE.md", "@docs/hidden.md @bad/rules.md");
+    let project = checkout.fixture.root.display();
+    let hidden = format!("{project}/docs/hidden.md");
+    let bad = format!("{project}/bad/rules.md");
+    assert_eq!(
+        checkout.doctor().await,
+        [
+            format!(
+                "{hidden} (`{hidden}` is hidden from the model by the ignore file \
+                 `{project}/docs/.veronaignore`. To let the model see the path, change \
+                 `{project}/docs/.veronaignore`.)"
+            ),
+            format!(
+                "{bad} (`{bad}` cannot be checked, because the ignore file \
+                 `{project}/bad/.veronaignore` cannot be read: line 1 is not a valid pattern. \
+                 That file might hide the path from the model. Fix or remove \
+                 `{project}/bad/.veronaignore`.)"
+            ),
+        ]
+    );
 }
 
 /// A session that starts below the project root has the files above it, and what

@@ -79,7 +79,7 @@ use verona_permissions::rule::RuleSet;
 use verona_telemetry::init::{Redact as _, SecretList};
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolResult;
-use verona_tools_fs::visibility::{AgentAccess, PathVisibility};
+use verona_tools_fs::visibility::PathVisibility;
 use verona_tools_patch::tool::PatchAccess;
 
 use super::reads::{NotUnasked, UnaskedReads};
@@ -249,7 +249,8 @@ impl Access {
     }
 
     /// Why the `read` tool could not read `path` without asking. Every hop on
-    /// the way to the file counts.
+    /// the way to the file counts. The reason is for a person, who sees it in
+    /// `verona doctor`.
     fn refusal(&self, path: &Path) -> Option<String> {
         let checked = match self.reads.check(path) {
             Ok(checked) => checked,
@@ -260,12 +261,9 @@ impl Access {
         };
         let route = checked.route().iter().map(PathBuf::as_path);
         let names = route.chain([checked.canonical()]);
-        let exclusion = self.visibility.exclusion_of(&self.roots, names)?;
         let shown = path.display().to_string();
-        let refusal = self
-            .visibility
-            .refusal(&shown, exclusion, AgentAccess::Read, false);
-        Some(refusal.to_string())
+        self.visibility
+            .reason_for_person(&self.roots, names, &shown)
     }
 
     /// Says that `outside`, where `path` leads or a link on the way there, is
