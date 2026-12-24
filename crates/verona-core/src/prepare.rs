@@ -853,8 +853,10 @@ pub trait PrepareHooks {
 
     /// Checks that `request`, built from `path`, fits the model.
     ///
-    /// Runs once the adapter has lowered `request` to `lowered`, which says
-    /// what the adapter left out, and before anything is stored.
+    /// Runs once the adapter has lowered `request`, and before anything is
+    /// stored. `lowered` is what would be stored. It says what the adapter
+    /// left out ([`LoweredRequest::omitted_blocks`]) and what preparation
+    /// converted.
     ///
     /// # Errors
     ///
@@ -1467,11 +1469,24 @@ impl RequestView<'_> {
         }
         hooks.place_cache_breakpoints(request, &built.resume_points, &capabilities);
         let mut lowered = adapter.lower(request)?;
-        hooks.check_fit(self.path, request, &lowered, &capabilities)?;
         lowered.source_map.record_tool_loads(request);
         lowered.transformations.splice(..0, conversions);
+        hooks.check_fit(self.path, request, &lowered, &capabilities)?;
         Ok(lowered)
     }
+}
+
+/// The blocks that `adapter` leaves out of `request`, for an estimate that is
+/// made before the request is prepared. It first converts the tool media in
+/// `request` as preparation does, because the adapter can refuse them as they
+/// are.
+pub(crate) fn omitted_blocks(
+    request: &mut CanonicalRequest,
+    adapter: &dyn ProviderAdapter,
+) -> Result<OmittedBlocks, LowerError> {
+    let capabilities = adapter.capabilities(&request.model);
+    pdf::fit_tool_media(request, &capabilities, adapter.uses_inline_media_types());
+    Ok(adapter.lower(request)?.omitted_blocks())
 }
 
 /// A built request and what preparing it needs to know about the path.

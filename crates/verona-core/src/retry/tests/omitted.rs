@@ -1,7 +1,8 @@
 //! A block that the adapter leaves out costs nothing, also when a session
 //! changes its provider and comes back (#1263).
 
-use serde_json::json;
+use async_trait::async_trait;
+use serde_json::{Value, json};
 use verona_catalog::snapshot::from_models_dev_value;
 use verona_content::block::{
     ContentBlock, ProviderBinding, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock,
@@ -14,15 +15,20 @@ use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_openai::client::OpenAiClient;
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{HeuristicEstimator, REQUEST_OVERHEAD_TOKENS};
+use verona_tools::context::ToolContext;
+use verona_tools::meta::ToolMeta;
 use verona_tools::registry::ToolOrigin;
+use verona_tools::result::{ToolContent, ToolError, ToolResult};
+use verona_tools::tool::Tool;
 use verona_tools_web::search::{Settings, WebSearch};
-use verona_types::BaselineTokens;
+use verona_types::{BaselineTokens, MediaType};
 
 use super::*;
 use crate::api::entry_costs;
 
 const CLAUDE: &str = "claude-opus-4-8";
-const GPT: &str = "gpt-5.4";
+/// The built-in catalog says that this model reads images but no PDFs.
+const GPT: &str = "gpt-5.4-mini";
 
 /// The input limit of [`GPT`]. The results of a [`search`] do not fit in it.
 const GPT_LIMIT: u64 = 8_000;
@@ -99,7 +105,7 @@ fn session(
             [providers.anthropic.roles.main]
             model = "claude-opus-4-8"
             [providers.openai.roles.main]
-            model = "gpt-5.4"
+            model = "gpt-5.4-mini"
         })
         .load()
         .unwrap();
@@ -130,7 +136,38 @@ fn session(
     AgentLoop::start_with_providers(session, setup, Some(&config), providers).unwrap()
 }
 
-/// Adds the search that a provider can run itself.
+/// A tool that returns a PDF.
+struct Scan;
+
+#[async_trait]
+impl Tool for Scan {
+    fn name(&self) -> &'static str {
+        "scan"
+    }
+
+    fn description(&self) -> &'static str {
+        "Scan a page."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({"type":"object"})
+    }
+
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+
+    async fn call(&self, _: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
+        let page = ToolContent::Document {
+            media_type: MediaType::APPLICATION_PDF,
+            data: "JVBERi0=".into(),
+            title: "page.pdf".into(),
+        };
+        Ok(ToolResult::new(vec![page]))
+    }
+}
+
+/// Adds the search that a provider can run itself, and [`Scan`].
 fn hosted_search(setup: LoopSetup) -> LoopSetup {
     let settings = Settings {
         hosted: true,
@@ -142,6 +179,7 @@ fn hosted_search(setup: LoopSetup) -> LoopSetup {
     tools
         .register(ToolOrigin::Builtin, Arc::new(search))
         .unwrap();
+    tools.register(ToolOrigin::Builtin, Arc::new(Scan)).unwrap();
     let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools);
     preamble.set_web_search(Some(registration));
     LoopSetup {
@@ -334,14 +372,17 @@ async fn an_epoch_for_other_tools_costs_what_its_first_request_counts() {
         ..ReasoningBlock::default()
     };
     let more = || Turn::new().text("Fine.").tokens(130, 5);
+    let scan = Turn::new().tool_call("scan", "scan", json!({}));
     let mut agent = session(
         vec![answer(Some("anthropic"))],
-        vec![more().block(thought), more()],
+        vec![scan, more().block(thought), more()],
         hosted_search,
     );
     ask(&mut agent).await;
     use_gpt(&mut agent);
-    ask(&mut agent).await;
+    // The model reads no PDF, so each request holds the text of the scan.
+    agent.submit(&Item::text(Role::User, "Go on.")).unwrap();
+    assert_eq!(agent.run().await.unwrap().invocations.len(), 2);
     // The thought came from a request that offered hosted search, so no
     // request without the search can replay it.
     let deny = Rule::deny(ToolSelector::name("web_search"));

@@ -3,8 +3,9 @@
 use super::*;
 use verona_content::block::{
     Citation, CitationTarget, OpaqueBlock, ProviderBinding, ServerToolCallBlock,
-    ServerToolResultBlock, TextBlock,
+    ServerToolResultBlock, TextBlock, ToolResultBlock,
 };
+use verona_provider::adapter::Transformation;
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::{chat::ChatClient, gemini::GeminiClient, responses};
 use verona_provider_openai::client::OpenAiClient;
@@ -157,4 +158,48 @@ fn a_request_that_fits_without_another_providers_search_is_not_refused() {
         let prepared = fixture.prepare_for("gpt-5", &hooks, &openai);
         assert_eq!(prepared.is_ok(), fits, "{prepared:?}");
     }
+}
+
+/// Keeps the lowered request that the fit check gets.
+#[derive(Default)]
+struct Seen(RefCell<Option<LoweredRequest>>);
+
+impl PrepareHooks for Seen {
+    fn check_fit(
+        &self,
+        _path: &Path,
+        _request: &CanonicalRequest,
+        lowered: &LoweredRequest,
+        _capabilities: &Capabilities,
+    ) -> Result<(), FitFailure> {
+        *self.0.borrow_mut() = Some(lowered.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn the_fit_check_gets_the_changes_that_preparation_made_itself() {
+    let scan = DocumentBlock {
+        source: MediaSource::Base64 {
+            media_type: MediaType::APPLICATION_PDF,
+            data: "JVBERi0=".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    };
+    let mut fixture = Fixture::new();
+    fixture.add(&Item::text(Role::User, "Read the page."));
+    let call = ToolCallBlock::new("read", "read", json!({}));
+    fixture.add(&Item::assistant(vec![call.into()]));
+    let result = ToolResultBlock::new("read", vec![ContentBlock::Document(scan)]);
+    fixture.add(&Item::user(vec![result.into()]));
+    let seen = Seen::default();
+    let openai = OpenAiClient::new().unwrap();
+    let prepared = fixture.prepare_for("gpt-5", &seen, &openai).unwrap();
+    // The model reads no PDF, so preparation sends the text of it.
+    let changes = &prepared.lowered.transformations;
+    let converted = |change: &Transformation| matches!(change.change, Change::Converted { .. });
+    assert!(changes.iter().any(converted), "{changes:?}");
+    assert_eq!(seen.0.take(), Some(prepared.lowered));
 }

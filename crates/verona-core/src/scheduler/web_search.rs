@@ -47,7 +47,7 @@ use verona_model::state::SessionState;
 use verona_model::transition::{NewEntry, TransitionError};
 use verona_permissions::matcher::Matcher;
 use verona_prompt::notices::Notice;
-use verona_provider::adapter::{OmittedBlocks, WireDialect};
+use verona_provider::adapter::WireDialect;
 use verona_provider::request::{CanonicalRequest, Provenance, ToolSpec};
 use verona_roles::resolve::Resolution;
 use verona_tools_web::search::WEB_SEARCH;
@@ -57,7 +57,7 @@ use super::ScheduleError;
 use crate::controls::read_object;
 use crate::inputs::{Incoming, ready_for_notice};
 use crate::r#loop::{AgentLoop, LoopError};
-use crate::prepare::{BuiltRequest, PrepareInput};
+use crate::prepare::{BuiltRequest, PrepareInput, omitted_blocks};
 use crate::roles::RoleProvider;
 use crate::scope_tools::materialize::StoreMaterializer;
 use crate::session::{EventDraft, Session};
@@ -208,12 +208,11 @@ impl AgentLoop {
         }
         let preamble = input.epoch.preamble_ref;
         let dropped = strip_bound(built, input.session_id);
-        // This estimate is only for the record. If the adapter refuses these
-        // items, the next request reports why, and the estimate counts all.
-        let omitted = provider
-            .adapter
-            .lower(&built.request)
-            .map_or_else(|_| OmittedBlocks::default(), |body| body.omitted_blocks());
+        // This estimate is only for the record. An adapter can refuse these
+        // items, for example while they end with a paused turn. The estimate
+        // then counts every block. If the next request is refused too, that
+        // failure is reported.
+        let omitted = omitted_blocks(&mut built.request, &*provider.adapter).unwrap_or_default();
         let estimate = self.input_estimate(
             &built.request,
             &omitted,
