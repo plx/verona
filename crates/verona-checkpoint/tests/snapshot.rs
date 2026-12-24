@@ -1547,6 +1547,31 @@ fn a_file_and_a_directory_in_another_case_replace_each_other() {
     assert_eq!(store.snapshot().unwrap().tree, saved.tree);
 }
 
+/// The captured path has two more names below the one that is no directory now.
+#[test]
+fn a_directory_comes_back_when_a_file_or_a_link_took_its_place() {
+    let p = Project::new();
+    p.write("dir/sub/file", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    let outside = p.data.join("outside");
+    fs::create_dir_all(outside.join("sub")).unwrap();
+    fs::write(outside.join("sub/file"), "external").unwrap();
+    let dir = p.root.join("dir");
+    for link in [false, true] {
+        fs::remove_dir_all(&dir).unwrap();
+        if link {
+            std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        } else {
+            p.write("dir", "after");
+        }
+        store.restore(&saved).unwrap();
+        assert_eq!(store.snapshot().unwrap(), saved);
+        assert_eq!(p.read("dir/sub/file"), b"before");
+    }
+    assert_eq!(fs::read(outside.join("sub/file")).unwrap(), b"external");
+}
+
 /// Git can list one file under two names. The second is no covered addition.
 #[test]
 fn a_second_name_for_a_captured_file_in_the_index_does_not_remove_it() {

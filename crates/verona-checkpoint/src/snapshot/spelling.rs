@@ -25,7 +25,8 @@ use super::{CheckpointError, CheckpointPath, metadata};
 /// The names in the directories of a workspace, each read once.
 pub(super) struct DiskNames<'a> {
     root: &'a Path,
-    listed: BTreeMap<PathBuf, BTreeSet<OsString>>,
+    /// `None` for a path that is no directory.
+    listed: BTreeMap<PathBuf, Option<BTreeSet<OsString>>>,
 }
 
 impl<'a> DiskNames<'a> {
@@ -37,25 +38,35 @@ impl<'a> DiskNames<'a> {
     }
 
     /// `path` with the names that the disk has. A name that the disk does not
-    /// find stays as it is, and so does everything below it or below a link.
+    /// find stays as it is, and so does everything below it, a file or a link.
     pub(super) fn stored(
         &mut self,
         path: &CheckpointPath,
     ) -> Result<CheckpointPath, CheckpointError> {
         let mut stored = PathBuf::new();
-        for name in path.iter() {
-            let name = self.name(&stored, name)?;
-            stored.push(name);
+        let mut names = path.iter();
+        while let Some(name) = names.next() {
+            let Some(found) = self.name(&stored, name)? else {
+                // The system refuses to look for anything below a file, and
+                // below a link it finds files that no checkpoint has.
+                stored.push(name);
+                stored.extend(names);
+                break;
+            };
+            stored.push(found);
         }
         Ok(CheckpointPath::new(stored)?)
     }
 
-    /// The name that the directory `dir` has for its entry `name`.
-    fn name(&mut self, dir: &Path, name: &OsStr) -> Result<OsString, CheckpointError> {
+    /// The name that the directory `dir` has for its entry `name`, or `None`
+    /// if `dir` is no directory.
+    fn name(&mut self, dir: &Path, name: &OsStr) -> Result<Option<OsString>, CheckpointError> {
         if !self.listed.contains_key(dir) {
             self.listed.insert(dir.to_owned(), self.list(dir)?);
         }
-        let listed = &self.listed[dir];
+        let Some(listed) = &self.listed[dir] else {
+            return Ok(None);
+        };
         // Where case counts, the disk never finds a name that is not listed.
         if !listed.is_empty()
             && !listed.contains(name)
@@ -64,26 +75,30 @@ impl<'a> DiskNames<'a> {
             let mut same = listed.iter().filter(|entry| same_name(entry, name));
             // With two of them, nothing says which one the disk finds.
             if let (Some(entry), None) = (same.next(), same.next()) {
-                return Ok(entry.clone());
+                return Ok(Some(entry.clone()));
             }
         }
-        Ok(name.to_owned())
+        Ok(Some(name.to_owned()))
     }
 
-    /// The names in `dir`, none if it is not a directory.
-    fn list(&self, dir: &Path) -> Result<BTreeSet<OsString>, CheckpointError> {
+    /// The names in `dir`, or `None` if it is no directory. A link to one is
+    /// none either.
+    fn list(&self, dir: &Path) -> Result<Option<BTreeSet<OsString>>, CheckpointError> {
         let path = self.root.join(dir);
-        // Not through a link, which leads to files that no checkpoint has.
         if !reachable(&path)?.is_some_and(|meta| meta.is_dir()) {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         }
         let names = fs::read_dir(&path)
             .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect());
         match names {
             // The files in it can be open to this process all the same. They
             // keep the names that Git has for them.
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(BTreeSet::new()),
-            names => names.map_err(|source| CheckpointError::Inspect { path, source }),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                Ok(Some(BTreeSet::new()))
+            }
+            names => names
+                .map(Some)
+                .map_err(|source| CheckpointError::Inspect { path, source }),
         }
     }
 }
