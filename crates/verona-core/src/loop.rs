@@ -1291,7 +1291,7 @@ impl AgentLoop {
         // it. The setting is opt-in, so the host chooses it per deployment.
         let placement = match dialect {
             WireDialect::Messages => {
-                placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
+                placement.with_ttl(crate::controls::recorded_cache_ttl(&settings.ambient)?)
             }
             WireDialect::Responses | WireDialect::ChatCompletions | WireDialect::Gemini => {
                 placement

@@ -844,19 +844,27 @@ impl Config {
             .map(|layer| layer.source_of(key))
     }
 
+    /// The error for a value at `key` that a reader cannot use. It says where
+    /// the value is set, as [`Self::locate`] does, without the text of a `-c`
+    /// argument. The caller keeps the value out of `message` if it can be
+    /// private.
+    #[must_use]
+    pub fn invalid(&self, key: KeyPath, message: impl Into<String>) -> ConfigError {
+        ConfigError::Invalid {
+            at: self.locate(&key).map(Source::without_override_value),
+            key,
+            message: message.into(),
+        }
+    }
+
     fn section_table(&self, spec: &SectionSpec) -> Result<Option<&Table>, ConfigError> {
         match self.values.get(spec.name) {
             None => Ok(None),
             Some(Value::Table(table)) => Ok(Some(table)),
-            Some(other) => {
-                let key = spec.path();
-                Err(ConfigError::Invalid {
-                    at: self.locate(&key),
-                    message: format!("expected a table, found {}", other.type_str()),
-                    key,
-                }
-                .without_override_value())
-            }
+            Some(other) => Err(self.invalid(
+                spec.path(),
+                format!("expected a table, found {}", other.type_str()),
+            )),
         }
     }
 

@@ -14,7 +14,7 @@ Tables merge recursively by key. For other values, including arrays, the value f
 
 ## Stored provider credentials
 
-If a `credentials` setting has the wrong type, `verona config validate` reports the key and source without printing the rejected value. `verona doctor` does the same for `credentials`, `chat_completions`, `hooks` and `instructions`.
+If a `credentials` setting has the wrong type, `verona config validate` reports the key and source without printing the rejected value. `verona doctor` does the same for [each setting that a session reads when it starts](user-guide.md#diagnose-a-setup).
 
 Run `verona credentials add openai` to enter a key at a hidden terminal prompt. The command also accepts a key from piped standard input. Use `verona credentials list` to see provider names and `verona credentials remove openai` to delete an entry. A credential name has 1 to 120 ASCII letters, digits, dots, underscores or hyphens and starts with a letter or digit; `add`, `remove` and `login` reject any other name as a usage error, and a provider whose name breaks the rule, such as `openai/compat`, never reads a stored credential or OAuth grant. An explicit override, an environment variable, a configured file and a configured helper take precedence over the stored credential, in that order.
 
@@ -588,8 +588,9 @@ permission rules and check their examples. They use the working directory
 selected with `-C` and the same home directory as a session. An untrusted
 checkout cannot add an allowance. For an invalid glob or a failed example,
 `config validate` names the rule and where its list is set. `doctor` reports
-a failed `permissions` check without printing rule values and continues its
-other checks. Neither command runs the example calls.
+a failed `permissions` check, which names the list and where it is set
+without printing rule values, and continues its other checks. Neither command
+runs the example calls.
 
 `verona run` and `verona sessions resume` make the same check and stop with
 the same error before they send a model request. `verona serve` checks the
@@ -843,9 +844,9 @@ unchanged. Separate rules with spaces or commas outside parentheses. Rules
 must match after parsing, including argument patterns. An unsupported rule
 in the skill prevents the entire request from taking effect. Use
 `verona config validate` to check your own tables. With an invalid table,
-no session starts. `verona doctor` then reports a failed
-`permissions.skill_grants` check. It names the file and the line where the
-list starts, and leaves out the values.
+no session starts. The error names the file and the line where the list
+starts. `verona doctor` names them in a failed `permissions.skill_grants`
+check, and leaves out the values.
 
 The table applies to the selected manifest at that path. Project and local
 files cannot authorize a grant. A skill in a checkout also requires

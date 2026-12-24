@@ -379,10 +379,11 @@ fn host_config_selects_server_definitions_and_project_commands_cannot_replace_th
         .flag("lsp.servers.peer.languages.text=['rs']")
         .load()
         .unwrap();
-    assert!(matches!(
-        Registry::from_config(&invalid),
-        Err(RegistryError::Invalid(_))
-    ));
+    assert_eq!(
+        settings_error(&invalid),
+        "command-line overrides (flags layer): key `lsp.servers`: \
+         invalid language server definition: rust-analyzer: ambiguous extension rs"
+    );
 }
 
 /// The error for `[lsp]` settings that `Registry::from_config` rejects.

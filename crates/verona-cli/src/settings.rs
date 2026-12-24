@@ -1,17 +1,19 @@
 //! Shared project and host configuration for run, doctor and config (#293).
 
 pub(crate) mod catalog;
+pub(crate) mod offline;
 pub(crate) mod providers;
 
 use crate::args::ConfigOverride;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use verona_config::{
     env_snapshot::EnvSnapshot,
     ignore_files,
-    layer::{KeyPath, Layer, Origin},
+    layer::{KeyPath, Layer, Origin, Source},
     load::{Config, ConfigError, Loader},
     paths::StorageLayout,
     personal::ProjectIdentity,
@@ -197,6 +199,15 @@ pub(crate) fn config_root(cwd: &Path) -> PathBuf {
     find_git_root(cwd).unwrap_or_else(|| cwd.to_owned())
 }
 
+/// The skill allowances of a session in `cwd`. Startup, doctor and config
+/// validate share this (#1429).
+pub(crate) fn skill_grants(config: &Config, cwd: &Path) -> Result<verona_skills::grants::Policy> {
+    Ok(verona_skills::grants::Policy::from_config(
+        config,
+        &config_root(cwd),
+    )?)
+}
+
 /// Execution-capable imports require both host and active source opt-ins.
 pub(crate) fn claude_execution(config: &Config, host: &Config) -> Result<bool> {
     use verona_instructions::imports::InstructionSettings;
@@ -316,7 +327,7 @@ pub(crate) fn validate_permissions(
         let entry = error
             .rule()
             .and_then(|(layer, index)| entries.get(&layer)?.get(index))
-            .map(|entry| format!("checking {entry}"));
+            .cloned();
         let error = anyhow::Error::new(error);
         match entry {
             Some(entry) => error.context(entry),
@@ -324,6 +335,28 @@ pub(crate) fn validate_permissions(
         }
     })?;
     Ok(rules)
+}
+
+/// What Verona did with a permission rule or a list of them, and where that is
+/// written. It is the context of an error, and it has no value.
+#[derive(Clone, Debug)]
+pub(crate) struct RulePlace {
+    step: &'static str,
+    pub(crate) key: KeyPath,
+    /// The rule's index in the list at `key`.
+    index: Option<usize>,
+    /// Where the list is set, without the text of a `-c` argument.
+    pub(crate) at: Source,
+}
+
+impl fmt::Display for RulePlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.step, self.key)?;
+        if let Some(index) = self.index {
+            write!(f, "[{index}]")?;
+        }
+        write!(f, " from {}", self.at)
+    }
 }
 
 /// The configured rules, and where each one is written.
@@ -334,11 +367,11 @@ struct LocatedRules {
     /// layer. That index is not always the one in the list: a layer has up to
     /// four lists, one Claude rule can become several, and an allow rule of an
     /// untrusted checkout is left out.
-    entries: BTreeMap<RuleLayer, Vec<String>>,
+    entries: BTreeMap<RuleLayer, Vec<RulePlace>>,
 }
 
 impl LocatedRules {
-    fn push(&mut self, layer: RuleLayer, rule: Rule, entry: String) {
+    fn push(&mut self, layer: RuleLayer, rule: Rule, entry: RulePlace) {
         self.rules.push(layer, rule);
         self.entries.entry(layer).or_default().push(entry);
     }
@@ -384,14 +417,19 @@ fn rules(config: &Config) -> Result<LocatedRules> {
             Layer::Local => RuleLayer::Local,
             Layer::Env | Layer::Flags => RuleLayer::Flags,
         };
-        let from = |key: &KeyPath| layer.source_of(key).without_override_value();
-        let entry = |key: &KeyPath, index: usize| format!("{key}[{index}] from {}", from(key));
+        let place = |step, key: &KeyPath, index| RulePlace {
+            step,
+            key: key.clone(),
+            index,
+            at: layer.source_of(key).without_override_value(),
+        };
+        let entry = |key: &KeyPath, index| place("checking", key, Some(index));
         let key = PERMISSIONS.key(["rules"]);
-        let mut entries: Vec<(Rule, String)> = key
+        let mut entries: Vec<(Rule, RulePlace)> = key
             .lookup(layer.values())
             .map(|raw| read_rules(source, raw))
             .transpose()
-            .with_context(|| format!("reading {key} from {}", from(&key)))?
+            .with_context(|| place("reading", &key, None))?
             .unwrap_or_default()
             .into_iter()
             .enumerate()
@@ -408,10 +446,10 @@ fn rules(config: &Config) -> Result<LocatedRules> {
                 let strings: Vec<String> = raw
                     .clone()
                     .try_into()
-                    .with_context(|| format!("reading {key} from {}", from(&key)))?;
+                    .with_context(|| place("reading", &key, None))?;
                 let import = |strings: &[String]| {
                     import_rules(effect, anchors, strings.iter().map(String::as_str))
-                        .with_context(|| format!("importing {key} from {}", from(&key)))
+                        .with_context(|| place("importing", &key, None))
                 };
                 // Name every entry that has no translation at once.
                 import(&strings)?;

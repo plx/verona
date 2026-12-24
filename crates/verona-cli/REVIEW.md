@@ -13,11 +13,13 @@ settings, and what it runs and serves.
   leaves out the project layers until `verona trust`, as verona-mcp,
   verona-hooks and verona-lsp do.
 - A new built-in section has an entry in the
-  [validation examples](tests/config/sections.rs). Which layers and
-  platforms activate the example? Check one accepted and one rejected
-  setting through `config validate --json` and the same offline reader
-  used at startup, or explain exactly what needs a running session.
-  Keep private values out of the diagnostic.
+  [validation examples](tests/config/sections.rs), and one in
+  `settings::offline::SETTINGS` (`src/settings/offline.rs`), the list that
+  `config validate` and `doctor` go through. A key with a reader of its own
+  has an entry too. Which layers and platforms activate the example? Check
+  one accepted and one rejected setting through `config validate --json` and
+  the same offline reader used at startup, or explain exactly what needs a
+  running session. Keep private values out of the diagnostic.
 - One `SecretList`, shared by `process_logging` (`src/run/setup.rs`),
   scrubs the log sinks and tool output (`SchedulerConfig::secrets`). A new
   credential source the CLI resolves, such as a helper, a variable or a
@@ -71,7 +73,12 @@ settings, and what it runs and serves.
   `Checkout::load` (`src/run/setup.rs`), `config validate` and `doctor` check
   the permission rules with `settings::validate_permissions`. A session gets
   the rules that it returns, with the directories that it used. All three read
-  the skill allowances with `verona_skills::grants::Policy::from_config`.
+  the skill allowances with `settings::skill_grants`.
+  `invalid::check` (`src/doctor/invalid.rs`) adds a failed check for each
+  invalid setting in `settings::offline::SETTINGS`, and the other checks leave
+  such an error to it. It shows a reader's error only if that cannot hold a
+  value (`Failure::shows_error`). An error type that wraps `ConfigError` has a
+  case in `loader_error`, or the check cannot name the key.
   `check_credentials` takes the variable name from `BuiltinProvider::base_url_var`.
   Startup and `doctor` find the instruction files of a new session with
   `settings::start_instructions` and the settings from `settings::reads`, so

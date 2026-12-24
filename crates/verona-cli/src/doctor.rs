@@ -1,9 +1,13 @@
 //! Offline setup diagnostics for the headless CLI (#293).
 
 mod agents;
+mod invalid;
 mod layouts;
 
-use crate::settings::providers::{BuiltinProvider, chat::Clients, transport_failure};
+use crate::settings::{
+    offline::{Failure, Views},
+    providers::{BuiltinProvider, chat::Clients, transport_failure},
+};
 use crate::{Exit, args::DoctorArgs, settings};
 use serde::Serialize;
 use std::{
@@ -19,7 +23,6 @@ use verona_config::{
     load::{Config, ConfigError, WarningKind},
     paths::StorageLayout,
     personal::ProjectIdentity,
-    schema::PERMISSIONS,
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
@@ -28,7 +31,6 @@ use verona_roles::{
     config::{RolesConfig, load_roles},
     resolve::Resolver,
 };
-use verona_skills::grants::{Policy, SkillGrantsError};
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
 use verona_types::{ByteSize, ProviderId, error::ErrorChain, escape::Escaped};
 
@@ -62,6 +64,9 @@ struct Check {
 #[derive(Default, Serialize)]
 struct Report {
     checks: Vec<Check>,
+    /// The invalid settings that have a check, and where each one is set.
+    #[serde(skip)]
+    reported: Vec<(KeyPath, Option<Source>)>,
 }
 
 impl Report {
@@ -197,22 +202,13 @@ fn diagnose(args: &DoctorArgs) -> Report {
     }
     match settings::load(&cwd, &layout, &args.config) {
         Ok((config, host)) => {
-            check_sandbox(&mut report, &host, &cwd);
-            let trust = if config.workspace_trusted() {
-                "Trusted checkout."
-            } else {
-                "Project-defined programs and permission grants are restricted. Use verona trust to review this checkout."
+            let views = Views {
+                config: &config,
+                host: &host,
+                layout: &layout,
+                cwd: &cwd,
             };
-            report.add("workspace.trust", Status::Ok, trust, None);
-            check_config(&mut report, &config, &host, &layout, &cwd);
-            check_hooks(&mut report, &config, &host, &cwd);
-            if let Err(err) = layouts::check(&mut report, &cwd, &layout, &config, &host) {
-                report.failed(
-                    "layouts",
-                    without_value(&err),
-                    "Check the working directory and the [instructions] and [visibility] settings.",
-                );
-            }
+            check_settings(&mut report, &views);
         }
         Err(err) => {
             // A parser's diagnostic can include the literal input. Retain its
@@ -221,7 +217,10 @@ fn diagnose(args: &DoctorArgs) -> Report {
                 Some(ConfigError::Parse { path, location, .. }) => {
                     format!("Invalid TOML at {}:{location}.", path.display())
                 }
-                Some(ConfigError::Invalid { key, at, .. }) => invalid_setting(key, at.clone()),
+                Some(ConfigError::Invalid { key, at, .. }) => {
+                    let at = at.clone().map(Source::without_override_value);
+                    invalid::name(key, at.as_ref())
+                }
                 Some(ConfigError::Io { path, source }) => {
                     format!("Cannot read {}: {source}", path.display())
                 }
@@ -235,6 +234,31 @@ fn diagnose(args: &DoctorArgs) -> Report {
         }
     }
     report
+}
+
+fn check_settings(report: &mut Report, views: &Views<'_>) {
+    let &Views {
+        config,
+        host,
+        layout,
+        cwd,
+    } = views;
+    check_sandbox(report, host, cwd);
+    let trust = if config.workspace_trusted() {
+        "Trusted checkout."
+    } else {
+        "Project-defined programs and permission grants are restricted. Use verona trust to review this checkout."
+    };
+    report.add("workspace.trust", Status::Ok, trust, None);
+    check_config(report, views);
+    check_hooks(report, config, host, cwd);
+    if let Err(err) = layouts::check(report, cwd, layout, config, host) {
+        let failure = Failure::shown(
+            "layouts",
+            "Check the working directory and the [instructions] and [visibility] settings.",
+        );
+        invalid::failed(report, &err, &failure, None);
+    }
 }
 
 // Inspect the host configuration only. The live OS probe belongs to startup.
@@ -252,11 +276,8 @@ fn check_sandbox(report: &mut Report, host: &Config, cwd: &Path) {
             "Shell sandbox configured. Session startup checks OS support.",
             None,
         ),
-        Err(error) => report.failed(
-            "sandbox",
-            format!("{error:#}"),
-            "Check the host [sandbox] section and workspace.",
-        ),
+        // `invalid::check` reports it.
+        Err(_) => {}
     }
 }
 
@@ -315,84 +336,24 @@ fn probe_catalog(path: &Path) -> io::Result<()> {
 }
 
 fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
-    match settings::hooks(config, host, cwd) {
-        Ok(hooks) => {
-            // Removal is no general fix: Claude Code itself still runs an
-            // imported SessionEnd hook from the shared settings file.
-            if let Some(warning) = crate::config::unreachable_end_hooks(&hooks) {
-                report.add("hooks", Status::Warning, warning, None);
-            }
-        }
-        // The hook loader's errors show a handler's name and no other
-        // settings value.
-        Err(err) => report.failed(
-            "hooks",
-            without_value(&err),
-            "Run verona config validate to check hook configuration.",
-        ),
-    }
-}
-
-/// Shows an error with its causes. If it is about a setting in an ordinary
-/// section, such as the switch for Claude imports, its message can quote the
-/// value, so only the key and the location are shown.
-fn without_value(err: &anyhow::Error) -> String {
-    match err.downcast_ref::<ConfigError>() {
-        Some(ConfigError::Invalid { key, at, .. }) => invalid_setting(key, at.clone()),
-        _ => format!("{err:#}"),
-    }
-}
-
-/// Names a setting and where it is set, without the parser's message or a `-c`
-/// argument, which can quote the value.
-fn invalid_setting(key: &KeyPath, at: Option<Source>) -> String {
-    match at.map(Source::without_override_value) {
-        Some(at) => format!("Invalid value for {key} at {at}."),
-        None => format!("Invalid value for {key}."),
-    }
-}
-
-fn check_permissions(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
-    if settings::validate_permissions(config, host, cwd, settings::permission_home()).is_err() {
-        report.failed(
-            "permissions",
-            "The [permissions] section has an unknown key or an invalid rule, default mode or approval timeout.",
-            "Run verona config validate to find the setting, then correct it.",
-        );
-    }
-}
-
-/// Reads the skill allowances as a session does when it starts (#1429).
-///
-/// The report leaves out the reason, because it can quote a path or a rule.
-/// `verona config validate` prints it.
-fn check_skill_grants(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
-    let Err(err) = Policy::from_config(config, &settings::config_root(cwd)) else {
+    // `invalid::check` reports an error.
+    let Ok(hooks) = settings::hooks(config, host, cwd) else {
         return;
     };
-    let (key, at) = match err {
-        SkillGrantsError::Config(ConfigError::Invalid { key, at, .. }) => (key, at),
-        SkillGrantsError::Config(_) | SkillGrantsError::Path | SkillGrantsError::Rules(_) => {
-            let key = PERMISSIONS.key(["skill_grants"]);
-            // A checkout can set the key too, but a session ignores it there.
-            let at = host.locate(&key);
-            (key, at)
-        }
-    };
-    report.failed(
-        "permissions.skill_grants",
-        invalid_setting(&key, at),
-        "Give each entry its own absolute manifest path without '..' and an allow list of supported rules. Run verona config validate for the reason.",
-    );
+    // Removal is no general fix: Claude Code itself still runs an imported
+    // SessionEnd hook from the shared settings file.
+    if let Some(warning) = crate::config::unreachable_end_hooks(&hooks) {
+        report.add("hooks", Status::Warning, warning, None);
+    }
 }
 
-fn check_config(
-    report: &mut Report,
-    config: &Config,
-    host: &Config,
-    layout: &StorageLayout,
-    cwd: &Path,
-) {
+fn check_config(report: &mut Report, views: &Views<'_>) {
+    let &Views {
+        config,
+        host,
+        layout,
+        ..
+    } = views;
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
         match &warning.kind {
@@ -422,44 +383,14 @@ fn check_config(
             ),
         }
     }
-    check_permissions(report, config, host, cwd);
-    check_skill_grants(report, config, host, cwd);
-    let roles = match load_roles(config) {
-        Ok(roles) => Some(roles),
-        Err(err) => {
-            report.failed(
-                "roles",
-                err.key().map_or_else(
-                    || "Invalid role definitions or provider preferences.".to_owned(),
-                    |key| format!("Invalid role or provider setting at {key}."),
-                ),
-                "Check role definitions, fallback references and provider preferences.",
-            );
-            None
-        }
+    invalid::check(report, views);
+    // That has a check for each error here. The keys and the roles can only be
+    // checked with settings that load.
+    let roles = load_roles(config).ok();
+    let (Ok(credentials), Ok(chat)) = (host.get_section(), Clients::load(host)) else {
+        return;
     };
-    let credentials = match host.get_section::<CredentialsConfig>() {
-        Ok(credentials) => credentials.unwrap_or_default(),
-        Err(err) => {
-            report.failed(
-                "credentials",
-                ErrorChain::new(&err),
-                "Check the credentials.<provider> table in host settings.",
-            );
-            return;
-        }
-    };
-    let chat = match Clients::load(host) {
-        Ok(chat) => chat,
-        Err(err) => {
-            report.failed(
-                "transport.chat_completions",
-                format!("{err:#}"),
-                "Check chat_completions in the host settings.",
-            );
-            return;
-        }
-    };
+    let credentials: CredentialsConfig = credentials.unwrap_or_default();
     let available = check_credentials(report, credentials, roles.as_ref(), &chat);
     if let Some(roles) = roles {
         check_roles(report, roles, &available, layout, &chat);

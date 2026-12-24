@@ -118,7 +118,8 @@ async fn each_command_rejects_ambiguous_or_unsupported_host_approvals() {
     fs::write(checkout, "permissions.skill_grants=[{manifest='x'}]").unwrap();
     // Only the accepted table lets a run reach the model.
     let server = provider(vec![response()]).await;
-    let paths = "permissions.skill_grants requires unique absolute manifest paths without '..'";
+    let place = format!("{}:2:15 (user layer)", config.display());
+    let paths = "expected unique absolute manifest paths without '..'";
     for (entry, error) in [
         (
             "manifest='/x/SKILL.md'\nallow='Bash(printf approved)'",
@@ -126,12 +127,12 @@ async fn each_command_rejects_ambiguous_or_unsupported_host_approvals() {
         ),
         (
             "manifest='SKILL.md'\nallow='Read'",
-            Some("key `permissions.skill_grants`: \"SKILL.md\" is not an absolute path"),
+            Some("\"SKILL.md\" is not an absolute path"),
         ),
         ("manifest='/x/../SKILL.md'\nallow='Read'", Some(paths)),
         (
             "manifest='/x/SKILL.md'\nallow='Read Unknown(*)'",
-            Some("invalid permissions.skill_grants allow list"),
+            Some("invalid allow list: "),
         ),
         (
             "manifest='/x/SKILL.md'\nallow='Read'\n[[permissions.skill_grants]]\nmanifest='/x/SKILL.md'\nallow='Write'",
@@ -140,6 +141,7 @@ async fn each_command_rejects_ambiguous_or_unsupported_host_approvals() {
     ] {
         let text = format!("# Host settings\n[[permissions.skill_grants]]\n{entry}\n");
         fs::write(&config, text).unwrap();
+        let error = error.map(|error| format!("{place}: key `permissions.skill_grants`: {error}"));
         let out = f
             .subcommand(&server.uri(), "config")
             .args(["validate", "--json"])
@@ -149,7 +151,7 @@ async fn each_command_rejects_ambiguous_or_unsupported_host_approvals() {
         assert_eq!(out.status.success(), error.is_none(), "{entry}: {out:?}");
         let body: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(body["valid"], error.is_none());
-        if let Some(error) = error {
+        if let Some(error) = &error {
             assert!(body["error"].as_str().unwrap().contains(error), "{body}");
         }
 
@@ -161,7 +163,7 @@ async fn each_command_rejects_ambiguous_or_unsupported_host_approvals() {
             .await
             .unwrap();
         assert_eq!(run.status.success(), error.is_none(), "{entry}: {run:?}");
-        if let Some(error) = error {
+        if let Some(error) = &error {
             let stderr = String::from_utf8_lossy(&run.stderr);
             assert!(stderr.contains(error), "{stderr}");
         }
@@ -186,10 +188,7 @@ async fn each_command_rejects_ambiguous_or_unsupported_host_approvals() {
             .map(|check| (&check["name"], &check["message"]))
             .collect();
         let expected = error.map(|_| {
-            let message = format!(
-                "Invalid value for permissions.skill_grants at {}:2:15 (user layer).",
-                config.display()
-            );
+            let message = format!("Invalid value for permissions.skill_grants at {place}.");
             (json!("permissions.skill_grants"), json!(message))
         });
         assert_eq!(

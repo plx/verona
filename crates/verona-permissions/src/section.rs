@@ -7,7 +7,6 @@
 //! restriction, and the session runs with fewer rules than its settings hold.
 
 use verona_config::{
-    layer::{KeyPath, Source},
     load::{Config, ConfigError},
     schema::{PERMISSIONS, default_permission_mode_key},
 };
@@ -42,8 +41,7 @@ pub fn check_keys(config: &Config) -> Result<(), ConfigError> {
         .flat_map(|table| table.keys())
         .find(|name| !KEYS.contains(&name.as_str()));
     match unknown {
-        Some(name) => Err(invalid(
-            config,
+        Some(name) => Err(config.invalid(
             PERMISSIONS.key([name]),
             format!("unknown key, expected one of {}", quoted(KEYS)),
         )),
@@ -68,17 +66,8 @@ pub fn default_mode(config: &Config) -> Result<PermissionMode, ConfigError> {
         .find(|mode| value.as_str() == Some(mode.as_str()))
         .ok_or_else(|| {
             let modes = quoted(PermissionMode::ALL.map(PermissionMode::as_str));
-            invalid(config, key, format!("expected one of {modes}"))
+            config.invalid(key, format!("expected one of {modes}"))
         })
-}
-
-/// An error about `key` that shows none of what the configuration sets there.
-fn invalid(config: &Config, key: KeyPath, message: String) -> ConfigError {
-    ConfigError::Invalid {
-        at: config.locate(&key).map(Source::without_override_value),
-        key,
-        message,
-    }
 }
 
 fn quoted<const N: usize>(names: [&str; N]) -> String {

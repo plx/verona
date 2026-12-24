@@ -154,6 +154,17 @@ verona doctor -C ./example --json
 
 Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
 
+Doctor also reads each setting that a session reads when it starts. A setting that stops a session fails a check, which names the key and where it is set, and leaves out the value:
+
+```text
+[failed] editing: Invalid value for editing.default at /home/me/.config/verona/config.toml:4:1 (user layer).
+  Run verona config validate for the reason, then correct the setting.
+```
+
+One report has a check for each such setting. If one section has several invalid values, its check names only the first. With an invalid `[instructions]` setting, doctor cannot check the instruction files, the agent files and the MCP servers, so correct that one first.
+
+`verona config validate` stops at the first invalid setting. It gives the reason, which can quote the value. It also checks `checkpoints.ignore_files` and the parts of `[decision]` that a session does not need when it starts. Doctor does not report those.
+
 The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning. Session startup connects enabled servers.
 
 ## Run a prompt

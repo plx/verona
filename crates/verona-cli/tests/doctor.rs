@@ -394,8 +394,9 @@ fn a_malformed_setting_is_named_with_its_location_and_without_its_value() {
     }
 }
 
-/// A section that is no table stops the configuration from loading, and the
-/// switch for Claude imports is read before the hooks and the layouts (#791).
+/// A section that is no table stops the configuration from loading. The hooks,
+/// the servers and the layouts all need the switch for Claude imports, and
+/// only one check reports it (#791, #1465).
 /// The error about a skill allowance can quote a path or a rule (#1429).
 #[test]
 fn a_setting_with_a_private_reason_is_named_with_its_location_only() {
@@ -409,7 +410,6 @@ fn a_setting_with_a_private_reason_is_named_with_its_location_only() {
     };
     for (name, (setting, at_fault)) in [
         ("config", ("hooks='private-sentinel'", ("hooks", 1))),
-        ("hooks", claude),
         ("layouts", claude),
         grants("permissions.skill_grants=[{manifest='private-sentinel',allow='Read'}]"),
         grants("permissions.skill_grants=[{manifest='/../private-sentinel',allow='Read'}]"),
@@ -419,9 +419,12 @@ fn a_setting_with_a_private_reason_is_named_with_its_location_only() {
         let setup = Setup::new();
         let fails = |command: &mut Command, source: &str| {
             let checks = report(command.env("ANTHROPIC_API_KEY", "fixture"), 1);
+            let failed = checks.iter().filter(|check| check["status"] == "failed");
             assert_eq!(
-                check(&checks, name)["message"],
-                format!("Invalid value for {key} at {source}.")
+                failed
+                    .map(|check| [&check["name"], &check["message"]])
+                    .collect::<Vec<_>>(),
+                [[name, &format!("Invalid value for {key} at {source}.")]]
             );
             assert!(!format!("{checks:?}").contains("private-sentinel"));
         };
@@ -436,6 +439,111 @@ fn a_setting_with_a_private_reason_is_named_with_its_location_only() {
             &format!("{}:2:{column} (user layer)", file.display()),
         );
     }
+}
+
+/// One report names every setting that stops a session, each with its place
+/// (#1465).
+#[test]
+fn each_invalid_setting_fails_a_check_of_its_own_in_one_report() {
+    let setup = Setup::new();
+    // The key at fault, its value and the check that fails.
+    let settings = [
+        ("instructions.precedence", "'private-sentinel'", "layouts"),
+        ("visibility.ignore_files", "['private/sentinel']", "layouts"),
+        ("credentials.lab.env", "'private-sentinel'", "credentials"),
+        (
+            "chat_completions.lab.base_url",
+            "'private-sentinel'",
+            "transport.chat_completions",
+        ),
+        ("roles.lab.fallback", "'private-sentinel'", "roles"),
+        #[cfg(unix)]
+        ("login_environment.timeout_ms", "0", "login_environment"),
+        ("web_search.hosted", "'private-sentinel'", "web_search"),
+        ("permissions.deny", "['private-sentinel(']", "permissions"),
+        (
+            "permissions.skill_grants",
+            "[{manifest='private-sentinel',allow='Read'}]",
+            "permissions.skill_grants",
+        ),
+        ("hooks.handlers", "'private-sentinel'", "hooks"),
+        ("lsp.diagnostics.mode", "'private-sentinel'", "lsp"),
+        ("editing.default", "'private-sentinel'", "editing"),
+        ("budgets.session.tokens", "'private-sentinel'", "budgets"),
+        ("ask_user.default_option", "'private-sentinel'", "ask_user"),
+        (
+            "prompt_cache.anthropic_ttl",
+            "'private-sentinel'",
+            "prompt_cache.anthropic_ttl",
+        ),
+        (
+            "checks.after_edit",
+            "['private-sentinel']",
+            "checks.after_edit",
+        ),
+        ("decision.shadow", "'private-sentinel'", "decision.shadow"),
+    ];
+    setup.user_file(
+        &settings
+            .map(|(key, value, _)| format!("{key} = {value}\n"))
+            .concat(),
+    );
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let text = format!("{checks:?}");
+    assert!(!text.contains("private-sentinel"), "{text}");
+    assert!(!text.contains("private/sentinel"), "{text}");
+    let failed: Vec<_> = checks
+        .iter()
+        .filter(|check| check["status"] == "failed")
+        .collect();
+    assert_eq!(
+        failed
+            .iter()
+            .map(|check| &check["name"])
+            .collect::<Vec<_>>(),
+        settings.map(|(_, _, name)| name)
+    );
+    for (line, (check, (key, _, _))) in failed.iter().zip(settings).enumerate() {
+        let message = check["message"].as_str().unwrap();
+        let place = format!("config.toml:{}:", line + 1);
+        assert!(message.contains(key) && message.contains(&place), "{check}");
+        assert!(check["fix"].is_string(), "{check}");
+    }
+}
+
+/// Doctor reads the settings that name a program, and runs none of them.
+#[cfg(unix)]
+#[test]
+fn a_program_in_a_setting_is_checked_without_running_it() {
+    let setup = Setup::new();
+    let program = setup.root.join("program");
+    let marker = setup.root.join("did-run");
+    verona_testkit::executable::write_executable(
+        &program,
+        &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+    )
+    .unwrap();
+    let program = program.display();
+    setup.user_file(&format!(
+        "checks.after_edit = '{program}'\n\
+         login_environment.enabled = true\n\
+         [lsp]\n\
+         tools = true\n\
+         diagnostics.mode = 'auto'\n\
+         servers.lab = {{command='{program}',install=['{program}'],languages={{lab=['lab']}}}}\n\
+         [[hooks.handlers]]\n\
+         name = 'lab'\n\
+         point = 'user_message'\n\
+         type = 'command'\n\
+         command = '{program}'\n\
+         timeout_secs = 5\n"
+    ));
+    let mut doctor = setup.doctor();
+    doctor
+        .env("ANTHROPIC_API_KEY", "fixture")
+        .env("SHELL", program.to_string());
+    let checks = report(&mut doctor, 0);
+    assert!(!marker.exists(), "{checks:?}");
 }
 
 #[test]
@@ -520,7 +628,7 @@ fn an_unknown_permission_key_fails_and_other_unknown_keys_warn() {
             "permissions.denny=['private-sentinel']",
             "permissions",
             "failed",
-            "The [permissions] section has an unknown key",
+            "Invalid value for permissions.denny at command-line overrides (flags layer).",
         ),
         (
             "checks.after_edti='private-sentinel'",

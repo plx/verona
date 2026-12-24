@@ -2,6 +2,8 @@
 
 use std::{collections::BTreeSet, path::Path, process::Command};
 
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
 use serde_json::Value;
 use verona_config::{
     load::{Config, Loader},
@@ -98,7 +100,7 @@ const CASES: &[(SectionSpec, Decision)] = &[
         Trusted,
         "checks.after_edit='private-sentinel'",
         "checks.after_edit=['private-sentinel']",
-        Decoder(|c, _| verona_core::checks::command(c.values()).is_ok()),
+        Decoder(|c, _| verona_core::checks::configured(c).is_ok()),
     ),
     example(
         HOOKS,
@@ -167,7 +169,7 @@ const CASES: &[(SectionSpec, Decision)] = &[
         Merged,
         "prompt_cache.anthropic_ttl='1h'",
         "prompt_cache.anthropic_ttl='private-sentinel'",
-        Decoder(|c, _| verona_core::controls::anthropic_cache_ttl(c.values()).is_ok()),
+        Decoder(|c, _| verona_core::controls::anthropic_cache_ttl(c).is_ok()),
     ),
     example(
         CHAT_COMPLETIONS,
@@ -219,7 +221,8 @@ const CASES: &[(SectionSpec, Decision)] = &[
     example(
         CREDENTIALS,
         Host,
-        "credentials.lab.helper=['private-sentinel']",
+        // The variable supplies the key before the helper can run.
+        "credentials.lab={env=['ANTHROPIC_API_KEY'],helper=['private-sentinel']}",
         "credentials.lab.helper='private-sentinel'",
         Decoder(|c, _| c.get_section::<CredentialsConfig>().is_ok()),
     ),
@@ -407,17 +410,160 @@ fn no_section_accepts_an_unknown_key_without_a_message() {
     }
 }
 
+/// The samples above that a session does not read when it starts. Only
+/// `config validate` rejects them.
+const UNREAD_AT_START: [SectionSpec; 2] = [CHECKPOINTS, DECISION];
+
+/// More keys with an invalid value, which the sample of their section does not
+/// have.
+const MORE_REJECTED: &[(&str, &str)] = &[
+    ("decision.shadow", "3"),
+    (
+        "decision.shadow",
+        "{revision='',sample='challenge',max_requests=1,concurrency=1,timeout_ms=1,\
+         min_probability=0.5,min_confidence=0.5}",
+    ),
+    ("lsp.servers", "3"),
+    (
+        "lsp.servers",
+        "{lab={command='private-sentinel',languages={rust=['rs']}}}",
+    ),
+    ("permissions.deny", "['Edit(']"),
+    ("permissions.default_mode", "'private-sentinel'"),
+    ("web_search.hosted", "'private-sentinel'"),
+];
+
+/// Runs `command`, with a key for each built-in provider, on a model that
+/// `server` stands for.
+fn with_models(mut command: Command, server: &str) -> Command {
+    for provider in ["ANTHROPIC", "OPENAI", "GEMINI"] {
+        command
+            .env(format!("{provider}_API_KEY"), "fixture-credential")
+            .env(format!("{provider}_BASE_URL"), server);
+    }
+    command
+}
+
+/// The name and the message of each failed check of `verona doctor`.
+fn failed_checks(project: &Project, name: &str, server: &str) -> Vec<(String, String)> {
+    let mut doctor = with_models(project.command("doctor"), server);
+    let output = doctor.output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("private-sentinel"), "[{name}] {text}");
+    let failed: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("[failed] ")?.split_once(": "))
+        .map(|(check, message)| (check.to_owned(), message.to_owned()))
+        .collect();
+    let code = i32::from(!failed.is_empty());
+    assert_eq!(output.status.code(), Some(code), "[{name}] {text}");
+    failed
+}
+
+/// `verona run`, `config validate` and `doctor` accept and reject the same
+/// values. Where they reject one, `run` stops before it sends a request with
+/// the error of `validate`, and `doctor` has one failed check, which names the
+/// key (#1465).
+#[tokio::test]
+async fn each_command_rejects_a_value_that_no_session_can_start_with() {
+    coverage(&Schema::builtin(), CASES).unwrap();
+    // An answer that `run` does not retry.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    let mut samples = Vec::new();
+    for &(spec, decision) in CASES {
+        if let Decision::Offline(_, good, bad, _) = decision {
+            let starts = UNREAD_AT_START
+                .iter()
+                .any(|unread| unread.name == spec.name);
+            samples.push((spec.name, good.to_owned(), true, true));
+            samples.push((spec.name, bad.to_owned(), false, starts));
+        }
+    }
+    for (key, value) in MORE_REJECTED {
+        samples.push((*key, format!("{key}={value}"), false, false));
+    }
+    let mut requests = 0;
+    for (name, sample, valid, starts) in samples {
+        let project = Project::new();
+        project.write("home/config/config.toml", &sample);
+        let report = json(&mut project.run(&["validate"]), name, valid);
+        // Every place is on the only line of the file.
+        let place = "home/config/config.toml:1:";
+
+        // A session connects to a valid server, so this one never starts.
+        if name != MCP.name || !valid {
+            let mut run = with_models(project.command("run"), &server.uri());
+            run.arg("Go").stdin(std::process::Stdio::null());
+            let output = tokio::process::Command::from(run).output().await.unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            requests += usize::from(starts);
+            let sent = server.received_requests().await.unwrap().len();
+            assert_eq!(sent, requests, "[{name}] {sample}: {stderr}");
+            if !starts {
+                let error = report["error"].as_str().unwrap();
+                assert!(stderr.contains(error), "[{name}] {stderr} has no {error}");
+                assert!(error.contains(place) || name == MCP.name, "{error}");
+            }
+        }
+
+        let failed = failed_checks(&project, name, &server.uri());
+        assert_eq!(failed.len(), usize::from(!starts), "{sample}: {failed:?}");
+        for (check, message) in failed {
+            assert!(
+                message.contains(name) && message.contains(place) || check == "server.lab",
+                "[{name}] {check}: {message}"
+            );
+        }
+    }
+}
+
 #[test]
 fn checkout_examples_apply_only_at_their_declared_authority() {
     for &(spec, decision) in CASES {
         let Decision::Offline(active, _, bad, _) = decision else {
             continue;
         };
+        let unread = UNREAD_AT_START
+            .iter()
+            .any(|unread| unread.name == spec.name);
         let project = Project::new();
         project.write("work/.verona/config.toml", bad);
-        validate(&project, spec.name, !matches!(active, Merged));
-        project.trust();
-        validate(&project, spec.name, matches!(active, Host));
+        for trusted in [false, true] {
+            if trusted {
+                project.trust();
+            }
+            let accepted = match active {
+                Merged => false,
+                Trusted => !trusted,
+                Host => true,
+            };
+            validate(&project, spec.name, accepted);
+            // Doctor also checks the servers that await the checkout's approval.
+            if spec.name == MCP.name {
+                continue;
+            }
+            let failed = failed_checks(&project, spec.name, "http://127.0.0.1:1");
+            assert_eq!(
+                failed.len(),
+                usize::from(!accepted && !unread),
+                "{failed:?}"
+            );
+
+            // With the same value in the user's file too, no check blames the
+            // checkout for a setting that it cannot set.
+            project.write("home/config/config.toml", bad);
+            let failed = failed_checks(&project, spec.name, "http://127.0.0.1:1");
+            assert_eq!(failed.is_empty(), unread, "{failed:?}");
+            if accepted {
+                let shown = format!("{failed:?}");
+                assert!(!shown.contains("work/.verona"), "{shown}");
+            }
+            project.write("home/config/config.toml", "");
+        }
     }
 }
 
