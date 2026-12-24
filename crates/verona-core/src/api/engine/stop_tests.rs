@@ -1,4 +1,5 @@
-//! What [`Engine::suspend`] reports when a turn fails while it waits (#1388).
+//! What [`Engine::suspend`] reports when a turn fails while it waits, and the
+//! kind of a role error (#1388).
 
 use super::*;
 use crate::{
@@ -152,4 +153,27 @@ fn an_internal_error_that_the_journal_reports_is_announced() {
     };
     assert!(announced(&error));
     assert_eq!(run_error(error).kind, ErrorKind::Internal);
+}
+
+#[tokio::test]
+async fn an_open_that_a_role_error_stops_has_the_kind_of_a_role_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let builder = builder(dir.path());
+    // Roles resolve against the catalog that the session recorded.
+    let mut session = Session::create(SessionEnv::for_project(&builder.store)).unwrap();
+    let catalog = session
+        .put(&verona_types::MediaType::JSON, b"not a catalog")
+        .unwrap();
+    let config = &builder.setup.config;
+    session
+        .initialize_settings("scripted".into(), config, None, Some(catalog))
+        .unwrap();
+    let resume = Command::ResumeSession {
+        session: session.id(),
+    };
+    drop(session);
+    let engine = builder.build();
+    let refused = engine.open(ClientCommand::new("resume", resume)).await;
+    let error = refused.unwrap_err().error;
+    assert_eq!(error.kind, ErrorKind::RoleResolution, "{error:?}");
 }
