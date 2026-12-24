@@ -172,7 +172,15 @@ pub fn retry<R: ProtocolRules + ?Sized, G: IdGen>(
                 .into_iter()
                 .rev()
                 .find(|entry| represents(entry, command.retry_of))
-                .ok_or_else(|| malformed(op, "has no result of the earlier attempt to replace"))?;
+                .ok_or_else(|| {
+                    // The head takes only an attempt that has closed.
+                    let reason = if state.context.is_closed(command.retry_of) {
+                        "has no result of the earlier attempt to replace; retry at the head"
+                    } else {
+                        "has no result of the earlier attempt to replace"
+                    };
+                    malformed(op, reason)
+                })?;
             result.base.parent
         }
         RetryPlacement::AtHead => live.head_id(),
@@ -724,6 +732,33 @@ mod tests {
                 "order {order}: {refused:?}"
             );
         }
+    }
+
+    /// The refusal of a retry with no result to replace suggests the head only
+    /// where the head works, which is after the attempt has closed.
+    #[test]
+    fn a_missing_result_suggests_the_head_only_for_a_closed_attempt() {
+        let mut s = Session::new();
+        s.enter("parent");
+        let earlier = s.enter("child");
+        let result = RetryPlacement::InPlaceOfResult;
+        let try_at = |s: &Session, placement: &RetryPlacement| {
+            let command = command(s, earlier, placement.clone());
+            retry(&s.state, command, &Rules, &s.ids).map_err(|e| e.to_string())
+        };
+
+        let missing = "`Retry` has no result of the earlier attempt to replace";
+        assert_eq!(try_at(&s, &result).unwrap_err(), missing);
+        assert!(try_at(&s, &RetryPlacement::AtHead).is_err());
+
+        // The parent's own result takes the place of the child's.
+        s.finish(ClosureDisposition::Completed);
+        s.finish(ClosureDisposition::Completed);
+        let hinted = format!("{missing}; retry at the head");
+        assert_eq!(try_at(&s, &result).unwrap_err(), hinted);
+        let t = try_at(&s, &RetryPlacement::AtHead).unwrap();
+        s.commit_transition(t);
+        assert_eq!(s.replay(), s.state);
     }
 
     /// A different strategy is a new scope, not a retry.
