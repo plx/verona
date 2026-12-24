@@ -1,4 +1,5 @@
-//! A retry in place of a result that a scope status message follows (#1342).
+//! A retry in place of a result that a scope status message follows (#1342),
+//! or that a compaction removed (#1378).
 
 use super::goals::{enter_scope, newest};
 use super::handles::{call, compact, open};
@@ -154,5 +155,32 @@ async fn a_retry_in_place_never_cuts_away_work_next_to_a_status() {
     let at_head = json!({"attempt":handle, "placement":"head"});
     let (accepted, text) = call(&mut agent, &p, "scope_retry", at_head).await;
     assert!(accepted, "{text}");
+    assert_retries(&agent, closed);
+}
+
+#[tokio::test]
+async fn a_scope_closed_before_a_compaction_is_retried_at_the_head() {
+    let (mut agent, p, _) = fixture([0, 0]);
+    enter_scope(&mut agent, &p, json!({"goal":"Do outer."})).await;
+    let handle = enter_scope(&mut agent, &p, json!({"goal":"Read every input."})).await;
+    let closed = open(&agent)[1];
+    finish(&mut agent, &p, "The old answer.").await;
+    compact(&mut agent, &p).await;
+    let parent = open(&agent)[0];
+
+    let by_default = json!({"attempt":handle});
+    let (accepted, text) = call(&mut agent, &p, "scope_retry", by_default).await;
+    assert!(!accepted);
+    assert_eq!(
+        text,
+        "`Retry` has no result of the earlier attempt to replace; retry at the head"
+    );
+    assert_eq!(open(&agent), [parent]);
+
+    // What the refusal suggests works.
+    let at_head = json!({"attempt":handle, "placement":"head"});
+    let (accepted, text) = call(&mut agent, &p, "scope_retry", at_head).await;
+    assert!(accepted, "{text}");
+    assert_eq!(open(&agent).len(), 2);
     assert_retries(&agent, closed);
 }
