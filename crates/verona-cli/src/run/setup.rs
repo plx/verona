@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1329, #1353).
+//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1329, #1330, #1353).
 
 use crate::{
     args::{self, LoggingArgs, RunArgs},
@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -30,7 +30,7 @@ use verona_core::{
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
-use verona_instructions::{InstructionLoader, InstructionSnapshot};
+use verona_instructions::{InstructionLoad, InstructionLoader};
 use verona_model::{
     id::SessionId,
     session::{ProjectBasis, SessionProjectAssigned},
@@ -536,11 +536,10 @@ fn assemble(
         store.clone(),
         registration,
     )?;
-    let main = PromptModel::new(&selection, &chat);
     let setup = LoopSetup {
         adapter: selected.adapter,
         credentials: selected.credentials,
-        preamble: prompts.preamble(main)?,
+        preamble: prompts.preamble(PromptModel::new(&selection, &chat), None)?,
         tools: prompts.tools.clone(),
         environment: Some(EnvironmentHandle::new(environment)),
         config: LoopConfig::new(ModelConfig::new(selection.model.clone())),
@@ -554,6 +553,7 @@ fn assemble(
         file_tracker: Some(files),
         diagnostics,
         visibility,
+        instructions: prompts.later_instructions.clone(),
         secrets,
         rules,
         ..permission_settings(&config, &host, &cwd, &layout)?
@@ -564,7 +564,10 @@ fn assemble(
         // The registry supplies rendered diagnostics for `verona commands`.
         // They can contain file contents, even under private disclosure.
         if !diagnostics.is_empty() {
-            verona_log::warn!("command discovery reported problems"; count = diagnostics.len());
+            verona_log::warn!(
+                "command discovery reported problems; run `verona commands list` for details";
+                count = diagnostics.len()
+            );
         }
         builder = builder.with_commands(registry);
     }
@@ -573,7 +576,7 @@ fn assemble(
             .with_archive_tools()
             .with_hooks(settings::hooks(&config, &host, &cwd)?)
             .with_child_tools(profiles)
-            .preambles(move |session| session_preamble(&prompts, &chat, main, session))
+            .preambles(move |session| session_preamble(&prompts, &chat, session))
             .output_contract(output_contract)
             .roles(providers.registry)
             .config(config)
@@ -815,11 +818,11 @@ fn report_config_warnings(config: &verona_config::load::Config) {
 ///
 /// The reason for a skip is free text that can hold a path, so it is private
 /// like the path. `verona doctor` prints both.
-fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> {
+fn load_instructions(loader: &InstructionLoader) -> Result<InstructionLoad> {
     static SKIPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static CUT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    let snapshot = loader.load()?;
-    for file in &snapshot.skipped {
+    let load = loader.load_at_start()?;
+    for file in &load.snapshot.skipped {
         // The snapshot has one record for each attempt to load a file, such
         // as finding it and then importing it.
         if first_report(&SKIPPED, file.path.clone()) {
@@ -831,7 +834,7 @@ fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> 
             );
         }
     }
-    for file in snapshot.files.iter().filter(|file| file.truncated) {
+    for file in load.snapshot.files.iter().filter(|file| file.truncated) {
         if first_report(&CUT, file.path.clone()) {
             verona_log::warn!(
                 "cut an instruction file at the size cap; run `verona doctor` for details";
@@ -842,7 +845,7 @@ fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> 
             );
         }
     }
-    Ok(snapshot)
+    Ok(load)
 }
 
 /// Why a recorded session cannot be resumed here, whatever its model.
@@ -1060,16 +1063,10 @@ impl PromptModel {
 fn session_preamble(
     prompts: &Prompts,
     chat: &settings::providers::chat::Clients,
-    main: PromptModel,
     session: NewSession<'_>,
 ) -> Result<RequestPreamble, ErrorInfo> {
-    let mut model = PromptModel::new(session.model, chat);
-    // A child that can't load a deferred tool loses it, so its own window alone
-    // takes no tool from it. If the window of `main` is small too, such a child
-    // never had the tool. All of its tools might not fit in the window.
-    model.small_window &= session.loads_deferred_tools || main.small_window;
     let mut preamble = prompts
-        .preamble(model)
+        .preamble(PromptModel::new(session.model, chat), session.tools)
         .map_err(|error| ErrorInfo::new(ErrorKind::Internal, format!("{error:#}")))?;
     preamble.declare_scope_tools();
     Ok(preamble)
@@ -1084,7 +1081,10 @@ struct Prompts {
     environment: EnvironmentFacts,
     store: Arc<ProjectStore>,
     skills: Discovery,
-    instructions: String,
+    instructions: Arc<InstructionLoad>,
+    /// Finds the instruction files for the directories that a session reaches
+    /// later, unless a setting turns that off.
+    later_instructions: Option<InstructionLoader>,
     editing: EditPolicy,
     web_search: Option<verona_tools_web::search::Registration>,
 }
@@ -1106,6 +1106,7 @@ impl Prompts {
             git: git_state(cwd),
         };
         let homes = settings::harness_homes();
+        let nested = instructions.nested;
         let loader = settings::instruction_loader(cwd, layout, instructions, homes.clone());
         let skills =
             crate::skills::discover(layout, &loader.plan()?, &homes, &loader.harness_layouts()?);
@@ -1126,18 +1127,31 @@ impl Prompts {
             environment,
             store,
             skills,
-            instructions: load_instructions(&loader)?.text,
+            instructions: Arc::new(load_instructions(&loader)?),
+            later_instructions: nested.then_some(loader),
             editing: config.section(&EDITING)?.unwrap_or_default(),
             web_search,
         })
     }
 
-    fn preamble(&self, model: PromptModel) -> Result<RequestPreamble> {
+    /// The preamble for a session on `model`. If the session is limited to the
+    /// tools in `listed`, the prompt describes no other tool (#1330).
+    fn preamble(
+        &self,
+        model: PromptModel,
+        listed: Option<&BTreeSet<String>>,
+    ) -> Result<RequestPreamble> {
         let PromptModel {
             family,
             small_window,
         } = model;
-        let tools = &*self.tools;
+        let mut offered = (*self.tools).clone();
+        if let Some(listed) = listed {
+            for name in self.tools.names().filter(|name| !listed.contains(*name)) {
+                offered.unregister(name);
+            }
+        }
+        let tools = &offered;
         // For small local windows, reuse the frozen catalogue and ordinary
         // authorization path. Keep lifecycle and edit-policy tools inline.
         let mut deferred = verona_mcp::catalog::deferred_names(tools);
@@ -1209,12 +1223,7 @@ impl Prompts {
             &self.skills,
             verona_skills::snapshot::DEFAULT_LISTING_BYTES,
         )?;
-        if !self.instructions.is_empty() {
-            preamble.push_system(SystemBlock::new(
-                PreambleSource::Block("project-instructions"),
-                self.instructions.clone(),
-            ));
-        }
+        preamble.set_instructions(self.instructions.clone());
         preamble.set_editing(Some(self.editing.clone()));
         preamble.set_web_search(self.web_search);
         Ok(preamble)

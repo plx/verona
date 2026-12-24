@@ -443,7 +443,7 @@ Both routes use the target’s ordinary permission checks. A load belongs to the
 
 Use `RequestPreamble::assemble_with_deferred(&prompt, &registry, |tool| matches!(tool.origin(), ToolOrigin::Mcp { .. }))` to keep MCP schemas out of the epoch’s preamble. The predicate receives each registered tool, so you can also select individual qualified names. Ordinary `RequestPreamble::assemble` still declares the entire registry.
 
-With deferral enabled, one fixed index line covers the group. Adding a deferred tool leaves the other definitions and the provider's cached prefix unchanged. The stored epoch retains the complete deferred definitions and model variants through `deferred_tools()`. When starting the agent loop, leave the names `tool_search` and `call_tool` free for the host. The loop installs both functions before freezing the epoch, including when the deferred catalogue is empty. Child tool restrictions apply to the functions and the searchable inventory.
+With deferral enabled, one fixed index line covers the group. Adding a deferred tool leaves the other definitions and the provider's cached prefix unchanged. The stored epoch retains the complete deferred definitions and model variants through `deferred_tools()`. When starting the agent loop, leave the names `tool_search` and `call_tool` free for the host. The loop installs both functions before freezing the epoch, including when the deferred catalogue is empty. The tool list of a child limits the searchable inventory. If a tool on the list is deferred, the child gets both functions, also when the list leaves them out.
 
 For a recorded invocation, `verona_context::tool_catalog::ToolReceipt::read(store, record)` lists the available names, epoch declarations, and definitions mapped to the prepared request. The prepared list includes mapped loads in the sequence, whether delivered as native definitions or manuals. The sent list stays unknown until the provider acknowledges or answers the request. A missing source map also leaves it unknown. [Invocation inputs and delivery evidence](spec/data-model.md#131-working-context-is-not-a-complete-api-request)
 
@@ -489,9 +489,9 @@ In headless runs the model can call `child_spawn` with a task, an optional role 
 
 Headless runs discover named Markdown profiles in four locations. In precedence order, they are the project's `.verona/agents/`, its `.claude/agents/`, the Verona user config's `agents/`, and the personal Claude `agents/` directory (normally `~/.claude/agents/`, or `$CLAUDE_CONFIG_DIR/agents/`). The first profile with a given name wins. Use `-c instructions.sources.claude=false` to disable Claude profile discovery. The selected profile's prompt, model pin and tool ceiling are frozen for that child. An explicit spawn role overrides the profile's role. Nested delegates inherit the tool ceiling, and host permission checks apply when tools run. [Agent profile format](../crates/verona-commands/README.md#named-child-agent-profiles)
 
-A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. Its agent profile must then list `tool_search` and `call_tool`, or have no tool list. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
+A child gets the system prompt for the model that it starts on, also when its parent runs on another provider's model. If that model has a [small context window](roles.md#local-server-profiles), the child loads some tools through tool search, as a new session on that model does. If its agent profile lists tools, the prompt describes only those, and the child can load no other tool. Verona reads the project instructions, the skills and the Git state for these prompts once for each command, so children on the same model with the same tools share one prompt and the provider can cache it. A child keeps its prompt when you resume it.
 
-To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children. Each new session and each new child gets a copy of the engine's preamble. If a session or a child can start on another model than the one that the engine is set up for, pass a function that builds the preamble for a model to `EngineBuilder::preambles`.
+To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children. Each new session and each new child gets a copy of the engine's preamble. If a session or a child can start on another model than the one that the engine is set up for, pass a function that builds the preamble for a model to `EngineBuilder::preambles`. The function also gets the tool list of a child, so that the prompt can leave out the other tools.
 
 An engine client can start a child with `Engine::spawn_child(&parent, task_id, task_text)`. Use a fresh `MessageId` for each task and reuse it when retrying the same request. The child starts in the same project with its own journal. It receives the supplied task, the project's preamble and the more restrictive of the parent's permission mode and its own starting mode. Its model cannot read the parent's transcript through the delegation.
 
@@ -1206,18 +1206,32 @@ Search indexes text and JSON objects whatever the case of their media type, so a
 If Verona skips a child profile, the warning identifies its source
 (`Native` or `Claude`), the field and a failure category. The failure
 `Misspelled` means that a Claude profile has an unrecognized field that
-could be a misspelled `tools` or `disallowedTools`. The field `Tools` or
-`DisallowedTools` says which is closer. Verona skips the profile, because
-its child could otherwise get more tools than the author intended. The log
-hides the file's path, so look for the field in the project's
-`.claude/agents/` and in the personal
-[Claude directory](configuration.md#other-harness-layouts)'s `agents/`.
-[Fields that could be a tool limit](../crates/verona-commands/README.md#claude-code-compatibility)
+could be a misspelled limit, such as `tools` or `maxTurns`. The warning's
+field, such as `Tools` or `MaxTurns`, says which limit is closest. Verona
+skips the profile, because its child could otherwise do more than the
+author intended. Correct a misspelled `tools` or `disallowedTools`. Remove
+any other, because Verona cannot apply it and also skips a profile that
+spells it correctly.
+[Fields that could be a limit](../crates/verona-commands/README.md#claude-code-compatibility)
 
 A partial Claude import can report a skipped tool or a field that Verona
 does not use. The log names a field that Claude Code documents, such as
 `Color`. It shows any other as `Unrecognized` and hides the name, as it
 hides the spelling of a misspelled field, because it could be any text.
+
+The log hides the path of the profile too. Run `verona doctor` with the same
+`-C` and `-c` options to see it. A `layouts.agent` check gives the path of
+each file that Verona skips or imports in part, with the field or the line
+and the reason. It never prints a field's value:
+
+```text
+[warning] layouts.agent: /work/.claude/agents/review.md (skipped: unrecognized field maxTurn could be a misspelled maxTurns)
+[warning] layouts.agent: /work/.claude/agents/tests.md (imported in part: Verona does not use the field color)
+```
+
+A session reads these files before you
+[trust the checkout](configuration.md#workspace-trust), so the checks cover
+them in an untrusted checkout too.
 
 Rejected values and parser messages stay out of the log. A Git warning
 identifies the failed step, such as `head` or `status`. The model sees
@@ -1225,7 +1239,9 @@ that Git information is unavailable. A directory outside a Git repository
 produces no warning.
 
 Automatic discovery reports skipped skills and counts command problems.
-Use `verona commands list` for the detailed command report. A command's
+Use `verona commands list` for the detailed command report. `verona doctor`
+does not check command files. The command report names a
+field in a Claude command file that could be a misspelled limit. A command's
 answer stays separate from the log. The usual log level, `--quiet` and
 `--log-file` also apply to these warnings. Only an eligible development
 terminal can reveal a private path, as described below.
@@ -1273,6 +1289,13 @@ The log gives the scope, `user` or `project`, and for a cut file its size and
 the bytes kept. It hides the path and the reason. Run `verona doctor` with
 the same `-C` and `-c` options to see both. An `@name` in the plain text of
 `CLAUDE.md` counts as an import. Write it in backticks if it is not one.
+
+A session can load
+[more instruction files](configuration.md#instruction-files-in-other-directories)
+while it runs. Verona then logs one warning for each directory where it skips
+or cuts some, with the number of each. The session records which files they
+are and why, in the `snapshot.recorded` event whose source is `instructions:`
+and the directory.
 
 `serve --stdio` reserves standard output for protocol frames. Unix socket
 disconnects can produce warnings before the first session starts. The

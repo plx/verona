@@ -6,6 +6,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::{block::ToolCallBlock, item::Item};
+use verona_log::{
+    Loggable, RenderResult, Visible,
+    policy::{Public, Rules},
+};
 use verona_model::{
     id::{AttemptId, InvocationId, MessageId, OperationId, ScopeId, SessionId},
     operation::OperationState,
@@ -16,7 +20,7 @@ use verona_tools::result::ToolResult;
 use crate::error::{HandlerError, OutcomeError, RegisterError};
 
 /// A point in the engine lifecycle. Handlers subscribe to individual points.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Point {
     /// First startup of a session.
@@ -35,6 +39,24 @@ pub enum Point {
     ScopeEnter,
     /// A closed scope attempt.
     ScopeClose,
+}
+
+/// Logged under the name that settings and the recorded [`Event`] use (#1343).
+impl Loggable for Point {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        out.text(match self {
+            Self::SessionStart => "session_start",
+            Self::SessionEnd => "session_end",
+            Self::BeforeTool => "before_tool",
+            Self::AfterTool => "after_tool",
+            Self::UserMessage => "user_message",
+            Self::Stop => "stop",
+            Self::ScopeEnter => "scope_enter",
+            Self::ScopeClose => "scope_close",
+        })
+    }
 }
 
 /// Why the engine stopped a turn.
@@ -157,6 +179,15 @@ pub struct HandlerNameError;
 verona_types::validated_string! {
     /// A nonblank registration name. All whitespace and punctuation are
     /// significant. The registry enforces uniqueness at each hook point.
+    ///
+    /// The name is a label, never a secret. A log shows it (#1343), the journal
+    /// stores it, and the model reads it when the hook withholds a call. Only a
+    /// host, its settings or a trusted checkout's settings can choose one.
+    #[derive(verona_log::Loggable)]
+    #[loggable(
+        public,
+        reason = "A label from the host or trusted settings that the journal and the model already get"
+    )]
     pub struct HandlerName(String);
     error = HandlerNameError;
     validate = |name: &str| if name.trim().is_empty() {

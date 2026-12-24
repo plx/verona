@@ -98,7 +98,7 @@ fn an_unusable_command_keeps_its_recorded_text() {
             "command hook stdout is not UTF-8",
         ),
         (
-            HandlerError::ExitCode,
+            HandlerError::ExitCode(127),
             "pre-tool command hook exited unsuccessfully",
         ),
         (

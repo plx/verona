@@ -143,7 +143,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[hooks]` | `verona-hooks` | Host and trusted checkout | Lifecycle handlers and their execution limits. |
 | `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Host and trusted checkout | Language server commands and file detection. |
-| `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
+| `[instructions]` | `verona-instructions` | All | Instruction file precedence, nested directories and external imports. |
 | `[visibility]` | `verona-tools-fs` | All | Ignore files that keep paths away from the model. |
 | `[checkpoints]` | `verona-checkpoint` | All | Ignore files that keep paths out of file checkpoints. |
 | `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
@@ -202,15 +202,16 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
-On macOS and Windows, the patterns in the files that `visibility.ignore_files`
-names ignore letter case, as
-[protected paths](platforms.md#platform-dependent-behavior) do. `secrets/` then
-hides `SECRETS/key.txt`, and `!Public.pem` shows `public.pem`. A letter such as
-`é` is the same whether it is one character or an `e` with an accent after it.
-Elsewhere case counts, unless the ignore file is in a directory that ignores
-case, such as one on a mounted Windows drive. Where a name on the disk can be
-reached by yet another spelling, the name on the disk counts too. For
-`checkpoints.ignore_files`, case counts on every system.
+On macOS and Windows, the patterns in the files that either list names ignore
+letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
+`secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
+`public.pem`. A letter such as `é` is the same whether it is one character or
+an `e` with an accent after it. Elsewhere case counts, unless the ignore file
+is in a directory that ignores case, such as one on a mounted Windows drive.
+For the paths that the model names, the name on the disk counts too, in case
+the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
+always counted, can hold files that are excluded now. A restore
+[leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then
@@ -476,6 +477,47 @@ local order. When multiple groups match the same event, Verona runs each
 identical command entry once at its first matching position.
 Tool matchers use Verona tool names. For the supported events and limits,
 see the [settings guide](../crates/verona-hooks/README.md#settings-files).
+
+#### When a hook fails
+
+Verona logs the warning `a hook failed`, which the default log level shows. The
+`hook` field is the handler's name and `point` is where it ran. An imported
+Claude hook is named after its place in the settings file: `claude`, the layer
+(`user`, `project` or `local`), the event, and the indices of the group and the
+hook, as in `claude.user.PreToolUse.0.0`. The `failure` field gives the reason:
+
+| `failure` | Meaning |
+| --- | --- |
+| `program not found` | The program does not exist. The interpreter in a script's `#!` line or the working directory can be missing too. |
+| `not allowed to run the program` | The file is not executable, or the operating system refuses it for another reason. |
+| `could not start (OS error 20)`, or another number | The operating system could not start the program for another reason. |
+| `timed out` | The hook's own timeout passed. |
+| `stopped at the engine's time limit` | The engine's deadline for a handler came before the hook's timeout. |
+| `exited with status 127`, or another number | A `before_tool` command left with a status other than 0 or 2. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `ended by a signal` | The command ended without a status. |
+| `connection refused` | Nothing listens at the address of an HTTP hook. |
+| `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
+| `HTTP status 403`, or another number | The endpoint answered with this status. A 3xx is a redirect, which Verona does not follow. |
+| `request failed` | The request failed in another way, such as a connection that closed early. |
+| `could not read the reply`, `reply too long` or `invalid reply` | The hook ran, but Verona could not use its output or its HTTP reply. |
+| `reply does not apply to this event` | The reply is well formed but asks for something that this point does not allow. |
+
+A hook from a library host can also give `handler returned an error`, `handler
+panicked` or another fixed text.
+
+`failed_runs` counts the hook's failed runs at that point since Verona opened
+the session. If the hook keeps failing, the warning comes back at most once
+every ten minutes, even if the reason changes. Each session, including a child
+session, counts and warns on its own. Each failed run is in the journal, with a
+shorter text. An interrupted hook gives no warning.
+
+The warning leaves out the command, its arguments and environment, the URL,
+and the hook's output. It does show the name, which the journal also stores
+and the model can read, so keep secrets out of names.
+
+Outside `before_tool`, a command that leaves with a status other than 0 or 2
+has not failed. So a command without `args` gives no warning there when the
+shell cannot find the program.
 
 ## Editing tools by model
 
@@ -1050,17 +1092,36 @@ to the approval dataset or returns actionable advice.
 
 ## Instruction files and imports
 
-Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. Verona loads instruction files once, when a session starts. It does not yet load instruction files from directories the agent touches later, such as a subdirectory below the working directory ([#797](https://github.com/plx/verona/issues/797)).
+Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. Verona loads these files when a session starts. It loads more of them when the agent [reaches another directory](#instruction-files-in-other-directories).
 
 ```toml
 [instructions]
 precedence = "agents_last"
+nested = true
 external_imports = ["/absolute/path/to/personal-instructions.md"]
 ```
 
 In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports when Verona has no [home directory](#environment-and-storage). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
+
+### Instruction files in other directories
+
+A repository can keep instructions beside the code that they are about, such as a `crates/parser/AGENTS.md`. When the agent works there, Verona adds them to the conversation, once.
+
+**When.** After a successful call of `read`, `view_image`, `write`, `edit`, `multi_edit`, `apply_patch`, `list`, `glob` or `grep`, and before the next request to the model. What counts is the path in the call, after symbolic links are resolved. A shell command does not count, and neither do the files that a search finds.
+
+**Which files.** Every instruction file from the project root down to that directory that the session does not have yet, the outermost first, with its imports. The order within a directory, the sources and the 32 KiB cap work as they do at the start. The cap applies to each load on its own. A call on a path outside the project root loads nothing.
+
+**What is left out.** These files come from the checkout, as those at the start do, and need no [workspace trust](#workspace-trust). A file loads only if the `read` tool could read it without asking you. So Verona skips one that a [`.veronaignore`](#ignore-files) file hides, one that a permission rule for `read` denies or asks about, one that matches a protected path such as `.env`, and one that a symbolic link takes out of the working directory. This holds for imports too, except that a file in `external_imports` can be anywhere. A `before_tool` [hook](#lifecycle-hooks) does not see these loads, so it cannot stop one. As in the result of a tool, Verona replaces the credentials that it knows. Verona [logs a warning](user-guide.md#understand-startup-warnings) for a load that skips or cuts a file. It tries a skipped instruction file again when a call next reaches its directory, but not a skipped import.
+
+**What the session records.** Each load is a `snapshot.recorded` event with the source `instructions:` and the directory. It lists every file with its digest and size, whether the cap cut it, and what was skipped and why. A load that finds the same as the last one for that directory adds no second event. The files from the start are recorded under `instructions`. A resumed session goes by these records and loads nothing twice. A session from a version without them loads no more files.
+
+**How long it lasts.** The text counts toward the context like any other content. It leaves with the [scope](user-guide.md#work-inside-a-scope) that it was loaded in, with a rewind and with a compaction. The next call that reaches the directory loads the files again, as they are by then. Until then, the model works without them. While the text is in the context, Verona does not load a file again when it changes.
+
+A child session starts with the files that a new session starts with, and not with those that its parent reached. It loads more in the same way.
+
+Every directory below the project root counts, also one with code that is not yours, such as an installed dependency. To keep the instructions there away from the model, hide them with `.veronaignore`. To load no files after the start, set `nested = false`. Like `precedence`, this follows the usual [order of layers](#configuration-reference), so a project file can turn it on again over your user file. `-c instructions.nested=false` wins over every file.
 
 ## Local decision models
 
@@ -1214,7 +1275,7 @@ agents = true
 
 For skills, each switch applies to both project and user directories. Native Verona skills stay enabled. The first valid manifest for each name wins in [skill discovery order](../crates/verona-skills/README.md#discovery-order).
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. A `layouts.agent` check names each [agent file](user-guide.md#understand-startup-warnings), native or for Claude Code, that a new session would skip or import only in part. If `instructions.sources.claude` is off, one such check says that the files for Claude Code are not checked. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
 
 Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. A non-boolean flag fails the check for a native or project declaration and produces a warning for Claude’s state file. Doctor also identifies project servers awaiting checkout approval. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
 
