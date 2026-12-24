@@ -918,6 +918,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task that cancels"
+    )]
     async fn cancelling_stops_the_command() {
         let token = CancellationToken::new();
         let ws = Workspace::with_cancellation(token.clone());

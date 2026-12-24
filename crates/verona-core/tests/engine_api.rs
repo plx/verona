@@ -4,7 +4,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the crash test reruns this binary as a writer child, and hold_start_lock takes the start lock on its own thread"
+    reason = "the crash test reruns this binary as a writer child, each thread that stands in for another process or a server does one job and ends, at the latest with the test process, and each task is awaited, aborted or ends with the test's runtime"
 )]
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -1359,6 +1359,82 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
         verona_types::Blake3Digest::of(b"original bytes")
     );
     assert_eq!(attachment.mention, "readme".parse().unwrap());
+}
+
+/// The error that a client gets when it subscribes to `session` and when it
+/// resumes it, which must be the same.
+async fn refused(engine: &verona_core::api::Engine, session: SessionId) -> (ErrorKind, String) {
+    use verona_protocol::wire::{Subscribe, WireEngine};
+
+    let request = Subscribe {
+        session,
+        after: Seq::ZERO,
+    };
+    let subscribed = engine.subscribe(request, false).await.err();
+    let subscribed = subscribed.expect("the subscription is refused");
+    let resume = ClientCommand::new("resume", Command::ResumeSession { session });
+    let resumed = engine.open(resume).await.expect_err("refused").error;
+    assert_eq!(subscribed, resumed);
+    (resumed.kind, resumed.message)
+}
+
+#[tokio::test]
+async fn a_client_can_tell_an_unfinished_session_from_a_damaged_one() {
+    use verona_model::event::EventKind;
+    use verona_protocol::wire::{Subscribe, WireEngine};
+    use verona_store::journal::{Journal, NewEvent, SqliteJournal};
+    use verona_types::time::Timestamp;
+
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    let store = ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).unwrap();
+
+    // A killed process leaves an empty file, or one that has only the tables.
+    let [empty, tables, damaged] = std::array::from_fn(|_| SystemIdGen.next_id::<SessionId>());
+    std::fs::write(store.session_path(&empty), "").unwrap();
+    drop(SqliteJournal::open(&store.session_path(&tables)).unwrap());
+    for session in [empty, tables] {
+        let expected = format!("session {session} has no events");
+        assert_eq!(
+            refused(&engine, session).await,
+            (ErrorKind::UnknownSession, expected)
+        );
+    }
+    assert_eq!(std::fs::read(store.session_path(&empty)).unwrap(), b"");
+
+    std::fs::write(store.session_path(&damaged), "not a database").unwrap();
+    let (kind, message) = refused(&engine, damaged).await;
+    assert_eq!(kind, ErrorKind::Storage);
+    assert!(
+        message.starts_with(&format!("reading session {damaged}: ")),
+        "{message}"
+    );
+
+    // If one event is damaged, the subscription opens and its feed fails.
+    let session = SystemIdGen.next_id::<SessionId>();
+    let event = NewEvent {
+        id: SystemIdGen.next_id(),
+        kind: EventKind::SessionCreated,
+        schema_version: 1,
+        recorded_at: Timestamp::from_millis(1),
+        payload: b"not an event".to_vec(),
+    };
+    store.append(&session, Seq::ZERO, &[event]).unwrap();
+    let request = Subscribe {
+        session,
+        after: Seq::ZERO,
+    };
+    let subscription = engine.subscribe(request, false).await.expect("opens");
+    let read = subscription.feed.try_collect::<Vec<_>>().await;
+    let error = read.expect_err("the feed fails");
+    assert_eq!(error.kind, ErrorKind::Storage);
+    assert!(
+        error
+            .message
+            .starts_with(&format!("reading session {session}: ")),
+        "{}",
+        error.message
+    );
 }
 
 #[path = "engine_api/child_tools.rs"]

@@ -385,6 +385,31 @@ the call when it fails, unless its `failure_policy` is `"continue"`. And a
 plain text or no output the run completes and the call goes on. A reply that is
 not valid JSON still fails that run, which blocks the call.
 
+Exit 2 has one exception, at `Stop`. An interpreter such as `python3` can also
+exit with 2 because the script does not exist, and each extra turn is a paid
+request. So the run fails, with a warning in the log and no extra turn, when a
+`Stop` command:
+
+- exits with 2,
+- prints nothing but whitespace to stdout, and
+- writes `No such file` or `can't open` to stderr, in any letter case.
+
+A script that refuses on purpose with one of these texts in its own reason
+fails in the same way. To ask for another turn with such a reason, print
+`{"decision":"block","reason":"..."}` on stdout. With any other text on stdout,
+except a reply with `continue: false`, exit 2 asks for another turn as before.
+
+Claude Code has the same exception, as read on 24 December 2026. Its page names
+more events. Verona's other events have no exception:
+
+| Event | Exit 2 when the script is missing |
+| --- | --- |
+| `Stop` | The run fails and the turn ends. A subagent runs in a child session, whose end is a `Stop` too |
+| `SubagentStop`, `TaskCompleted`, `TeammateIdle` | Verona does not import hooks for these events |
+| `PreToolUse` | The tool call is refused |
+| `PostToolUse`, `PostToolUseFailure` | The model reads stderr with its next input. This asks for no extra turn |
+| `SessionStart`, `UserPromptSubmit`, `SessionEnd` | The run fails, as it does for any exit 2 |
+
 Verona treats stdout enclosed in braces as a JSON reply. Invalid JSON,
 wrong event names, process errors and timeouts fail the handler. The
 failure policy then applies. Each stream is limited to 64 KiB. Truncation

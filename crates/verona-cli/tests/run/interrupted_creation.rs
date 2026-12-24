@@ -1,6 +1,7 @@
 //! Commands pass over the database that a killed process left behind when it
 //! had not finished creating its session (#1326). They do without a catalog
-//! that was left in the same way (#1346).
+//! that was left in the same way (#1346). A command that is given such a
+//! session says that it has no events (#1347).
 //!
 //! A child process creates each database and dies in one of its own writes.
 //! The shell gives it a file size limit, and the system kills a process that
@@ -8,7 +9,10 @@
 
 use super::*;
 use std::{fs, io::ErrorKind, os::unix::process::ExitStatusExt, path::Path, sync::Arc};
-use verona_model::session::{ProjectBasis, SessionProjectAssigned};
+use verona_model::{
+    id::{InvocationId, RevisionId},
+    session::{ProjectBasis, SessionProjectAssigned},
+};
 use verona_store::{
     catalog::ModelIndexer,
     layout::{ProjectStore, catalog_file},
@@ -211,6 +215,79 @@ async fn commands_pass_over_a_session_whose_creation_was_killed() {
     );
 }
 
+/// Runs each command that reads one session on `session`, and returns the
+/// errors. Each one names the session and its file.
+async fn errors_for(
+    fixture: &Fixture,
+    server: &MockServer,
+    session: SessionId,
+    database: &Path,
+) -> Vec<String> {
+    let invocation = SystemIdGen.next_id::<InvocationId>().to_string();
+    let revision = SystemIdGen.next_id::<RevisionId>().to_string();
+    let views: [&[&str]; 9] = [
+        &["approval-shadow"],
+        &["cache"],
+        &["context"],
+        &["decisions"],
+        &["invocation", &invocation],
+        &["scopes"],
+        &["settings"],
+        &["transitions"],
+        &["diff", "revisions", &revision, &revision],
+    ];
+    let id = session.to_string();
+    let mut commands = vec![vec!["sessions", "show", &id]];
+    commands.extend(views.map(|view| [&["inspect", "--json", "--session", &id], view].concat()));
+    let named = format!("reading session {session} from {}: ", database.display());
+    let mut errors = Vec::new();
+    for command in commands {
+        let error = verona(fixture, server, &command)
+            .await
+            .expect_err("refused");
+        assert!(error.contains(&named), "{command:?}: {error}");
+        errors.push(error);
+    }
+    errors
+}
+
+#[tokio::test]
+async fn a_command_for_one_session_says_that_a_killed_creation_left_no_events() {
+    let (fixture, server, store) = project_with_a_session().await;
+    let mut leftovers = interrupt_creations(&store).to_vec();
+    // The process can also die after it created the tables.
+    let with_tables = store.session_path(&SystemIdGen.next_id());
+    drop(verona_store::journal::SqliteJournal::open(&with_tables).expect("create the tables"));
+    leftovers.push(with_tables);
+    // A reader can leave an empty log beside a database that has tables.
+    let contents =
+        |database: &Path| files(database).map(|file| file.filter(|bytes| !bytes.is_empty()));
+    for database in leftovers {
+        let session: SessionId = database
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.parse().ok())
+            .expect("a session ID");
+        let before = contents(&database);
+        for error in errors_for(&fixture, &server, session, &database).await {
+            let ending = format!(": session {session} has no events\n");
+            assert!(error.ends_with(&ending), "{error}");
+        }
+        let after = contents(&database);
+        assert!(after == before, "a command changed {database:?}");
+    }
+
+    let unknown = SystemIdGen.next_id();
+    let database = store.session_path(&unknown);
+    for error in errors_for(&fixture, &server, unknown, &database).await {
+        assert!(
+            error.ends_with(": this project has no such session\n"),
+            "{error}"
+        );
+    }
+    assert!(!database.exists());
+}
+
 #[tokio::test]
 async fn commands_do_without_a_catalog_whose_creation_was_killed() {
     let (fixture, server, store) = project_with_a_session().await;
@@ -269,6 +346,9 @@ async fn commands_name_a_session_that_they_cannot_read() {
                 error.contains(&format!("reading session {session}")),
                 "{error}"
             );
+        }
+        for error in errors_for(&fixture, &server, session, &database).await {
+            assert!(!error.contains("has no events"), "{error}");
         }
         fs::remove_file(database).expect("remove the database");
     }

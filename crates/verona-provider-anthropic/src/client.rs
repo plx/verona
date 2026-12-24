@@ -81,6 +81,7 @@
 
 mod count;
 
+use std::fmt;
 use std::pin::pin;
 use std::sync::Arc;
 
@@ -165,12 +166,31 @@ pub enum ClientError {
 ///
 /// Cloning is cheap and shares the connection pool. The client holds no
 /// credentials, so its `Debug` output has none to show.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AnthropicClient {
     http: HttpClient,
     base_url: HttpEndpoint<ApiRoot>,
     messages_url: Url,
     catalog: Arc<Catalog>,
+}
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl fmt::Debug for AnthropicClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            http,
+            base_url,
+            messages_url,
+            catalog,
+        } = self;
+        f.debug_struct("AnthropicClient")
+            .field("http", http)
+            .field("base_url", base_url)
+            .field("messages_url", messages_url)
+            .field("catalog_models", &catalog.len())
+            .field("catalog_snapshot_date", &catalog.snapshot_date())
+            .finish_non_exhaustive()
+    }
 }
 
 impl AnthropicClient {
@@ -512,6 +532,22 @@ mod tests {
             client.messages_url().as_str(),
             "https://api.anthropic.com/v1/messages"
         );
+    }
+
+    #[test]
+    fn debug_output_summarizes_the_catalog() {
+        let catalog = verona_catalog::snapshot::bundled().expect("bundled catalog");
+        let debug = format!("{:?}", AnthropicClient::new().expect("client builds"));
+        for shown in [
+            format!("catalog_models: {}", catalog.len()),
+            format!("catalog_snapshot_date: {:?}", catalog.snapshot_date()),
+            "api.anthropic.com".to_owned(),
+        ] {
+            assert!(debug.contains(&shown), "no {shown} in {debug}");
+        }
+        for model in catalog.models() {
+            assert!(!debug.contains(model.id.as_str()), "{} is listed", model.id);
+        }
     }
 
     #[test]

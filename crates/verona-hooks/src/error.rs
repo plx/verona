@@ -168,6 +168,10 @@ pub enum HandlerError {
         /// The code that it exited with.
         code: i32,
     },
+    /// A stop command exited with 2, which asks for another turn, but its
+    /// error output reads like an interpreter that found no script.
+    #[error("command hook script seems to be missing")]
+    MissingScript,
     /// The command's stdout is not a JSON reply.
     #[error("invalid command hook JSON")]
     CommandReply(#[source] JsonError),

@@ -128,6 +128,20 @@ impl Vertex {
     /// # }
     /// ```
     ///
+    /// The same code with the arguments in order compiles, so the example
+    /// above fails only at the call:
+    ///
+    /// ```no_run
+    /// use verona_provider_cloud::vertex::{GcpProject, Location, Vertex};
+    ///
+    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let project = GcpProject::new("my-project-1")?;
+    /// let location = Location::new("global")?;
+    /// let vertex = Vertex::new(&project, &location)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// # Errors
     /// Rejects SDK configuration or HTTP initialization.
     pub fn new(project: &GcpProject, location: &Location) -> Result<Self, ClientError> {

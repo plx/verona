@@ -1,5 +1,6 @@
 //! A server resumes a session on what the session recorded, also while no
-//! provider can serve a new one (#1283, #1337).
+//! provider can serve a new one (#1283, #1337). It also says why it cannot
+//! read one (#1347).
 
 use super::{
     BufReader, Child, ChildStdin, ChildStdout, Client, DEADLINE, Fixture, Mock, MockServer,
@@ -238,9 +239,11 @@ fn opened(reply: &Value) -> &str {
     session.unwrap_or_else(|| panic!("{reply}"))
 }
 
-/// The error of a request, after its `kind`.
+/// The message of a request's error, which has this `kind`. The error of a
+/// command is in its rejection.
 fn refused<'a>(reply: &'a Value, kind: &str) -> &'a str {
-    let error = &reply["error"]["data"]["error"];
+    let data = &reply["error"]["data"];
+    let error = data.get("error").unwrap_or(data);
     assert_eq!(error["kind"], kind, "{reply}");
     error["message"].as_str().expect("an error message")
 }
@@ -499,5 +502,51 @@ async fn a_resume_that_waits_for_the_build_of_a_new_session_does_not_get_its_err
     assert!(message.contains("is not in the catalog"), "{message}");
     assert_eq!(opened(&replies[1]), session);
     assert_eq!(launches(&project.config), 2);
+    server.stop().await;
+}
+
+/// Checks what a client hears that names an unfinished or a damaged session.
+async fn refuses_unreadable_sessions(server: &mut Server, unfinished: &str, damaged: &str) {
+    for method in ["session/subscribe", "session/resume_session"] {
+        let reply = server.request(method, json!({"session":unfinished})).await;
+        let message = refused(&reply, "unknown_session");
+        assert_eq!(message, format!("session {unfinished} has no events"));
+
+        let reply = server.request(method, json!({"session":damaged})).await;
+        let message = refused(&reply, "storage");
+        let reading = format!("reading session {damaged}: ");
+        assert!(message.starts_with(&reading), "{message}");
+        assert!(message.contains("file is not a database"), "{message}");
+        assert!(!message.contains('/'), "{message}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_hears_why_a_session_cannot_be_read() {
+    let project = Project::new().await;
+    let session = project.record(&[]).await;
+    let store = project_store(&project.fixture);
+    let [unfinished, damaged] = ["", "not a database"].map(|contents| {
+        let id = SystemIdGen.next_id::<SessionId>();
+        std::fs::write(store.session_path(&id), contents).expect("write a session file");
+        id.to_string()
+    });
+    drop(store);
+
+    // No engine is built at first. The one that resumes `session` cannot serve
+    // a new session, so the server reads each other session before it opens it.
+    project.configure("['anthropic', 'google']", "");
+    project.catalog(false);
+    let mut server = project.serve().await;
+    refuses_unreadable_sessions(&mut server, &unfinished, &damaged).await;
+    assert_eq!(opened(&server.resume(&session).await), session);
+    refuses_unreadable_sessions(&mut server, &unfinished, &damaged).await;
+    server.stop().await;
+
+    // This engine opens every session itself.
+    project.catalog(true);
+    let mut server = project.serve().await;
+    refuses_unreadable_sessions(&mut server, &unfinished, &damaged).await;
+    assert_eq!(opened(&server.resume(&session).await), session);
     server.stop().await;
 }

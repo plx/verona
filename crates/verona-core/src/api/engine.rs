@@ -63,6 +63,14 @@ type CommandResult = Result<(), ErrorInfo>;
 fn storage(error: impl std::error::Error) -> ErrorInfo {
     ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&error).to_string())
 }
+/// A failure to read a session's file. This adds the session's ID to the cause
+/// and not the file's path, because a client sees the message.
+fn unreadable(session: SessionId, error: &impl std::error::Error) -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorKind::Storage,
+        format!("reading session {session}: {}", ErrorChain::new(error)),
+    )
+}
 fn run_error(error: LoopError) -> ErrorInfo {
     match error {
         LoopError::Invocation { reason, .. } => crate::stream::failure_info(&reason),
@@ -440,13 +448,7 @@ impl Engine {
                 let _start = FileLock::new(file);
                 let mut existing = None;
                 for session in store.session_ids().map_err(storage)? {
-                    let unreadable = |error: ProjectionError| {
-                        let error = ErrorChain::new(&error);
-                        ErrorInfo::new(
-                            ErrorKind::Storage,
-                            format!("reading session {session}: {error}"),
-                        )
-                    };
+                    let unreadable = |error: ProjectionError| unreadable(session, &error);
                     let path = store.session_path(&session);
                     let Some(db) =
                         open_if_created(&path, &StoreOptions::default()).map_err(unreadable)?
@@ -486,7 +488,8 @@ impl Engine {
             }
             return Ok(handle);
         }
-        if env.journal.head(&id).map_err(storage)? == Seq::ZERO {
+        let head = env.journal.head(&id).map_err(|e| unreadable(id, &e))?;
+        if head == Seq::ZERO {
             return Err(ErrorInfo::new(
                 ErrorKind::UnknownSession,
                 format!("session {id} has no events"),
@@ -499,7 +502,7 @@ impl Engine {
             crate::session::SessionError::NotFound(_) => {
                 ErrorInfo::new(ErrorKind::UnknownSession, e.to_string())
             }
-            other => storage(other),
+            other => unreadable(id, &other),
         })?;
         if session.state().session.is_sealed() {
             return Err(invalid("the session is sealed"));
@@ -983,6 +986,10 @@ impl SessionHandle {
                 let result = handle.apply(command, &place).await;
                 guard.answer(&result);
             };
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the driver outlives a client that disconnects, and SubmitGuard answers its waiters however it ends"
+            )]
             tokio::spawn(verona_log::Span::current().instrument(driver));
         } else {
             drop(place);
@@ -1229,6 +1236,10 @@ impl SessionHandle {
         // Capture the submitting worker's scope before crossing the task boundary.
         let turn = blocking::off_workers(turn);
         let inner = self.inner.clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the turn outlives the command that starts it, and the task reports how it ended through `phase`"
+        )]
         tokio::spawn(async move {
             // An error means the runtime is shutting down and dropped the turn.
             let (agent, outcome) = turn.await.unwrap_or_else(|error| (None, Err(error.into())));
@@ -1441,6 +1452,10 @@ mod submit_guard_tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the driver and checks its panic"
+    )]
     async fn a_driver_that_panics_answers_its_waiters() {
         let submissions = Arc::new(Submissions::default());
         let id = CommandId::from("command/1");

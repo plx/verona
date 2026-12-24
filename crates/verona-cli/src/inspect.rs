@@ -17,12 +17,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_content::item::{Item, Role};
-use verona_core::api::{PreviewError, ScopeTextOrigins, entry_costs};
+use verona_core::api::{ApiError, PreviewError, ScopeTextOrigins, SessionReader, entry_costs};
 use verona_core::prepare::{
     FrozenModelConfig, ModelConfig, PrepareError, RequestCosts, last_conversation_input,
 };
 use verona_core::session::track_epoch;
 use verona_model::{
+    apply::AnyEvent,
     entry::{ContextEntry, EntryBody},
     epoch::Epoch,
     id::{AttemptId, EntryId, InvocationId, ObjectRef, ProjectionId, RevisionId, SessionId},
@@ -35,7 +36,7 @@ use verona_provider::adapter::SourceMap;
 use verona_store::{
     layout::{OBJECTS_DIR, session_file},
     objects::{FsObjectStore, Object},
-    projections::{ProjectionError, Projections, open_read_only, session_events},
+    projections::{ProjectionError, Projections, open_if_created, session_events},
     schema::StoreOptions,
 };
 use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
@@ -165,8 +166,9 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut Output<impl Write>) -> 
         View::Git => unreachable!("live Git inspection runs before opening a session"),
         View::ApprovalShadow => {
             use verona_core::{decisions::shadow, session::Session};
-            let env = read_only_env(project, *first, &objects)?;
-            let session = Session::open(env, *first)?;
+            let session = read_only_env(project, *first, &objects)
+                .and_then(|env| Ok(Session::open(env, *first)?))
+                .with_context(|| reading(project, *first))?;
             write_json(out, &shadow::export(&session)?)
         }
         View::Invocation { id } => {
@@ -193,6 +195,24 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut Output<impl Write>) -> 
     }
 }
 
+/// The step that an error in reading a session belongs to.
+fn reading(project: &Path, session: SessionId) -> String {
+    let file = project.join(session_file(&session));
+    format!("reading session {session} from {}", file.display())
+}
+
+fn session_path(project: &Path, session: SessionId) -> Result<PathBuf> {
+    let path = project.join(session_file(&session));
+    ensure!(path.try_exists()?, "this project has no such session");
+    Ok(path)
+}
+
+fn session_reader(project: &Path, session: SessionId, objects: &Path) -> Result<SessionReader> {
+    read_only_env(project, session, objects)
+        .and_then(|env| Ok(SessionReader::open(&env, session)?))
+        .with_context(|| reading(project, session))
+}
+
 fn read_only_env(
     project: &Path,
     session: SessionId,
@@ -200,10 +220,9 @@ fn read_only_env(
 ) -> Result<verona_core::session::SessionEnv> {
     use std::sync::Arc;
     use verona_store::journal::SqliteJournal;
-    let journal = SqliteJournal::open_read_only(
-        &project.join(session_file(&session)),
-        &StoreOptions::default(),
-    )?;
+    let path = session_path(project, session)?;
+    let journal = SqliteJournal::open_if_created(&path, &StoreOptions::default())?
+        .ok_or(ApiError::Missing(session))?;
     Ok(verona_core::session::SessionEnv::new(
         Arc::new(journal),
         Arc::new(FsObjectStore::existing(objects)),
@@ -217,7 +236,8 @@ fn lookup_invocation(
 ) -> Result<(SessionId, InvocationRecord)> {
     let mut unreadable = None;
     for &session in sessions {
-        match find_invocation(project, session, id) {
+        let found = find_invocation(project, session, id);
+        match found.with_context(|| reading(project, session)) {
             Ok(Some(record)) => return Ok((session, record)),
             Ok(None) => {}
             Err(error) => {
@@ -236,20 +256,35 @@ fn find_invocation(
     session: SessionId,
     id: InvocationId,
 ) -> Result<Option<InvocationRecord>> {
-    let path = project.join(session_file(&session));
-    let mut conn = open_read_only(&path, &StoreOptions::default())
-        .with_context(|| format!("opening session {session}"))?;
+    let mut conn = open_if_created(&session_path(project, session)?, &StoreOptions::default())?
+        .ok_or(ApiError::Missing(session))?;
     let tx = conn.transaction()?;
     // Engine journals from before projected appends, and a lagging
     // projection, are still inspectable.
     match Projections::new(&tx) {
         Ok(rows) if rows.is_current(&session)? => Ok(rows.invocation(&session, id)?),
         Ok(_) | Err(ProjectionError::Version { .. }) => {
-            let events = session_events(&tx, &session)?;
+            let events = recorded(session, session_events(&tx, &session)?)?;
             Ok(SessionState::replay(&events)?.invocations.get(id).cloned())
         }
         Err(other) => Err(other.into()),
     }
+}
+
+/// Fails if a killed process never finished creating the session. Its file
+/// then holds no events, or not even tables.
+fn recorded(id: SessionId, events: Vec<AnyEvent>) -> Result<Vec<AnyEvent>> {
+    ensure!(!events.is_empty(), ApiError::Missing(id));
+    Ok(events)
+}
+
+fn read_events(project: &Path, id: SessionId) -> Result<Vec<AnyEvent>> {
+    let read = || {
+        let conn = open_if_created(&session_path(project, id)?, &StoreOptions::default())?
+            .ok_or(ApiError::Missing(id))?;
+        recorded(id, session_events(&conn, &id)?)
+    };
+    read().with_context(|| reading(project, id))
 }
 
 // The SQL projections store revision heads and closures. The entries and
@@ -288,15 +323,12 @@ fn replay_through(
     project: &Path,
     id: SessionId,
     revision: Option<RevisionId>,
-    mut inspect: impl FnMut(&SessionState, &verona_model::apply::AnyEvent),
+    mut inspect: impl FnMut(&SessionState, &AnyEvent),
 ) -> Result<SessionState> {
-    let conn = open_read_only(&project.join(session_file(&id)), &StoreOptions::default())
-        .with_context(|| format!("opening session {id}"))?;
-    let events = session_events(&conn, &id)?;
-    ensure!(!events.is_empty(), "session {id} contains no events");
+    let events = read_events(project, id)?;
     let mut state = SessionState::default();
     for event in &events {
-        state.apply(event)?;
+        state.apply(event).with_context(|| reading(project, id))?;
         inspect(&state, event);
         if revision.is_some() && state.head_revision_id == revision {
             return Ok(state);

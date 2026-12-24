@@ -47,6 +47,11 @@ Apply the [root checklist](../../REVIEW.md) first. Follow
   scrubbing. Verify parent IDs under overlapping registries, cancellation
   before the first poll and final close on another worker. Exercise the
   first unobserved root in a fresh process.
+- Does a call site of `Span::silent` cover only the dependency that logs
+  the value, and does the PR say which diagnostics are lost? Keep the one
+  registered dispatcher in `src/span/silent.rs`. `Dispatch::none` can turn
+  a callsite off for the whole process
+  (`silent_work_logs_nothing_and_leaves_its_callsites_on`).
 - For a new integration, check a consumer with only that feature and
   another with the type available but the feature absent. Compare the
   native scalar and formatted value. For model labels, check a wrong

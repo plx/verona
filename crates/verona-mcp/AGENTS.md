@@ -26,7 +26,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   secrets. A transport error may add a URL's scheme, host and port. Send
   every HTTP request through `Client`
   (`crates/verona-mcp/src/connection/client.rs`), which hides the rest
-  before `rmcp` logs it.
+  before `rmcp` logs it. Call the OAuth client of `rmcp` under
+  `verona_log::Span::silent` (`crates/verona-mcp/src/authorization.rs`).
 - Apply a declaration's `env` before `SecretEnvironment::scrub`. Today `env`
   keys are unchecked, so `ANTHROPIC_API_KEY=x` passes the scrub (#769).
 - Check a declared `command` and `args` with `validate_command_line`

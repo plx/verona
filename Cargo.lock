@@ -7641,7 +7641,6 @@ name = "verona-decision"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "futures",
  "minijinja",
  "proptest",
  "regex",
@@ -7688,7 +7687,6 @@ name = "verona-hooks"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "futures",
  "proptest",
  "regex",
  "serde",
@@ -7800,9 +7798,11 @@ dependencies = [
  "verona-config",
  "verona-credentials",
  "verona-exec",
+ "verona-log",
  "verona-model",
  "verona-provider",
  "verona-roles",
+ "verona-telemetry",
  "verona-tools",
  "verona-tools-session",
  "verona-types",
@@ -8321,7 +8321,6 @@ name = "verona-tools-web"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "futures",
  "htmd",
  "http",
  "proptest",

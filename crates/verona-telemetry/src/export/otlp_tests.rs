@@ -140,6 +140,10 @@ async fn a_redirected_export_fails_without_sending_the_key_or_the_spans_on() {
 
 /// Starts a server that reads the start of each request and then lets `answer`
 /// have the connection. Returns its address.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the server thread accepts connections until the test process ends"
+)]
 fn raw_server(mut answer: impl FnMut(TcpStream) + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

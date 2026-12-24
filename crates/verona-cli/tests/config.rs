@@ -3,7 +3,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+    reason = "the tests run the verona binary as a child process, with the parent's PATH, and join the thread that reads its output"
 )]
 
 use serde_json::{Value, json};

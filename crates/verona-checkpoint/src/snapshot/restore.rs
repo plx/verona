@@ -1,7 +1,12 @@
 //! Explicit restore of the covered files, never a Git checkout or reset (#190).
+//!
+//! The restore compares and writes each file under the name that the disk has
+//! for it, which can have another case than the name in the checkpoint (#1375).
+//! So a file that was only renamed in case is replaced and never removed. The
+//! captured names come last, each in one rename.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -10,8 +15,13 @@ use std::{
 use verona_types::layout::GIT_MARKER;
 
 use super::{
-    CheckpointError, CheckpointPath, GitCheckpoints, Snapshot, metadata, select::Selection, tree,
+    CheckpointError, CheckpointPath, GitCheckpoints, Snapshot, metadata,
+    spelling::{DiskNames, Spellings},
+    tree,
 };
+
+/// Files with their modes, by the names that the disk has.
+type OnDisk = BTreeMap<CheckpointPath, u32>;
 
 impl GitCheckpoints {
     pub(super) fn restore_files(&self, target: &Snapshot) -> Result<(), CheckpointError> {
@@ -30,22 +40,44 @@ impl GitCheckpoints {
             !current.exclusions.exclude(path)
                 || (current.exclusions.excluded_before(path) && with_case.excluded_before(path))
         });
-        let repo = tree::open(&self.database)?;
-        let remove: BTreeSet<_> = current
-            .files
+        let mut disk = DiskNames::new(&self.root);
+        let mut spellings = Spellings::default();
+        let mut on_disk = OnDisk::new();
+        for (path, mode) in &current.files {
+            let stored = disk.stored(path)?;
+            spellings.current(&stored, path);
+            on_disk.insert(stored, *mode);
+        }
+        // Two captured paths can be one file here, and the last one counts. A
+        // capture on this disk gave both the same content.
+        let mut captured = BTreeMap::new();
+        for (path, entry) in &files {
+            let stored = disk.stored(path)?;
+            spellings.captured(&stored, path);
+            captured.insert(stored, entry);
+        }
+        let mut remove: BTreeSet<_> = on_disk
             .keys()
-            .filter(|p| !files.contains_key(*p) && !p.ancestors().any(|a| excluded.contains(a)))
+            .filter(|path| !captured.contains_key(*path))
             .cloned()
             .collect();
+        if !remove.is_empty() {
+            let excluded = excluded
+                .iter()
+                .map(|path| disk.stored(path))
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            remove.retain(|path| !path.ancestors().any(|name| excluded.contains(name)));
+        }
+        let repo = tree::open(&self.database)?;
         let mut write = Vec::new();
         let mut directories = BTreeSet::new();
         // Check every object and obstruction before deleting any files.
         // A parent that is itself a selected file may be replaced by a
         // directory. It must be removed before inspecting anything below it.
-        for (path, entry) in &files {
-            self.check_destination(path, &current, &remove, &mut directories)?;
+        for (path, entry) in &captured {
+            self.check_destination(path, &on_disk, &remove, &mut directories)?;
             let data = repo.find_blob(entry.id)?;
-            if current.files.get(path) != Some(&entry.mode)
+            if on_disk.get(path) != Some(&entry.mode)
                 || !matches_file(&self.root.join(path), entry.mode, &data.data)?
             {
                 write.push((path, entry));
@@ -73,13 +105,18 @@ impl GitCheckpoints {
                 temp.persist(&path).map_err(|error| error.error)?;
             }
         }
+        for (stored, name) in spellings.renames() {
+            // Some disks take this for a rename of a file to itself and keep
+            // the name.
+            fs::rename(self.root.join(stored), self.root.join(name))?;
+        }
         Ok(())
     }
 
     fn check_destination(
         &self,
         path: &Path,
-        current: &Selection,
+        on_disk: &OnDisk,
         remove: &BTreeSet<CheckpointPath>,
         directories: &mut BTreeSet<PathBuf>,
     ) -> Result<(), CheckpointError> {
@@ -89,7 +126,7 @@ impl GitCheckpoints {
             let full = self.root.join(&prefix);
             let Some(meta) = metadata(&full)? else { break };
             if !meta.is_dir() {
-                let replaceable = (prefix == path && current.files.contains_key(path))
+                let replaceable = (prefix == path && on_disk.contains_key(path))
                     || remove.contains(prefix.as_path());
                 if !replaceable {
                     return Err(CheckpointError::Obstructed { path: prefix });

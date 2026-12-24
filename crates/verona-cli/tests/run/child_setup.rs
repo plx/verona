@@ -550,6 +550,28 @@ async fn a_child_goes_without_files_that_read_could_not_show_unasked() {
     }
 }
 
+/// The end of a child's turn is a `Stop` too (#1382).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_stop_script_costs_neither_a_session_nor_its_child_a_turn() {
+    for (arguments, extra) in [
+        (json!(["missing-stop-hook.py"]), 0),
+        (json!(["-c", "import sys; sys.exit(2)"]), 1),
+    ] {
+        let project = Project::new(json!({"task":TASK}), vec![]).await;
+        configure(&project.fixture, CURRENT);
+        let hook = json!({"type":"command","command":"python3","args":arguments});
+        project.write(
+            "user/.claude/settings.json",
+            json!({"hooks":{"Stop":[{"hooks":[hook]}]}}).to_string(),
+        );
+        let (_, sent) = project.send(Start::Run, DELEGATE).await;
+        let (child, parent): (Vec<_>, Vec<_>) = sent.into_iter().partition(Sent::is_child);
+        // The parent starts the child, waits for it and answers.
+        assert_eq!(child.len(), 1 + extra, "{arguments}");
+        assert_eq!(parent.len(), 3 + extra, "{arguments}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_resumes_when_no_provider_can_serve_a_new_one() {
     let project = Project::new(json!({}), vec![]).await;

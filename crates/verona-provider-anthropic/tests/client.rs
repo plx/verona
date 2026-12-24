@@ -12,7 +12,7 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the opt-in live smoke test reads its base URL and model from the environment"
+    reason = "the opt-in live smoke test reads its base URL and model from the environment, and the cancellation test awaits its task"
 )]
 
 use std::path::Path;

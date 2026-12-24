@@ -775,6 +775,10 @@ mod blocking_tests {
 
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task and reads its panic"
+    )]
     async fn an_async_worker_may_not_block() {
         let check = tokio::spawn(async { super::assert_blocking_allowed() });
         let panic = check.await.unwrap_err().into_panic();
@@ -786,6 +790,10 @@ mod blocking_tests {
 
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits each task and reads its panic"
+    )]
     async fn a_replay_may_not_run_on_an_async_worker() {
         use super::*;
         use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
@@ -1035,6 +1043,10 @@ mod subscription_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the subscriber, and the other task only sends to it"
+    )]
     async fn a_batch_that_waits_leaves_the_worker_free_and_keeps_the_order() {
         let (journal, mut session) = session(1);
         let (release, held) = mpsc::channel();

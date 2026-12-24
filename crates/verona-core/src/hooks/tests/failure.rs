@@ -127,6 +127,16 @@ async fn a_command_that_times_out_or_ends_early_does_not_show_its_output() {
     assert_warns(command(garbled), "invalid reply", record).await;
 }
 
+#[tokio::test]
+async fn a_missing_stop_script_warns_in_its_own_words_without_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join(PRIVATE);
+    let hook = command(CommandSpec::program("python3", [&missing]));
+    let failure = "exited with status 2, probably because its script is missing";
+    let record = "command hook script seems to be missing";
+    assert_warns(hook, failure, record).await;
+}
+
 /// Nothing else tells the person that the program of a hook without `args`
 /// does not exist (#1366).
 #[cfg(unix)]

@@ -17,6 +17,7 @@ use verona_credentials::oauth::{
     OAuthError,
     mcp::{ClientMetadata, McpError, ServerMetadata, Target, TokenStore},
 };
+use verona_log::Span;
 use verona_tools::result::ToolError;
 use verona_types::secret::{ExposeSecret, Secret};
 
@@ -28,6 +29,9 @@ type Presentation = dyn Fn(&Url) -> Result<(), OAuthError> + Send + Sync;
 /// must be approved before using it. The returned scopes follow the resource's challenge
 /// and published metadata.
 ///
+/// The log gets nothing from the OAuth client of `rmcp`, because that client logs
+/// the URL, which can hold a token.
+///
 /// # Errors
 /// Refuses an issuer change, undiscovered metadata, and servers without S256 PKCE.
 pub async fn discover(
@@ -36,6 +40,18 @@ pub async fn discover(
     challenge: Option<&str>,
 ) -> Result<(ServerMetadata, Vec<String>), ToolError> {
     validate_resource(url, target)?;
+    // The SDK logs the addresses it asks and rejects, with the path of `url`
+    // and sometimes its query (#1312).
+    Span::silent()
+        .instrument(resolve(url, target, challenge))
+        .await
+}
+
+async fn resolve(
+    url: &Url,
+    target: &Target,
+    challenge: Option<&str>,
+) -> Result<(ServerMetadata, Vec<String>), ToolError> {
     let mut manager = AuthorizationManager::new(url.clone())
         .await
         .map_err(|_| ToolError::failed("invalid MCP OAuth discovery endpoint"))?;
@@ -254,7 +270,9 @@ fn challenge_scopes(error: &Failure, url: &Url) -> Option<Vec<String>> {
     if !scheme.eq_ignore_ascii_case("Bearer") {
         return None;
     }
-    let scopes = WWWAuthenticateParams::parse(header, url)
+    // The SDK logs `url` when it rejects the metadata address in the header.
+    let scopes = Span::silent()
+        .in_scope(|| WWWAuthenticateParams::parse(header, url))
         .scope
         .unwrap_or_default();
     Some(scopes.split_whitespace().map(str::to_owned).collect())
