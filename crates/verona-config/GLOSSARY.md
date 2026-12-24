@@ -43,6 +43,8 @@ Shared terms and the Types table are in the
   read for `verona-tools-fs` and `verona-checkpoint`. Unlike other arrays, a
   list in the project or local file adds to the lower layers' list instead of
   replacing it. `Config::get` still returns the highest layer's value alone.
+  `IgnorePatterns` (`crates/verona-config/src/ignore_patterns.rs`) matches the
+  lines of one such file for both crates.
 - **Profile**: a table under `[profiles.<name>]` that a layer applies after
   its own keys. A `profile=<name>` flag, `Loader::profile` or
   `VERONA_PROFILE` selects it, in that order of precedence

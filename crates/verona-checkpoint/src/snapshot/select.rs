@@ -14,6 +14,13 @@
 //! is still captured, and the tools keep the model away from it either way
 //! (#745).
 //!
+//! The patterns ignore case where those of the file tools do, so a checkpoint
+//! leaves out a path that differs from its pattern only in case (#1339). Both
+//! crates match with [`IgnorePatterns`]. Git lists the paths. It spells a
+//! tracked one as its index does, which can differ in case from the name on
+//! the disk, and it applies its own `core.ignoreCase` to the patterns in
+//! `.gitignore`. Case always counts for `.worktreeinclude`.
+//!
 //! Selection asks nothing of the links in a path, so it does not use
 //! [`verona_types::links`]: it stores a link as a link and skips a path whose
 //! parent is one.
@@ -24,8 +31,8 @@ use std::{
     path::Path,
 };
 
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use verona_types::layout::GIT_MARKER;
+use verona_config::ignore_patterns::{IgnorePatterns, ignores_case_in};
+use verona_types::{IgnoreFileName, layout::GIT_MARKER};
 
 use super::{CheckpointError, CheckpointPath, GitCheckpoints, metadata, tree};
 
@@ -33,16 +40,16 @@ pub(super) struct Selection {
     pub(super) files: BTreeMap<CheckpointPath, u32>,
     pub(super) skipped: Vec<CheckpointPath>,
     pub(super) excluded: BTreeSet<CheckpointPath>,
+    /// What the ignore files excluded from `files`. A restore asks this and
+    /// does not read them again. If they changed in between, a file in `files`
+    /// could count as hidden, and the restore would remove it as an addition.
+    pub(super) exclusions: Exclusions,
 }
 
 impl GitCheckpoints {
     pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection, CheckpointError> {
-        let exclude = self
-            .ignore_files
-            .iter()
-            .map(|file| patterns(&self.root, file.as_str()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let include = patterns(&self.root, ".worktreeinclude")?;
+        let exclusions = self.exclusions()?;
+        let include = patterns(&self.root, ".worktreeinclude", false)?;
         let git = metadata(&self.root.join(GIT_MARKER))?.is_some();
         let tracked = if git {
             self.paths(true, &["--cached"])?
@@ -65,9 +72,10 @@ impl GitCheckpoints {
             files: BTreeMap::new(),
             skipped: Vec::new(),
             excluded,
+            exclusions,
         };
         for path in paths {
-            if exclude.iter().any(|file| matches(file, &path)) {
+            if selected.exclusions.exclude(&path) {
                 if record_exclusions {
                     selected.excluded.insert(path);
                 }
@@ -95,6 +103,30 @@ impl GitCheckpoints {
             }
         }
         Ok(selected)
+    }
+
+    /// What the ignore files exclude now.
+    fn exclusions(&self) -> Result<Exclusions, CheckpointError> {
+        self.exclusions_where(|file| {
+            self.ignores_case || ignores_case_in(&self.root, file.as_str())
+        })
+    }
+
+    /// What the ignore files exclude when case counts, as it did for every
+    /// checkpoint before #1339.
+    pub(super) fn exclusions_with_case(&self) -> Result<Exclusions, CheckpointError> {
+        self.exclusions_where(|_| false)
+    }
+
+    fn exclusions_where(
+        &self,
+        ignores_case: impl Fn(&IgnoreFileName) -> bool,
+    ) -> Result<Exclusions, CheckpointError> {
+        self.ignore_files
+            .iter()
+            .map(|file| patterns(&self.root, file.as_str(), ignores_case(file)))
+            .collect::<Result<_, _>>()
+            .map(Exclusions)
     }
 
     fn paths(
@@ -139,24 +171,47 @@ impl GitCheckpoints {
     }
 }
 
-fn patterns(root: &Path, name: &str) -> Result<Gitignore, CheckpointError> {
+/// The patterns of each ignore file.
+pub(super) struct Exclusions(Vec<IgnorePatterns>);
+
+impl Exclusions {
+    /// Whether any one file excludes `path`.
+    pub(super) fn exclude(&self, path: &Path) -> bool {
+        self.0.iter().any(|file| matches(file, path))
+    }
+}
+
+/// The patterns in the ignore file `name` at `root`, none when there is no
+/// such file.
+fn patterns(
+    root: &Path,
+    name: &str,
+    ignores_case: bool,
+) -> Result<IgnorePatterns, CheckpointError> {
     let path = root.join(name);
-    let mut builder = GitignoreBuilder::new(root);
+    let mut text = Vec::new();
     if let Some(meta) = metadata(&path)? {
         if !meta.is_file() {
             return Err(CheckpointError::IgnoreFile { name: name.into() });
         }
-        if let Some(error) = builder.add(&path) {
-            return Err(error.into());
-        }
+        text = fs::read(&path).map_err(|source| CheckpointError::Inspect { path, source })?;
     }
-    Ok(builder.build()?)
+    IgnorePatterns::parse(root, &text, ignores_case).map_err(|source| {
+        CheckpointError::IgnoreRules {
+            name: name.into(),
+            source,
+        }
+    })
 }
 
-fn matches(patterns: &Gitignore, path: &Path) -> bool {
-    patterns
-        .matched_path_or_any_parents(path, false)
-        .is_ignore()
+/// Whether `patterns` match the file `path`, relative to the root. The deepest
+/// name with a match decides, the file's own first and then those of the
+/// directories above it.
+fn matches(patterns: &IgnorePatterns, path: &Path) -> bool {
+    path.ancestors()
+        .enumerate()
+        .find_map(|(above, name)| patterns.excludes(name, above > 0))
+        .unwrap_or(false)
 }
 
 fn mode(meta: &fs::Metadata) -> u32 {

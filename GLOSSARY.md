@@ -412,7 +412,8 @@ Given and resolved paths are `PathBuf` or `&Path`.
   the only one today, is a list of ignore files, `visibility.ignore_files`.
   What a file checkpoint leaves out is a separate question with a list of its
   own, `checkpoints.ignore_files`
-  (`crates/verona-config/src/ignore_files.rs`).
+  (`crates/verona-config/src/ignore_files.rs`). Both match with
+  `IgnorePatterns` (`crates/verona-config/src/ignore_patterns.rs`).
 - **Display path**: the path shown to the model, from `Roots::display`
   (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
   relative to it with `/` separators, the root itself as `.`, and any other
@@ -1072,6 +1073,7 @@ by line, so every row keeps this format:
 | Directory that a discovered file must stay inside | `PathBoundary` | `crates/verona-config/src/boundary.rs` |  | in memory only |  |
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
 | Name of an ignore file that the settings list | `IgnoreFileName` | `crates/verona-types/src/ignore_file.rs` |  | 1 to 64 ASCII letters, digits, `.`, `_` and `-`, except `.` and `..`, such as `.veronaignore` |  |
+| Patterns in one ignore file | `IgnorePatterns` | `crates/verona-config/src/ignore_patterns.rs` |  | in memory only |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
