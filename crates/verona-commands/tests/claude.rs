@@ -1,10 +1,10 @@
-//! Claude command/agent compatibility tests (#238, #744, #1234, #1275).
+//! Claude command/agent compatibility tests (#238, #744, #1234, #1275, #1371).
 
 use proptest::prelude::*;
 use std::{collections::BTreeSet, fs, path::Path};
 use tempfile::tempdir;
 use verona_commands::{
-    agent::ModelPin,
+    agent::{AgentModel, ModelPin},
     claude::{ClaudeImportError, Sources, agent, command, discover_agents, discover_commands},
     command::CommandError,
     discover::Origin,
@@ -14,6 +14,13 @@ const FIXTURE: &str = include_str!("fixtures/claude/commands/maintenance/describ
 
 fn tools(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(ToString::to_string).collect()
+}
+
+fn anthropic(model: &str) -> ModelPin {
+    ModelPin {
+        provider: "anthropic".into(),
+        model: model.into(),
+    }
 }
 
 #[test]
@@ -122,26 +129,22 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
         tools: tools(&["read", "shell", "write", "mcp__issues__get"]),
         ..Sources::default()
     };
-    sources.models.insert(
-        "sonnet".into(),
-        ModelPin {
-            provider: "anthropic".into(),
-            model: "fixture-model".into(),
-        },
-    );
+    sources
+        .models
+        .insert("sonnet".into(), anthropic("fixture-model"));
     let source = "---\nname: investigator\ndescription: Understand the issue.\nmodel: sonnet\ndisallowedTools: Bash(git status:*), Write\ncolor: green\n---\nRead $ARGUMENTS literally.";
     let tmp = tempdir().unwrap();
     let dir = tmp.path().join(".claude/agents");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("profile.md"), source).unwrap();
-    let report = discover_agents(tmp.path(), None, &sources);
+    let report = discover_agents(tmp.path(), &[tmp.path().to_owned()], None, &sources);
     assert!(report.problems.is_empty());
     let profile = &report.definitions[0].agent;
     assert_eq!(profile.name.as_str(), "investigator");
     assert_eq!(profile.prompt, "Read $ARGUMENTS literally.");
     assert_eq!(
-        profile.metadata.model.as_ref().unwrap().model.as_str(),
-        "fixture-model"
+        profile.metadata.model,
+        Some(AgentModel::Pin(anthropic("fixture-model")))
     );
     assert_eq!(
         profile.metadata.tools,
@@ -189,6 +192,39 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_model_is_a_name_that_the_host_knows_then_inherit_or_a_full_id() {
+    let import = |sources: &Sources, model: &str| {
+        let source = format!("---\nname: a\ndescription: Test.\nmodel: {model}\n---\nWork.");
+        agent(Path::new("a.md"), &source, sources).map(|found| found.value.metadata.model)
+    };
+    let pinned = |model: &str| Some(AgentModel::Pin(anthropic(model)));
+    let none = Sources::default();
+    assert_eq!(import(&none, "inherit").unwrap(), Some(AgentModel::Parent));
+    assert_eq!(
+        import(&none, "claude-fixture-1").unwrap(),
+        pinned("claude-fixture-1")
+    );
+    let known = Sources {
+        models: ["opus", "inherit", "claude-fixture-1"]
+            .map(|name| (name.to_owned(), anthropic("chosen")))
+            .into(),
+        ..Sources::default()
+    };
+    for name in known.models.keys() {
+        assert_eq!(import(&known, name).unwrap(), pinned("chosen"), "{name}");
+    }
+    // Claude Code documents its names in lowercase. `best` and `opusplan`
+    // are names for a session and not for an agent.
+    for name in ["sonnet", "Opus", "Inherit", "best", "opusplan", "other-1"] {
+        let error = import(&known, name).unwrap_err();
+        assert!(
+            matches!(&error, ClaudeImportError::Model(refused) if refused == name),
+            "{name}: {error:?}"
+        );
+    }
 }
 
 #[test]

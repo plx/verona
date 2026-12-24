@@ -731,7 +731,11 @@ fn block_events(index: BlockIndex, block: ContentBlock, chunking: Chunking) -> V
                     .into_iter()
                     .map(|citation| Delta::Citation { citation }),
             );
-            streamed(index, TextBlock::default().into(), deltas)
+            let start = TextBlock {
+                native: text.native,
+                ..TextBlock::default()
+            };
+            streamed(index, start.into(), deltas)
         }
         ContentBlock::Reasoning(reasoning) => {
             // A signature or encrypted state that is present but empty has no
@@ -1441,7 +1445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn text_keeps_its_citations() {
+    async fn text_keeps_its_citations_and_native_fields() {
         let citation = Citation {
             target: CitationTarget::Url {
                 url: "https://example.com/".into(),
@@ -1453,6 +1457,10 @@ mod tests {
         let block = TextBlock {
             text: "See the example.".into(),
             citations: vec![citation],
+            native: Some(verona_content::block::NativePayload {
+                provider: "fixture".into(),
+                value: serde_json::json!({"phase":"commentary"}),
+            }),
         };
         let provider = one(Turn::new().block(block.clone()));
         let response = respond(&provider, &request()).await.expect("ok");

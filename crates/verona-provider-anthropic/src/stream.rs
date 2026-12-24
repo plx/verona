@@ -859,6 +859,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                         .into_iter()
                         .map(citation)
                         .collect(),
+                    native: None,
                 }
                 .into(),
                 accepts: Accepts::Text,

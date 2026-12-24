@@ -40,7 +40,8 @@ to `verona-commands`.
   that `validate_namespace` refuses (#767).
 - Precedence is fixed. A built-in command beats a file and the first file
   wins; the others stay in `shadowed`. Within a scope a native agent
-  profile beats a Claude one, and project beats personal. A rejected file
+  profile beats a Claude one, and project beats personal. Project agent
+  directories come closest to the working directory first. A rejected file
   stays in the report's problems with its path, never dropped.
 - Every file that discovery reads is a regular file whose canonical path
   `PathBoundary` (`crates/verona-config/src/boundary.rs`) found inside the

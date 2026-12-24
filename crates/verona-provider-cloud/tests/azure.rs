@@ -234,7 +234,7 @@ fn check_replay(server: &MockServer, client: &Azure, response: DecodedResponse) 
         wire["input"][2]["content"],
         json!([{"type":"output_text","text":"42"}])
     );
-    assert_eq!(original.adapter.version, "1-responses-2");
+    assert_eq!(original.adapter.version, "1-responses-3");
     let omitted = |prepared: LoweredRequest| {
         assert!(
             prepared

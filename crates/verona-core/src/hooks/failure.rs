@@ -123,7 +123,7 @@ impl FailureKind {
             HandlerError::TimedOut(_) => Self::TimedOut,
             HandlerError::Cancelled(_) => Self::Cancelled,
             HandlerError::NoExitCode(_) => Self::NoExitCode,
-            HandlerError::ExitCode(code) => Self::Exited(*code),
+            HandlerError::ExitCode { code, .. } => Self::Exited(*code),
             HandlerError::Status(status) => Self::HttpStatus(*status),
             HandlerError::Request(error) => Self::of_request(error),
             HandlerError::Process { .. }
