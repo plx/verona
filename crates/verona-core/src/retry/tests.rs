@@ -1,6 +1,7 @@
 //! Scripted transport retry, provider selection, steering, and replay. Owned by #112.
 
 mod omitted;
+mod removed;
 
 use std::sync::Arc;
 

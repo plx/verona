@@ -45,7 +45,10 @@ table are in the [root glossary](../../GLOSSARY.md).
   the provider reported and returns a `Reconciliation`, whose `margin` is an
   inclusive tolerance in tokens. `InputEstimate::calibrate` applies a previous
   reconciliation's overhead once, and only when provider, model, tokenizer
-  family and preamble override match. For an auxiliary request the flattened
+  family and preamble override match. The caller says how much of the new
+  baseline the previous request held too. If the overhead is negative, that
+  part counts as its own baseline or as the whole reported input, whichever is
+  less, and the rest counts in full. For an auxiliary request the flattened
   `preamble_override` field holds a [`PreambleDigest`](../../GLOSSARY.md#digests)
   in the `blake3:` form. Ordinary requests omit it. A malformed field
   makes the observation ineligible for calibration.

@@ -22,6 +22,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `InputEstimate::at_baseline` or a conversion that
   `crates/verona-types/src/tokens.rs` lists, never through `get()` and
   `new()`. Keep `adjusted` private.
+- A negative overhead must not outlive the content that can have caused it.
+  Pass to `calibrate` as `kept` only what the sampled request held too. A
+  value that is too large makes the estimate too low.
 - `InputEstimate` and `Reconciliation` keep a serde form older journals
   read. Omit `preamble_override` for ordinary requests. Auxiliary requests
   use a prefixed `PreambleDigest` from `crates/verona-tokens/src/endpoint.rs`.

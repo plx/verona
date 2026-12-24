@@ -977,7 +977,10 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestCosts {
     entries: BTreeMap<EntryId, BaselineTokens>,
-    fixed: BaselineTokens,
+    /// Items that are charged to no entry.
+    other: BaselineTokens,
+    /// The preamble and the request's own framing.
+    preamble: BaselineTokens,
 }
 
 impl RequestCosts {
@@ -989,7 +992,22 @@ impl RequestCosts {
         self.entries
             .values()
             .copied()
-            .fold(self.fixed, BaselineTokens::saturating_add)
+            .fold(self.fixed(), BaselineTokens::saturating_add)
+    }
+
+    /// The part of the total that an earlier request with the same preamble
+    /// held too: the preamble, the framing and the entries that `held` accepts.
+    /// An item that names no entry counts as new.
+    pub(crate) fn kept_tokens(&self, mut held: impl FnMut(EntryId) -> bool) -> BaselineTokens {
+        self.entries
+            .iter()
+            .filter(|(entry, _)| held(**entry))
+            .map(|(_, tokens)| *tokens)
+            .fold(self.preamble, BaselineTokens::saturating_add)
+    }
+
+    fn fixed(&self) -> BaselineTokens {
+        self.preamble.saturating_add(self.other)
     }
 
     /// Estimates one materialized item's baseline token cost including
@@ -1033,7 +1051,7 @@ impl RequestCosts {
     ) -> Self {
         let text = |text: &str| estimator.count_text(text).tokens;
         let json = |value: &Value| text(&value.to_string());
-        let mut fixed = request
+        let mut preamble = request
             .preamble
             .system
             .iter()
@@ -1053,8 +1071,9 @@ impl RequestCosts {
                     .saturating_add(json(input_schema)),
                 ToolSpec::Native { definition, .. } => json(definition),
             };
-            fixed = fixed.saturating_add(tokens);
+            preamble = preamble.saturating_add(tokens);
         }
+        let mut other = BaselineTokens::ZERO;
         let mut entries: BTreeMap<EntryId, BaselineTokens> = BTreeMap::new();
         for item in &request.items {
             let tokens = Self::sent_tokens(item, omitted, estimator);
@@ -1063,10 +1082,14 @@ impl RequestCosts {
                     let total = entries.entry(entry).or_default();
                     *total = total.saturating_add(tokens);
                 }
-                None => fixed = fixed.saturating_add(tokens),
+                None => other = other.saturating_add(tokens),
             }
         }
-        Self { entries, fixed }
+        Self {
+            entries,
+            other,
+            preamble,
+        }
     }
 }
 
@@ -1085,7 +1108,7 @@ impl TokenCosts for RequestCosts {
     }
 
     fn fixed_tokens(&self) -> u64 {
-        self.fixed.as_uncalibrated_billed().get()
+        self.fixed().as_uncalibrated_billed().get()
     }
 }
 
@@ -1312,7 +1335,7 @@ impl<H: PrepareHooks> PrepareHooks for ContextFit<'_, H> {
                 if live.contains(source) {
                     true
                 } else {
-                    costs.fixed = costs.fixed.saturating_add(*tokens);
+                    costs.other = costs.other.saturating_add(*tokens);
                     false
                 }
             });
@@ -3177,6 +3200,33 @@ mod tests {
         assert_eq!(
             verona_model::pressure::estimate(&fixture.path, &costs),
             OPEN_SCOPE_TOKENS
+        );
+    }
+
+    #[test]
+    fn the_kept_part_is_the_preamble_and_the_entries_that_were_held() {
+        let ids = SequentialIdGen::new();
+        let [held, new]: [EntryId; 2] = [ids.next_id(), ids.next_id()];
+        let mut request = CanonicalRequest::new("scripted-model");
+        let system = SystemBlock::new("system", "Be brief.");
+        request.preamble.system.push(system);
+        // A web page names no entry, and each summary has another one.
+        for source in [entry_source(held), entry_source(new), "page".into()] {
+            let item = Item::text(Role::User, "12345");
+            request.items.push(RequestItem::new(source, item));
+        }
+        let omitted = OmittedBlocks::default();
+        let costs = RequestCosts::count(&request, &omitted, &PerChar::default());
+        let preamble = BaselineTokens::new(REQUEST_OVERHEAD_TOKENS + 9);
+        assert_eq!(costs.kept_tokens(|_| false), preamble);
+        let item = BaselineTokens::new(M + 5);
+        assert_eq!(
+            costs.kept_tokens(|entry| entry == held),
+            preamble.saturating_add(item)
+        );
+        assert_eq!(
+            costs.total_tokens(),
+            preamble.saturating_add([item; 3].into_iter().sum())
         );
     }
 

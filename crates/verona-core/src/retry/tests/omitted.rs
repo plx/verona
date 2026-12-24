@@ -80,6 +80,17 @@ fn session(
     gpt: Vec<Turn>,
     tools: impl FnOnce(LoopSetup) -> LoopSetup,
 ) -> AgentLoop {
+    session_with_limit(300_000, claude, gpt, tools)
+}
+
+/// A [`session`] in which Claude accepts `limit` input tokens. Claude also
+/// writes the summary of a compaction.
+pub(super) fn session_with_limit(
+    limit: u64,
+    claude: Vec<Turn>,
+    gpt: Vec<Turn>,
+    tools: impl FnOnce(LoopSetup) -> LoopSetup,
+) -> AgentLoop {
     let native = |wire, turns| {
         Arc::new(Native {
             wire,
@@ -91,7 +102,7 @@ fn session(
     let gpt = native(Box::new(OpenAiClient::new().unwrap()), gpt);
     let model = |input: u64| json!({"tool_call":true,"limit":{"input":input,"context":400_000,"output":4096}});
     let catalog = json!({
-        "anthropic":{"models":{CLAUDE:model(300_000)}},
+        "anthropic":{"models":{CLAUDE:model(limit)}},
         "openai":{"models":{GPT:model(GPT_LIMIT)}},
     });
     let mut providers = RoleProviders::new(from_models_dev_value(catalog, None).unwrap());
@@ -100,9 +111,12 @@ fn session(
     let config = Loader::new()
         .defaults(toml::toml! {
             [roles.main]
+            [roles.compaction]
             [providers.priority]
             global = ["anthropic", "openai"]
             [providers.anthropic.roles.main]
+            model = "claude-opus-4-8"
+            [providers.anthropic.roles.compaction]
             model = "claude-opus-4-8"
             [providers.openai.roles.main]
             model = "gpt-5.4-mini"
@@ -214,7 +228,7 @@ fn search(provider: &str) -> [ContentBlock; 2] {
 
 /// An answer that `provider` searched for, or the same answer without the
 /// search.
-fn answer(searched: Option<&str>) -> Turn {
+pub(super) fn answer(searched: Option<&str>) -> Turn {
     searched
         .into_iter()
         .flat_map(search)
@@ -234,7 +248,7 @@ async fn ask(agent: &mut AgentLoop) -> InvocationId {
     id
 }
 
-fn reconciled(agent: &AgentLoop, id: InvocationId) -> Reconciliation {
+pub(super) fn reconciled(agent: &AgentLoop, id: InvocationId) -> Reconciliation {
     let [attempt] = &attempts(agent.session(), id)[..] else {
         panic!("expected one attempt");
     };
@@ -352,7 +366,7 @@ async fn a_search_counts_only_while_the_provider_that_ran_it_answers() {
 }
 
 /// The recorded cost of each transition that has one.
-fn rebilled(agent: &AgentLoop) -> Vec<u64> {
+pub(super) fn rebilled(agent: &AgentLoop) -> Vec<u64> {
     let session = agent.session();
     let events = session
         .env()
