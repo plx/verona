@@ -9,7 +9,7 @@ use verona_script::{
     tools::{BROWSE, RUN},
 };
 
-const LIMITS: Limits = Limits {
+pub(super) const LIMITS: Limits = Limits {
     memory_bytes: 32 * 1024 * 1024,
     recursion_depth: 64,
     host_calls: 10,
