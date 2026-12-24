@@ -264,7 +264,10 @@ These rules are the same for every provider, but a provider can give a code, a m
 Set `VERONA_LOG=verona_provider=debug,verona_provider_anthropic=debug`
 to follow retries and Anthropic Messages requests. Retry events report
 the attempt number, the delay in nanoseconds and its source, or the
-reason for stopping. A partial server-sent event gets a separate diagnostic.
+reason for stopping. When Verona knows that another attempt cannot help,
+such as after a spent quota, the reason is `NotRetryable`. When a tool
+call's own time limit stops its request, there is no such event. A
+partial server-sent event gets a separate diagnostic.
 
 Messages diagnostics show the fixed `v1/messages` operation, a reviewed
 model label or `unknown`, the HTTP status when available and a failure

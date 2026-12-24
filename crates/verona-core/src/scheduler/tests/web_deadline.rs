@@ -9,6 +9,7 @@ use verona_types::BilledTokens;
 
 use super::*;
 use crate::controls::read_object;
+use crate::diagnostics::tests::observe_retries;
 use crate::r#loop::{FailureRecord, ToolDeadline};
 use crate::retry::{TransportAttempt, TransportOutcome};
 use crate::roles::RoleProviders;
@@ -170,7 +171,10 @@ async fn global_deadline_preserves_known_usage_from_a_stalled_summary() {
         .tokens(11, 3)
         .delay(Duration::from_secs(30))
         .text("Tuesday");
+    let check = observe_retries();
     let (failure, outcome) = times_out(delayed, |config| config.timeout = LIMIT).await;
+    // The deadline is the tool call's, so nobody gave up on the provider.
+    check(&[], &[]);
     assert!(matches!(outcome, TransportOutcome::GaveUp { .. }));
     let usage = failure.partial.unwrap().usage;
     assert_eq!(usage.input_tokens, Some(BilledTokens::new(11)));

@@ -1,4 +1,5 @@
-//! Follow the same provider request ID through a retry and a failed resume (#1077).
+//! Follow the same provider request ID through a retry and a failed resume
+//! (#1077), and say why the engine sends no retry (#1438).
 
 use super::*;
 
@@ -38,15 +39,43 @@ fn decisions(log: &str) -> Vec<Value> {
         .collect()
 }
 
+/// An error reply of the Messages API.
+fn error(status: u16, kind: &str, message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_json(json!({
+        "type": "error", "error": {"type": kind, "message": message}
+    }))
+}
+
+#[tokio::test]
+async fn a_spent_quota_logs_why_no_retry_follows_and_keeps_the_provider_text_out() {
+    let fixture = Fixture::new();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(error(402, "billing_error", "private-balance"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let output = capture(
+        fixture.command(&server.uri()).arg("private-question"),
+        "quota.jsonl",
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1));
+    let shown = String::from_utf8(output.stderr).unwrap();
+    assert!(shown.contains("private-balance"), "{shown}");
+    let log = checked_log(&fixture, "quota.jsonl");
+    assert!(!log.contains("billing_error"), "{log}");
+    assert_eq!(
+        decisions(&log),
+        [json!({"message": "attempt failed, giving up", "attempt": 1, "reason": "NotRetryable"})]
+    );
+}
+
 #[tokio::test]
 async fn retries_share_a_tag_but_resume_starts_fresh_and_keeps_error_detail_out_of_logs() {
     let fixture = Fixture::new();
     let server = MockServer::start().await;
-    let error = |status, kind, message| {
-        ResponseTemplate::new(status).set_body_json(json!({
-            "type": "error", "error": {"type": kind, "message": message}
-        }))
-    };
     for reply in [
         error(429, "rate_limit_error", "private-backoff").insert_header("retry-after", "0"),
         ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"),

@@ -8,9 +8,10 @@
 //! [`RetrySchedule::after_failure`] what to do. The answer is a wait before
 //! the next attempt, or the reason to stop: the error is not [`Retryable`],
 //! the attempts ran out, output has reached the caller, or the server asked
-//! for too long a wait. The wait is the server's `retry-after` hint when there
-//! is one, and otherwise an exponential backoff with jitter computed by
-//! [`backon`].
+//! for too long a wait. When the caller knows more than the error's class says
+//! and stops by itself, it calls [`RetrySchedule::give_up`]. The wait is the
+//! server's `retry-after` hint when there is one, and otherwise an exponential
+//! backoff with jitter computed by [`backon`].
 //!
 //! The schedule logs each decision. It neither sends nor sleeps, and it
 //! records nothing, so the engine journals each attempt. The numbers in a
@@ -161,9 +162,26 @@ impl RetrySchedule<'_> {
         error: &E,
         output_delivered: bool,
     ) -> Result<(Duration, DelaySource), GiveUpReason> {
+        let decision = self.decide(error, output_delivered);
+        self.log_decision(decision);
+        decision
+    }
+
+    /// Ends the schedule after a failure of the provider that the caller will
+    /// not retry, whatever [`Retryable`] says, such as a spent quota. Logs the
+    /// decision as [`Self::after_failure`] does, so that the log says why the
+    /// attempts ended. A failure that is not the provider's, such as the
+    /// caller's own deadline, needs no call.
+    pub fn give_up(&mut self) -> GiveUpReason {
+        let reason = GiveUpReason::NotRetryable;
+        self.log_decision(Err(reason));
+        reason
+    }
+
+    /// Counts the failed attempt and logs what was decided about it.
+    fn log_decision(&mut self, decision: Result<(Duration, DelaySource), GiveUpReason>) {
         self.failures = self.failures.saturating_add(1);
         let attempt = self.failures;
-        let decision = self.decide(error, output_delivered);
         match decision {
             // The caller can still stop, for example at its own deadline.
             Ok((delay, source)) => {
@@ -173,7 +191,6 @@ impl RetrySchedule<'_> {
                 verona_log::debug!("attempt failed, giving up"; attempt, reason);
             }
         }
-        decision
     }
 
     fn decide<E: Retryable>(
@@ -318,6 +335,15 @@ mod tests {
             decisions(&fast(), [(permanent, false)]),
             [Err(GiveUpReason::NotRetryable)]
         );
+    }
+
+    #[test]
+    fn a_caller_that_gives_up_counts_the_attempt() {
+        let policy = fast();
+        let mut schedule = policy.schedule();
+        assert!(schedule.after_failure(&TRANSIENT, false).is_ok());
+        assert_eq!(schedule.give_up(), GiveUpReason::NotRetryable);
+        assert_eq!(schedule.failures, 2);
     }
 
     #[test]

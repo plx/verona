@@ -17,16 +17,18 @@ use verona_provider::adapter::{
     Capabilities, Credentials, ProviderAdapter, ProviderStream, WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError};
+use verona_provider::event::{Delta, ProviderEvent};
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
 use verona_testkit::golden::FIXTURE_EPOCH_MILLIS;
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
-use verona_types::ModelId;
 use verona_types::time::{Clock, ManualClock};
+use verona_types::{BlockIndex, ModelId};
 
 use super::*;
 use crate::controls::read_object;
+use crate::diagnostics::tests::{not_retryable, observe_retries};
 use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
 use crate::prepare::{FrozenModelConfig, ModelConfig, RequestPreamble};
 use crate::roles::{RecordedResolution, RoleProviders};
@@ -845,6 +847,36 @@ async fn concurrent_sessions_share_health_only_for_the_same_transport_registrati
 }
 
 #[tokio::test]
+async fn an_answer_that_breaks_off_or_breaks_the_contract_logs_why_the_engine_gives_up() {
+    let unknown = ProviderEvent::BlockDelta {
+        index: BlockIndex::new(7),
+        delta: Delta::Text {
+            text: "synthetic-private".into(),
+        },
+    };
+    for (turn, shown) in [
+        (
+            Turn::new().text("synthetic-private").without_stop(),
+            "the response ended before it was complete",
+        ),
+        (
+            Turn::new().event(unknown),
+            "the response stream broke its contract",
+        ),
+    ] {
+        let mut h = harness(vec![turn], vec![]);
+        let check = observe_retries();
+        let error = h.agent.run().await.unwrap_err();
+        check(&[not_retryable(1)], &["synthetic-private"]);
+        let LoopError::Invocation { reason, .. } = &error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(reason.to_string(), shown);
+        assert_eq!(h.first.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn explicit_account_quota_failures_switch_provider_without_retrying_the_same_account() {
     let detail = |status, code: &str| ErrorDetail {
         status: Some(status),
@@ -860,8 +892,11 @@ async fn explicit_account_quota_failures_switch_provider_without_retrying_the_sa
             should_retry: None,
         },
     ] {
+        let code = error.detail().unwrap().code.clone().unwrap();
         let mut h = harness(vec![Turn::error(error)], vec![Turn::new().text("backup")]);
+        let check = observe_retries();
         let outcome = h.agent.run().await.unwrap();
+        check(&[not_retryable(1)], &["limit reached", &code]);
         assert_eq!(outcome.invocations.len(), 2);
         assert_eq!(h.first.requests().len(), 1);
         let attempts = attempts(h.agent.session(), outcome.invocations[0]);
