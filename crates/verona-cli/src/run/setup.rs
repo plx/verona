@@ -387,8 +387,15 @@ impl Loaded {
             recorded,
             chat,
             aliases,
-            providers,
+            mut providers,
         } = self;
+        if matches!(checkout.launch, Launch::Server) {
+            // A turn can meet a missing key long after this load, and an open
+            // session keeps the providers that it has (#1337).
+            providers
+                .registry
+                .advise_unavailable("restart `verona serve` after you fix this");
+        }
         let selected = providers
             .registry
             .get(&selection.provider)
