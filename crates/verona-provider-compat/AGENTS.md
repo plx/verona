@@ -27,7 +27,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   original inline media profile for unknown models and for Vertex.
 - Status fallbacks and malformed-stream errors come from `verona-provider`.
 - A change in lowered bytes bumps that adapter's version, including
-  `open-responses-v2` when OpenAI's `lower_for` changes. Bump
+  `open-responses-v3` when OpenAI's `lower_for` changes. Bump
   `gemini::ADAPTER_VERSION` for native Google and
   `gemini::LOWER_REQUEST_VERSION` for `gemini::lower_request`.
 - The request caps are `BilledTokens`. Fill Gemini's `maxOutputTokens` and

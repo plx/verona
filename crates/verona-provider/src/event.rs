@@ -76,6 +76,17 @@ pub enum ProviderEvent {
         /// Complete provider-tagged native item.
         payload: NativePayload,
     },
+    /// The provider's fields for a text block, when they arrive after the
+    /// block started. A block that starts with them needs no such event. It may
+    /// come after the block stopped, but before the response stops. It never
+    /// reopens the block or changes its text.
+    TextMetadata {
+        /// Index of the text block.
+        index: BlockIndex,
+        /// The complete new value of the block's
+        /// [`native`](verona_content::block::TextBlock::native) field.
+        payload: NativePayload,
+    },
     /// Token counts so far.
     Usage(Usage),
     /// The response is complete.
@@ -97,6 +108,7 @@ impl ProviderEvent {
             Self::BlockDelta { .. } => "block_delta",
             Self::BlockStop { .. } => "block_stop",
             Self::ReasoningMetadata { .. } => "reasoning_metadata",
+            Self::TextMetadata { .. } => "text_metadata",
             Self::Usage(_) => "usage",
             Self::Stop { .. } => "stop",
             Self::Passthrough(_) => "passthrough",
@@ -477,20 +489,30 @@ impl ResponseAccumulator {
                 finish_block(block, slot);
                 slot.stopped = true;
             }
-            ProviderEvent::ReasoningMetadata { index, payload } => {
+            ProviderEvent::ReasoningMetadata { index, payload }
+            | ProviderEvent::TextMetadata { index, payload } => {
                 let block = self
                     .response
                     .blocks
                     .get_mut(index.position())
                     .ok_or(EventSequenceError::UnknownBlock { index: *index })?;
-                let ContentBlock::Reasoning(reasoning) = block else {
-                    return Err(EventSequenceError::DeltaMismatch {
-                        index: *index,
-                        delta: event.kind(),
-                        block: block.kind(),
-                    });
+                let native = match (event, &mut *block) {
+                    (
+                        ProviderEvent::ReasoningMetadata { .. },
+                        ContentBlock::Reasoning(reasoning),
+                    ) => &mut reasoning.native,
+                    (ProviderEvent::TextMetadata { .. }, ContentBlock::Text(text)) => {
+                        &mut text.native
+                    }
+                    _ => {
+                        return Err(EventSequenceError::DeltaMismatch {
+                            index: *index,
+                            delta: event.kind(),
+                            block: block.kind(),
+                        });
+                    }
                 };
-                reasoning.native = Some(payload.clone());
+                *native = Some(payload.clone());
             }
             ProviderEvent::Usage(usage) => self.response.usage.merge(usage),
             ProviderEvent::Stop { reason } => {
@@ -804,6 +826,7 @@ mod tests {
                 TextBlock {
                     text: "See this.".into(),
                     citations: vec![citation()],
+                    ..TextBlock::default()
                 }
                 .into(),
                 ToolCallBlock::new("c1", "read", json!({"path": "a.rs"})).into(),
@@ -948,6 +971,52 @@ mod tests {
     }
 
     #[test]
+    fn text_metadata_reaches_a_finished_block_and_no_other_kind() {
+        let payload = NativePayload {
+            provider: "openai".into(),
+            value: json!({"phase": "commentary"}),
+        };
+        let metadata = |index| ProviderEvent::TextMetadata {
+            index: at(index),
+            payload: payload.clone(),
+        };
+        let mut accumulator = ResponseAccumulator::new();
+        for event in [
+            start(0, TextBlock::new("Looking.")),
+            stop(0),
+            metadata(0),
+            start(1, ReasoningBlock::default()),
+        ] {
+            accumulator.apply(&event).expect("valid event");
+        }
+        assert_eq!(
+            accumulator.apply(&metadata(1)),
+            Err(EventSequenceError::DeltaMismatch {
+                index: at(1),
+                delta: "text_metadata",
+                block: "reasoning",
+            })
+        );
+        assert_eq!(
+            accumulator.apply(&metadata(2)),
+            Err(EventSequenceError::UnknownBlock { index: at(2) })
+        );
+        let response = accumulator.finish();
+        assert_eq!(response.incomplete, [at(1)]);
+        assert_eq!(
+            response.blocks,
+            [
+                TextBlock {
+                    native: Some(payload),
+                    ..TextBlock::new("Looking.")
+                }
+                .into(),
+                ReasoningBlock::default().into(),
+            ]
+        );
+    }
+
+    #[test]
     fn an_interrupted_stream_keeps_what_arrived() {
         let events = full_stream();
         // Cut the stream inside the tool call's arguments.
@@ -967,6 +1036,7 @@ mod tests {
             TextBlock {
                 text: "See this.".into(),
                 citations: vec![citation()],
+                ..TextBlock::default()
             }
             .into()
         );
