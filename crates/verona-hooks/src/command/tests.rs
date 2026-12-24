@@ -151,6 +151,78 @@ fn stop_replies_respect_explicit_termination_and_pass_feedback() {
     );
 }
 
+/// What interpreters write when the script does not exist.
+const MISSING: [&str; 4] = [
+    "python3: can't open file '/hooks/stop.py': [Errno 2] No such file or directory",
+    "sh: 0: cannot open stop.sh: No such file",
+    "Can't open perl script \"stop.pl\"",
+    "NO SUCH FILE",
+];
+
+#[test]
+fn a_stop_command_without_its_script_fails_and_does_not_ask_for_a_turn() {
+    for stderr in MISSING {
+        for stdout in ["", " \n"] {
+            let run = output::decode(CommandEvent::Stop, 2, stdout, stderr);
+            assert!(
+                matches!(run, Err(HandlerError::MissingScript)),
+                "{stdout:?} {stderr:?}: {run:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stop_command_that_refuses_with_exit_2_asks_for_a_turn() {
+    let reply = json!({"decision":"block", "reason":"No such file: notes.md"}).to_string();
+    for (stdout, stderr, reason) in [
+        ("", "Add the file first.", "Add the file first."),
+        ("", "", "Command hook refused the action."),
+        // Anything on stdout shows that a script ran.
+        (&reply, MISSING[0], "No such file: notes.md"),
+        ("{}", MISSING[0], MISSING[0]),
+        ("{not JSON}", MISSING[0], MISSING[0]),
+        ("Checked.", MISSING[0], MISSING[0]),
+    ] {
+        assert_eq!(
+            output::decode(CommandEvent::Stop, 2, stdout, stderr).unwrap(),
+            Outcome::RequireContinuation {
+                reason: reason.into()
+            },
+            "{stdout:?} {stderr:?}"
+        );
+    }
+}
+
+/// Claude Code has the exception only where exit 2 asks for more work.
+#[test]
+fn exit_2_without_a_script_keeps_its_meaning_at_the_other_events() {
+    for stderr in MISSING {
+        let decode = |event| output::decode(event, 2, "", stderr);
+        assert_eq!(
+            decode(CommandEvent::PreToolUse).unwrap(),
+            Outcome::Block {
+                reason: stderr.into()
+            }
+        );
+        for event in [CommandEvent::PostToolUse, CommandEvent::PostToolUseFailure] {
+            assert_eq!(
+                decode(event).unwrap(),
+                Outcome::AddContext {
+                    text: stderr.into()
+                }
+            );
+        }
+        for event in [
+            CommandEvent::SessionStart,
+            CommandEvent::UserPromptSubmit,
+            CommandEvent::SessionEnd,
+        ] {
+            assert!(matches!(decode(event), Err(HandlerError::Observed)));
+        }
+    }
+}
+
 fn spec(case: &str) -> CommandSpec {
     CommandSpec::program(
         "python3",
