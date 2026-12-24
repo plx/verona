@@ -51,6 +51,17 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     f
 }
 
+/// Puts the compaction role on a model that another tokenizer counts.
+fn use_older_compaction_model(f: &Fixture) {
+    let config = f.root.join("home/config");
+    std::fs::create_dir_all(&config).expect("create fixture configuration");
+    std::fs::write(
+        config.join("config.toml"),
+        "[providers.anthropic.roles.compaction]\nmodel='claude-sonnet-4-6'\n",
+    )
+    .expect("choose an older model for the handoff");
+}
+
 fn scripted_turn(n: usize) -> String {
     match n {
         0 => historical_response(4_000),
@@ -437,13 +448,7 @@ async fn a_rejected_summary_is_absent_from_the_plain_text_reply() {
 
 async fn rejected_summary(json_output: bool) {
     let f = fixture(200_000);
-    let config = f.root.join("home/config");
-    std::fs::create_dir_all(&config).expect("create fixture configuration");
-    std::fs::write(
-        config.join("config.toml"),
-        "[providers.anthropic.roles.compaction]\nmodel='claude-sonnet-4-6'\n",
-    )
-    .expect("choose an older model for the handoff");
+    use_older_compaction_model(&f);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -524,6 +529,7 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
     use verona_protocol::event::{Durable, InvocationOutcome, OutputPart};
 
     let f = fixture(200_000);
+    use_older_compaction_model(&f);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     // The same interrupted bytes first belong to a handoff, then to the person.
@@ -585,6 +591,9 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
         assert_eq!(value["status"], status, "{value}");
         assert_eq!(value["text"], "Hello.");
     }
+    // A conversation on this role is no handoff, so its own model counts (#1395).
+    let context = f.context(&server.uri()).await;
+    assert_eq!(context["estimator"], "ctok-0.1.3-v3");
 }
 
 #[tokio::test]
