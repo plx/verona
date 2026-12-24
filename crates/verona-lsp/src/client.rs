@@ -460,6 +460,10 @@ impl Client {
         ready: impl Fn(&Activity) -> Option<T>,
     ) -> Result<T, ClientError> {
         let mut events = self.activity.subscribe();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with what it was for"
+        )]
         timeout(self.limit, async {
             loop {
                 let deadline = {
@@ -478,6 +482,10 @@ impl Client {
                         .checked_add(quiet)
                         .filter(|at| a.active.is_empty() && *at > now)
                 };
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a closed channel's error says only that, and `closed` gives the reason that the connection recorded"
+                )]
                 if let Some(deadline) = deadline {
                     tokio::select! {
                         changed = events.changed() => changed.map_err(|_| self.connection.closed())?,
@@ -503,6 +511,10 @@ impl Client {
     pub async fn shutdown(mut self) -> Result<(), ClientError> {
         self.request::<lsp_types::request::Shutdown>(()).await?;
         self.notify::<lsp_types::notification::Exit>(())?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with what it was for"
+        )]
         let status = timeout(self.limit, self.child.wait())
             .await
             .map_err(|_| ClientError::Timeout("exit"))??;

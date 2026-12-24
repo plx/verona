@@ -96,6 +96,9 @@ impl Report {
 /// [`EditDiagnostics::before`] and [`EditDiagnostics::after`] return `Ok(None)`.
 #[derive(Debug, thiserror::Error)]
 pub enum CollectionError {
+    /// Whether a server handles the file could not be found out.
+    #[error("could not find out whether a language server handles the file")]
+    Route(#[source] ManagerError),
     /// The file's metadata could not be read.
     #[error("could not read the file's metadata")]
     Metadata(#[source] std::io::Error),
@@ -148,12 +151,17 @@ impl EditDiagnostics {
     /// an empty baseline.
     ///
     /// # Errors
-    /// Reports why a file that expects a report has no baseline: an unreadable
-    /// file, a server that could not start, accept the document or publish its
-    /// diagnostics, or the configured deadline. `Ok(None)` means no report is
-    /// expected; [`CollectionError`] lists those cases.
+    /// Reports why a file that expects a report has no baseline: a path that
+    /// cannot be resolved, an unreadable file, a server that could not start,
+    /// accept the document or publish its diagnostics, or the configured
+    /// deadline. `Ok(None)` means no report is expected; [`CollectionError`]
+    /// lists those cases.
     pub async fn before(&mut self, path: PathBuf) -> Result<Option<Baseline>, CollectionError> {
-        if !self.manager.handles(&path) {
+        if !self
+            .manager
+            .handles(&path)
+            .map_err(CollectionError::Route)?
+        {
             return Ok(None);
         }
         let diagnostics = self.bounded(&path, true).await?;
@@ -184,6 +192,10 @@ impl EditDiagnostics {
         before_edit: bool,
     ) -> Result<Option<Vec<Diagnostic>>, CollectionError> {
         let deadline = self.settings.deadline();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         tokio::time::timeout(deadline, self.snapshot(path, before_edit))
             .await
             .map_err(|_| CollectionError::Timeout(deadline))?

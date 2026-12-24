@@ -5,6 +5,7 @@ use lsp_types::{
     GotoDefinitionResponse, Location, OneOf, Range, TextEdit, Uri, WorkspaceEdit,
     WorkspaceSymbolResponse, request,
 };
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use verona_tools::result::ToolError;
 
@@ -19,9 +20,13 @@ use crate::position::diagnostic_intersects;
 const LIMIT: usize = 200;
 
 async fn ask<R: request::Request>(client: &Client, params: Value) -> Result<R::Result, ToolError> {
-    let params =
-        serde_json::from_value(params).map_err(|_| ToolError::failed("Invalid LSP request."))?;
+    let params = typed(params)?;
     client.request::<R>(params).await.map_err(unavailable)
+}
+
+fn typed<T: DeserializeOwned>(params: Value) -> Result<T, ToolError> {
+    serde_json::from_value(params)
+        .map_err(|error| ToolError::failed_with_cause("Invalid LSP request.", error))
 }
 
 pub(super) async fn run(
@@ -302,4 +307,24 @@ fn preview(scope: &Scope, proposal: WorkspaceEdit) -> Result<Vec<Value>, ToolErr
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use verona_tools::result::ToolResult;
+
+    use super::*;
+
+    #[test]
+    fn a_request_that_cannot_be_built_keeps_the_cause_and_shows_a_fixed_text() {
+        let error = typed::<Range>(json!("private detail")).unwrap_err();
+        let source = error.source().expect("serde's error");
+        assert!(source.is::<serde_json::Error>(), "{source:?}");
+        assert_eq!(
+            error.into_result(),
+            ToolResult::error("Invalid LSP request.")
+        );
+    }
 }

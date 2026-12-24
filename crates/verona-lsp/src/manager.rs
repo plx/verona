@@ -24,6 +24,9 @@ pub enum ManagerError {
     /// server handles it (#791).
     #[error(transparent)]
     Path(#[from] PathViolation),
+    /// The path cannot be written as the URI that names a file to a server.
+    #[error("no URI can name {} to a language server", .0.display())]
+    Uri(PathBuf),
     /// Failed to resolve a host filesystem path or execute an installer.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -121,11 +124,16 @@ impl Manager {
     }
 
     /// Whether a path belongs to a configured root and has a recognized language.
-    /// A path that cannot be resolved does not, because no server can be found
-    /// for it. [`Self::open`] returns why.
-    #[must_use]
-    pub fn handles(&self, path: &Path) -> bool {
-        self.route(path).is_ok()
+    ///
+    /// # Errors
+    /// Reports a path that cannot be resolved or named to a server. Whether a
+    /// server handles it is then unknown, so this is not a "no" (#1361).
+    pub fn handles(&self, path: &Path) -> Result<bool, ManagerError> {
+        match self.route(path) {
+            Ok(_) => Ok(true),
+            Err(ManagerError::Unmanaged(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) async fn synchronize(
@@ -298,6 +306,10 @@ impl Manager {
                 },
             )
             .await?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a timeout's error says only that it passed, which Timeout says with what it was for"
+            )]
             timeout(self.timeout, async {
                 for (uri, doc) in &instance.documents {
                     client.reopen(uri, &doc.language, &doc.text).await?;
@@ -332,7 +344,7 @@ fn file_uri(path: &Path) -> Result<Uri, ManagerError> {
     Url::from_file_path(path)
         .ok()
         .and_then(|url| url.as_str().parse().ok())
-        .ok_or_else(|| ManagerError::Unmanaged(path.to_owned()))
+        .ok_or_else(|| ManagerError::Uri(path.to_owned()))
 }
 
 async fn executable(

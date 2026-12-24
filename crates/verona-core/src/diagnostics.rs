@@ -57,10 +57,16 @@ impl Loggable for DiagnosticFailure<'_> {
     type Policy = Rules<Public>;
 
     fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
-        use CollectionError::{Client, Metadata, Read, Synchronize, Timeout, Wait};
+        use CollectionError::{Client, Metadata, Read, Route, Synchronize, Timeout, Wait};
         out.text(match self.0 {
             Metadata(_) => "file_metadata",
             Read(_) => "file_read",
+            Route(ManagerError::Path(_))
+            | Synchronize(ManagerError::Path(_))
+            | Client(ManagerError::Path(_)) => "path_unresolved",
+            Route(ManagerError::Uri(_))
+            | Synchronize(ManagerError::Uri(_))
+            | Client(ManagerError::Uri(_)) => "path_unsupported",
             Synchronize(ManagerError::Registry(RegistryError::Missing(_)))
             | Client(ManagerError::Registry(RegistryError::Missing(_))) => {
                 "server_executable_missing"
@@ -77,7 +83,7 @@ impl Loggable for DiagnosticFailure<'_> {
                 "server_protocol_error"
             }
             Synchronize(_) => "synchronization",
-            Client(_) => "server_unavailable",
+            Route(_) | Client(_) => "server_unavailable",
             Wait(_) => "diagnostics_unsettled",
         })
     }
@@ -499,6 +505,31 @@ pub(crate) mod tests {
         check(
             &expected,
             &[TEXT, "private.diag", "disconnected", "could not decode"],
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_no_server_can_be_chosen_for_logs_what_is_wrong_with_its_path() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let root = dir.path().canonicalize().expect("resolve workspace");
+        let definitions = serde_json::from_value(
+            json!({"test":{"command":"unused","languages":{"fixture":["diag"]}}}),
+        )
+        .expect("server definition");
+        let feedback = auto_feedback(Registry::new(definitions).expect("valid registry"), &root);
+        std::fs::write(root.join("private"), "unique_file_body").expect("a regular file");
+        let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
+        for path in ["private/main.diag", "[private].diag", "private.txt"] {
+            assert!(feedback.before(root.join(path)).await.is_none());
+        }
+        // No server handles the last file, which is not a failure.
+        check(
+            &[
+                warning("before", "path_unresolved"),
+                warning("before", "path_unsupported"),
+            ],
+            &["private", "language server", &root.to_string_lossy()],
         );
     }
 

@@ -89,6 +89,45 @@ async fn unhandled_irregular_oversized_and_non_utf8_files_expect_no_report() {
     assert!(matches!(observed, Ok(None)), "{observed:?}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_path_that_cannot_be_resolved_is_a_failure_and_not_a_file_without_a_server() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+    use verona_lsp::manager::ManagerError;
+    use verona_permissions::paths::PathViolation;
+
+    let (_dir, root) = workspace();
+    let mut feedback = feedback(&root, MISSING, &[], 5000);
+    let parent = root.join("folder");
+    let file = parent.join("file.diag");
+    let mut expect = async |kind| {
+        let error = feedback.before(file.clone()).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                CollectionError::Route(ManagerError::Path(PathViolation::Unresolvable {
+                    source, ..
+                })) if source.kind() == kind
+            ),
+            "{error:?}"
+        );
+        assert!(std::error::Error::source(&error).is_some());
+    };
+    fs::write(&parent, "a regular file").unwrap();
+    expect(ErrorKind::NotADirectory).await;
+
+    fs::remove_file(&parent).unwrap();
+    fs::create_dir(&parent).unwrap();
+    fs::write(&file, "fine\n").unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root can search any directory.
+    if fs::metadata(&file).is_err() {
+        expect(ErrorKind::PermissionDenied).await;
+    }
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 #[tokio::test]
 async fn a_new_file_at_the_limit_reaches_the_server_in_full() {
     let (_dir, root) = workspace();
