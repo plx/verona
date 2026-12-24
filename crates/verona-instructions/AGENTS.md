@@ -13,21 +13,24 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- An import loads only from under its importing file's root, or from a
-  directory in `external_imports`, which only the host sets.
+- An import loads only from under its importing file's root, unless
+  `external_imports`, which only the host sets, lists the file.
 - Report every file or setting you cannot use as a `SkippedFile` with its
   reason. Today `imports::read` drops `external_imports` entries that are
   not absolute or do not canonicalize (#770).
 - Discovery walks the working directory's path components and never
   traverses the file system.
 - The cap counts content bytes and cuts the closest files first, on a UTF-8
-  boundary. No import is read past the remaining budget.
+  boundary, after `FileGate::clean` had the whole text. No import is read past
+  the remaining budget.
 - A change to what the snapshot digest covers or how it is encoded
   changes `SNAPSHOT_DIGEST_DOMAIN`. The encoding writes each file's digest
   in the `blake3:` form.
-- A later load (`InstructionLoader::load_reached`) asks its `FileGate`
-  before it opens a file, an import too, and acts on the answer alone.
-  Keep the decision out of this crate.
+- Each load asks its `FileGate` before it opens a file, an import too, and
+  acts on the answer alone. Keep the decision out of this crate, and add no
+  way to load without a gate.
+- Give the gate each path as it was found, with no link resolved below the
+  directory that the host named, and the file that an import comes from.
 
 ## Types
 

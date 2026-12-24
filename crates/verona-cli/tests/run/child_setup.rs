@@ -5,6 +5,7 @@
 
 use super::catalog_resume::resume_and_send;
 use super::search_epoch::{check, later_epochs};
+use super::startup_instructions::{check as check_instructions, plant};
 use super::{DEADLINE, Fixture, Mock, MockServer, ResponseTemplate, method, start_client, timeout};
 use crate::chat::frame;
 use crate::web_search::{completed, configure, search_tools};
@@ -530,6 +531,22 @@ async fn a_child_starts_the_same_under_run_resume_and_serve() {
         let (_, again) = project.send(Start::Resume(existing), "Go on.").await;
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].preamble(), resume[0].preamble());
+    }
+}
+
+/// Also when the parent recorded its own instructions before the files changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_goes_without_files_that_read_could_not_show_unasked() {
+    let project = Project::new(json!({"task":TASK}), vec![]).await;
+    let allow = "[[permissions.rules]]\neffect = 'allow'\ntool = { glob = 'child_*' }\n";
+    configure(&project.fixture, allow);
+    let (resumed, _) = project.send(Start::Run, "Hello.").await;
+    let outside = tempfile::tempdir().expect("create a directory");
+    plant(&project.fixture.root, outside.path());
+    for start in [Start::Run, Start::Resume(&resumed)] {
+        let (_, sent) = project.send(start, DELEGATE).await;
+        let child = sent.iter().find(|sent| sent.is_child()).expect("a child");
+        check_instructions(&child.body);
     }
 }
 

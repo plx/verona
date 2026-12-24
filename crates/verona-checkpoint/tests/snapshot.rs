@@ -920,12 +920,12 @@ fn a_restore_with_other_ignore_files_keeps_what_the_capture_excluded() {
     assert_eq!(p.read("added"), b"after");
 }
 
-/// The paths that `store` captures now, without the ignore files.
+/// The paths that `store` captures now, without the files that hold patterns.
 fn captured(store: &GitCheckpoints, empty: &Snapshot) -> Vec<String> {
     let saved = store.snapshot().unwrap();
     let paths = store.changed_paths(empty, &saved).unwrap();
     let names = paths.iter().map(|path| path.to_str().unwrap().to_owned());
-    names.filter(|path| !path.contains("ignore")).collect()
+    names.filter(|path| !path.starts_with('.')).collect()
 }
 
 /// A checkpoint leaves out what the file tools hide, also when the case or the
@@ -1090,6 +1090,196 @@ fn an_earlier_checkpoint_restores_all_but_the_files_that_are_hidden_now() {
         "{error:?}"
     );
     assert_eq!(p.read("file"), b"after");
+}
+
+/// A `!` line brings nothing back from an excluded directory, as for Git and
+/// the file tools. It does bring back a file that a pattern for files excludes.
+#[test]
+fn an_excluded_directory_excludes_everything_in_it() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    let store = p.store();
+    let empty = store.snapshot().unwrap();
+    p.write(
+        ".veronaignore",
+        "secrets/\ndrafts/*\n!*.md\n!/secrets/deep/\n!secrets/key\n",
+    );
+    p.write("secrets/tracked.md", "before");
+    git(&p.root, &["add", "."]);
+    for name in [
+        "drafts/a.md",
+        "drafts/a.txt",
+        "drafts/deep/b.md",
+        "notes.md",
+        "secrets/a.md",
+        "secrets/deep/b",
+        "secrets/key",
+        "sub/secrets/c.md",
+    ] {
+        p.write(name, "before");
+    }
+    // `drafts/*` excludes the directory `drafts/deep` too.
+    assert_eq!(captured(&store, &empty), ["drafts/a.md", "notes.md"]);
+
+    let saved = store.snapshot().unwrap();
+    for name in ["notes.md", "secrets/a.md", "secrets/tracked.md"] {
+        p.write(name, "after");
+    }
+    fs::remove_file(p.root.join("secrets/key")).unwrap();
+    p.write("secrets/added.md", "after");
+    p.write("added.md", "after");
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("notes.md"), b"before");
+    assert!(!p.root.join("added.md").exists());
+    for name in ["secrets/a.md", "secrets/tracked.md", "secrets/added.md"] {
+        assert_eq!(p.read(name), b"after", "{name}");
+    }
+    assert!(!p.root.join("secrets/key").exists());
+}
+
+/// `*/` names every directory, and the root is not one of them.
+#[test]
+fn no_pattern_excludes_the_root() {
+    for patterns in ["*/\n", "**/\n", "*/\n!plain/\n"] {
+        let p = Project::new();
+        let empty = p.store().snapshot().unwrap();
+        p.write(".veronaignore", patterns);
+        for name in ["file", "plain/file", "other/file"] {
+            p.write(name, "x");
+        }
+        let mut expected = vec!["file"];
+        if patterns.contains('!') {
+            expected.push("plain/file");
+        }
+        assert_eq!(captured(&p.store(), &empty), expected, "{patterns:?}");
+    }
+}
+
+/// Earlier versions let a `!` line bring a file back from an excluded
+/// directory, so their checkpoints can hold one. Case counted in some of them.
+#[test]
+fn an_earlier_checkpoint_restores_all_but_the_files_in_a_directory_that_is_excluded() {
+    for (patterns, ignores_case) in [
+        ("secrets/\n!*.md\n", false),
+        ("secrets/\n!*.md\n", true),
+        ("Secrets/\n!*.md\n", true),
+        // Only a version that ignored case took these.
+        ("secrets/\n!*.MD\n", true),
+        // Only a version for which case counted took these.
+        ("secrets/\n!*.md\n*.MD\n", true),
+    ] {
+        let p = Project::new();
+        p.write(".veronaignore", patterns);
+        for name in ["secrets/changed.md", "secrets/removed.md", "file"] {
+            p.write(name, "before");
+        }
+        // Without ignore files, this takes what an earlier version did.
+        let earlier = p.store().with_ignore_files(Vec::new());
+        let saved = earlier.snapshot().unwrap();
+        p.write("secrets/changed.md", "after");
+        fs::remove_file(p.root.join("secrets/removed.md")).unwrap();
+        for name in ["secrets/added.md", "secrets/key", "file", "added"] {
+            p.write(name, "after");
+        }
+        let store = p.store().case_insensitive(ignores_case);
+        store.restore(&saved).unwrap();
+        assert_eq!(p.read("file"), b"before", "{patterns:?}");
+        assert!(!p.root.join("added").exists(), "{patterns:?}");
+        // Nothing in the directory is replaced, created or removed.
+        for name in ["secrets/changed.md", "secrets/added.md", "secrets/key"] {
+            assert_eq!(p.read(name), b"after", "{patterns:?}: {name}");
+        }
+        assert!(!p.root.join("secrets/removed.md").exists(), "{patterns:?}");
+
+        if patterns.starts_with("Secrets/") {
+            // A version for which case counted took `secrets/key` too.
+            continue;
+        }
+        // No version did with these patterns. So they changed after a capture
+        // that holds it, and the restore stops.
+        let saved = earlier.snapshot().unwrap();
+        p.write("file", "after");
+        p.write("secrets/key", "later");
+        let error = store.restore(&saved).unwrap_err();
+        let key = Path::new("secrets/key");
+        assert!(
+            matches!(&error, CheckpointError::Obstructed { path } if path == key),
+            "{patterns:?}: {error:?}"
+        );
+        assert_eq!(p.read("file"), b"after", "{patterns:?}");
+    }
+}
+
+/// With `*/`, an earlier version left out the files at the root and recorded
+/// that. Its checkpoint restores none of them, and a file added since is a
+/// covered addition now.
+#[test]
+fn an_earlier_checkpoint_without_the_files_at_the_root_restores_none_of_them() {
+    let p = Project::new();
+    p.write(".veronaignore", "*/\n");
+    // This leaves out and records every file, as `*/` did.
+    p.write(".everything", "*\n");
+    p.write("file", "before");
+    p.write("sub/file", "before");
+    let earlier = vec![IgnoreFileName::new(".everything").unwrap()];
+    let saved = p.store().with_ignore_files(earlier).snapshot().unwrap();
+    for name in ["file", "added", "sub/file", "sub/added"] {
+        p.write(name, "after");
+    }
+    p.store().restore(&saved).unwrap();
+    assert!(!p.root.join("added").exists());
+    for name in ["file", "sub/file", "sub/added"] {
+        assert_eq!(p.read(name), b"after", "{name}");
+    }
+}
+
+/// In `.worktreeinclude`, a `!` line takes something back out of a directory.
+/// There, too, no line matches the root.
+#[test]
+fn an_included_directory_leaves_out_what_a_later_line_takes_out() {
+    let p = Project::new();
+    let store = p.store();
+    let empty = store.snapshot().unwrap();
+    p.write(".gitignore", "build/\n*.log\n");
+    p.write(
+        ".worktreeinclude",
+        "build/\n!build/cache/\n!*.key\nbuild/cache/keep\n",
+    );
+    for name in [
+        "build/out",
+        "build/a.key",
+        "build/cache/x",
+        "build/cache/keep",
+    ] {
+        p.write(name, "before");
+    }
+    p.write("root.log", "before");
+    p.write("sub/deep.log", "before");
+    assert_eq!(captured(&store, &empty), ["build/cache/keep", "build/out"]);
+
+    // For `*/`, an earlier version took `root.log` as well. Its checkpoint
+    // still restores that file.
+    p.write(".worktreeinclude", "*.log\n");
+    let saved = store.snapshot().unwrap();
+    p.write(".worktreeinclude", "*/\n");
+    assert_eq!(
+        captured(&store, &empty),
+        [
+            "build/a.key",
+            "build/cache/keep",
+            "build/cache/x",
+            "build/out",
+            "sub/deep.log",
+        ]
+    );
+    for name in ["root.log", "sub/deep.log", "added.log"] {
+        p.write(name, "after");
+    }
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("root.log"), b"before");
+    assert_eq!(p.read("sub/deep.log"), b"before");
+    // Nothing covers this one, so it is no covered addition.
+    assert_eq!(p.read("added.log"), b"after");
 }
 
 /// The default on a real disk. CI runs this on macOS, where Git lists a

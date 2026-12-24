@@ -799,6 +799,9 @@ The built-in file tools treat a matching path as off limits:
   change one.
 - Verona collects no diagnostics for an excluded file after an edit, and
   `lsp_diagnostics` refuses to report on one.
+- Verona does not load an excluded
+  [instruction file](configuration.md#which-instruction-files-a-session-may-load)
+  of the project.
 
 A listing ends with a notice when it left something out, so that the agent
 does not take it for complete:
@@ -1300,6 +1303,9 @@ Verona also logs each instruction file that a new session skips or cuts:
 
 - an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
   read
+- a file or import of the project that
+  [the `read` tool could not read without asking you](configuration.md#which-instruction-files-a-session-may-load),
+  such as a symbolic link to a file outside the project
 - an [`@` import](configuration.md#instruction-files-and-imports) that is
   missing, cyclic, too deep, too large or outside the allowed directories, or
   that starts with `~` when Verona has no home directory
@@ -1317,8 +1323,10 @@ loaded until it stops.
 
 The log gives the scope, `user` or `project`, and for a cut file its size and
 the bytes kept. It hides the path and the reason. Run `verona doctor` with
-the same `-C` and `-c` options to see both. An `@name` in the plain text of
-`CLAUDE.md` counts as an import. Write it in backticks if it is not one.
+the same `-C` and `-c` options to see both. For a file outside the project, it
+also says that you can allow it with `external_imports`. An `@name` in the
+plain text of `CLAUDE.md` counts as an import. Write it in backticks if it is
+not one.
 
 A session can load
 [more instruction files](configuration.md#instruction-files-in-other-directories)

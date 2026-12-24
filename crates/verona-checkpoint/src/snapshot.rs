@@ -149,8 +149,9 @@ pub trait CheckpointStore {
 
     /// Explicitly replace selected files with their saved versions and remove
     /// selected additions. This never resets the project's Git index or HEAD.
-    /// A captured file that is excluded now only because
-    /// [case is ignored](GitCheckpoints::case_insensitive) stays as it is.
+    /// A captured file that is excluded now, and that the rules of an earlier
+    /// version [did not exclude](GitCheckpoints::with_ignore_files), stays as it
+    /// is.
     ///
     /// # Errors
     /// Fails on missing objects, an excluded path in the way, or an I/O error.
@@ -216,9 +217,11 @@ impl GitCheckpoints {
     /// The names can change between a capture and its restore. A restore
     /// leaves alone what these exclude and what the ones named at capture
     /// excluded. It stops before any change when a captured file is on the disk
-    /// and excluded now, unless [only its case](Self::case_insensitive) hid
-    /// that from the capture. [`verona_config::ignore_files::checkpoints`]
-    /// reads the names from the settings.
+    /// and excluded now, unless an earlier version would have captured it. That
+    /// is so when [only its case](Self::case_insensitive) differs from the
+    /// pattern, or when a `!` pattern names it and its directory is excluded.
+    /// [`verona_config::ignore_files::checkpoints`] reads the names from the
+    /// settings.
     #[must_use]
     pub fn with_ignore_files(mut self, names: Vec<IgnoreFileName>) -> Self {
         self.ignore_files = names;
@@ -251,7 +254,7 @@ type Files = BTreeMap<CheckpointPath, Entry>;
 
 impl CheckpointStore for GitCheckpoints {
     fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
-        let selected = self.select(true)?;
+        let selected = self.select(None)?;
         let tree = self.write_tree(&selected.files)?;
         Ok(Snapshot {
             tree,

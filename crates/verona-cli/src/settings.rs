@@ -17,7 +17,9 @@ use verona_config::{
     personal::ProjectIdentity,
     schema::{INSTRUCTIONS, PERMISSIONS, SANDBOX, WEB_SEARCH},
 };
-use verona_instructions::{find_git_root, layouts::HarnessHomes};
+use verona_core::scheduler::SchedulerConfig;
+use verona_exec::env::Roots;
+use verona_instructions::{InstructionLoad, find_git_root, layouts::HarnessHomes};
 use verona_permissions::approval::ApprovalConfig;
 use verona_permissions::claude::{SettingsSource, import_rules};
 use verona_permissions::matcher::{Matcher, PathBases};
@@ -126,6 +128,28 @@ pub(crate) fn instruction_loader(
         .with_settings(instructions)
         .with_user_dir(layout.config_dir())
         .with_harness_homes(homes)
+}
+
+/// The settings that say what the model may read. A session has them, and
+/// `verona doctor` asks them which files a session would load.
+pub(crate) fn reads(rules: RuleSet, visibility: PathVisibility) -> SchedulerConfig {
+    SchedulerConfig {
+        rules,
+        visibility,
+        home: permission_home(),
+        ..SchedulerConfig::default()
+    }
+}
+
+/// Loads the instruction files that a new session in `cwd` starts with. Startup
+/// and `verona doctor` share this, so that both leave out the same files
+/// (#1385). `cwd` is the root of the session's environment.
+pub(crate) fn start_instructions(
+    loader: &verona_instructions::InstructionLoader,
+    reads: &SchedulerConfig,
+    cwd: &Path,
+) -> Result<InstructionLoad> {
+    Ok(reads.load_instructions(loader, &Roots::new(cwd)?)?)
 }
 
 pub(crate) fn working_directory(dir: Option<&Path>) -> Result<PathBuf> {

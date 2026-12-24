@@ -13,7 +13,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   on purpose: what a snapshot excludes decides what a restore leaves alone.
 - Match an ignore file with `IgnorePatterns`
   (`crates/verona-config/src/ignore_patterns.rs`), as the file tools do, so
-  that both follow one rule for case.
+  that both follow one rule for case. Never let a `!` line bring back a file in
+  an excluded directory. The property test in
+  `crates/verona-core/src/checkpoints/tests/hidden.rs` compares the two.
 
 ## Rules
 

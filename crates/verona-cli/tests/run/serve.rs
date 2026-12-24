@@ -38,6 +38,9 @@ mod search_withdrawal;
 #[cfg(unix)]
 #[path = "serve_resume.rs"]
 mod serve_resume;
+#[cfg(unix)]
+#[path = "startup_instructions.rs"]
+pub(super) mod startup_instructions;
 #[path = "telemetry/content.rs"]
 mod telemetry_content;
 #[cfg(unix)]
