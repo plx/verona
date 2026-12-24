@@ -29,9 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `Loader::overrides` once.
 - Use `EndpointParser` for HTTP endpoint flags and `OverrideParser` for
   `-c`, in the same file, so clap prints no rejected value.
-- Build Tokio runtimes only in `crates/verona-cli/src/runtime.rs`, one per
-  process. Unit tests that drive a command inject theirs. Add no
-  `block_in_place` or `Handle::block_on`.
+- Build one Tokio runtime per process. Unit tests that drive a command
+  inject theirs. Add no `Handle::block_on`.
 - Outside `serve`, resolve credentials under `runtime::Interrupt`. Read the
   terminal before it, and watch it after.
 - Errors reach `dispatch` as `anyhow::Error` and print once with

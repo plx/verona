@@ -152,6 +152,7 @@ fn invocation(
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "the function joins the thread")]
 fn commit_tool_call(
     mut writer: Writer,
     ids: &SequentialIdGen,

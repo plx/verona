@@ -986,6 +986,10 @@ impl SessionHandle {
                 let result = handle.apply(command, &place).await;
                 guard.answer(&result);
             };
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the driver outlives a client that disconnects, and SubmitGuard answers its waiters however it ends"
+            )]
             tokio::spawn(verona_log::Span::current().instrument(driver));
         } else {
             drop(place);
@@ -1232,6 +1236,10 @@ impl SessionHandle {
         // Capture the submitting worker's scope before crossing the task boundary.
         let turn = blocking::off_workers(turn);
         let inner = self.inner.clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the turn outlives the command that starts it, and the task reports how it ended through `phase`"
+        )]
         tokio::spawn(async move {
             // An error means the runtime is shutting down and dropped the turn.
             let (agent, outcome) = turn.await.unwrap_or_else(|error| (None, Err(error.into())));
@@ -1444,6 +1452,10 @@ mod submit_guard_tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the driver and checks its panic"
+    )]
     async fn a_driver_that_panics_answers_its_waiters() {
         let submissions = Arc::new(Submissions::default());
         let id = CommandId::from("command/1");

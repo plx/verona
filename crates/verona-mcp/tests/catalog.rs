@@ -137,6 +137,7 @@ async fn notification_invalidates_fresh_pages_and_failed_refresh_preserves_the_s
 // the other tasks that reading those frames woke, so a change recorded only
 // by another task would still be missing when the call returns (#897).
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+#[expect(clippy::disallowed_methods, reason = "the test awaits the call")]
 async fn a_change_sent_before_a_result_is_pending_when_the_call_returns() {
     for mode in ["public", "legacy"] {
         let dir = tempfile::tempdir().unwrap();

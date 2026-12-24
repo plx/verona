@@ -97,7 +97,7 @@ fn race(event: bool, on: bool) {
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the registration race requires a fresh process and a private test case selector"
+    reason = "the registration race requires a fresh process and a private test case selector, and the test joins its thread"
 )]
 fn each_scope_uses_its_own_filter_on_concurrent_first_use() {
     let cases = [

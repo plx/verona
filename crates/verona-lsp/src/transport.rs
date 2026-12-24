@@ -383,6 +383,10 @@ mod tests {
 
     proptest! {
         #[test]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test awaits the writer"
+        )]
         fn framed_messages_round_trip_through_fragmented_pipes(values in prop::collection::vec(".{0,64}", 1..10)) {
             let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
             runtime.block_on(async {
