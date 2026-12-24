@@ -424,9 +424,14 @@ const ON_ANTHROPIC: &str = "
 
 /// Adds an MCP server to the checkout, which has to be trusted.
 fn add_mcp_server(project: &Project) {
+    add_large_mcp_server(project, 0);
+}
+
+/// Like [`add_mcp_server`], with `extra` more tools: `n000`, `n001` and so on.
+fn add_large_mcp_server(project: &Project, extra: usize) {
     let server =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/server.py");
-    let server = json!({"command":"python3","args":[server,"legacy"]});
+    let server = json!({"command":"python3","args":[server,"legacy",extra.to_string()]});
     project.write(
         ".mcp.json",
         json!({"mcpServers":{"local":server}}).to_string(),
@@ -1081,5 +1086,29 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
         );
         let refused = skill.contains("unknown tool");
         assert_eq!(refused, denied.contains(&"load_skill"), "{denial}: {skill}");
+    }
+}
+
+/// On any window, Verona holds back what an MCP server offers beyond its first 64
+/// tools. An agent that can't load tools gets these inline too (#1328).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_agent_that_cannot_load_tools_gets_all_tools_of_a_large_server() {
+    let project = Project::new(json!({"task":TASK,"agent":"worker"}), vec![]).await;
+    project.git(&["init", "--quiet"]);
+    add_large_mcp_server(&project, 70);
+    let trust = project.command("trust").arg("--yes").output().await;
+    assert!(trust.expect("trust").status.success());
+    project.split("anthropic", "anthropic");
+    for (denial, count) in [("Edit", 64), ("tool_search", 74), ("call_tool", 74)] {
+        project.restore();
+        let agent =
+            format!("---\nname: worker\ndescription: Work\ndisallowedTools: {denial}\n---\nWork.");
+        project.write(".claude/agents/worker.md", agent);
+        let (_, sent) = project.send(Start::Run, DELEGATE).await;
+        let child = sent.iter().find(|sent| sent.is_child()).expect("a child");
+        let tools = child.tools();
+        let served = tools.iter().filter(|name| name.starts_with("mcp__local__"));
+        assert_eq!(served.count(), count, "{denial}: {tools:?}");
+        assert!(!tools.contains(&denial), "{denial}");
     }
 }

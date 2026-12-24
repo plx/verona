@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 era = sys.argv[1]
+# How many tools to list besides the four below (#1328).
+extra = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 calls = Path("methods")
 subscription = None
 with Path("starts").open("a", encoding="utf-8") as output:
@@ -62,7 +64,8 @@ for line in sys.stdin:
         continue
     elif method == "tools/list":
         if request.get("params", {}).get("cursor") == "second":
-            result = {"tools": [tool("change"), tool("hold"), tool("crash")]}
+            tools = [tool("change"), tool("hold"), tool("crash")]
+            result = {"tools": tools + [tool(f"n{index:03}") for index in range(extra)]}
         else:
             result = {"tools": [tool("echo")], "nextCursor": "second"}
     elif method == "tools/call":
