@@ -256,10 +256,11 @@ before they ask for review.
 - Each behavior the PR claims, including each failure and refusal path, has
   a test that fails without the change.
   ([#718](https://github.com/plx/verona/issues/718))
-- A `compile_fail` doctest has a compiling twin that differs only in the
-  failing line, as in `crates/verona-types/src/newtype.rs`. Stable rustdoc does
-  not check why an example fails, and CI's pinned-nightly job checks only its
-  error code. ([AGENTS.md](AGENTS.md#working-agreement), #729, #849)
+- A `compile_fail` doctest names its error code, as in `compile_fail,E0308`,
+  and has a compiling twin that differs only in the failing line, as in
+  `crates/verona-types/src/newtype.rs`. Stable rustdoc does not check why an
+  example fails, and CI's `compile-fail-codes` job, on a pinned nightly, checks
+  only its error code. ([AGENTS.md](AGENTS.md#working-agreement), #729, #849)
 - A test that needs a directory uses `tempfile`, not a new hand-written
   `TempDir`. ([#756](https://github.com/plx/verona/issues/756))
 
