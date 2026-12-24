@@ -12,6 +12,7 @@
 //!
 //! Grants do not come back. They end with their attempt (spec 12.1).
 
+use super::goals::how_to_read;
 use super::materialize::StoreMaterializer;
 use super::retry::{handles, opening_handle};
 use crate::controls::{SettingsError, read_object};
@@ -75,12 +76,16 @@ fn opened_with<'s>(
         .filter_map(|id| state.context.tree_containing(*id)?.get(*id))
 }
 
-/// The goal as the working context shows it: the brief, or the full statement
-/// when there is none (spec 6.1). The engine stores a goal as a JSON string. A
-/// host that commits a scope of its own can have stored plain text, which is
-/// shown as it is, also when it reads as a JSON string (#683).
-pub(super) fn shown_goal(s: &Session, scope: &Scope) -> Result<String, LoopError> {
-    let object = scope.shown_goal_ref();
+/// The text of a scope's goal, which `object` holds: the full statement, or
+/// what the working context shows, which is the brief if there is one (spec
+/// 6.1). The engine stores a goal as a JSON string. A host that commits a scope
+/// of its own can have stored plain text, which is shown as it is, also when it
+/// reads as a JSON string (#683).
+pub(super) fn goal_text(
+    s: &Session,
+    scope: &Scope,
+    object: ObjectRef,
+) -> Result<String, LoopError> {
     let stored = s.store().get(object.as_digest());
     let stored = stored.map_err(SettingsError::from)?;
     // The store keeps the media type of the first writer, so the engine's JSON
@@ -99,29 +104,37 @@ pub(super) fn shown_goal(s: &Session, scope: &Scope) -> Result<String, LoopError
 
 /// States the goal of an open attempt with its handle, which the content that
 /// opens an attempt shows (spec 4.4). Also returns the notice for a goal that
-/// is too large.
+/// is too large. What does not hold the full goal says how to read it, if the
+/// model can (#1363).
 fn goal(
     s: &Session,
     attempt: &ScopeAttempt,
     handle: &str,
+    readable: bool,
 ) -> Result<(NewEntry, String), LoopError> {
     let scope = scope_of(s.state(), attempt)?;
-    let form = match scope.goal_brief_ref() {
-        Some(_) => "Its goal in brief",
-        None => "Its goal",
+    let how = if readable {
+        format!(" {}", how_to_read(handle))
+    } else {
+        String::new()
     };
+    let form = match scope.goal_brief_ref() {
+        Some(_) => format!("{how} Its goal in brief"),
+        None => " Its goal".to_owned(),
+    };
+    let object = scope.shown_goal_ref();
     let text = format!(
-        "Attempt {handle} is still open. {form}:\n{}",
-        shown_goal(s, scope)?
+        "Attempt {handle} is still open.{form}:\n{}",
+        goal_text(s, scope, object)?
     );
     let notice = format!(
-        "Attempt {handle} is still open. Its goal is too large to show again in this context. The handoff may cover only part of it."
+        "Attempt {handle} is still open. Its goal is too large to show again in this context. The handoff may cover only part of it.{how}"
     );
-    let entry = statement(s, attempt, scope.shown_goal_ref(), text)?;
+    let entry = statement(s, attempt, object, text)?;
     Ok((entry, notice))
 }
 
-fn scope_of<'s>(
+pub(super) fn scope_of<'s>(
     state: &'s SessionState,
     attempt: &ScopeAttempt,
 ) -> Result<&'s Scope, TransitionError> {
@@ -388,13 +401,15 @@ impl Openings {
     /// the manuals, and each from the innermost scope outwards. An entry that is
     /// too large is left out whole, because half of a manual can mislead, and a
     /// notice says so. An entry also counts as too large when it leaves no room
-    /// for the notices of those that come after it.
+    /// for the notices of those that come after it. `goals_readable` says
+    /// whether the model is told how to read a full goal.
     pub(crate) fn fitting(
         s: &Session,
         limit: BaselineTokens,
         estimator: &dyn TokenEstimator,
+        goals_readable: bool,
     ) -> Result<Self, LoopError> {
-        let found = Self::all(s)?;
+        let found = Self::all(s, goals_readable)?;
         let mut order: Vec<_> = (0..found.len()).collect();
         order.sort_by_key(|&i| found[i].order);
         let cost = |item: &Item| RequestCosts::item_tokens(item, estimator);
@@ -429,7 +444,7 @@ impl Openings {
     }
 
     /// Everything that the open attempts have to show.
-    fn all(s: &Session) -> Result<Vec<Found>, LoopError> {
+    fn all(s: &Session, goals_readable: bool) -> Result<Vec<Found>, LoopError> {
         let state = s.state();
         let path = state.context.head().ok_or(LoopError::NoEpoch)?;
         let entries = path.entries();
@@ -471,7 +486,7 @@ impl Openings {
                     own.push(copy_of(s.id(), entry, s.next_id()));
                 }
             }
-            let (entry, notice) = goal(s, attempt, handle)?;
+            let (entry, notice) = goal(s, attempt, handle, goals_readable)?;
             add(Kind::Goal, entry, notice);
             for entry in own {
                 let (kind, notice) = too_large(s, &entry)?;

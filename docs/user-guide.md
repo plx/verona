@@ -389,7 +389,7 @@ Use the other scope tools when the next step changes the direction of the work.
 | Tool | When to call it |
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. If the handle is unknown, the refusal lists the open ones. A signal from the root attempt goes to the user. |
-| `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
+| `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. To read a goal instead, [give only `attempt`](#read-a-full-goal). |
 | `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. Replacing a result is refused if the parent has done work since. Your own messages and the status messages that Verona adds do not count. It is also refused if the result is no longer in the context, as after a compaction, and then only the fresh try at the head works. The new attempt starts with what the scope opened with: its skill, or a command's manuals. It also sees the result contract that applies now, even if `scope_succeed` brought it. Permissions granted to the earlier attempt end with it. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
@@ -417,6 +417,17 @@ provider-bound content leaves the live path. A zero estimate is explicit.
 Older events can lack an estimate entirely. Use `verona usage` for
 provider-reported token counts.
 
+### Read a full goal
+
+After a compaction, an open scope that has a brief shows only the brief. The model can read the full goal, with its success criteria, by calling `scope_succeed` with only the attempt’s handle, as in `{"attempt":"a3"}`. The text that shows a brief after a compaction or a retry says so. So does the notice for a goal that is too large to show again.
+
+- The answer is the goal that applies now. If `scope_succeed` revised the goal, use the handle that the revision returned.
+- Only a scope that is open in the same session answers. The refusal of a closed or unknown handle lists the open ones.
+- The call changes nothing, so it needs no approval by default and also works in plan mode. A rule that asks about or denies `scope_succeed` applies to this call too.
+- A long goal is cut like any other tool output, and `read_spill` gives the rest.
+
+Sessions created by an earlier version keep the tool as it was, and their texts do not mention this call.
+
 ### Continue under hard context pressure
 
 During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
@@ -425,7 +436,7 @@ The calibration compares Verona’s own count of the last request to the same mo
 
 Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. Content that the request leaves out does not count. For example, the results of a hosted web search count only while a provider that can read them answers, not after the session changes to another provider. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. An open attempt’s handle then names its successor. Attempt-scoped grants expire at their original boundary.
 
-Each open scope then shows again what holds for it: its goal, its result contract and what it opened with, which is its skill or a command’s manuals. The goal comes with the attempt’s handle. It is the brief if the scope has one, and the latest goal if `scope_succeed` revised it. A manual that an outer scope already shows is not repeated. This text counts in the size of the new context. It takes at most half of the room that the carried inputs leave, so that the summary and new work fit too. Goals come first, then contracts, then manuals, and within each of these the innermost scope comes first. Verona leaves out whole what does not fit, and a short notice tells the model. A session compacted by an earlier version stays as it was until its next compaction or retry.
+Each open scope then shows again what holds for it: its goal, its result contract and what it opened with, which is its skill or a command’s manuals. The goal comes with the attempt’s handle. It is the brief if the scope has one, and the latest goal if `scope_succeed` revised it. With a brief, the text also says how to [read the full goal](#read-a-full-goal). A manual that an outer scope already shows is not repeated. This text counts in the size of the new context. It takes at most half of the room that the carried inputs leave, so that the summary and new work fit too. Goals come first, then contracts, then manuals, and within each of these the innermost scope comes first. Verona leaves out whole what does not fit, and a short notice tells the model. A session compacted by an earlier version stays as it was until its next compaction or retry.
 
 The focus comes from the latest retained message sent by the user. A later reminder or message from another session travels with the rebuilt context without changing that focus. If no user input is present, Verona records a neutral instruction to continue the task and omits the user excerpt.
 

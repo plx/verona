@@ -1,5 +1,6 @@
 //! Handle resolution (#1302) and transactional retry placement (#113).
 
+use super::goals::how_to_read;
 use super::lifecycle::{DraftError, ScopeCall};
 use super::materialize::StoreMaterializer;
 use super::opening;
@@ -73,20 +74,28 @@ pub(super) fn named(s: &Session, handle: &str) -> Result<AttemptId, DraftError> 
     if let Some(id) = handles.get(handle) {
         return Ok(*id);
     }
+    let open = open_handles(s, &handles)?;
+    Err(DraftError::Refuse(format!(
+        "Unknown attempt handle {handle}. {open}"
+    )))
+}
+
+/// Tells the model which handles name an open attempt.
+pub(super) fn open_handles(
+    s: &Session,
+    handles: &BTreeMap<String, AttemptId>,
+) -> Result<String, TransitionError> {
     let stack = s.state().context.stack()?;
     let open: Vec<_> = stack
         .frames()
         .iter()
-        .filter_map(|frame| opening_handle(&handles, frame.attempt_id))
+        .filter_map(|frame| opening_handle(handles, frame.attempt_id))
         .collect();
-    let open = if open.is_empty() {
+    Ok(if open.is_empty() {
         "No attempt is open.".to_owned()
     } else {
         format!("Open attempts, outermost first: {}.", open.join(", "))
-    };
-    Err(DraftError::Refuse(format!(
-        "Unknown attempt handle {handle}. {open}"
-    )))
+    })
 }
 
 impl ScopeCall<'_> {
@@ -156,11 +165,14 @@ impl ScopeCall<'_> {
             .scopes
             .get(attempt.scope_id)
             .ok_or(TransitionError::UnknownScope(attempt.scope_id))?;
-        let brief = opening::shown_goal(s, scope).map_err(|e| DraftError::Engine(Box::new(e)))?;
-        let result = ToolResult::text(format!(
-            "Opened a{}. {brief}",
-            state.context.revisions().count() + 1
-        ));
+        let mut goal = opening::goal_text(s, scope, scope.shown_goal_ref())
+            .map_err(|e| DraftError::Engine(Box::new(e)))?;
+        let handle = format!("a{}", state.context.revisions().count() + 1);
+        // A compaction can have taken away the call that states the full goal.
+        if self.goals_readable && scope.goal_brief_ref().is_some() {
+            goal = format!("{goal}\n{}", how_to_read(&handle));
+        }
+        let result = ToolResult::text(format!("Opened {handle}. {goal}"));
         let (group, shown) = match call {
             Some((call, group)) => (
                 Some(group),

@@ -643,7 +643,7 @@ impl AgentLoop {
                         .filter(|i| *i != *index && command.changes_context(&call.arguments))
                         .map(|i| &calls[i]);
                     cause = self
-                        .run_scope_call(&pending[0], command, invocation, group, first)
+                        .run_scope_call(&pending[0], command, invocation, group, first, &spiller)
                         .await?;
                     continue;
                 }
@@ -826,6 +826,15 @@ impl AgentLoop {
         )
     }
 
+    /// The redacted result of a scope change. Its transition holds what the
+    /// model sees, so no output limit applies to the recorded result.
+    fn whole_result(&self, result: ToolResult) -> SpilledResult {
+        SpilledResult {
+            result: redact::result(&self.scheduler.secrets, result),
+            record: None,
+        }
+    }
+
     fn spill_redacted(
         &self,
         spiller: &Spiller,
@@ -878,6 +887,7 @@ impl AgentLoop {
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
         first: Option<&ToolCallBlock>,
+        spiller: &Spiller,
     ) -> Result<EventRef, LoopError> {
         let refusal = op.denied.as_ref().map(Refusal::reason).or_else(|| first.map(|first| {
             if command == scope_tools::Command::Enter && first.name == op.call.name {
@@ -901,6 +911,7 @@ impl AgentLoop {
             invocation,
             operation: op.id,
             group,
+            goals_readable: scope_tools::goals_readable(&self.setup),
             checkpoints: &self.scheduler.scope_checkpoints,
         };
         let mut answer = None;
@@ -963,11 +974,16 @@ impl AgentLoop {
         {
             self.grant_scoped_skill(skill, &mut action.events)?;
         }
+        let shown = if action.replaces_result {
+            self.whole_result(action.result)
+        } else {
+            self.visible_result(spiller, &op.call.name, action.result)?
+        };
         self.settle(
             op,
             group,
-            &redact::result(&self.scheduler.secrets, action.result),
-            None,
+            &shown.result,
+            shown.record,
             End::Known,
             ResultContext::Action(action.events, action.replaces_result),
         )
@@ -1130,6 +1146,9 @@ impl AgentLoop {
         source.attribute(&mut attribution);
         let env = self.shared_environment();
         let mut info = tool_info(&self.setup.tools, &call.name, env);
+        // Reading a goal only shows the model its own scope again (#1363).
+        info.read_only |= scope_tools::command(&self.setup, &call.name)
+            .is_some_and(|command| command.reads_goal(&call.arguments));
         info.mcp_description = self.mcp_description(&info.name);
         let mode = self.permission_mode()?;
         let state = self.session.state();

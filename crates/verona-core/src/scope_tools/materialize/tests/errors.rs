@@ -189,6 +189,7 @@ fn scope_call<'a>(s: &Session, command: Command, call: &'a ToolCallBlock) -> Sco
         invocation: s.next_id(),
         operation: s.next_id(),
         group: None,
+        goals_readable: false,
         checkpoints: &[],
     }
 }
