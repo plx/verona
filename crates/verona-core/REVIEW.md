@@ -74,6 +74,13 @@ conversions to the client protocol.
   permission mode and effort mirrors convert with `verona-protocol`'s `From`
   impls instead.
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
+- A client gets one event for the error of a failed turn: the journaled end of
+  the invocation, or one `Ephemeral::Error` that `AgentLoop::report` sends. Its
+  text comes from `AgentLoop::client_error` (`src/loop/client_error.rs`), which
+  leaves out paths, values of the configuration and text of the conversation. A
+  new variant or a cause that it shows needs the same check. Only a caller in
+  the process gets the whole error, from `SessionHandle::wait_idle`.
+  ([protocol reference](../../docs/protocol.md#errors-of-a-turn), #1440)
 - Store calls, file locks and replays run on a blocking thread, never inline on
   a runtime worker, and a `std::sync::Mutex` guard covers in-memory state only,
   never a store call, a file lock or an `.await`.

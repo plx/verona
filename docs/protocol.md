@@ -100,7 +100,7 @@ A command with a result contract enters the scope at an idle boundary. The entry
 | Delivery | What the client receives | Replay |
 | --- | --- | --- |
 | Durable | A committed journal fact, such as a message receipt or a finished invocation | Carries a session sequence number. Subscribe after the last number processed. |
-| Ephemeral | Live output deltas, usage updates and tool progress | Delivered live. The finished invocation contains its coalesced output. |
+| Ephemeral | Live output deltas, usage updates, tool progress and the error of a failed turn | Delivered live. The finished invocation contains its coalesced output. |
 | Rejected | A command rejection | Returned to the client that submitted the command. |
 
 Durable sequence numbers can skip because the client sees a projection of the journal. Store the last processed sequence number per session. The session reader can catch up after a disconnect and then follow new events. A message receipt establishes that the engine recorded the message. A prepared invocation's input lists the messages presented to the model. An explicit disposition records handling.
@@ -112,6 +112,12 @@ A `scope_entered` or `scope_closed` event reports a context transition that open
 The Rust protocol types and their JSON Schema exports define the fields and variants. The session reader exposes committed state, immutable objects and the event subscription. [Commands](../crates/verona-protocol/src/command.rs) · [Events](../crates/verona-protocol/src/event.rs) · [Session reader](../crates/verona-core/src/api.rs)
 
 A `peer_message_received` event reports a message from another session. Its `sender` and `origin` identify the sending session and its journal event. Its stable `message` and optional `in_reply_to` link the two sides of a task or reply. The event records receipt. The receiving session's frozen invocation records show when it presented that input to the model.
+
+### Errors of a turn
+
+A client gets one event with the error of a failed turn. If a model request failed, that is its `invocation_finished` event, whose `outcome` has the error. For any other error it is an ephemeral `error` event, for example when no provider can serve the role, when a compaction fails, or when the reply breaks its output contract. `error.kind` is `role_resolution` for a role, `storage` if the session could not be read or written, and `internal` otherwise.
+
+The message of an `error` event has no path, credential or text of the conversation. It can therefore say less than the error of `verona run`. The event needs `live_previews`, and a replay does not have it. An ACP editor gets the same message as the error reply to `session/prompt`, and no update for it.
 
 ### Tool progress and cancellation
 
