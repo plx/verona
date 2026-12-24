@@ -443,8 +443,9 @@ session resumable.
 
 Use `type = "verify_until_green"` without a point to check a natural turn
 ending. A failed check requests another invocation with a short diagnostic.
-A check that exits with 126 or 127 could not run, as when a shell cannot find
-the command. That is a [failed hook](#when-a-hook-fails) and requests nothing.
+A check that exits with 126 or 127 counts as one that could not run, as when a
+shell cannot find the command. That is a [failed hook](#when-a-hook-fails) and
+requests nothing.
 `max_continuations` limits extra turns for the whole run. The default is one
 and zero allows observation only. A final failing check at the limit stays
 visible in the journal. See [bounded continuation](../crates/verona-hooks/README.md#stop-checks-and-bounded-continuation).

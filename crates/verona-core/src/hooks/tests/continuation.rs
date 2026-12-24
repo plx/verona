@@ -243,6 +243,31 @@ async fn a_check_that_could_not_run_ends_the_turn_and_a_failed_check_does_not() 
     }
 }
 
+/// A request for another turn ends the chain of stop handlers. So a broken
+/// check that asked for one used to hide the checks after it (#1417).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_that_could_not_run_does_not_hide_a_later_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hooks = Registry::default();
+    for (name, line) in [("broken", "./missing"), ("later", "echo Fix it.; exit 1")] {
+        let command = CommandSpec::shell(line)
+            .cwd(dir.path())
+            .timeout(Duration::from_secs(20));
+        let check = VerifyUntilGreen::new(command).unwrap();
+        hooks.register(Point::Stop, name, Arc::new(check)).unwrap();
+    }
+    let script = Script::new().turn(Turn::new().text("1")).turn(
+        Turn::new()
+            .expect(Matcher::contains_text("Fix it."))
+            .text("2"),
+    );
+    let mut agent = configured(script, hooks, 5).await;
+    assert_eq!(agent.run().await.unwrap().invocations.len(), 2);
+    // Both checks ran after each of the two answers.
+    assert_eq!(stop_checks(&agent), [Stop::EndTurn; 4]);
+}
+
 #[tokio::test]
 async fn a_timeout_fails_the_check_without_consuming_another_turn() {
     let mut hooks = Registry::default();
