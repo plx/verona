@@ -1,10 +1,9 @@
-//! Agent files that a session would skip or import only in part (#1276).
+//! Agent files that a session would skip or import only in part (#1276, #1328).
 
 use super::{Report, Status};
 use crate::run::profiles::{self, Found};
 use std::{collections::BTreeSet, path::Path};
 use verona_catalog::refresh::CatalogCache;
-use verona_commands::claude::Sources;
 use verona_config::paths::StorageLayout;
 use verona_types::error::ErrorChain;
 
@@ -18,12 +17,12 @@ const NAME: &str = "layouts.agent";
 pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, claude: bool) {
     let sources = if claude {
         match CatalogCache::new(layout.cache_dir()).load() {
-            Ok(loaded) => Some(Sources {
-                models: profiles::aliases(&loaded.catalog),
-                // The tools only decide what an agent may use, not whether its
-                // file loads.
-                ..Sources::default()
-            }),
+            // The host's tools only decide what an agent may use, not whether
+            // its file loads.
+            Ok(loaded) => Some(profiles::sources(
+                BTreeSet::new(),
+                profiles::aliases(&loaded.catalog),
+            )),
             Err(error) => {
                 let message = format!(
                     "Agent files for Claude Code are not checked, because the model catalog does not load: {}",

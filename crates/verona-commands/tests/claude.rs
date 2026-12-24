@@ -258,7 +258,7 @@ fn a_deny_list_keeps_the_tools_of_the_engine_and_can_name_them() {
     };
     let import = |limits: &str| {
         let source = format!("---\nname: limited\ndescription: Limited.\n{limits}\n---\nWork.");
-        agent(Path::new("limited.md"), &source, &sources).map(|agent| agent.value.metadata.tools)
+        agent(Path::new("limited.md"), &source, &sources).map(|agent| agent.value)
     };
     for (limits, allowed) in [
         (
@@ -278,8 +278,15 @@ fn a_deny_list_keeps_the_tools_of_the_engine_and_can_name_them() {
             &["read", "view_image"],
         ),
     ] {
-        assert_eq!(import(limits).unwrap(), Some(tools(allowed)), "{limits}");
+        let agent = import(limits).unwrap();
+        assert_eq!(agent.metadata.tools, Some(tools(allowed)), "{limits}");
     }
+    // A host that adds a tool to the list has to know what the file denies.
+    let agent = import("tools: Read\ndisallowedTools: [Agent, tool_search]").unwrap();
+    assert_eq!(agent.metadata.tools, Some(tools(&["read", "view_image"])));
+    let denied = ["child_send", "child_spawn", "child_wait", "tool_search"];
+    assert_eq!(agent.denied_tools, tools(&denied));
+    assert_eq!(import("tools: Read").unwrap().denied_tools, tools(&[]));
     // `edit` alone would leave the other tools that Claude Code's `Edit` covers.
     for unclear in ["edit", "load_skills"] {
         let error = import(&format!("disallowedTools: {unclear}")).unwrap_err();

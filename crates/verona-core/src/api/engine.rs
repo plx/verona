@@ -35,7 +35,7 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 use verona_config::{load::Config, lock::FileLock};
-use verona_context::archive::ArchiveTools;
+use verona_context::{archive::ArchiveTools, tool_search};
 use verona_exec::env::Environment;
 use verona_model::{
     apply::Payload,
@@ -49,7 +49,6 @@ use verona_protocol::{
     command::{ClientCommand, Command, CommandId},
     event::{ErrorInfo, ErrorKind, Rejection},
 };
-use verona_provider::request::ToolLoad;
 use verona_store::{
     journal::{Journal, SqliteJournal},
     layout::ProjectStore,
@@ -193,9 +192,10 @@ impl EngineBuilder {
     /// they share a cached prefix. If the setup has scope tools, call
     /// [`RequestPreamble::declare_scope_tools`].
     ///
-    /// The preamble can defer a tool that a child is limited to. The child then
-    /// also gets `tool_search` and `call_tool`, which reach no tool outside its
-    /// limit (#1330).
+    /// The preamble can defer a tool that a child is limited to. The child loads
+    /// it with `tool_search` and `call_tool`, which reach no tool outside its
+    /// limit (#1330). Defer nothing if [`NewSession::loads_deferred_tools`] is
+    /// false, because the child would lose the tool (#1328).
     ///
     /// `build` runs on a blocking thread. Its error is the reason that the
     /// session could not start.
@@ -333,8 +333,8 @@ impl Engine {
         ArchiveTools::NAMES[1],
         crate::scheduler::READ_SPILL,
         verona_skills::load::NAME,
-        ToolLoad::SEARCH,
-        verona_context::tool_search::DISPATCH,
+        tool_search::NAMES[0],
+        tool_search::NAMES[1],
     ];
 
     /// Creates or resumes a session, returning a handle to its single writer.

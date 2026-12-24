@@ -1,9 +1,9 @@
 //! A child's recorded agent profile keeps its JSON (#775), and so does its
-//! recorded preamble (#1330).
+//! recorded preamble (#1330). The limit of a new child keeps a denial (#1328).
 
 mod histories;
 
-use super::{Policy, Profile, ProfileName, publish, receive};
+use super::{Policy, Profile, ProfileName, limit, publish, receive};
 use crate::{
     r#loop::{AgentLoop, LoopConfig, LoopSetup},
     prepare::{ModelConfig, RequestPreamble},
@@ -17,7 +17,13 @@ use verona_prompt::system::SystemPrompt;
 use verona_provider::adapter::Credentials;
 use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
 use verona_testkit::scripted::{Script, ScriptedProvider};
-use verona_tools::registry::{ToolOrigin, ToolRegistry};
+use verona_tools::{
+    context::ToolContext,
+    meta::ToolMeta,
+    registry::{ToolOrigin, ToolRegistry},
+    result::{ToolError, ToolResult},
+    tool::Tool,
+};
 
 const DIGEST: &str = "blake3:0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -77,6 +83,54 @@ fn a_new_profile_names_its_agent() {
     assert_eq!(profile.prompt, agent.prompt);
     assert_eq!(profile.reference, agent.reference);
     assert_eq!(profile.tools, agent.metadata.tools);
+}
+
+/// The limit of a new child names the two tools for loading a deferred tool,
+/// but none that the profile denies or that the host has under that name (#1328).
+#[test]
+fn a_limit_adds_only_the_loading_tools_that_the_agent_may_have() {
+    let limited = |tools: &str| {
+        let source = format!("---\ndescription: Audits.\n{tools}\n---\nAudit.");
+        Agent::parse(Path::new("auditor.md"), &source).unwrap()
+    };
+    let recorded = |agent: &Agent, host: &ToolRegistry| -> Option<Vec<String>> {
+        limit(agent, host).map(|tools| tools.into_iter().collect())
+    };
+    let list = |tools: &[&str]| Some(tools.iter().map(|t| (*t).to_owned()).collect());
+
+    let mut host = ToolRegistry::new();
+    let mut agent = limited("tools: [read]");
+    let both = list(&["call_tool", "read", "tool_search"]);
+    assert_eq!(recorded(&agent, &host), both);
+    assert_eq!(recorded(&limited(""), &host), None);
+    agent.denied_tools = ["tool_search".to_owned()].into();
+    assert_eq!(recorded(&agent, &host), list(&["call_tool", "read"]));
+
+    agent.denied_tools.clear();
+    host.register(ToolOrigin::Builtin, Arc::new(OwnSearch))
+        .unwrap();
+    assert_eq!(recorded(&agent, &host), list(&["call_tool", "read"]));
+}
+
+/// A host's own tool with the name of an engine tool.
+struct OwnSearch;
+#[async_trait::async_trait]
+impl Tool for OwnSearch {
+    fn name(&self) -> &'static str {
+        "tool_search"
+    }
+    fn description(&self) -> &'static str {
+        "Searches something else."
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::conservative()
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        json!({"type":"object"})
+    }
+    async fn call(&self, _: &ToolContext, _: serde_json::Value) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult::text("found"))
+    }
 }
 
 /// Before #1330, the preamble of a child with a tool list kept the guidance for

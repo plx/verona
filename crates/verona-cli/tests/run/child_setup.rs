@@ -1014,21 +1014,30 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
     let start = Start::With(&["-c", "permissions.allow=['mcp__local__echo']"]);
 
     let mut unlimited: Vec<String> = Vec::new();
-    for (denial, denied) in [
-        ("", &[][..]),
-        ("disallowedTools: Edit", &["edit", "multi_edit"]),
-        ("disallowedTools: archive_load", &["archive_load"]),
-        ("disallowedTools: load_skill", &["load_skill"]),
-        ("disallowedTools: call_tool", &["call_tool"]),
-        ("disallowedTools: tool_search", &["tool_search"]),
-        (
-            "disallowedTools: [tool_search, call_tool]",
-            &["tool_search", "call_tool"],
-        ),
+    let edit = &["edit", "multi_edit"][..];
+    let neither = &["tool_search", "call_tool"][..];
+    for (main, child, denial, denied) in [
+        // On a larger window, Verona holds nothing back from this child.
+        ("anthropic", "anthropic", "", &[][..]),
+        ("anthropic", "anthropic", "Edit", edit),
+        ("anthropic", LOCAL, "", &[]),
+        ("anthropic", LOCAL, "Edit", edit),
+        ("anthropic", LOCAL, "archive_load", &["archive_load"]),
+        ("anthropic", LOCAL, "load_skill", &["load_skill"]),
+        ("anthropic", LOCAL, "call_tool", &["call_tool"]),
+        ("anthropic", LOCAL, "tool_search", &["tool_search"]),
+        ("anthropic", LOCAL, "[tool_search, call_tool]", neither),
+        // The window of the parent's model does not matter.
+        (LOCAL, LOCAL, "[tool_search, call_tool]", neither),
     ] {
-        project.split("anthropic", LOCAL);
+        project.split(main, child);
+        let limit = if denial.is_empty() {
+            String::new()
+        } else {
+            format!("disallowedTools: {denial}")
+        };
         project.restore();
-        let agent = format!("---\nname: worker\ndescription: Work\n{denial}\n---\nWork.");
+        let agent = format!("---\nname: worker\ndescription: Work\n{limit}\n---\nWork.");
         project.write(".claude/agents/worker.md", agent);
         let (_, sent) = project.send(start, DELEGATE).await;
         let sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
@@ -1052,7 +1061,14 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
             assert_eq!(tools, expected, "{denial}");
         } else {
             // Verona holds nothing back from an agent that can't load it.
-            assert!(tools.contains(&"mcp__local__echo"), "{denial}");
+            let kept = unlimited.iter().map(String::as_str);
+            let kept = kept.filter(|name| !denied.contains(name));
+            for tool in kept.chain(["mcp__local__echo", "grep", "shell"]) {
+                assert!(tools.contains(&tool), "{tool}, {main}, {denial}");
+            }
+        }
+        if child != LOCAL {
+            continue;
         }
         let results = last.results();
         let [_, (called, _), (skill, _)] = &results[..] else {

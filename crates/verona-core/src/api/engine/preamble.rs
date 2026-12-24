@@ -1,8 +1,9 @@
-//! The preamble of a new session, for the model that it starts on (#1294, #1329, #1330).
+//! The preamble of a new session, for the model that it starts on (#1294, #1328, #1329, #1330).
 
 use super::{children::InitialTask, storage};
 use crate::{r#loop::Starting, prepare::RequestPreamble};
 use std::{collections::BTreeSet, sync::Arc};
+use verona_context::tool_search;
 use verona_protocol::event::ErrorInfo;
 use verona_roles::resolve::Resolution;
 use verona_types::time::Timestamp;
@@ -17,7 +18,22 @@ pub struct NewSession<'a> {
     /// child has a limit if its agent profile or a parent's lists tools. The
     /// engine removes the definitions of other tools from the preamble, but it
     /// cannot see where the host's system prompt describes one (#1330).
+    ///
+    /// The limit names `tool_search` and `call_tool` too, even if the profile's
+    /// list leaves them out, unless a deny-list names them. The child then gets
+    /// them only if the preamble defers another tool in the limit.
     pub tools: Option<&'a BTreeSet<String>>,
+}
+
+impl NewSession<'_> {
+    /// Whether the session can load a tool that its preamble defers. A child
+    /// cannot if its agent profile or a parent's denies `tool_search` or
+    /// `call_tool` (#1328).
+    #[must_use]
+    pub fn loads_deferred_tools(&self) -> bool {
+        self.tools
+            .is_none_or(|tools| tool_search::NAMES.iter().all(|name| tools.contains(*name)))
+    }
 }
 
 type BuildPreamble = dyn Fn(NewSession<'_>) -> Result<RequestPreamble, ErrorInfo> + Send + Sync;

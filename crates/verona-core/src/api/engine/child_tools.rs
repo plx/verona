@@ -1,9 +1,5 @@
 //! Model-facing tools for detached task delegation (#291).
-use super::{
-    Engine, SessionHandle,
-    children::{ChildRole, Profile},
-    invalid, lock, storage,
-};
+use super::{Engine, SessionHandle, children::ChildRole, invalid, lock, storage};
 use crate::{
     controls::ModelOverride, r#loop::LoopSetup, prepare::RequestPreamble, session::Session,
 };
@@ -234,10 +230,9 @@ impl ChildTool {
                 if let Some(role) = role {
                     selection.role = role;
                 }
-                let profile = agent.map(Profile::of);
                 let child = self
                     .engine
-                    .spawn_profile(parent, id, task, selection, profile)
+                    .spawn_profile(parent, id, task, selection, agent)
                     .await?;
                 Ok(Some(json!({"task_id":id,"session_id":child.handle().id()})))
             }

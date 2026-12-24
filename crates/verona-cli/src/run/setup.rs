@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1329, #1330, #1353).
+//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1328, #1329, #1330, #1353).
 
 use crate::{
     args::{self, LoggingArgs, RunArgs},
@@ -1066,7 +1066,7 @@ fn session_preamble(
     session: NewSession<'_>,
 ) -> Result<RequestPreamble, ErrorInfo> {
     let mut preamble = prompts
-        .preamble(PromptModel::new(session.model, chat), session.tools)
+        .preamble(PromptModel::new(session.model, chat), Some(session))
         .map_err(|error| ErrorInfo::new(ErrorKind::Internal, format!("{error:#}")))?;
     preamble.declare_scope_tools();
     Ok(preamble)
@@ -1134,19 +1134,19 @@ impl Prompts {
         })
     }
 
-    /// The preamble for a session on `model`. If the session is limited to the
-    /// tools in `listed`, the prompt describes no other tool (#1330).
+    /// The preamble for `session` on `model`, or for one without a tool limit.
+    /// The prompt describes no tool outside the limit (#1330). If the session
+    /// cannot load a deferred tool, none is deferred (#1328).
     fn preamble(
         &self,
         model: PromptModel,
-        listed: Option<&BTreeSet<String>>,
+        session: Option<NewSession<'_>>,
     ) -> Result<RequestPreamble> {
-        let PromptModel {
-            family,
-            small_window,
-        } = model;
+        let defers = session.is_none_or(|session| session.loads_deferred_tools());
+        let family = model.family;
+        let small_window = model.small_window && defers;
         let mut offered = (*self.tools).clone();
-        if let Some(listed) = listed {
+        if let Some(listed) = session.and_then(|session| session.tools) {
             for name in self.tools.names().filter(|name| !listed.contains(*name)) {
                 offered.unregister(name);
             }
@@ -1154,7 +1154,11 @@ impl Prompts {
         let tools = &offered;
         // For small local windows, reuse the frozen catalogue and ordinary
         // authorization path. Keep lifecycle and edit-policy tools inline.
-        let mut deferred = verona_mcp::catalog::deferred_names(tools);
+        let mut deferred = if defers {
+            verona_mcp::catalog::deferred_names(tools)
+        } else {
+            BTreeSet::new()
+        };
         if small_window {
             deferred.extend(
                 tools

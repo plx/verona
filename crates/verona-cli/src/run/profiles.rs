@@ -2,7 +2,10 @@
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use verona_catalog::model::Catalog;
 use verona_commands::{
     agent::{Agent, AgentError, ModelPin},
@@ -180,6 +183,16 @@ pub(crate) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
         .collect()
 }
 
+/// What the import of a subagent for Claude Code depends on. `tools` are the
+/// ones that the host registers.
+pub(crate) fn sources(tools: BTreeSet<String>, models: BTreeMap<String, ModelPin>) -> Sources {
+    Sources {
+        tools,
+        engine_tools: Engine::TOOLS.map(str::to_owned).into(),
+        models,
+    }
+}
+
 /// The agent files in a session's working directory and the user's
 /// directories. Startup and `verona doctor` share it, so that doctor names each
 /// file that startup warns about.
@@ -206,11 +219,7 @@ pub(super) fn load(
     tools: &ToolRegistry,
     models: BTreeMap<String, ModelPin>,
 ) -> Vec<Agent> {
-    let sources = claude.then(|| Sources {
-        tools: tools.names().map(str::to_owned).collect(),
-        engine_tools: Engine::TOOLS.map(str::to_owned).into(),
-        models,
-    });
+    let sources = claude.then(|| sources(tools.names().map(str::to_owned).collect(), models));
     let Found { native, claude } = discover(layout, project, sources.as_ref());
     let mut profiles = native.agents;
     for problem in native.problems {

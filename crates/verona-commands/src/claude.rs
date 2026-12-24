@@ -314,8 +314,10 @@ pub fn agent(
     let mut allowed = allow
         .map(|r| tools::names("tools", &r, sources, &mut warnings))
         .transpose()?;
-    if let Some(deny) = deny {
-        let denied = tools::names("disallowedTools", &deny, sources, &mut warnings)?;
+    let denied = deny
+        .map(|r| tools::names("disallowedTools", &r, sources, &mut warnings))
+        .transpose()?;
+    if let Some(denied) = &denied {
         allowed
             .get_or_insert_with(|| &sources.tools | &sources.engine_tools)
             .retain(|t| !denied.contains(t));
@@ -330,6 +332,7 @@ pub fn agent(
                 inherit_overrides: true,
                 tools: allowed,
             },
+            denied_tools: denied.unwrap_or_default(),
             prompt: body.to_owned(),
             reference: command::definition_ref(format!("claude/agents/{filename}.md"), source)?,
         },

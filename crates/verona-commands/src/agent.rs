@@ -1,5 +1,5 @@
 //! Named child-agent profiles with a prompt, tool allow-list and model role (#209),
-//! and the validated agent name (#775).
+//! the validated agent name (#775) and the tools that a profile denies (#1328).
 
 use crate::command::{self, definition_name, frontmatter, is_name};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,11 @@ pub struct Agent {
     pub name: AgentName,
     /// Parsed metadata and role policy.
     pub metadata: Metadata,
+    /// The tools that a deny-list names. `metadata.tools` already leaves them
+    /// out. A host that adds a tool to that list, as the engine does with
+    /// `tool_search`, must not add one of these (#1328). A native profile has
+    /// no deny-list.
+    pub denied_tools: BTreeSet<String>,
     /// Original Markdown body following the closing delimiter.
     pub prompt: String,
     /// Identity of the complete source file used to create this profile.
@@ -141,6 +146,7 @@ impl Agent {
             reference: command::definition_ref(format!("agents/{name}.md"), source)?,
             name,
             metadata,
+            denied_tools: BTreeSet::new(),
             prompt: prompt.to_owned(),
         })
     }

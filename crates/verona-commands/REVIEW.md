@@ -30,6 +30,9 @@ to `verona-commands`.
   `verona_core::api::Engine::TOOLS` for the second. A denial can use a Verona
   name only for an engine tool. A denied `edit` is refused, because it would
   leave `multi_edit` and `apply_patch`.
+- `Agent::denied_tools` keeps what a deny-list names. The engine adds the
+  tools for loading a deferred tool to a child's list, but never one that is
+  denied (`limit`, `crates/verona-core/src/api/engine/children.rs`).
 - Requested tools stay requests. `tool_grants` reach a scope only when the
   user grants them, and only for a command with a result contract
   (`CommandGrant`, `crates/verona-core/src/commands.rs`). An agent's

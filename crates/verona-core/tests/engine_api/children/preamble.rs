@@ -1,5 +1,6 @@
 //! The host builds the preamble of a new session for the model that it starts on,
-//! for a child (#1294) and for a session that a client starts (#1329).
+//! for a child (#1294) and for a session that a client starts (#1329). A child
+//! that may not load tools starts with all of its tools (#1328).
 use super::*;
 use std::{collections::BTreeSet, sync::Mutex};
 use verona_commands::agent::Agent;
@@ -13,7 +14,7 @@ use verona_model::id::ObjectRef;
 use verona_protocol::event::ErrorInfo;
 use verona_provider::{
     error::{ErrorDetail, ProviderError},
-    request::{Preamble, SystemBlock},
+    request::{CanonicalRequest, Preamble, SystemBlock},
 };
 
 /// The model and the tools that the host was asked to build each preamble for,
@@ -241,7 +242,11 @@ async fn the_host_learns_which_tools_a_child_is_limited_to() {
         lead.wait_idle().await.unwrap();
     }
 
-    let limited = |tools: &[&str]| Some(tools.iter().map(|t| (*t).to_owned()).collect());
+    // The limit names the tools for loading a deferred tool too (#1328).
+    let limited = |tools: &[&str]| {
+        let tools = tools.iter().chain(&["tool_search", "call_tool"]);
+        Some(tools.map(|t| (*t).to_owned()).collect())
+    };
     let expected = [
         ("main-model".to_owned(), None),
         (
@@ -321,6 +326,72 @@ async fn a_child_gets_a_way_to_load_tools_only_if_one_on_its_list_is_deferred() 
     assert_eq!(names(&planner), ["update_plan", "scope_note"]);
     assert_eq!(planner.system, []);
     assert_eq!(sent("talker"), Preamble::default());
+}
+
+/// A profile's denial of a tool for loading others holds for its child and for
+/// the children of that child. The host then defers nothing, so that each child
+/// starts with every tool on its list (#1328).
+#[tokio::test]
+async fn a_child_that_may_not_load_tools_starts_with_all_of_its_tools() {
+    for denied in ["tool_search", "call_tool"] {
+        let f = Fixture::new();
+        let answer = || Turn::new().text("Done.");
+        let main = ScriptedProvider::new(Script::new().turn(delegate(&["lead"])).turn(answer()));
+        // The lead delegates to an agent that denies nothing.
+        let script = Script::new().turn(delegate(&["reader"]));
+        let other = ScriptedProvider::new(script.turn(answer()).turn(answer()));
+        let mut tools = ToolRegistry::new();
+        let change = Arc::new(Change(f.root.clone()));
+        tools.register(ToolOrigin::Builtin, change).unwrap();
+        let engine = builder_with_roles(&main, &other, |main| {
+            f.builder_with_tools(main, tools.clone(), true, &[], None)
+        });
+        let engine = engine.preambles(move |session| {
+            let defers = session.loads_deferred_tools();
+            let prompt = SystemPrompt { blocks: vec![] };
+            Ok(RequestPreamble::assemble_with_deferred(
+                &prompt,
+                &tools,
+                |tool| defers && tool.name() == "change",
+            ))
+        });
+        let mut lead = agent("lead", "[change, child_spawn]");
+        lead.denied_tools = [denied.to_owned()].into();
+        let engine = engine.with_child_tools([lead, agent("reader", "[change]")]);
+        let engine = engine.build();
+        let parent = engine.open(start()).await.unwrap();
+        parent.submit(message(&parent)).await.unwrap();
+        parent.wait_idle().await.unwrap();
+        let children = replayed(&parent).await.session.children;
+        let lead = children.keys().next().expect("a child");
+        if let Some(lead) = engine.active(*lead) {
+            lead.wait_idle().await.unwrap();
+            let children = replayed(&lead).await.session.children;
+            let reader = children.keys().next().expect("a child of the child");
+            if let Some(reader) = engine.active(*reader) {
+                reader.wait_idle().await.unwrap();
+            }
+        }
+
+        let names = |request: &CanonicalRequest| -> Vec<_> {
+            let tools = request.preamble.tools.iter();
+            tools.map(|tool| tool.spec.name().to_owned()).collect()
+        };
+        // The parent has no limit and can load `change`.
+        let parent = names(&main.canonical_requests()[0]);
+        assert!(!parent.contains(&"change".to_owned()), "{parent:?}");
+        assert!(parent.contains(&denied.to_owned()), "{parent:?}");
+        for request in other.canonical_requests() {
+            let last = request.preamble.system.last().expect("a prompt");
+            let expected: &[&str] = if last.text.contains("Work as lead") {
+                &["change", "child_spawn"]
+            } else {
+                &["change"]
+            };
+            assert_eq!(names(&request), expected, "{denied}");
+        }
+        assert_eq!(other.canonical_requests().len(), 3, "{denied}");
+    }
 }
 
 fn start_with(controls: Vec<Control>) -> ClientCommand {
