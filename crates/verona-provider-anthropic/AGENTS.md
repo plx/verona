@@ -8,7 +8,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (`stream::StreamDecoder`) and Anthropic error mapping (`error::classify`).
   Bedrock and Vertex reuse the lowerer and decoder.
 - Per-model capabilities come from `verona_catalog::anthropic`'s
-  `ModelCapabilities`; do not match model ids here to decide one.
+  `ModelCapabilities`; do not match model ids here to decide one. What the
+  route allows comes from its caller, as `ToolDelivery` does.
 - Status fallbacks and `MALFORMED_STREAM` belong in `verona-provider`.
 
 ## Rules

@@ -85,3 +85,14 @@ the request body, passes the deployment in the operation path and uses
 [InvokeModelWithResponseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html).
 It accepts inline images, rejects document blocks and limits the encoded
 body to 25,000,000 bytes. Account or model restrictions can be tighter.
+
+Which models accept images comes from the bundled model catalog. Pass a
+host's own catalog, such as a refreshed one, to `Bedrock::with_catalog`. It
+does not add a model to the ones that `verona_catalog::bedrock::claude`
+accepts.
+
+Loaded tools use the portable `call_tool` manual, because Bedrock does not
+accept the
+[`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
+Ordinary mid-conversation system messages remain available on supported
+models. Do not request that beta in `betas`.

@@ -23,8 +23,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Bedrock and Vertex take only `Credentials::None`. Azure takes an API key
   or one SDK identity, never both. An adapter whose account can change
   behind the same endpoint has no `deployment_scope`.
-- An envelope change bumps the adapter's own version prefix (`1-messages-`,
+- An envelope change bumps the adapter's own version prefix (`2-messages-`,
   `v1-messages-`); a wrapped lowerer's change shows in its embedded version.
+- Lower Claude requests with the adapter's own catalog and
+  `ToolDelivery::Manual`: neither Bedrock nor Google-managed Claude on
+  Vertex accepts the `inline-tools` beta.
 - Role params reach Bedrock and Vertex under the `anthropic` extras key,
   which `WireDialect::extras_key` names for their Messages dialect.
 

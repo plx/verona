@@ -46,7 +46,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use endpoint::Publisher;
 pub use endpoint::{GcpProject, Location};
@@ -57,6 +57,7 @@ use google_cloud_auth::credentials::{
 use http::{Extensions, HeaderMap, header::AUTHORIZATION};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use verona_catalog::model::Catalog;
 use verona_provider::{
     adapter::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
@@ -99,6 +100,7 @@ pub struct Vertex {
     credentials: GoogleCredentials,
     http: HttpClient,
     quota: QuotaScope,
+    catalog: Arc<Catalog>,
 }
 
 impl fmt::Debug for Vertex {
@@ -184,7 +186,25 @@ impl Vertex {
             credentials,
             http,
             quota: QuotaScope::new(format!("vertex/{project}")),
+            catalog: lower::bundled_catalog(),
         })
+    }
+
+    /// Read what Claude models accept from `catalog` instead of the bundled
+    /// snapshot: which of them take image and document input, and the
+    /// request-wide image and PDF page limit.
+    /// [`capabilities`](ProviderAdapter::capabilities) reports them and
+    /// [`lower`](ProviderAdapter::lower) enforces them. Gemini models do not
+    /// use the catalog.
+    ///
+    /// A host that registers this transport binds it with
+    /// `RoleProviders::bind_catalog`, as `HeadlessProviders::load` does for the
+    /// built-in providers, so that a resumed session gets the catalog it
+    /// recorded.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<Catalog>) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     async fn authorize(&self) -> Result<HeaderMap, ProviderError> {
@@ -309,9 +329,9 @@ impl ProviderAdapter for Vertex {
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         match Publisher::for_model(model) {
-            Some(Publisher::Claude) => {
-                AnthropicClient::with_http(self.http.clone()).capabilities(model)
-            }
+            Some(Publisher::Claude) => AnthropicClient::with_http(self.http.clone())
+                .with_catalog(Arc::clone(&self.catalog))
+                .capabilities(model),
             Some(Publisher::Gemini) => gemini::capabilities_for(model),
             None => Capabilities::default(),
         }
@@ -327,7 +347,7 @@ impl ProviderAdapter for Vertex {
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        protocol::prepare(self.info(), request)
+        protocol::prepare(self.info(), &self.catalog, request)
     }
 
     fn stream(

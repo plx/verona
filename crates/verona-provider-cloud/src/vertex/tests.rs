@@ -1,9 +1,6 @@
 //! Offline Vertex exchanges through the normal provider boundary (#223).
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use google_cloud_auth::{
     credentials::{CredentialsProvider, EntityTag},
@@ -1130,6 +1127,59 @@ async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
             .is_empty()
     );
     assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_catalog_that_lists_a_new_claude_model_enables_its_media_input() {
+    const NEW: &str = "claude-fixture-9";
+    let server = MockServer::start().await;
+    let bundled = local(&server, Rotating::default());
+    // The new model accepts what claude-sonnet-4-6 does. The catalog lists no
+    // other, so claude-sonnet-4-6 itself loses its media input.
+    let mut listed = lower::bundled_catalog()
+        .get("anthropic", CLAUDE)
+        .expect("bundled model")
+        .clone();
+    listed.id = NEW.into();
+    listed.aliases.clear();
+    let catalog = Catalog::new(None, [listed]).expect("catalog");
+    let refreshed = bundled.clone().with_catalog(Arc::new(catalog));
+    assert_eq!(format!("{refreshed:?}"), "Vertex { .. }");
+
+    let known = bundled.capabilities(&CLAUDE.into());
+    assert!(known.images && known.documents);
+    let unlisted = bundled.capabilities(&NEW.into());
+    assert!(!unlisted.images && !unlisted.documents);
+    assert_eq!(refreshed.capabilities(&NEW.into()), known);
+    assert_eq!(refreshed.capabilities(&CLAUDE.into()), unlisted);
+
+    // The header of a GIF of one pixel, which is all that lowering reads.
+    let pixel = "R0lGODlhAQABAAAAADs=";
+    let with_image = |model| {
+        let mut request = question(model);
+        let source = MediaSource::Base64 {
+            media_type: MediaType::IMAGE_GIF,
+            data: pixel.into(),
+        };
+        request.items[0]
+            .item
+            .content
+            .push(ContentBlock::Image(ImageBlock { source }));
+        request
+    };
+    for (accepts, refuses, model) in [(&refreshed, &bundled, NEW), (&bundled, &refreshed, CLAUDE)] {
+        let (_, body) = prepare(accepts, &with_image(model));
+        let sent = &body["messages"][0]["content"][1];
+        assert_eq!(sent["source"]["data"], pixel, "{model}");
+        let refused = refuses
+            .lower(&with_image(model))
+            .expect_err("no image input");
+        assert!(
+            matches!(&refused, LowerError::Unsupported { what }
+                if what.contains("does not advertise this media input")),
+            "{model}: {refused}"
+        );
+    }
 }
 
 #[tokio::test]
