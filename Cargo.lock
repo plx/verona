@@ -7769,6 +7769,7 @@ dependencies = [
  "verona-config",
  "verona-credentials",
  "verona-exec",
+ "verona-log",
  "verona-permissions",
  "verona-tools",
  "verona-tools-fs",

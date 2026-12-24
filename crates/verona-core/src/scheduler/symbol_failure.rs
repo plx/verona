@@ -31,7 +31,9 @@ impl Loggable for SymbolFailure<'_> {
             Client(ClientError::Closed(Some(reason))) if reason.broke_protocol() => {
                 "server_protocol_error"
             }
-            Client(ClientError::Protocol(_) | ClientError::Json(_)) => "server_protocol_error",
+            Client(
+                ClientError::Protocol(_) | ClientError::Json(_) | ClientError::Diagnostics(_),
+            ) => "server_protocol_error",
             Client(ClientError::Closed(_)) => "server_disconnected",
             Path(_) => "path_unresolved",
             Uri(_) => "path_unsupported",

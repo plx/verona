@@ -73,8 +73,10 @@ while (msg := receive()) is not None:
         errors = [
             {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 1}},
              "severity": 1, "source": "fixture", "message": "type mismatch in edited file",
-             # A URI may not hold these characters here either (#1433).
-             "codeDescription": {"href": "https://example.org/rules/[type]#a|b"}}
+             # A URI may not hold these characters here either (#1433, #1448).
+             # With `--bad-link` it is no URI even when they are encoded.
+             "codeDescription": {"href": "1:private" if "--bad-link" in sys.argv
+                                 else "https://example.org/rules/[type] ø^{}#a|b"}}
             for line, source in enumerate(text.splitlines()) if "bad_type" in source
         ]
         send(method="textDocument/publishDiagnostics",
@@ -113,10 +115,17 @@ while (msg := receive()) is not None:
             sys.stdout.buffer.write(b"Content-Length 2\r\n\r\n{}")
             sys.stdout.buffer.flush()
             continue
-        if params == "bad notification":
-            # `diagnostics` must be a list.
-            send(method="textDocument/publishDiagnostics", params={"uri": "file:///workspace/text", "diagnostics": "none"})
+        if params == "not json":
+            sys.stdout.buffer.write(b'Content-Length: 1\r\n\r\n{')
+            sys.stdout.buffer.flush()
             continue
+        if params == "bad error":
+            # An error must be an object.
+            send(id=ident, error="refused at file:///workspace/private")
+            continue
+        if isinstance(params, dict):
+            # Send this message, then answer.
+            send(**params)
         if params == "close input":
             # Stop reading but keep the output open until the client kills this process.
             os.close(sys.stdin.fileno())

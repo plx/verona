@@ -35,7 +35,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   keeps rejected values and `-c` arguments out of `[lsp]` errors.
 - Model-facing limits fail whole, never return part of a result.
 - Keep the cause of every failure, even when the model sees "unavailable".
-  Return it to `verona-core`, which logs its category.
+  Return it to `verona-core`, which logs its category. A server's message
+  that does not decode loses only itself, not the connection. The client logs
+  its kind, never its text.
 
 ## Types
 

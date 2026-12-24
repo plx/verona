@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use common::Probe;
 use lsp_types::{DocumentSymbolParams, Uri, WorkspaceFolder, request::DocumentSymbolRequest};
-use serde_json::json;
+use serde_json::{Value, json};
 use spelling::{NAME, SPELLINGS};
 use verona_credentials::environment::SecretEnvironment;
 use verona_exec::process::long_lived_command;
@@ -241,18 +241,94 @@ async fn a_bad_header_is_a_protocol_failure() {
 }
 
 #[tokio::test]
-async fn a_notification_that_does_not_decode_keeps_the_decoding_error() {
-    let reason = end_connection(&mut fixture().await, "bad notification").await;
+async fn a_message_that_is_not_json_keeps_the_decoding_error() {
+    let reason = end_connection(&mut fixture().await, "not json").await;
     assert!(matches!(*reason, CloseReason::Decode(_)), "{reason:?}");
     assert!(reason.broke_protocol());
     let chain = ErrorChain::new(&ClientError::Closed(Some(reason))).to_string();
     assert!(
         chain.starts_with(
             "language server disconnected: could not decode a message from the server: \
-             invalid type: string"
+             EOF while parsing"
         ),
         "{chain}"
     );
+}
+
+/// Diagnostics for `uri` at `version` that do not decode, since they must be a
+/// list.
+fn undecodable(uri: &str, version: i32) -> Value {
+    json!({"method":"textDocument/publishDiagnostics",
+        "params":{"uri":uri,"version":version,"diagnostics":"none"}})
+}
+
+/// The connection and every other request go on (#1448).
+#[tokio::test]
+async fn a_message_that_does_not_decode_loses_only_that_message() {
+    let client = fixture().await;
+    for lost in [
+        undecodable("file:///workspace/other", 1),
+        // Encoding does not make a URI of this.
+        json!({"method":"textDocument/publishDiagnostics","params":{"uri":"1:a","diagnostics":[]}}),
+        json!({"method":"$/progress","params":{"token":[],"value":{"kind":"begin"}}}),
+        json!({"method":1}),
+        // The server may wait for this answer, so it gets one.
+        json!({"id":"lost","method":1}),
+    ] {
+        let answer = client.request::<Probe>(lost.clone()).await;
+        assert!(answer.is_ok(), "{lost}: {answer:?}");
+    }
+    let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
+    assert_eq!(snapshot["responses"]["lost"]["error"]["code"], -32600);
+
+    // A request whose error does not decode fails with the decoding error.
+    let (held, failed) = tokio::join!(client.request::<Probe>(json!([1])), async {
+        let failed = client.request::<Probe>(json!("bad error")).await;
+        client.request::<Probe>(json!([2])).await.unwrap();
+        failed
+    });
+    assert_eq!(held.unwrap(), json!([1]));
+    assert!(matches!(failed, Err(ClientError::Json(_))), "{failed:?}");
+    client.wait_for_idle(Duration::ZERO).await.unwrap();
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_wait_for_diagnostics_that_do_not_decode_fails_with_the_cause() {
+    let mut client = fixture().await;
+    let uri: Uri = "file:///workspace/a%20b".parse().unwrap();
+    client.open(&uri, "plaintext", "first".into()).unwrap();
+    client.request::<Probe>(json!("finish")).await.unwrap();
+    client.replace(&uri, "second".into()).unwrap();
+    let wait = async |client: &Client| client.wait_for_diagnostics(&uri, Duration::ZERO).await;
+
+    // These say nothing of the current text of this document.
+    for other in [
+        undecodable("file:///workspace/other", 2),
+        undecodable(uri.as_str(), 1),
+        json!({"method":"textDocument/publishDiagnostics","params":{"uri":"1:a","diagnostics":[]}}),
+    ] {
+        client.request::<Probe>(other).await.unwrap();
+        assert_eq!(wait(&client).await.unwrap().version, Some(2));
+    }
+
+    let lost = undecodable("file:///workspace/a b", 2);
+    client.request::<Probe>(lost).await.unwrap();
+    let error = wait(&client).await.unwrap_err();
+    assert!(matches!(error, ClientError::Diagnostics(_)), "{error:?}");
+    let chain = ErrorChain::new(&error).to_string();
+    assert!(
+        chain.starts_with(
+            "could not decode the diagnostics that the server published: invalid type: string"
+        ),
+        "{chain}"
+    );
+    assert!(client.diagnostics(&uri).is_none());
+
+    // The next publication takes its place.
+    client.replace(&uri, "third".into()).unwrap();
+    assert_eq!(wait(&client).await.unwrap().version, Some(3));
+    client.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -346,11 +422,16 @@ async fn immediate_unversioned_diagnostics_survive_document_updates() {
     assert!(client.diagnostics(&uri).is_some());
 }
 
-/// The server may encode more or fewer characters than the client did (#1433).
+/// The server may encode more or fewer characters than the client did (#1433,
+/// #1448).
 #[tokio::test]
 async fn a_publication_belongs_to_the_document_in_every_spelling() {
-    let sent: Uri = "file:///workspace/(a)%5Bb%5D%7Cc".parse().unwrap();
-    let other: Uri = "file:///workspace/%28a%29%5bb%5d%7cc".parse().unwrap();
+    let sent: Uri = "file:///workspace/(a)%5Bb%5D%7Cc%20%C3%B8%5E%7B%7D%25"
+        .parse()
+        .unwrap();
+    let other: Uri = "file:///workspace/%28a%29%5bb%5d%7cc%20%c3%b8%5e%7b%7d%25"
+        .parse()
+        .unwrap();
     for spelling in SPELLINGS {
         let mut client = launch(spelling).await.unwrap();
         client.open(&sent, "text", "first".into()).unwrap();

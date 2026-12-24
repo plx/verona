@@ -67,6 +67,10 @@ fn each_failure_logs_its_category_without_server_text_or_paths() {
             ClientError::Json(undecodable()).into(),
             "server_protocol_error",
         ),
+        (
+            ClientError::Diagnostics(Arc::new(undecodable())).into(),
+            "server_protocol_error",
+        ),
         (ClientError::Protocol(TEXT).into(), "server_protocol_error"),
         (ClientError::Timeout(TEXT).into(), "timeout"),
         (ClientError::Response(response).into(), "request_rejected"),

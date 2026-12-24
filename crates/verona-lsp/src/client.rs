@@ -82,6 +82,10 @@ pub enum ClientError {
     /// The server or caller violated the protocol.
     #[error("{0}")]
     Protocol(&'static str),
+    /// The last diagnostics that the server published for the document do not
+    /// decode. The connection is still open.
+    #[error("could not decode the diagnostics that the server published")]
+    Diagnostics(#[source] Arc<serde_json::Error>),
 }
 
 /// The first failure that ended the connection to a server.
@@ -97,7 +101,9 @@ pub enum CloseReason {
     /// The server broke the framing or JSON-RPC rules.
     #[error("{0}")]
     Protocol(&'static str),
-    /// The server sent a message that does not decode.
+    /// The server sent a message that is not JSON, so nobody knows which
+    /// request it answers, if any. JSON that does not decode as the message it
+    /// should be costs only that message.
     #[error("could not decode a message from the server")]
     Decode(#[from] serde_json::Error),
     /// Reading the server's output failed.
@@ -425,11 +431,14 @@ impl Client {
         sent
     }
 
-    /// Most recent diagnostics published for this document.
+    /// Most recent diagnostics published for this document, or `None` if there
+    /// are none or they do not decode. [`Self::wait_for_diagnostics`] tells
+    /// these apart.
     #[must_use]
     pub fn diagnostics(&self, uri: &Uri) -> Option<PublishDiagnosticsParams> {
         let file = FileKey::from(uri);
-        self.activity.borrow().diagnostics.get(&file).cloned()
+        // Diagnostics that do not decode were logged when they came.
+        self.activity.borrow().diagnostics.get(&file)?.clone().ok()
     }
 
     /// Wait for all reported work tokens to finish and for a quiet interval
@@ -449,7 +458,9 @@ impl Client {
     /// # Errors
     ///
     /// Reports a disconnect or a timeout, including for servers that do not
-    /// publish push diagnostics.
+    /// publish push diagnostics. If the last publication for this document does
+    /// not decode, returns [`ClientError::Diagnostics`]. One whose URI does not
+    /// decode may be for any document, so it does not end the wait.
     pub async fn wait_for_diagnostics(
         &self,
         uri: &Uri,
@@ -457,7 +468,8 @@ impl Client {
     ) -> Result<PublishDiagnosticsParams, ClientError> {
         let file = FileKey::from(uri);
         self.settle(quiet, |a| a.diagnostics.get(&file).cloned())
-            .await
+            .await?
+            .map_err(ClientError::Diagnostics)
     }
 
     async fn settle<T>(
