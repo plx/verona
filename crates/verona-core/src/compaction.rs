@@ -30,7 +30,7 @@ use verona_model::{
     transition::{ContextTransition, LifecycleDecision},
 };
 use verona_provider::{
-    adapter::WireDialect,
+    adapter::{OmittedBlocks, WireDialect},
     event::{DecodedResponse, StopReason},
     request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice},
 };
@@ -72,6 +72,7 @@ impl AgentLoop {
     ) -> Result<(InputEstimate, Option<PressureMeasured>), LoopError> {
         let estimate = self.input_estimate(
             &prepared.request,
+            &prepared.lowered.omitted_blocks(),
             provider,
             adapter,
             prepared.input.preamble_ref,
@@ -212,7 +213,11 @@ impl Pending {
         }
         let kept = agent
             .request_counts
-            .measure(&kept, estimator.as_ref())
+            .measure(
+                &kept,
+                &prepared.lowered.omitted_blocks(),
+                estimator.as_ref(),
+            )
             .total_tokens();
         // Half of the room at most, so that the summary and new work fit too.
         // The room is a difference, so it converts one to one.
@@ -346,8 +351,10 @@ impl Pending {
             });
             entries.push(*entry);
         }
+        // The instruction and the focus are text, which every adapter sends.
         let fixed = agent.input_estimate(
             &request,
+            &OmittedBlocks::default(),
             &model.provider,
             adapter,
             input.epoch.preamble_ref,

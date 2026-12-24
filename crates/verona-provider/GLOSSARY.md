@@ -30,6 +30,11 @@ are in the [root glossary](../../GLOSSARY.md).
   truncation, omission, dropped cache breakpoint or conversion.
   `Change::other_provider` words the omission of content that only another
   provider can read.
+- **Omitted blocks**: `OmittedBlocks`
+  (`crates/verona-provider/src/adapter.rs`), the item blocks that a lowered
+  body leaves out whole. It is read from the transformations and the source
+  map, never decided again. `verona-core` counts these blocks as zero
+  (`RequestCosts`, `crates/verona-core/src/prepare.rs`).
 - **Provenance**: `Provenance::Original` or `Provenance::Copy` on a
   `RequestItem` (`crates/verona-provider/src/request.rs`). Only an original
   item replays its provider-bound blocks (spec 4.5).

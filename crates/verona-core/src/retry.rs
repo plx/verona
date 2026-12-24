@@ -17,7 +17,7 @@ use verona_model::apply::Payload;
 use verona_model::id::{InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
 use verona_model::refs::{ActorRef, EventRef};
-use verona_provider::adapter::{AdapterInfo, LoweredRequest};
+use verona_provider::adapter::{AdapterInfo, LoweredRequest, OmittedBlocks};
 use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
 use verona_provider::request::CanonicalRequest;
@@ -359,6 +359,7 @@ impl AgentLoop {
     pub(crate) fn input_estimate(
         &self,
         request: &CanonicalRequest,
+        omitted: &OmittedBlocks,
         provider: &ProviderId,
         adapter: &AdapterInfo,
         epoch_preamble: ObjectRef,
@@ -368,7 +369,7 @@ impl AgentLoop {
             EstimatorRegistry::default().estimator_for(&adapter.id, request.model.as_str());
         let baseline = self
             .request_counts
-            .measure(request, estimator.as_ref())
+            .measure(request, omitted, estimator.as_ref())
             .total_tokens();
         let mut estimate = InputEstimate {
             provider: provider.clone(),
