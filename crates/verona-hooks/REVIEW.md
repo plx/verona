@@ -41,6 +41,9 @@ to `verona-hooks`.
 - The journal stores the message of a `HandlerError` and not its causes
   (`invoke_handler` in `crates/verona-core/src/hooks/runner.rs`). The tests in
   `src/error/tests.rs` fix each text.
+- The log gets a failed run's `HandlerName`, `Point` and a fixed `FailureKind`
+  (`crates/verona-core/src/hooks/failure.rs`), never an error's message. A new
+  `HandlerError` variant gets its own words there.
 - Each documented hook point and stop reason has a production caller.
   Check the [delivery table](README.md#delivery) against
   [the engine](../verona-core/src/hooks.rs). Only a library host that

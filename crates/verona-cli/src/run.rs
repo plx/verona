@@ -24,7 +24,7 @@ use crate::{
     output::{Output, write_json},
     runtime::Interrupt,
 };
-mod profiles;
+pub(crate) mod profiles;
 mod setup;
 #[cfg(unix)]
 pub(crate) use setup::socket_logging;

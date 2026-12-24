@@ -350,6 +350,8 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
     use verona_credentials::environment::SecretEnvironment;
     use verona_mcp::config::{Servers, ServersError};
 
+    const DEADLINE: Duration = Duration::from_secs(2);
+
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(|req: &Request| {
@@ -362,11 +364,16 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
                     "resultType":"complete","supportedVersions":["2026-07-28"],
                     "capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"
                 });
-                // The handshake takes long enough that the deadline of the
-                // whole attachment passes before that of the listing.
-                return ResponseTemplate::new(200)
-                    .set_delay(Duration::from_millis(50))
+                let found = ResponseTemplate::new(200)
                     .set_body_json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+                if req.url.path() == "/silent" {
+                    // The listing has a deadline as long as the whole
+                    // attachment's, from the end of the handshake. If a busy
+                    // machine sees both pass at once, the listing's error
+                    // comes first, so keep the two far apart.
+                    return found.set_delay(DEADLINE / 2);
+                }
+                return found;
             }
             let failed = ResponseTemplate::new(500);
             if req.url.path() == "/silent" {
@@ -412,7 +419,7 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
     let cause = error.source().expect("why the tools were not listed");
     assert!(cause.is::<SourceError>(), "{cause:?}");
 
-    let error = attach("silent", Duration::from_secs(1)).await;
+    let error = attach("silent", DEADLINE).await;
     assert!(
         matches!(&error, ServersError::TimedOut { name, .. } if name == "docs"),
         "{error:?}"

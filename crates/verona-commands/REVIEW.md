@@ -8,12 +8,19 @@ to `verona-commands`.
   or an unresolvable model is reported as a problem and does not load. An
   allowance it cannot map is only a warning (`src/claude.rs`,
   `src/claude/tools.rs`).
-- An unrecognized agent field that could be a misspelled `tools` or
-  `disallowedTools` also rejects the file (`misspelled_limit`,
-  `src/claude/tools.rs`). Any other unrecognized field is a warning that
-  names it, because Claude Code adds fields. Does a new Claude Code field
-  mention tools? Handle it in `agent` (`src/claude.rs`), or its files stop
-  loading.
+- An unrecognized field that could be a misspelled limit also rejects the
+  file (`misspelled_limit`, `src/claude/tools.rs`). The limits are the
+  fields that the importer refuses, and an agent's `tools` and
+  `disallowedTools`. Any other unrecognized field is a warning that names
+  it, because Claude Code adds fields. Does a new Claude Code field mention
+  tools, or is it one typo away from a limit? Handle it in `agent` or
+  `command` (`src/claude.rs`), or its files stop loading.
+- Does the change refuse another agent field? Give it a label in
+  `Field::limit` (`crates/verona-cli/src/run/profiles.rs`), or the log shows
+  its misspelling as `Other`.
+- `Cause::without_values` (`src/discover.rs`) never quotes a field's value,
+  because `verona doctor` prints its text. Does a new error hold text from
+  the file? Only a field's name may go in.
 - Claude tool groups come from `verona_permissions::claude`. Disallowing
   `Edit` on an agent removes `edit`, `multi_edit` and `apply_patch`.
   `Write` is separate. An `Edit` permission in a command's `allowed-tools`
