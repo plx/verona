@@ -3,6 +3,27 @@
 use super::*;
 use proptest::prelude::*;
 
+#[test]
+fn the_log_shows_a_name_on_one_line_and_a_point_as_settings_spell_it() {
+    use verona_log::{Context, render};
+
+    let name = HandlerName::new("review: input\nend").unwrap();
+    assert_eq!(render(&Context::strict(), &name), "review: input\\nend");
+    for point in [
+        Point::SessionStart,
+        Point::SessionEnd,
+        Point::BeforeTool,
+        Point::AfterTool,
+        Point::UserMessage,
+        Point::Stop,
+        Point::ScopeEnter,
+        Point::ScopeClose,
+    ] {
+        let logged = render(&Context::strict(), &point);
+        assert_eq!(serde_json::to_value(point).unwrap(), logged);
+    }
+}
+
 struct Observer;
 
 #[async_trait]

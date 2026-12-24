@@ -1,5 +1,5 @@
 //! Translate common Claude tool declarations to Verona's exact tool names (#238, #744, #1328),
-//! and spot a misspelled tool limit (#1234).
+//! and spot a misspelled limit (#1234, #1275).
 
 use super::{ClaudeImportError, Sources};
 use std::collections::BTreeSet;
@@ -81,7 +81,7 @@ pub(super) fn names(
             } else if denied && sources.engine_tools.contains(name) {
                 result.insert(name.to_owned());
             } else if denied {
-                return Err(ClaudeImportError::Unsupported(format!("{field}: {name}")));
+                return Err(ClaudeImportError::DeniedTool(name.to_owned()));
             } else {
                 warnings.insert(format!("{field}: unknown tool {name}"));
             }
@@ -93,34 +93,39 @@ pub(super) fn names(
     Ok(result)
 }
 
-/// The tool limit that an unrecognized agent field could be meant as.
+/// Which of the `limits` an unrecognized field could be meant as.
 ///
-/// Skipping such a field could offer the child more tools than the file's
-/// author intended. Ignoring case and punctuation, it is any field that
-/// mentions a tool, such as `tool`, `allowed-tools` or `denied_tools`, or is
-/// one typo away from a limit, such as `tolls`. Claude Code documented no
-/// other field like that on 22 December 2026.
-pub(super) fn misspelled_limit(field: &str) -> Option<&'static str> {
-    let word: String = field
+/// Skipping such a field could drop a restriction that the file's author
+/// intended. Ignoring case and punctuation, it is any field that is one typo
+/// away from a limit, such as `maxTurn` or `tolls`, or that mentions a tool,
+/// such as `tool`, `allowed-tools` or `denied_tools`. A mention that starts
+/// with `d` means the deny list and any other the allow list. A command has no
+/// allow list that limits it, so there only a mention of the deny list counts.
+///
+/// No field that Claude Code documented on 23 December 2026 and that the
+/// importer ignores is like that.
+pub(super) fn misspelled_limit(field: &str, limits: &[&'static str]) -> Option<&'static str> {
+    let word = letters(field);
+    let typo = |limit: &&str| one_typo(word.as_bytes(), letters(limit).as_bytes());
+    limits.iter().copied().find(typo).or_else(|| {
+        // `denied_tools`, `deny-tools` and `dissalowdTools` mean the deny list.
+        let meant = if word.starts_with('d') {
+            "disallowedtools"
+        } else {
+            "tools"
+        };
+        let mentioned = |limit: &&str| word.contains("tool") && letters(limit) == meant;
+        limits.iter().copied().find(mentioned)
+    })
+}
+
+/// A field name without its case and punctuation.
+fn letters(field: &str) -> String {
+    field
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
-        .collect();
-    let near = |limit: &str| one_typo(word.as_bytes(), limit.as_bytes());
-    if near("tools") {
-        Some("tools")
-    } else if near("disallowedtools") {
-        Some("disallowedTools")
-    } else if word.contains("tool") {
-        // `denied_tools`, `deny-tools` and `dissalowdTools` mean the deny list.
-        Some(if word.starts_with('d') {
-            "disallowedTools"
-        } else {
-            "tools"
-        })
-    } else {
-        None
-    }
+        .collect()
 }
 
 /// Whether the words are equal, or differ by one added, missing or wrong

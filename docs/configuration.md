@@ -202,15 +202,16 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
-On macOS and Windows, the patterns in the files that `visibility.ignore_files`
-names ignore letter case, as
-[protected paths](platforms.md#platform-dependent-behavior) do. `secrets/` then
-hides `SECRETS/key.txt`, and `!Public.pem` shows `public.pem`. A letter such as
-`é` is the same whether it is one character or an `e` with an accent after it.
-Elsewhere case counts, unless the ignore file is in a directory that ignores
-case, such as one on a mounted Windows drive. Where a name on the disk can be
-reached by yet another spelling, the name on the disk counts too. For
-`checkpoints.ignore_files`, case counts on every system.
+On macOS and Windows, the patterns in the files that either list names ignore
+letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
+`secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
+`public.pem`. A letter such as `é` is the same whether it is one character or
+an `e` with an accent after it. Elsewhere case counts, unless the ignore file
+is in a directory that ignores case, such as one on a mounted Windows drive.
+For the paths that the model names, the name on the disk counts too, in case
+the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
+always counted, can hold files that are excluded now. A restore
+[leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then
@@ -476,6 +477,47 @@ local order. When multiple groups match the same event, Verona runs each
 identical command entry once at its first matching position.
 Tool matchers use Verona tool names. For the supported events and limits,
 see the [settings guide](../crates/verona-hooks/README.md#settings-files).
+
+#### When a hook fails
+
+Verona logs the warning `a hook failed`, which the default log level shows. The
+`hook` field is the handler's name and `point` is where it ran. An imported
+Claude hook is named after its place in the settings file: `claude`, the layer
+(`user`, `project` or `local`), the event, and the indices of the group and the
+hook, as in `claude.user.PreToolUse.0.0`. The `failure` field gives the reason:
+
+| `failure` | Meaning |
+| --- | --- |
+| `program not found` | The program does not exist. The interpreter in a script's `#!` line or the working directory can be missing too. |
+| `not allowed to run the program` | The file is not executable, or the operating system refuses it for another reason. |
+| `could not start (OS error 20)`, or another number | The operating system could not start the program for another reason. |
+| `timed out` | The hook's own timeout passed. |
+| `stopped at the engine's time limit` | The engine's deadline for a handler came before the hook's timeout. |
+| `exited with status 127`, or another number | A `before_tool` command left with a status other than 0 or 2. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `ended by a signal` | The command ended without a status. |
+| `connection refused` | Nothing listens at the address of an HTTP hook. |
+| `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
+| `HTTP status 403`, or another number | The endpoint answered with this status. A 3xx is a redirect, which Verona does not follow. |
+| `request failed` | The request failed in another way, such as a connection that closed early. |
+| `could not read the reply`, `reply too long` or `invalid reply` | The hook ran, but Verona could not use its output or its HTTP reply. |
+| `reply does not apply to this event` | The reply is well formed but asks for something that this point does not allow. |
+
+A hook from a library host can also give `handler returned an error`, `handler
+panicked` or another fixed text.
+
+`failed_runs` counts the hook's failed runs at that point since Verona opened
+the session. If the hook keeps failing, the warning comes back at most once
+every ten minutes, even if the reason changes. Each session, including a child
+session, counts and warns on its own. Each failed run is in the journal, with a
+shorter text. An interrupted hook gives no warning.
+
+The warning leaves out the command, its arguments and environment, the URL,
+and the hook's output. It does show the name, which the journal also stores
+and the model can read, so keep secrets out of names.
+
+Outside `before_tool`, a command that leaves with a status other than 0 or 2
+has not failed. So a command without `args` gives no warning there when the
+shell cannot find the program.
 
 ## Editing tools by model
 
@@ -1214,7 +1256,7 @@ agents = true
 
 For skills, each switch applies to both project and user directories. Native Verona skills stay enabled. The first valid manifest for each name wins in [skill discovery order](../crates/verona-skills/README.md#discovery-order).
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. A `layouts.agent` check names each [agent file](user-guide.md#understand-startup-warnings), native or for Claude Code, that a new session would skip or import only in part. If `instructions.sources.claude` is off, one such check says that the files for Claude Code are not checked. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
 
 Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. A non-boolean flag fails the check for a native or project declaration and produces a warning for Claude’s state file. Doctor also identifies project servers awaiting checkout approval. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
 

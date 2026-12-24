@@ -1,4 +1,4 @@
-//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1328).
+//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276, #1328).
 
 mod arguments;
 mod discovery;
@@ -55,16 +55,24 @@ pub enum ClaudeImportError {
     /// A field had the wrong type, an empty required value, or malformed content.
     #[error("invalid Claude definition field {0}")]
     Field(&'static str),
-    /// Loading the file would silently drop a requested runtime restriction or model selection.
-    #[error("cannot import Claude definition with unsupported {0}")]
-    Unsupported(String),
-    /// An unrecognized agent field could be a tool limit. Loading the file
-    /// without it could offer the child more tools than its author intended.
-    #[error("unrecognized field {field} could be a misspelled tools or disallowedTools")]
+    /// Loading the file would silently drop these requested runtime
+    /// restrictions. They are fixed names, never text from the file.
+    #[error("cannot import Claude definition with unsupported {}", .0.join(", "))]
+    Unsupported(Vec<&'static str>),
+    /// The selected model is not one that the host can resolve.
+    #[error("cannot import Claude definition with unsupported model {0}")]
+    Model(String),
+    /// The deny list names a tool that Verona cannot map.
+    #[error("cannot import Claude definition with unsupported disallowedTools: {0}")]
+    DeniedTool(String),
+    /// An unrecognized field could be one that limits the command or agent.
+    /// Loading the file without it could drop a restriction that its author
+    /// intended.
+    #[error("unrecognized field {field} could be a misspelled {limit}")]
     Misspelled {
         /// The field as the file spells it.
         field: String,
-        /// The closer limit, for a caller that cannot show `field`.
+        /// The closest limit, for a caller that cannot show `field`.
         limit: &'static str,
     },
 }
@@ -116,20 +124,32 @@ fn list(fields: &mut Header, key: &'static str) -> Result<Option<Vec<String>>, C
         .transpose()
 }
 
+/// Names the fields left in `fields`, which only warn. Refuses a file with one
+/// of the `limits`, or with a field that could be a misspelled one. A limit
+/// that the importer applies belongs in `limits` too. Remove it from `fields`
+/// first.
 fn unsupported(
     fields: &Header,
-    restricted: &[&str],
+    limits: &[&'static str],
 ) -> Result<BTreeSet<String>, ClaudeImportError> {
-    let restrictions = restricted
+    let restrictions = limits
         .iter()
         .filter(|field| fields.contains_key(**field))
         .copied()
         .collect::<Vec<_>>();
-    if restrictions.is_empty() {
-        Ok(fields.keys().cloned().collect())
-    } else {
-        Err(ClaudeImportError::Unsupported(restrictions.join(", ")))
+    if !restrictions.is_empty() {
+        return Err(ClaudeImportError::Unsupported(restrictions));
     }
+    let misspelled = fields
+        .keys()
+        .find_map(|field| Some((field, tools::misspelled_limit(field, limits)?)));
+    if let Some((field, limit)) = misspelled {
+        return Err(ClaudeImportError::Misspelled {
+            field: field.clone(),
+            limit,
+        });
+    }
+    Ok(fields.keys().cloned().collect())
 }
 
 fn command_name(relative: &Path) -> Result<CommandName, ClaudeImportError> {
@@ -158,7 +178,8 @@ fn command_name(relative: &Path) -> Result<CommandName, ClaudeImportError> {
 ///
 /// # Errors
 ///
-/// Reports malformed metadata and restrictions unavailable to a Verona command.
+/// Reports malformed metadata, restrictions unavailable to a Verona command,
+/// or an unrecognized field that could be a misspelled one of those.
 pub fn command(
     relative: &Path,
     source: &str,
@@ -207,9 +228,9 @@ pub fn command(
             .lines()
             .any(|line| line.trim_start().starts_with("```!"))
     {
-        return Err(ClaudeImportError::Unsupported(
-            "dynamic shell injection".into(),
-        ));
+        return Err(ClaudeImportError::Unsupported(vec![
+            "dynamic shell injection",
+        ]));
     }
     if body.contains("${CLAUDE_") {
         warnings.insert("Claude runtime variables remain literal".into());
@@ -244,7 +265,8 @@ pub fn command(
 /// # Errors
 ///
 /// Reports missing required fields, unresolvable model names, an unrepresentable restriction,
-/// or an unrecognized field that could be a misspelled `tools` or `disallowedTools`.
+/// or an unrecognized field that could be a misspelled restriction, `tools` or
+/// `disallowedTools`.
 pub fn agent(
     path: &Path,
     source: &str,
@@ -270,6 +292,8 @@ pub fn agent(
     let mut warnings = unsupported(
         &fields,
         &[
+            "tools",
+            "disallowedTools",
             "permissionMode",
             "isolation",
             "hooks",
@@ -278,16 +302,6 @@ pub fn agent(
             "skills",
         ],
     )?;
-    // Only unrecognized field names are in `warnings` so far.
-    if let Some((field, limit)) = warnings
-        .iter()
-        .find_map(|field| Some((field, tools::misspelled_limit(field)?)))
-    {
-        return Err(ClaudeImportError::Misspelled {
-            field: field.clone(),
-            limit,
-        });
-    }
     let model = match model {
         None => None,
         Some(key) if sources.models.contains_key(&key) => sources.models.get(&key).cloned(),
@@ -295,7 +309,7 @@ pub fn agent(
             provider: "anthropic".into(),
             model: key.into(),
         }),
-        Some(key) => return Err(ClaudeImportError::Unsupported(format!("model {key}"))),
+        Some(key) => return Err(ClaudeImportError::Model(key)),
     };
     let mut allowed = allow
         .map(|r| tools::names("tools", &r, sources, &mut warnings))

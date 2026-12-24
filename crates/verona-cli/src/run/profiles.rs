@@ -1,4 +1,4 @@
-//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1328).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276, #1328).
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
@@ -8,7 +8,7 @@ use verona_commands::{
     agent::{Agent, AgentError, ModelPin},
     claude::{self, ClaudeImportError, Sources},
     command::CommandError,
-    discover::{self, Cause, Origin},
+    discover::{self, AgentDiscovery, Cause, LocatedAgent, Origin},
 };
 use verona_config::paths::StorageLayout;
 use verona_core::api::Engine;
@@ -31,6 +31,12 @@ enum Field {
     Model,
     Tools,
     DisallowedTools,
+    PermissionMode,
+    Isolation,
+    Hooks,
+    MaxTurns,
+    McpServers,
+    Skills,
     Restrictions,
     AutoCompactWindow,
     Background,
@@ -44,8 +50,12 @@ enum Field {
     Other,
 }
 
+// How the importer starts a warning about an entry of `tools`. The rest quotes
+// the entry. Any other warning is only the name of a field.
+const UNKNOWN_TOOL: &str = "tools: unknown tool ";
+const QUALIFIED_TOOL: &str = "tools: skipped qualified ";
+
 impl Field {
-    // The importer can include a model, tool or arbitrary YAML key here.
     // Select a fixed label at the boundary. Never keep the input as a fallback.
     fn classify(value: &str) -> Self {
         match value {
@@ -56,9 +66,20 @@ impl Field {
             "model" | "model pin" => Self::Model,
             "tools" | "tool name" => Self::Tools,
             "disallowedTools" => Self::DisallowedTools,
-            _ if value.starts_with("model ") => Self::Model,
-            _ if value.starts_with("disallowedTools: ") => Self::DisallowedTools,
             _ => Self::Other,
+        }
+    }
+
+    // The limit that a misspelled agent field is closest to.
+    fn limit(name: &'static str) -> Self {
+        match name {
+            "permissionMode" => Self::PermissionMode,
+            "isolation" => Self::Isolation,
+            "hooks" => Self::Hooks,
+            "maxTurns" => Self::MaxTurns,
+            "mcpServers" => Self::McpServers,
+            "skills" => Self::Skills,
+            _ => Self::classify(name),
         }
     }
 
@@ -77,9 +98,7 @@ impl Field {
             "initialPrompt" => Self::InitialPrompt,
             "memory" => Self::Memory,
             "omitClaudeMd" => Self::OmitClaudeMd,
-            text if text.starts_with("tools: unknown tool ")
-                || text.starts_with("tools: skipped qualified ") =>
-            {
+            text if text.starts_with(UNKNOWN_TOOL) || text.starts_with(QUALIFIED_TOOL) => {
                 Self::Tools
             }
             _ => Self::Unrecognized(message),
@@ -110,16 +129,18 @@ fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
         Cause::Agent(AgentError::Empty(field)) | Cause::Claude(ClaudeImportError::Field(field)) => {
             Field::classify(field)
         }
-        Cause::Claude(ClaudeImportError::Unsupported(detail)) => {
-            let field = match Field::classify(detail) {
-                Field::Other => Field::Restrictions,
-                known => known,
-            };
-            return (field, DiscoveryFailure::Unsupported);
+        Cause::Claude(ClaudeImportError::Unsupported(_)) => {
+            return (Field::Restrictions, DiscoveryFailure::Unsupported);
+        }
+        Cause::Claude(ClaudeImportError::Model(_)) => {
+            return (Field::Model, DiscoveryFailure::Unsupported);
+        }
+        Cause::Claude(ClaudeImportError::DeniedTool(_)) => {
+            return (Field::DisallowedTools, DiscoveryFailure::Unsupported);
         }
         Cause::Claude(ClaudeImportError::Misspelled { field, limit }) => {
             return (
-                Field::classify(limit),
+                Field::limit(limit),
                 DiscoveryFailure::Misspelled(field.clone()),
             );
         }
@@ -127,8 +148,20 @@ fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
     (field, DiscoveryFailure::Invalid)
 }
 
+/// What a partial import leaves out, for `verona doctor`. It names the field
+/// and never its value.
+pub(crate) fn left_out(message: &str) -> String {
+    if message.starts_with(UNKNOWN_TOOL) {
+        "the field tools names a tool that Verona does not know".into()
+    } else if message.starts_with(QUALIFIED_TOOL) {
+        "the field tools allows only some uses of a tool, and Verona skips such an entry".into()
+    } else {
+        format!("Verona does not use the field {message}")
+    }
+}
+
 // Claude subagent profiles name Anthropic models by alias.
-pub(super) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
+pub(crate) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
     let anthropic = BuiltinProvider::Anthropic.id();
     catalog
         .models()
@@ -147,6 +180,25 @@ pub(super) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
         .collect()
 }
 
+/// The agent files in a session's working directory and the user's
+/// directories. Startup and `verona doctor` share it, so that doctor names each
+/// file that startup warns about.
+pub(crate) struct Found {
+    pub(crate) native: AgentDiscovery,
+    pub(crate) claude: Option<claude::Report<LocatedAgent>>,
+}
+
+/// Finds the agent files. Without `sources` it leaves out the ones for Claude
+/// Code.
+pub(crate) fn discover(layout: &StorageLayout, project: &Path, sources: Option<&Sources>) -> Found {
+    let native = discover::discover_agents(layout, project);
+    let claude = sources.map(|sources| {
+        let homes = crate::settings::harness_homes();
+        claude::discover_agents(project, homes.claude.as_deref(), sources)
+    });
+    Found { native, claude }
+}
+
 pub(super) fn load(
     layout: &StorageLayout,
     project: &Path,
@@ -154,28 +206,26 @@ pub(super) fn load(
     tools: &ToolRegistry,
     models: BTreeMap<String, ModelPin>,
 ) -> Vec<Agent> {
-    let native = discover::discover_agents(layout, project);
+    let sources = claude.then(|| Sources {
+        tools: tools.names().map(str::to_owned).collect(),
+        engine_tools: Engine::TOOLS.map(str::to_owned).into(),
+        models,
+    });
+    let Found { native, claude } = discover(layout, project, sources.as_ref());
     let mut profiles = native.agents;
     for problem in native.problems {
         let (field, failure) = rejection(&problem.cause);
-        verona_log::warn!("skipping invalid child agent profile";
+        verona_log::warn!("skipping invalid child agent profile; run `verona doctor` for details";
             source = ProfileSource::Native, path = problem.path, field, failure);
     }
-    if claude {
-        let homes = crate::settings::harness_homes();
-        let sources = Sources {
-            tools: tools.names().map(str::to_owned).collect(),
-            engine_tools: Engine::TOOLS.map(str::to_owned).into(),
-            models,
-        };
-        let imported = claude::discover_agents(project, homes.claude.as_deref(), &sources);
+    if let Some(imported) = claude {
         for problem in imported.problems {
             let (field, failure) = rejection(&problem.cause);
-            verona_log::warn!("skipping invalid Claude subagent";
+            verona_log::warn!("skipping invalid Claude subagent; run `verona doctor` for details";
                 source = ProfileSource::Claude, path = problem.path, field, failure);
         }
         for warning in imported.warnings {
-            verona_log::warn!("partially imported Claude subagent";
+            verona_log::warn!("partially imported Claude subagent; run `verona doctor` for details";
                 source = ProfileSource::Claude, path = warning.path,
                 field = Field::partial(warning.message));
         }

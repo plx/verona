@@ -85,7 +85,7 @@ use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAda
 use verona_provider::error::LowerError;
 use verona_provider::request::{
     CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
-    SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
+    SystemBlock, ToolChoice, ToolDefinition, ToolLoad, ToolSpec,
 };
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
@@ -100,6 +100,7 @@ use verona_types::{
 };
 
 use crate::api::ApiError;
+use crate::scope_tools::{SCOPE_GUIDANCE_SOURCE, scope_guidance};
 
 mod counts;
 mod pdf;
@@ -330,6 +331,21 @@ impl RequestPreamble {
         {
             self.editing = None;
         }
+    }
+
+    /// Removes what the engine's own system blocks say about tools that the
+    /// preamble does not declare (#1330).
+    pub(crate) fn retain_guidance(&mut self) {
+        let Preamble { system, tools } = &mut self.base;
+        let declared = |name: &str| tools.iter().any(|tool| tool.spec.name() == name);
+        system.retain_mut(|block| match block.source.as_preamble() {
+            Some(DeferredTools::INDEX_SOURCE) => declared(ToolLoad::SEARCH),
+            Some(SCOPE_GUIDANCE_SOURCE) => {
+                block.text = scope_guidance(declared);
+                !block.text.is_empty()
+            }
+            _ => true,
+        });
     }
 
     // Editor sources arrive after the host assembled its preamble. Preserve

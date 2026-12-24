@@ -254,12 +254,27 @@ async fn matching_command_can_block_an_allowed_tool_even_under_continue_policy()
             ]}})
             .to_string(),
         );
-        success(
+        let run = success(
             f.command(&server.uri())
                 .env("SHELL", "/bin/sh")
                 .arg("Call the fixture tool"),
         )
         .await;
+        // The default log warns about the failure, without the command (#1343).
+        let log = String::from_utf8_lossy(&run.stderr);
+        let warnings: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("a hook failed"))
+            .collect();
+        assert_eq!(warnings.len(), usize::from(code == 1), "{log}");
+        for line in warnings {
+            assert!(
+                line.contains("claude.project.PreToolUse.1.0")
+                    && line.contains("exited with status 1"),
+                "{line}"
+            );
+        }
+        assert!(!log.contains("echo matched"), "{log}");
         let body: Value = server.received_requests().await.unwrap()[index]
             .body_json()
             .unwrap();

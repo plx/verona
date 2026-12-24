@@ -4,10 +4,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns layered configuration, section schemas, ignore file lists, storage
-  roots, project identity, the home directory and `EnvSnapshot`
+- Owns layered configuration, section schemas, ignore lists and patterns,
+  storage roots, project identity, the home directory and `EnvSnapshot`
   (`src/env_snapshot.rs`), the variables Verona interprets. Other readers:
-  `verona-credentials` (secrets), `verona-telemetry` (log variables), and
+  `verona-credentials` (secrets), `verona-telemetry` (logging), and
   code that passes named variables to a child with a cleared environment.
   `verona-instructions` takes its values from its caller.
 - Wrap a locked `File` in `FileLock` (`crates/verona-config/src/lock.rs`) at
