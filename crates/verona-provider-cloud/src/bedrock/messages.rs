@@ -1,13 +1,13 @@
 //! Translate the Messages envelope, retaining Anthropic's source map (#222).
 
 use serde_json::{Map, Value, json};
-use verona_catalog::bedrock::claude;
+use verona_catalog::{bedrock::claude, model::Catalog};
 use verona_provider::{
     adapter::{AdapterInfo, Capabilities, LoweredRequest, MediaLimits},
     error::{LowerError, ProviderError},
     request::CanonicalRequest,
 };
-use verona_provider_anthropic::lower;
+use verona_provider_anthropic::lower::{self, ToolDelivery};
 use verona_types::{ModelId, ProviderRequestId};
 
 use super::error::malformed;
@@ -16,7 +16,7 @@ use super::error::malformed;
 const BODY_LIMIT: usize = 25_000_000;
 const VERSION: &str = "bedrock-2023-05-31";
 
-pub(super) fn capabilities(model: &ModelId) -> Capabilities {
+pub(super) fn capabilities(catalog: &Catalog, model: &ModelId) -> Capabilities {
     if claude(model.as_str()).is_none() {
         return Capabilities::default();
     }
@@ -24,7 +24,7 @@ pub(super) fn capabilities(model: &ModelId) -> Capabilities {
         prompt_caching: true,
         max_cache_breakpoints: u32::try_from(lower::MAX_CACHE_BREAKPOINTS).ok(),
         reasoning: true,
-        images: true,
+        images: lower::accepts_images(catalog, model),
         // The runtime's InvokeModel operations do not accept document blocks.
         documents: false,
         media_limits: Some(MediaLimits {
@@ -47,8 +47,9 @@ fn encode(error: &serde_json::Error) -> LowerError {
 }
 
 pub(super) fn prepare(
-    request: &CanonicalRequest,
     adapter: AdapterInfo,
+    catalog: &Catalog,
+    request: &CanonicalRequest,
 ) -> Result<LoweredRequest, LowerError> {
     let model = claude(request.model.as_str())
         .ok_or_else(|| unsupported("unknown Bedrock Claude model or profile"))?;
@@ -59,7 +60,8 @@ pub(super) fn prepare(
     {
         return Err(unsupported("supply Messages extras under anthropic"));
     }
-    let mut prepared = lower::lower(request)?;
+    // Bedrock does not accept the inline-tools beta.
+    let mut prepared = lower::lower_for(request, catalog, ToolDelivery::Manual)?;
     let mut body: Map<String, Value> =
         serde_json::from_slice(&prepared.body).map_err(|e| encode(&e))?;
     if body.contains_key("anthropic_version") || body.contains_key("anthropic_beta") {

@@ -2,13 +2,18 @@
 
 use http::StatusCode;
 use serde_json::{Map, Value};
+use verona_catalog::model::Catalog;
 use verona_provider::{
     adapter::{AdapterInfo, LoweredRequest},
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpError, HttpStatusError},
     request::CanonicalRequest,
 };
-use verona_provider_anthropic::{error::is_prompt_too_long, lower, wire::API_VERSION};
+use verona_provider_anthropic::{
+    error::is_prompt_too_long,
+    lower::{self, ToolDelivery},
+    wire::API_VERSION,
+};
 use verona_provider_compat::gemini;
 
 use super::Publisher;
@@ -25,6 +30,7 @@ fn encode(error: &serde_json::Error) -> LowerError {
 
 pub(super) fn prepare(
     adapter: AdapterInfo,
+    catalog: &Catalog,
     request: &CanonicalRequest,
 ) -> Result<LoweredRequest, LowerError> {
     if request
@@ -42,7 +48,8 @@ pub(super) fn prepare(
 
     // Vertex puts the publisher model in the path and the API version
     // inside the Messages body. The remaining JSON pointers are unchanged.
-    let mut prepared = lower::lower_with_manual_tools(request)?;
+    // Google-managed Claude does not accept the inline-tools beta.
+    let mut prepared = lower::lower_for(request, catalog, ToolDelivery::Manual)?;
     let mut body: Map<String, Value> =
         serde_json::from_slice(&prepared.body).map_err(|e| encode(&e))?;
     if body.contains_key("anthropic_version") || body.contains_key("anthropic_beta") {

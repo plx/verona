@@ -19,7 +19,10 @@ Enable the `vertex` feature on `verona-provider-cloud`. The
    and custom HTTP settings use `Vertex::with_credentials`. Only the public
    Google Cloud service is supported. A regional location stays regional.
    Choose `global` explicitly for the global service. The `us` and `eu`
-   multi-regions select their respective Google endpoints.
+   multi-regions select their respective Google endpoints. Which Claude
+   models accept images and documents comes from the bundled model catalog.
+   Pass a host's own catalog, such as a refreshed one, to
+   `Vertex::with_catalog`. Gemini models do not use it.
 4. Prepare a canonical request with a bare publisher model ID. Store the
    lowered request together with the selected project, location and model
    configuration. At dispatch pass `Credentials::None`. The SDK supplies
