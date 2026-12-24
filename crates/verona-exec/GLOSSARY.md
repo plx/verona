@@ -50,6 +50,9 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
   the `[login_environment]` section). The journal keeps a `LoginSnapshot`,
   whose `Captured` variant holds a [login capture digest](../../GLOSSARY.md#digests).
   The private file name and the journal use the same bare hex.
+  If the capture fails, the snapshot holds a `LoginCause`, the kind of
+  failure, and the host gets the `LoginError` with its sources
+  (`crates/verona-exec/src/login/failure.rs`).
 - **Mounted environment**: `MountedEnvironment`
   (`crates/verona-exec/src/mounted.rs`), on Unix: file operations run on the
   host, and each command runs in a fresh guest with the workspace mounted at

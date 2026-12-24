@@ -4,6 +4,7 @@
 //! paths. Session history references a private, immutable capture by digest.
 //! A resumed session never evaluates startup code a second time.
 
+mod failure;
 mod private;
 
 use std::{
@@ -18,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use verona_credentials::environment::SecretEnvironment;
 use verona_model::id::SessionId;
 use verona_types::{Blake3Digest, Millis};
+
+pub use failure::{LoginCause, LoginError};
 
 use crate::{
     env::{Environment, never_cancel},
@@ -83,6 +86,10 @@ impl From<LoginCaptureDigest> for Blake3Digest {
 }
 
 /// Replayable login observation. No values or startup output are serialized.
+///
+/// A cause is left out of the stored form if there is none, so a snapshot from
+/// before #1360 keeps its bytes. A Verona from before then ignores the field.
+/// It does not read a new `status`, so never add one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum LoginSnapshot {
@@ -98,9 +105,17 @@ pub enum LoginSnapshot {
     /// The probe exceeded the host's time limit.
     TimedOut,
     /// Startup failed, returned invalid data or was interrupted.
-    Failed,
+    Failed {
+        /// Why, or `None` in a snapshot from before #1360.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<LoginCause>,
+    },
     /// Private storage is missing, invalid or unavailable on this host.
-    Unavailable,
+    Unavailable {
+        /// Why, or `None` in a snapshot from before #1360.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<LoginCause>,
+    },
     /// Trust or host approval was withdrawn.
     Disabled,
 }
@@ -112,6 +127,9 @@ pub struct LoginBinding {
     pub environment: Arc<dyn Environment>,
     /// The redacted record for the journal.
     pub snapshot: LoginSnapshot,
+    /// Why the session has no captured environment, if that was found out just
+    /// now. A session that recorded a failure earlier does not repeat it.
+    pub failure: Option<LoginError>,
 }
 
 type Variables = Vec<(OsString, Option<OsString>)>;
@@ -175,48 +193,53 @@ impl Login {
         session: SessionId,
         previous: Option<LoginSnapshot>,
     ) -> Option<LoginBinding> {
-        let (snapshot, variables) = match self {
-            Self::Bound(_) => return None,
-            Self::Off => (previous.map(|_| LoginSnapshot::Disabled)?, Vec::new()),
-            Self::Pending(settings, path) => {
-                let store = private::Store::new(path, session, local.roots().primary());
-                match previous {
-                    Some(LoginSnapshot::Started) => (LoginSnapshot::Failed, Vec::new()),
-                    Some(LoginSnapshot::Captured { digest, .. }) => {
-                        bind_capture(store.read(digest).await, secrets)
-                    }
-                    Some(state) => (state, Vec::new()),
-                    None => match probe(local, secrets, *settings).await {
-                        Ok(bytes) => bind_capture(store.write(bytes).await, secrets),
-                        Err(state) => (state, Vec::new()),
-                    },
-                }
-            }
+        let bound = |snapshot, variables, failure| {
+            let mut environment = local.clone();
+            environment.login = Self::Bound(variables);
+            Some(LoginBinding {
+                snapshot,
+                environment: Arc::new(environment),
+                failure,
+            })
         };
-        let mut environment = local.clone();
-        environment.login = Self::Bound(variables);
-        Some(LoginBinding {
-            snapshot,
-            environment: Arc::new(environment),
-        })
+        let (settings, path) = match self {
+            Self::Bound(_) => return None,
+            Self::Off => {
+                previous?;
+                return bound(LoginSnapshot::Disabled, Vec::new(), None);
+            }
+            Self::Pending(settings, path) => (*settings, path),
+        };
+        let store = private::Store::new(path, session, local.roots().primary());
+        let capture = match previous {
+            Some(LoginSnapshot::Started) => Err(LoginError::Interrupted),
+            Some(LoginSnapshot::Captured { digest, .. }) => store.read(digest).await,
+            // The binding that found this out had the failure.
+            Some(state) => return bound(state, Vec::new(), None),
+            None => match probe(local, secrets, settings).await {
+                Ok(bytes) => store.write(bytes).await,
+                Err(error) => Err(error),
+            },
+        };
+        match capture.and_then(|(digest, bytes)| bind_capture(digest, &bytes, secrets)) {
+            Ok((snapshot, variables)) => bound(snapshot, variables, None),
+            Err(error) => bound(error.snapshot(), Vec::new(), Some(error)),
+        }
     }
 }
 
 fn bind_capture(
-    capture: Option<(LoginCaptureDigest, Vec<u8>)>,
+    digest: LoginCaptureDigest,
+    bytes: &[u8],
     secrets: &SecretEnvironment,
-) -> (LoginSnapshot, Variables) {
-    if let Some((digest, bytes)) = capture
-        && let Some(variables) = decode(&bytes, secrets)
-    {
-        let names = variables
-            .iter()
-            .filter(|(_, value)| value.is_some())
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            .collect();
-        return (LoginSnapshot::Captured { digest, names }, variables);
-    }
-    (LoginSnapshot::Unavailable, Vec::new())
+) -> Result<(LoginSnapshot, Variables), LoginError> {
+    let variables = decode(bytes, secrets).ok_or(LoginError::OtherVariables)?;
+    let names = variables
+        .iter()
+        .filter(|(_, value)| value.is_some())
+        .map(|(key, _)| key.to_string_lossy().into_owned())
+        .collect();
+    Ok((LoginSnapshot::Captured { digest, names }, variables))
 }
 
 const LIMIT: usize = 128 * 1024;
@@ -262,7 +285,7 @@ async fn probe(
     local: &LocalEnvironment,
     secrets: &SecretEnvironment,
     settings: LoginSettings,
-) -> Result<Vec<u8>, LoginSnapshot> {
+) -> Result<Vec<u8>, LoginError> {
     // Only constant allowlisted names enter the script. Environment values
     // never become shell source or arguments. Preserve embedded newlines,
     // equals signs and non-UTF-8 bytes with NUL-separated fields.
@@ -312,26 +335,27 @@ async fn probe(
     let output = local
         .run(spec, never_cancel())
         .await
-        .map_err(|_| LoginSnapshot::Failed)?;
+        .map_err(LoginError::Run)?;
     if output.outcome == Outcome::TimedOut {
-        return Err(LoginSnapshot::TimedOut);
+        return Err(LoginError::TimedOut(settings.timeout_ms));
     }
-    if output.success()
-        && let CapturedStreams::Separate { stdout, .. } = output.output
-        && !stdout.is_truncated()
-    {
-        let bytes = stdout.to_bytes();
-        if let Some(start) = bytes
-            .windows(MARKER.len())
-            .position(|window| window == MARKER)
-        {
-            let payload = &bytes[start + MARKER.len()..];
-            if decode(payload, secrets).is_some() {
-                return Ok(payload.to_vec());
-            }
-        }
+    if !output.success() {
+        return Err(LoginError::Exit(output.exit));
     }
-    Err(LoginSnapshot::Failed)
+    let CapturedStreams::Separate { stdout, .. } = output.output else {
+        return Err(LoginError::InvalidOutput);
+    };
+    if stdout.is_truncated() {
+        return Err(LoginError::OutputTooLarge);
+    }
+    let bytes = stdout.to_bytes();
+    bytes
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)
+        .map(|start| &bytes[start + MARKER.len()..])
+        .filter(|payload| decode(payload, secrets).is_some())
+        .map(<[u8]>::to_vec)
+        .ok_or(LoginError::InvalidOutput)
 }
 
 fn decode(payload: &[u8], secrets: &SecretEnvironment) -> Option<Variables> {

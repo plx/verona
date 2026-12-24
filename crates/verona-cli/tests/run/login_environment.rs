@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::process::Command;
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
-use verona_exec::login::LoginSnapshot;
+use verona_exec::login::{LoginCause, LoginSnapshot};
 use verona_model::{event::SnapshotRecorded, id::Seq};
 use verona_store::{
     catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
@@ -61,29 +61,48 @@ fn command(f: &Fixture, url: &str, name: &str) -> Command {
     cmd
 }
 
-async fn execute(cmd: &mut Command) -> Vec<u8> {
+async fn execute(cmd: &mut Command) -> (Vec<u8>, String) {
     let output = cmd.output().await.expect("launch CLI");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!String::from_utf8_lossy(&output.stderr).contains("profile-noise"));
-    output.stdout
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 on standard error");
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("profile-noise"));
+    (output.stdout, stderr)
 }
 
 async fn run(f: &Fixture, url: &str) -> SessionId {
-    let bytes = execute(command(f, url, "run").args(["--output-format", "json", "Try it."])).await;
+    run_and_tell(f, url).await.0
+}
+
+/// The session's ID and what the command says about its login shell.
+async fn run_and_tell(f: &Fixture, url: &str) -> (SessionId, Vec<String>) {
+    let args = ["--output-format", "json", "Try it."];
+    let (bytes, stderr) = execute(command(f, url, "run").args(args)).await;
     let value: Value = serde_json::from_slice(&bytes).expect("headless JSON");
-    value["session"]
+    let id = value["session"]
         .as_str()
         .expect("session field")
         .parse()
-        .expect("session ID")
+        .expect("session ID");
+    (id, told(&stderr))
 }
 
-async fn resume(f: &Fixture, url: &str, id: SessionId) {
-    execute(command(f, url, "sessions").args([
+/// The lines of standard error that are not from the log.
+fn told(stderr: &str) -> Vec<String> {
+    let lines = stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix("verona run: "));
+    lines.map(str::to_owned).collect()
+}
+
+fn no_paths(reason: &str) -> Vec<String> {
+    vec![format!(
+        "Commands in this session do not get the toolchain paths from your login shell: \
+         {reason}. Start a new session to try again."
+    )]
+}
+
+async fn resume(f: &Fixture, url: &str, id: SessionId) -> Vec<String> {
+    let (_, stderr) = execute(command(f, url, "sessions").args([
         "resume",
         &id.to_string(),
         "--prompt",
@@ -91,6 +110,7 @@ async fn resume(f: &Fixture, url: &str, id: SessionId) {
         "--json",
     ]))
     .await;
+    told(&stderr)
 }
 
 fn store(f: &Fixture) -> ProjectStore {
@@ -199,7 +219,8 @@ echo managed-version
 "#,
     );
     execute(command(&f, url, "trust").arg("--yes")).await;
-    let id = run(&f, url).await;
+    let (id, told) = run_and_tell(&f, url).await;
+    assert_eq!(told, [""; 0]);
     let result = last_result(&model).await;
     assert!(result.contains("managed-version"), "{result}");
     let first = snapshots(&f, id);
@@ -282,12 +303,13 @@ async fn a_new_session_observes_a_changed_profile_but_missing_private_data_never
     };
     fs::remove_file(paths.dir().join("login").join(digest.as_digest().to_hex()))
         .expect("simulate unavailable copy");
-    resume(&f, url, first).await;
+    let reason = "the private login file is missing: No such file or directory (os error 2)";
+    assert_eq!(resume(&f, url, first).await, no_paths(reason));
     assert!(last_result(&model).await.contains("missing"));
-    assert_eq!(
-        snapshots(&f, first).last(),
-        Some(&LoginSnapshot::Unavailable)
-    );
+    let unavailable = LoginSnapshot::Unavailable {
+        cause: Some(LoginCause::MissingFile),
+    };
+    assert_eq!(snapshots(&f, first).last(), Some(&unavailable));
     assert_eq!(
         fs::read_to_string(f.root.join("starts")).expect("probe log"),
         "probe\nprobe\n"
@@ -311,28 +333,69 @@ async fn neither_an_untrusted_checkout_nor_repository_settings_can_launch_a_prof
 }
 
 #[tokio::test]
-async fn broken_and_slow_startup_fall_back_once_per_session() {
-    for (profile, timeout, expected) in [
-        ("exec sleep 20", 300, LoginSnapshot::TimedOut),
-        ("echo truncated; exit 0", 3000, LoginSnapshot::Failed),
+async fn broken_and_slow_startup_fall_back_once_per_session_and_say_why() {
+    let failed = |cause| LoginSnapshot::Failed { cause: Some(cause) };
+    for (profile, timeout, expected, reason) in [
+        (
+            "exec sleep 20",
+            300,
+            LoginSnapshot::TimedOut,
+            "the login shell did not finish within 300 ms",
+        ),
+        (
+            "echo truncated; exit 0",
+            3000,
+            failed(LoginCause::InvalidOutput),
+            "the login shell ended without printing its toolchain paths",
+        ),
         (
             "dd if=/dev/zero bs=1024 count=129",
             3000,
-            LoginSnapshot::Failed,
+            failed(LoginCause::OutputTooLarge),
+            "the login shell wrote more than 128 KiB to standard output",
         ),
-        ("exit 8", 3000, LoginSnapshot::Failed),
+        (
+            "exit 8",
+            3000,
+            failed(LoginCause::ExitStatus),
+            "the login shell exited with status 8",
+        ),
     ] {
         let model = model().await;
         let url = &model.uri();
         let f = fixture(profile, &format!("{ALLOW}{ENABLED}timeout_ms={timeout}\n"));
         execute(command(&f, url, "trust").arg("--yes")).await;
-        let id = run(&f, url).await;
+        let (id, told) = run_and_tell(&f, url).await;
+        assert_eq!(told, no_paths(reason));
         assert_eq!(snapshots(&f, id), [LoginSnapshot::Started, expected]);
         assert!(last_result(&model).await.contains("missing"));
-        resume(&f, url, id).await;
+        assert_eq!(resume(&f, url, id).await, [""; 0]);
         assert_eq!(
             fs::read_to_string(f.root.join("starts")).expect("one probe"),
             "probe\n"
         );
     }
+}
+
+#[tokio::test]
+async fn stream_json_has_the_reason_as_an_event_and_not_on_standard_error() {
+    let model = model().await;
+    let url = &model.uri();
+    let f = fixture("exit 8", &format!("{ALLOW}{ENABLED}"));
+    execute(command(&f, url, "trust").arg("--yes")).await;
+    let args = ["--output-format", "stream-json", "Try it."];
+    let (stdout, stderr) = execute(command(&f, url, "run").args(args)).await;
+    assert_eq!(told(&stderr), [""; 0]);
+    let notices: Vec<Value> = String::from_utf8(stdout)
+        .expect("UTF-8 on standard output")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("client event"))
+        .filter(|event| event["event"]["type"] == "notice")
+        .map(|event| event["event"].clone())
+        .collect();
+    let text = &no_paths("the login shell exited with status 8")[0];
+    assert_eq!(
+        notices,
+        [json!({"type": "notice", "level": "warning", "text": text})]
+    );
 }
