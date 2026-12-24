@@ -1,10 +1,11 @@
-//! Parse, discover and render public command definitions (#180).
+//! Parse, discover and render public command definitions (#180, #1276).
 use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 use proptest::prelude::*;
 use serde_json::json;
 use tempfile::tempdir;
 use verona_commands::{
+    claude,
     command::{Command, CommandError},
     discover::{Cause, Origin, Problem, discover},
 };
@@ -247,6 +248,51 @@ fn a_dangling_link_reads_as_no_directory_but_as_a_broken_file() {
     };
     assert_eq!(problem.path, commands.join("broken.md"));
     assert!(matches!(&problem.cause, Cause::Io(err) if err.kind() == ErrorKind::NotFound));
+}
+
+#[test]
+fn the_reason_without_values_names_the_field_and_never_its_value() {
+    let native = |source| Cause::from(Command::parse(Path::new("a.md"), source).unwrap_err());
+    let claude = |source| {
+        let imported = claude::command(Path::new("a.md"), source, &claude::Sources::default());
+        Cause::from(imported.unwrap_err())
+    };
+    for (cause, reason) in [
+        (
+            native("private"),
+            "expected opening YAML frontmatter delimiter on its own line",
+        ),
+        (
+            native("---\ndescription: x\nrole: [private]\n---\nx"),
+            "invalid front matter at line 3",
+        ),
+        (
+            native("---\ndescription: x\nroles: private\n---\nx"),
+            "unrecognized field roles at line 3",
+        ),
+        (
+            native("---\ndescription: x\nresult_contract: {type: private}\n---\nx"),
+            "invalid field result_contract",
+        ),
+        (
+            native("---\ndescription: x\n---\n{{ private"),
+            "invalid template",
+        ),
+        (
+            claude("---\nhooks: private\npaths: private\n---\nx"),
+            "Verona does not support hooks, paths",
+        ),
+        (
+            claude("---\narguments: private-name\n---\nx"),
+            "missing or invalid field arguments",
+        ),
+        (
+            claude("Run !`private`"),
+            "Verona does not support dynamic shell injection",
+        ),
+    ] {
+        assert_eq!(cause.without_values(), reason);
+    }
 }
 
 #[cfg(unix)]

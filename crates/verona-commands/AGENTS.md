@@ -22,8 +22,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Claude import fails closed: an entry it cannot honor is a problem and the
   file does not load. Only an unmappable allowance and a field that Claude
-  Code may have added are warnings. Reject an unrecognized agent field that
-  could be a misspelled tool limit (`misspelled_limit`).
+  Code may have added are warnings. Reject an unrecognized field that could
+  be a misspelled limit (`misspelled_limit`). Put each field that the
+  importer refuses or applies as a limit in the list for `unsupported`.
 - Requested tools stay requests; an agent's `tools` only narrows what the
   host offers (omitted is all, `[]` is none).
 - Precedence is fixed: a built-in beats a file, the first file wins, and

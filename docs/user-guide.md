@@ -1206,18 +1206,32 @@ Search indexes text and JSON objects whatever the case of their media type, so a
 If Verona skips a child profile, the warning identifies its source
 (`Native` or `Claude`), the field and a failure category. The failure
 `Misspelled` means that a Claude profile has an unrecognized field that
-could be a misspelled `tools` or `disallowedTools`. The field `Tools` or
-`DisallowedTools` says which is closer. Verona skips the profile, because
-its child could otherwise get more tools than the author intended. The log
-hides the file's path, so look for the field in the project's
-`.claude/agents/` and in the personal
-[Claude directory](configuration.md#other-harness-layouts)'s `agents/`.
-[Fields that could be a tool limit](../crates/verona-commands/README.md#claude-code-compatibility)
+could be a misspelled limit, such as `tools` or `maxTurns`. The warning's
+field, such as `Tools` or `MaxTurns`, says which limit is closest. Verona
+skips the profile, because its child could otherwise do more than the
+author intended. Correct a misspelled `tools` or `disallowedTools`. Remove
+any other, because Verona cannot apply it and also skips a profile that
+spells it correctly.
+[Fields that could be a limit](../crates/verona-commands/README.md#claude-code-compatibility)
 
 A partial Claude import can report a skipped tool or a field that Verona
 does not use. The log names a field that Claude Code documents, such as
 `Color`. It shows any other as `Unrecognized` and hides the name, as it
 hides the spelling of a misspelled field, because it could be any text.
+
+The log hides the path of the profile too. Run `verona doctor` with the same
+`-C` and `-c` options to see it. A `layouts.agent` check gives the path of
+each file that Verona skips or imports in part, with the field or the line
+and the reason. It never prints a field's value:
+
+```text
+[warning] layouts.agent: /work/.claude/agents/review.md (skipped: unrecognized field maxTurn could be a misspelled maxTurns)
+[warning] layouts.agent: /work/.claude/agents/tests.md (imported in part: Verona does not use the field color)
+```
+
+A session reads these files before you
+[trust the checkout](configuration.md#workspace-trust), so the checks cover
+them in an untrusted checkout too.
 
 Rejected values and parser messages stay out of the log. A Git warning
 identifies the failed step, such as `head` or `status`. The model sees
@@ -1225,7 +1239,9 @@ that Git information is unavailable. A directory outside a Git repository
 produces no warning.
 
 Automatic discovery reports skipped skills and counts command problems.
-Use `verona commands list` for the detailed command report. A command's
+Use `verona commands list` for the detailed command report. `verona doctor`
+does not check command files. The command report names a
+field in a Claude command file that could be a misspelled limit. A command's
 answer stays separate from the log. The usual log level, `--quiet` and
 `--log-file` also apply to these warnings. Only an eligible development
 terminal can reveal a private path, as described below.

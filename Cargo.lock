@@ -7698,6 +7698,7 @@ dependencies = [
  "verona-config",
  "verona-content",
  "verona-exec",
+ "verona-log",
  "verona-model",
  "verona-provider",
  "verona-tools",

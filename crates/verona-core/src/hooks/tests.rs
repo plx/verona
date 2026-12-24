@@ -2,6 +2,7 @@
 
 mod command;
 mod continuation;
+mod failure;
 
 use super::*;
 use crate::{
