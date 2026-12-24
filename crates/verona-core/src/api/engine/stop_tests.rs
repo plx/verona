@@ -1,18 +1,26 @@
-//! What [`Engine::suspend`] reports when a turn fails while it waits, and the
-//! kind of a role error (#1388).
+//! What [`Engine::suspend`] and the session's clients get when a turn fails
+//! (#1388, #1440), and the kind of a role error.
 
 use super::*;
 use crate::{
+    api::ApiError,
     r#loop::{InvocationFailure, LoopConfig},
     prepare::ModelConfig,
 };
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt, stream::BoxStream};
 use verona_content::item::{Item, Role};
-use verona_model::session::ProjectBasis;
-use verona_protocol::event::{ClientEvent, Ephemeral};
-use verona_provider::adapter::Credentials;
+use verona_model::event::RawEvent;
+use verona_model::refs::EventRef;
+use verona_model::session::{ProjectBasis, SessionChildOf};
+use verona_protocol::event::{ClientEvent, Durable, Ephemeral, InvocationOutcome};
+use verona_provider::{
+    adapter::Credentials,
+    error::{ErrorDetail, ProviderError},
+};
 use verona_store::catalog::ModelIndexer;
-use verona_testkit::scripted::{Script, ScriptedProvider};
+use verona_store::journal::{Appended, JournalError, NewEvent, StoredEvent, WithinAppend};
+use verona_store::objects::MemoryObjectStore;
+use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
 
 fn store(dir: &Path) -> Arc<ProjectStore> {
@@ -20,21 +28,28 @@ fn store(dir: &Path) -> Arc<ProjectStore> {
 }
 
 fn builder(dir: &Path) -> EngineBuilder {
+    scripted(dir, Script::new())
+}
+
+fn scripted(dir: &Path, script: Script) -> EngineBuilder {
     let project = SessionProjectAssigned {
         project_id: "demo".into(),
         basis: ProjectBasis::Declared,
         working_directory: None,
         source: None,
     };
-    let setup = LoopSetup {
-        adapter: Arc::new(ScriptedProvider::new(Script::new())),
+    EngineBuilder::new(store(dir), project, setup(script))
+}
+
+fn setup(script: Script) -> LoopSetup {
+    LoopSetup {
+        adapter: Arc::new(ScriptedProvider::new(script)),
         credentials: Credentials::None,
         preamble: RequestPreamble::default(),
         tools: Arc::new(ToolRegistry::new()),
         environment: None,
         config: LoopConfig::new(ModelConfig::new("scripted")),
-    };
-    EngineBuilder::new(store(dir), project, setup)
+    }
 }
 
 async fn open(engine: &Engine) -> SessionHandle {
@@ -72,6 +87,44 @@ async fn stop_as_the_turn_ends(
     assert!(matches!(*handle.inner.phase.borrow(), RunState::Running(_)));
     drop(writer);
     stop.await
+}
+
+/// The events of `handle` from now on.
+async fn follow(handle: &SessionHandle) -> BoxStream<'static, Result<ClientEvent, ApiError>> {
+    let reader = handle.reader();
+    let after = reader.clone().offload(SessionReader::head).await.unwrap();
+    reader.subscribe(after).await.unwrap().boxed()
+}
+
+/// The errors that a client got: those of its events, and those of the failed
+/// invocations. The events end when `engine` and `handle` are gone.
+async fn told(
+    engine: Engine,
+    handle: SessionHandle,
+    events: BoxStream<'static, Result<ClientEvent, ApiError>>,
+) -> (Vec<ErrorInfo>, Vec<ErrorInfo>) {
+    drop((engine, handle));
+    let (mut turns, mut invocations) = (vec![], vec![]);
+    for event in events.try_collect::<Vec<_>>().await.unwrap() {
+        match event {
+            ClientEvent::Ephemeral(event) => {
+                if let Ephemeral::Error { error } = event.event {
+                    turns.push(error);
+                }
+            }
+            ClientEvent::Durable(event) => {
+                if let Durable::InvocationFinished {
+                    outcome: InvocationOutcome::Failed { error },
+                    ..
+                } = event.event
+                {
+                    invocations.push(error);
+                }
+            }
+            ClientEvent::Rejected(rejection) => panic!("{rejection:?}"),
+        }
+    }
+    (turns, invocations)
 }
 
 fn ask(session: &mut Session) {
@@ -116,6 +169,7 @@ async fn a_stop_reports_a_turn_that_could_not_write_its_journal() {
     let dir = tempfile::tempdir().unwrap();
     let engine = builder(dir.path()).build();
     let handle = open(&engine).await;
+    let events = follow(&handle).await;
     let (path, id) = (dir.path().to_owned(), handle.id());
     let error = stop_as_the_turn_ends(&engine, &handle, move |session| {
         ask(session);
@@ -129,29 +183,142 @@ async fn a_stop_reports_a_turn_that_could_not_write_its_journal() {
         error.message.contains("the journal's head moved"),
         "{error:?}"
     );
+    // The client gets it too.
+    assert_eq!(told(engine, handle, events).await, (vec![error], vec![]));
 }
 
 #[tokio::test]
-async fn a_stop_reports_a_failed_turn_that_no_client_heard_of() {
+async fn a_client_gets_the_error_of_a_failed_turn_and_a_stop_does_not_report_it() {
     let dir = tempfile::tempdir().unwrap();
     let engine = builder(dir.path()).build();
     let handle = open(&engine).await;
+    let events = follow(&handle).await;
     // Without a message, the turn has nothing to send.
-    let error = stop_as_the_turn_ends(&engine, &handle, |_| ())
+    stop_as_the_turn_ends(&engine, &handle, |_| ())
         .await
-        .unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Internal);
-    assert_eq!(error.message, "the context is empty");
+        .unwrap();
+    let error = ErrorInfo::new(ErrorKind::Internal, "the context is empty");
+    assert_eq!(handle.wait_idle().await, Err(error.clone()));
+    assert_eq!(handle.wait_idle_for_client().await, Err(error.clone()));
+    assert_eq!(told(engine, handle, events).await, (vec![error], vec![]));
+}
+
+#[tokio::test]
+async fn a_failed_model_request_is_reported_only_by_its_own_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = ProviderError::InvalidRequest(ErrorDetail::new("no such model"));
+    let script = Script::new().turn(Turn::error(refused));
+    let engine = scripted(dir.path(), script).build();
+    let handle = open(&engine).await;
+    let events = follow(&handle).await;
+    stop_as_the_turn_ends(&engine, &handle, ask).await.unwrap();
+    let error = handle.wait_idle().await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidRequest, "{error:?}");
+    assert_eq!(handle.wait_idle_for_client().await, Err(error.clone()));
+    assert_eq!(told(engine, handle, events).await, (vec![], vec![error]));
+}
+
+/// A journal that panics when the turn writes to it.
+struct Broken;
+
+impl Journal for Broken {
+    fn head(&self, _: &SessionId) -> Result<Seq, JournalError> {
+        panic!("a broken journal")
+    }
+
+    fn read(&self, _: &SessionId, _: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+        panic!("a broken journal")
+    }
+
+    fn append_with(
+        &self,
+        _: &SessionId,
+        _: Seq,
+        _: &[NewEvent],
+        _: &mut WithinAppend<'_>,
+    ) -> Result<Appended, JournalError> {
+        panic!("a broken journal")
+    }
+
+    fn append_events(
+        &self,
+        _: &SessionId,
+        _: Seq,
+        _: &[RawEvent],
+    ) -> Result<Appended, JournalError> {
+        panic!("a broken journal")
+    }
+}
+
+#[tokio::test]
+async fn a_client_gets_an_error_when_the_writer_panics_and_a_stop_reports_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = builder(dir.path()).build();
+    let handle = open(&engine).await;
+    let events = follow(&handle).await;
+    let error = stop_as_the_turn_ends(&engine, &handle, |session| {
+        ask(session);
+        session.set_journal(Arc::new(Broken));
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.message, "session writer panicked");
+    assert_eq!(told(engine, handle, events).await, (vec![error], vec![]));
 }
 
 #[test]
-fn an_internal_error_that_the_journal_reports_is_announced() {
+fn a_client_gets_an_error_when_a_child_cannot_save_its_result() {
+    let journal = Arc::new(SqliteJournal::open_in_memory().unwrap());
+    let env = SessionEnv::new(journal, Arc::new(MemoryObjectStore::new()));
+    let mut session = Session::empty(env, SystemIdGen.next_id());
+    let parent = SystemIdGen.next_id();
+    let link = SessionChildOf {
+        parent_session_id: parent,
+        parent_attempt_id: None,
+        cause: EventRef {
+            session_id: parent,
+            event_id: session.next_id(),
+        },
+    };
+    // The session has no task from its parent that the result could answer.
+    let created = [
+        Payload::SessionCreated(SessionCreated {}),
+        Payload::SessionChildOf(link),
+    ]
+    .map(|payload| EventDraft::new(session.next_id(), ActorRef::Harness, payload));
+    session.commit(created.into()).unwrap();
+    let mut agent = AgentLoop::start(session, setup(Script::new())).unwrap();
+    let mut events = agent.subscribe();
+    let outcome = RunOutcome {
+        stop: crate::r#loop::LoopStop::EndTurn,
+        invocations: vec![],
+        operations: vec![],
+        structured_output: None,
+    };
+
+    let error = finish_turn(&mut agent, Ok(outcome)).unwrap_err();
+    assert!(error.broken);
+    assert_eq!(error.client.message, "could not save the child's result");
+    let ClientEvent::Ephemeral(event) = events.try_recv().unwrap() else {
+        panic!("not an error")
+    };
+    let error = error.client;
+    assert_eq!(event.event, Ephemeral::Error { error });
+
+    // The loop has already reported its own error.
+    finish_turn(&mut agent, Err(LoopError::EmptyContext)).unwrap_err();
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn an_internal_error_that_the_journal_reports_is_journaled() {
     // A turn can end with this error at its limit of requests.
     let error = LoopError::Invocation {
         invocation: SystemIdGen.next_id(),
         reason: InvocationFailure::SearchWithdrawn,
     };
-    assert!(announced(&error));
+    assert!(error.is_journaled());
+    assert_eq!(error.kind(), ErrorKind::Internal);
     assert_eq!(run_error(error).kind, ErrorKind::Internal);
 }
 

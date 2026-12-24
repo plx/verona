@@ -433,7 +433,7 @@ impl ReadTool {
             )));
         }
 
-        let mut page = Page::render(&selected, offset, &self.limits);
+        let mut page = Page::render(&selected, request.offset, &self.limits);
         let complete = page.is_complete(total);
         let range = if complete {
             ReadRange::Full
@@ -632,8 +632,8 @@ fn decode_text(shown: &str, path: PathBuf, bytes: Vec<u8>, modified: Option<Syst
 struct Page {
     /// The numbered lines, each ending in a newline except the last.
     text: String,
-    /// The number of the first line, counting from 1.
-    first: usize,
+    /// The first line.
+    first: LineNumber,
     /// How many lines were returned.
     count: usize,
     /// How many of them were cut for length.
@@ -645,9 +645,9 @@ struct Page {
 impl Page {
     /// Formats `selected`, the requested lines starting at line `first`,
     /// within the caps.
-    fn render(selected: &[&str], first: usize, limits: &ReadLimits) -> Self {
-        let start = first - 1;
-        let width = digits(start + selected.len());
+    fn render(selected: &[&str], first: LineNumber, limits: &ReadLimits) -> Self {
+        let end = first.saturating_add(selected.len() as u64);
+        let width = digits(end.get() - 1);
 
         let mut page = Self {
             text: String::new(),
@@ -659,7 +659,7 @@ impl Page {
         let mut line_text = String::new();
         for (index, line) in selected.iter().enumerate() {
             line_text.clear();
-            let number = start + index + 1;
+            let number = first.saturating_add(index as u64);
             let _ = write!(line_text, "{number:>width$}\t");
             let cut = cut_line(line, limits.max_line_chars);
             if let Some(cut) = &cut {
@@ -704,11 +704,12 @@ impl Page {
             notices.push(format!("{shown} is empty."));
         }
         if self.count < total {
-            let last = self.first + self.count - 1;
+            let last = self.last();
+            let more = last.get() < total as u64;
             let mut notice = format!("Showing lines {}-{last} of {total}", self.first);
             if self.stopped_at_bytes {
                 let _ = write!(notice, "; output stopped at the {} limit", limits.max_bytes);
-            } else if last < total && request.limit == limits.max_lines {
+            } else if more && request.limit == limits.max_lines {
                 // The line cap ended the page: either no `limit` was given,
                 // or a larger one was lowered to the cap.
                 let _ = write!(
@@ -718,8 +719,12 @@ impl Page {
                 );
             }
             notice.push('.');
-            if last < total {
-                let _ = write!(notice, " Use offset={} to read more.", last + 1);
+            if more {
+                let _ = write!(
+                    notice,
+                    " Use offset={} to read more.",
+                    last.saturating_add(1)
+                );
             }
             notices.push(notice);
         }
@@ -750,14 +755,20 @@ impl Page {
             format!(
                 "Read lines {}-{} of {total} from {shown}",
                 self.first,
-                self.first + self.count - 1
+                self.last()
             )
         }
     }
 
+    /// The last line of a page that has one.
+    const fn last(&self) -> LineNumber {
+        self.first
+            .saturating_add((self.count as u64).saturating_sub(1))
+    }
+
     /// Whether the page is the whole file, with no line cut.
-    const fn is_complete(&self, total: usize) -> bool {
-        self.first == 1 && self.count == total && self.lines_cut == 0
+    fn is_complete(&self, total: usize) -> bool {
+        self.first == LineNumber::FIRST && self.count == total && self.lines_cut == 0
     }
 }
 
@@ -783,7 +794,7 @@ pub(crate) fn cut_line(line: &str, max_chars: usize) -> Option<Cut<'_>> {
 }
 
 /// The number of decimal digits in `n`, at least one.
-fn digits(mut n: usize) -> usize {
+fn digits(mut n: u64) -> usize {
     let mut digits = 1;
     while n >= 10 {
         n /= 10;
@@ -1014,7 +1025,7 @@ mod tests {
         assert_eq!(
             fx.record("big.txt").map(|record| record.range),
             Some(ReadRange::Lines {
-                first: 1,
+                first: LineNumber::FIRST,
                 count: 2000
             })
         );
@@ -1052,7 +1063,7 @@ mod tests {
         for (args, first, cut, expected) in [
             (
                 json!({"path": "f.txt"}),
-                1,
+                LineNumber::FIRST,
                 0,
                 "1\ta\n[Showing lines 1-1 of 2; output stopped at the 10 bytes limit. Use \
                  offset=2 to read more.]",
@@ -1060,7 +1071,7 @@ mod tests {
             // The next page makes progress even though its first line exceeds the byte cap.
             (
                 json!({"path": "f.txt", "offset": 2}),
-                2,
+                LineNumber::FIRST.saturating_add(1),
                 1,
                 "2\tabc… [3 more characters]\n[Showing lines 2-2 of 2.]\n\
                  [1 line was longer than 3 characters and was cut where marked. Search the file \
@@ -1070,7 +1081,7 @@ mod tests {
             let result = fx.read(args).await;
             assert_eq!(result.joined_text(), expected);
             let structured = result.structured.expect("structured");
-            assert_eq!(structured["first_line"], first);
+            assert_eq!(structured["first_line"], first.get());
             assert_eq!(structured["lines_returned"], 1);
             assert_eq!(structured["lines_cut"], cut);
             assert_eq!(structured["complete"], false);
@@ -1091,14 +1102,14 @@ mod tests {
             max_line_chars: 2,
             ..ReadLimits::default()
         };
-        let exact = Page::render(&lines, 1, &limits);
+        let exact = Page::render(&lines, LineNumber::FIRST, &limits);
         assert_eq!(exact.text, both);
         assert_eq!((exact.count, exact.lines_cut), (2, 2));
         assert!(!exact.stopped_at_bytes);
         assert!(!exact.is_complete(lines.len()));
 
         limits.max_bytes = ByteSize::from_len(both.len() - 1);
-        let over = Page::render(&lines, 1, &limits);
+        let over = Page::render(&lines, LineNumber::FIRST, &limits);
         assert_eq!(over.text, first);
         assert!(over.stopped_at_bytes);
         assert!(!over.is_complete(lines.len()));
@@ -1121,7 +1132,7 @@ mod tests {
         assert_eq!(
             fx.record("f.txt").map(|record| record.range),
             Some(ReadRange::Lines {
-                first: 98,
+                first: LineNumber::FIRST.saturating_add(97),
                 count: 5
             })
         );
@@ -1313,7 +1324,10 @@ mod tests {
         assert_eq!(structured["complete"], false);
         assert_eq!(
             fx.record("long.txt").map(|record| record.range),
-            Some(ReadRange::Lines { first: 1, count: 2 })
+            Some(ReadRange::Lines {
+                first: LineNumber::FIRST,
+                count: 2
+            })
         );
     }
 

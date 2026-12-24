@@ -58,15 +58,6 @@ impl InvocationEvents {
         let _ = self.0.send(preview);
     }
 
-    pub(crate) fn role_error(&self, session: &crate::session::Session, message: String) {
-        self.preview(
-            session,
-            Ephemeral::Error {
-                error: ErrorInfo::new(ErrorKind::RoleResolution, message),
-            },
-        );
-    }
-
     pub(crate) fn durable(&self, row: &RawEvent, build: impl FnOnce() -> Durable) {
         if self.0.receiver_count() != 0 {
             let event =

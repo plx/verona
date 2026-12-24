@@ -77,6 +77,7 @@ use verona_tools_web::search::WEB_SEARCH;
 use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
 
 use crate::controls::SettingsError;
+use crate::diagnostics::{EditPhase, Omission};
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
 use crate::session::{EventDraft, SessionError};
@@ -276,10 +277,21 @@ impl ReadPathFilter for WalkPolicy {
     }
 }
 
+/// A file of the workspace that a call edits, or whose report it asks for.
 struct DiagnosticTarget {
+    /// The path as the call names it, resolved lexically.
     named: PathBuf,
+    /// The canonical path that was checked. When `named` cannot be resolved,
+    /// this is the path that the policy worked out for a patch, or else `named`.
     path: PathBuf,
-    readable: bool,
+    /// Why the language server is not asked about the file.
+    omission: Option<Omission>,
+}
+
+impl DiagnosticTarget {
+    fn readable(&self) -> bool {
+        self.omission.is_none()
+    }
 }
 
 type ExecutionResult = (ToolResult, End, Vec<verona_lsp::diagnostics::Report>);
@@ -631,7 +643,7 @@ impl AgentLoop {
                         .filter(|i| *i != *index && command.changes_context(&call.arguments))
                         .map(|i| &calls[i]);
                     cause = self
-                        .run_scope_call(&pending[0], command, invocation, group, first)
+                        .run_scope_call(&pending[0], command, invocation, group, first, &spiller)
                         .await?;
                     continue;
                 }
@@ -814,6 +826,15 @@ impl AgentLoop {
         )
     }
 
+    /// The redacted result of a scope change. Its transition holds what the
+    /// model sees, so no output limit applies to the recorded result.
+    fn whole_result(&self, result: ToolResult) -> SpilledResult {
+        SpilledResult {
+            result: redact::result(&self.scheduler.secrets, result),
+            record: None,
+        }
+    }
+
     fn spill_redacted(
         &self,
         spiller: &Spiller,
@@ -866,6 +887,7 @@ impl AgentLoop {
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
         first: Option<&ToolCallBlock>,
+        spiller: &Spiller,
     ) -> Result<EventRef, LoopError> {
         let refusal = op.denied.as_ref().map(Refusal::reason).or_else(|| first.map(|first| {
             if command == scope_tools::Command::Enter && first.name == op.call.name {
@@ -889,6 +911,7 @@ impl AgentLoop {
             invocation,
             operation: op.id,
             group,
+            goals_readable: scope_tools::goals_readable(&self.setup),
             checkpoints: &self.scheduler.scope_checkpoints,
         };
         let mut answer = None;
@@ -951,11 +974,16 @@ impl AgentLoop {
         {
             self.grant_scoped_skill(skill, &mut action.events)?;
         }
+        let shown = if action.replaces_result {
+            self.whole_result(action.result)
+        } else {
+            self.visible_result(spiller, &op.call.name, action.result)?
+        };
         self.settle(
             op,
             group,
-            &redact::result(&self.scheduler.secrets, action.result),
-            None,
+            &shown.result,
+            shown.record,
             End::Known,
             ResultContext::Action(action.events, action.replaces_result),
         )
@@ -1118,6 +1146,9 @@ impl AgentLoop {
         source.attribute(&mut attribution);
         let env = self.shared_environment();
         let mut info = tool_info(&self.setup.tools, &call.name, env);
+        // Reading a goal only shows the model its own scope again (#1363).
+        info.read_only |= scope_tools::command(&self.setup, &call.name)
+            .is_some_and(|command| command.reads_goal(&call.arguments));
         info.mcp_description = self.mcp_description(&info.name);
         let mode = self.permission_mode()?;
         let state = self.session.state();
@@ -1314,8 +1345,13 @@ impl AgentLoop {
         // from the model is a permission decision. No such file at all is not.
         Ok(match target {
             _ if name != crate::diagnostics::TOOL => None,
-            Some(target) if target.readable => None,
-            Some(_) => Some(Refusal::permission(UNREADABLE)),
+            Some(DiagnosticTarget { omission, .. }) => match omission {
+                None => None,
+                Some(Omission::NotReadable) => Some(Refusal::permission(UNREADABLE)),
+                Some(Omission::Failed(_) | Omission::PathChanged) => {
+                    Some(Refusal::other(UNREADABLE))
+                }
+            },
             None => Some(Refusal::other(UNREADABLE)),
         })
     }
@@ -1449,7 +1485,7 @@ impl AgentLoop {
             return context.with_environment(EnvironmentHandle::new(host));
         }
         if name == crate::diagnostics::TOOL
-            && let Some(target) = target.filter(|t| t.readable)
+            && let Some(target) = target.filter(|t| t.readable())
             && let Some(feedback) = &self.scheduler.diagnostics
         {
             return context
@@ -1485,7 +1521,16 @@ impl AgentLoop {
             for (given, authorized) in patch.targets() {
                 let args = serde_json::json!({"path":given});
                 let target = self.diagnostic_path(&args, env, paths, matcher, mode).await;
-                targets.extend(target.filter(|target| target.path == authorized.as_path()));
+                targets.extend(target.map(|mut target| {
+                    // A patch can remove a file and create another below its
+                    // old name. That path cannot be resolved yet, but the path
+                    // policy worked out where it will be.
+                    if target.path != authorized.as_path() {
+                        authorized.as_path().clone_into(&mut target.path);
+                        target.omission.get_or_insert(Omission::PathChanged);
+                    }
+                    target
+                }));
             }
             targets
         } else if matches!(
@@ -1506,6 +1551,8 @@ impl AgentLoop {
         }
     }
 
+    /// The file that `args` names, if it is in a workspace that language
+    /// servers can work on.
     async fn diagnostic_path(
         &self,
         args: &Value,
@@ -1520,13 +1567,24 @@ impl AgentLoop {
         if env.kind() != EnvironmentKind::Local {
             return None;
         }
-        let path = feedback.path(args)?;
-        let read = ToolInfo::new("read").read_only().path_arg("path");
-        let mut canonical = args.clone();
+        // The call is refused for a path that is missing, is not a string or
+        // is outside the environment's roots, so it edits no file.
         let resolved = env.resolve(Path::new(args.get("path")?.as_str()?)).ok()?;
-        if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
+        let path = match verona_permissions::paths::resolve(&resolved) {
+            Ok((path, _)) => path,
+            Err(violation) => {
+                return Some(DiagnosticTarget {
+                    path: resolved.clone(),
+                    named: resolved,
+                    omission: Some(violation.into()),
+                });
+            }
+        };
+        if !feedback.covers(&path) {
             return None;
         }
+        let read = ToolInfo::new("read").read_only().path_arg("path");
+        let mut canonical = args.clone();
         let allowed =
             check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok_and(|checked| {
                 let decision = matcher.decide(&read, args, mode);
@@ -1542,7 +1600,7 @@ impl AgentLoop {
         Some(DiagnosticTarget {
             named: resolved,
             path,
-            readable,
+            omission: (!readable).then_some(Omission::NotReadable),
         })
     }
 
@@ -1969,7 +2027,7 @@ async fn observed_execute(
     let token = op.context.cancellation();
     let mut baselines = Vec::new();
     for target in &op.diagnostic_paths {
-        let baseline = if target.readable {
+        let baseline = if target.readable() {
             tokio::select! { () = token.cancelled() => None, b = feedback.before(target.path.clone()) => b }
         } else {
             None
@@ -1980,30 +2038,33 @@ async fn observed_execute(
     let mut reports = Vec::new();
     if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
         for (target, baseline) in baselines {
-            if op.call.name == "apply_patch"
-                && !result
-                    .structured
-                    .as_ref()
-                    .and_then(|v| v["files"].as_array())
-                    .is_some_and(|files| {
-                        files.iter().any(|v| {
-                            v["path"]
-                                .as_str()
-                                .is_some_and(|p| Path::new(p) == target.named)
-                        })
-                    })
-            {
+            let action = patch::last_action(&result, &target.named);
+            if op.call.name == "apply_patch" && action.is_none() {
                 continue;
             }
             feedback.invalidate(session, &target.path);
-            // Only read the same local file whose path and read policy were checked before the edit.
-            if baseline.is_some()
-                && verona_permissions::paths::resolve(&target.named)
-                    .is_ok_and(|(now, _)| now == target.path)
-            {
-                let report = tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,target.path.clone(),baseline) => r };
-                reports.extend(report);
+            if action == Some("removed") {
+                continue;
             }
+            if let Some(why) = &target.omission {
+                feedback.omitted(&target.path, EditPhase::Before, why);
+                continue;
+            }
+            // No server handles the file, or the log already says what failed.
+            if baseline.is_none() {
+                continue;
+            }
+            // Only read the same local file whose path and read policy were checked before the edit.
+            let changed = match verona_permissions::paths::resolve(&target.named) {
+                Ok((now, _)) => (now != target.path).then_some(Omission::PathChanged),
+                Err(violation) => Some(violation.into()),
+            };
+            if let Some(why) = changed {
+                feedback.omitted(&target.path, EditPhase::After, &why);
+                continue;
+            }
+            let report = tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,target.path.clone(),baseline) => r };
+            reports.extend(report);
         }
     }
     (result, end, reports)

@@ -125,7 +125,7 @@ impl SessionHost for Host {
     }
     async fn wait_turn(&self, session: &SessionHandle) -> Result<StopReason, ErrorInfo> {
         let outcome = session
-            .wait_idle()
+            .wait_idle_for_client()
             .await?
             .ok_or_else(|| ErrorInfo::new(ErrorKind::InvalidCommand, "no prompt turn is active"))?;
         Ok(match outcome.stop {

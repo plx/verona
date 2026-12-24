@@ -41,15 +41,23 @@ to `verona-exec`.
   `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
   CI's `Micro-VM file and shell tools` job runs the `microsandbox` test in
   the same file.
-- `LoginSnapshot` is journaled and holds only variable names and a
-  `LoginCaptureDigest`. The owner-only store in `src/login/private.rs`
-  verifies the digest over the version prefix, session id, primary root
-  and capture bytes on every read. Keep the journal and file name in bare
-  hex so that old sessions still reopen their captures.
+- `LoginSnapshot` is journaled and holds only variable names, a
+  `LoginCaptureDigest` and the cause of a failure. The owner-only store in
+  `src/login/private.rs` verifies the digest over the version prefix, session
+  id, primary root and capture bytes on every read. Keep the journal and file
+  name in bare hex so that old sessions still reopen their captures.
   `Started` is journaled before the probe runs, and a
   resumed session that finds it records `Failed` instead of probing again.
-  Today a failure records `Failed` or `Unavailable` without its cause
-  (#1360).
+- A failed capture keeps its error as a `LoginError` for the host, in
+  `LoginBinding::failure`, and records a `LoginCause` from a closed list. The
+  cause and the error's message hold no path, no value of a variable and no
+  text from the shell, because a session is exported and a client shows the
+  message. A snapshot from before the causes keeps its bytes, and an older
+  Verona reads one with a cause
+  (`a_snapshot_from_before_the_causes_keeps_its_bytes_and_meaning`,
+  `an_earlier_version_reads_a_snapshot_with_any_cause`). A new cause is the
+  same on every run, and a new `status` would stop an older Verona from
+  opening the session. ([#1360](https://github.com/plx/verona/issues/1360))
 - Output stays bytes until `CapturedOutput::to_lossy_string`, and a cut keeps
   the head and the tail and counts the bytes between. The shell tool's
   description and schema are formatted from its configured limits

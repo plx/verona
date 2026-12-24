@@ -102,6 +102,26 @@ async fn terminate_without_grace_kills_at_once() {
     assert_never_created(&marker, Duration::from_millis(1500)).await;
 }
 
+#[tokio::test]
+async fn killing_a_tree_of_one_process_succeeds() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    // On macOS the leader can be killed ahead of its group, which can then
+    // be empty when its own turn comes (#1446).
+    for round in 0..50 {
+        let leader = [Leader::Session, Leader::Group][round % 2];
+        let script = "echo started; exec sleep 30";
+        let mut child = spawn(leader, script, &dir.path().join("m")).await;
+        terminate(child.as_mut(), Duration::ZERO)
+            .await
+            .expect("kill the tree");
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("the process should die")
+            .expect("wait");
+        assert_eq!(status.signal(), Some(9), "{leader:?}, {round}: {status:?}");
+    }
+}
+
 /// A shell that waits for the newest process of its group and then goes on.
 /// The background jobs put time between the two on a system that signals a
 /// group's processes one after another, the newest first, as macOS does (#863).

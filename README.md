@@ -46,7 +46,7 @@ Common commands (run `just` for the full list):
 | ------------------- | ------------------------------------------------------ |
 | `just build`        | Build every crate                                      |
 | `just test`         | Run the test suite                                     |
-| `just clippy`       | Lint default, full and partial builds and test the resolved logging bans |
+| `just clippy`       | Lint default, full and partial builds, and the binary without test features, and test the resolved logging bans |
 | `just fmt`          | Format all Rust code                                   |
 | `just ci`           | Check formatting, Clippy, workspace tests, both logging checks and docs |
 | `just logging-tests` | Test the facade, telemetry and CLI as isolated consumers |

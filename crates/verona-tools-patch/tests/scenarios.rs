@@ -8,6 +8,7 @@ use tempfile::tempdir;
 use verona_exec::{env::Environment, local::LocalEnvironment};
 use verona_tools_fs::state::{FileSnapshot, FileStateTracker, ReadRange};
 use verona_tools_patch::{Change, Patch};
+use verona_types::LineNumber;
 
 #[derive(Deserialize)]
 struct Scenario {
@@ -146,7 +147,10 @@ async fn update_after_partial_read_keeps_the_range_and_full_replacement_check() 
     let dir = tempdir().unwrap();
     let env = LocalEnvironment::new(dir.path()).unwrap();
     let tracker = FileStateTracker::new();
-    let range = ReadRange::Lines { first: 1, count: 1 };
+    let range = ReadRange::Lines {
+        first: LineNumber::FIRST,
+        count: 1,
+    };
     seed(&env, &tracker, "one", b"one\ntwo\n", range).await;
     patch("*** Update File: one\n@@\n-one\n+changed")
         .apply(&env, &tracker, |_, _| true)

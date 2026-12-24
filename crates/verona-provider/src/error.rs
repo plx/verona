@@ -180,7 +180,8 @@ pub enum LowerError {
     /// and dropping it silently would misrepresent the request.
     #[error("not supported: {what}")]
     Unsupported {
-        /// What could not be expressed.
+        /// What could not be expressed. A client of the engine reads this, so
+        /// it holds no value of a setting, no path and no text of an item.
         what: String,
     },
     /// The body could not be encoded.

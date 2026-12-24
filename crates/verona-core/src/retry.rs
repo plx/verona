@@ -260,7 +260,7 @@ impl AgentLoop {
                 }
                 AttemptResult::Pressure(_) => {
                     return Err(LoopError::Compaction(
-                        "the compacted context still exceeds the resolved model's limit".into(),
+                        "the compacted context still exceeds the resolved model's limit",
                     ));
                 }
                 AttemptResult::Changed => {

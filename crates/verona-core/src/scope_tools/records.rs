@@ -46,6 +46,11 @@ impl ScopeCall<'_> {
         } else {
             match self.command {
                 Command::Rewind | Command::Fold => self.offer_cuts(s)?,
+                Command::Succeed => match self.read_goal(s) {
+                    Ok(goal) => goal,
+                    Err(DraftError::Refuse(message)) => ToolResult::error(message),
+                    Err(DraftError::Engine(e)) => return Err(*e),
+                },
                 Command::Note | Command::Export => {
                     let at = s.event_ref(s.next_id());
                     let (payload, message) = if self.command == Command::Note {

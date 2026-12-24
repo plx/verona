@@ -1,5 +1,6 @@
 //! What a compaction shows again of the goals of the open scopes (#1352).
 
+use super::full_goal::{how, read};
 use super::handles::{call, compact, open, roles};
 use super::openings::{
     called, command_to, finish_top, fixture, look, retry_top, titled, transitions, uncounted,
@@ -16,7 +17,7 @@ use verona_model::transition::{Enter, LifecycleDecision, enter};
 use verona_types::MediaType;
 
 /// What the next request states about the goals of the open attempts.
-async fn stated(agent: &mut AgentLoop, p: &ScriptedProvider) -> Vec<String> {
+pub(super) async fn stated(agent: &mut AgentLoop, p: &ScriptedProvider) -> Vec<String> {
     look(agent, p, []).await;
     let request = p.canonical_requests().pop().unwrap();
     let texts = request
@@ -54,9 +55,15 @@ fn goal(handle: &str, text: &str) -> String {
     format!("Attempt {handle} is still open. Its goal:\n{text}")
 }
 
+fn brief(handle: &str, text: &str) -> String {
+    let how = how(handle);
+    format!("Attempt {handle} is still open. {how} Its goal in brief:\n{text}")
+}
+
 fn too_large(handle: &str) -> String {
     format!(
-        "Attempt {handle} is still open. Its goal is too large to show again in this context. The handoff may cover only part of it."
+        "Attempt {handle} is still open. Its goal is too large to show again in this context. The handoff may cover only part of it. {}",
+        how(handle)
     )
 }
 
@@ -74,10 +81,7 @@ async fn each_open_scope_shows_its_goal_once_after_each_compaction() {
     let expected = [
         goal(&outer, texts[0]),
         goal(&middle, texts[1]),
-        format!(
-            "Attempt {inner} is still open. Its goal in brief:\n{}",
-            texts[2]
-        ),
+        brief(&inner, texts[2]),
     ];
     let done = json!({"narrative":"done"});
     for (depth, shown, result) in [
@@ -200,6 +204,8 @@ async fn a_goal_that_is_too_large_is_left_out_with_a_notice() {
         assert_eq!(stated(&mut agent, &p).await, [too_large(&outer)]);
         let texts = ["Do outer.", "outer-contract", "style-text"];
         assert_eq!(look(&mut agent, &p, texts).await, [0, 1, 1]);
+        let (accepted, full) = read(&mut agent, &p, &outer).await;
+        assert!(accepted && full.ends_with("Do outer."));
     }
     finish_top(&mut agent, &p, json!(true)).await;
     assert_eq!(stated(&mut agent, &p).await, [""; 0]);
@@ -291,6 +297,8 @@ async fn a_goal_that_a_host_stored_as_plain_text_is_shown_as_it_is() {
         let handle = newest(&agent);
         compact(&mut agent, &p).await;
         assert_eq!(stated(&mut agent, &p).await, [goal(&handle, text)]);
+        let (_, full) = read(&mut agent, &p, &handle).await;
+        assert_eq!(full.split_once('\n').unwrap().1, text);
         let (accepted, opened) = call(&mut agent, &p, "scope_retry", json!({})).await;
         assert!(accepted);
         assert_eq!(opened, format!("Opened {}. {text}", newest(&agent)));
@@ -330,9 +338,7 @@ async fn a_repair_scope_shows_its_brief_and_names_the_check_that_failed() {
     let repair = newest(&agent);
     let expected = [
         goal(&outer, "Read every input."),
-        format!(
-            "Attempt {repair} is still open. Its goal in brief:\nRepair the failed check: test -f marker"
-        ),
+        brief(&repair, "Repair the failed check: test -f marker"),
     ];
     for _ in 0..2 {
         compact(&mut agent, &p).await;
@@ -345,6 +351,9 @@ async fn a_repair_scope_shows_its_brief_and_names_the_check_that_failed() {
         };
         assert_eq!(source_refs[1..], [failed]);
         assert_eq!(stated(&mut agent, &p).await, expected);
+        // The full goal also holds the output of the check.
+        let (accepted, full) = read(&mut agent, &p, &repair).await;
+        assert!(accepted && full.contains("no marker"), "{full}");
     }
 }
 

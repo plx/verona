@@ -38,6 +38,7 @@ use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 
 use crate::keychain::{CredentialName, CredentialStore, StoreError};
+use crate::oauth::OAuthError;
 use verona_config::paths::{PathsError, StorageLayout, home_dir};
 use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
 use verona_types::secret::{ExposeSecret, Secret};
@@ -247,7 +248,7 @@ pub struct ResolvedKey {
 pub enum CredentialError {
     /// A stored OAuth grant could not be used or refreshed.
     #[error(transparent)]
-    OAuth(#[from] crate::oauth::OAuthError),
+    OAuth(#[from] OAuthError),
     /// The host-owned storage layout could not be resolved.
     #[error("cannot locate host credential storage")]
     Layout(#[from] PathsError),
@@ -255,7 +256,7 @@ pub enum CredentialError {
     #[error(transparent)]
     Store(#[from] StoreError),
     /// No source yielded a non-blank key.
-    #[error("no credentials for provider `{provider}`; checked {}", describe(.checked))]
+    #[error("{}", not_found_after(provider, .checked.iter().map(ToString::to_string)))]
     NotFound {
         /// The provider's registration key.
         provider: ProviderId,
@@ -326,15 +327,93 @@ pub enum CredentialError {
     },
 }
 
-fn describe(checked: &[KeySource]) -> String {
-    if checked.is_empty() {
-        return "no sources (none configured)".to_owned();
+impl CredentialError {
+    /// The error for a reader outside of the host, such as a client of a
+    /// server, without the paths that the whole error can hold (#1440). Of a
+    /// cause it keeps only what cannot hold one, such as the kind of a
+    /// system's error.
+    #[must_use]
+    pub fn without_paths(&self) -> String {
+        match self {
+            Self::Store(StoreError::Files(source))
+            | Self::OAuth(OAuthError::Storage(StoreError::Files(source))) => {
+                format!("{self}: {}", source.kind())
+            }
+            Self::Layout(source @ PathsError::NoHomeDir) => format!("{self}: {source}"),
+            Self::OAuth(_) | Self::Layout(_) | Self::Store(_) | Self::EmptyHelper { .. } => {
+                self.to_string()
+            }
+            Self::NotFound { provider, checked } => not_found_after(
+                provider,
+                checked.iter().map(|source| match source {
+                    KeySource::File(_) => "key file".to_owned(),
+                    KeySource::Helper(program) => {
+                        KeySource::Helper(program_name(program)).to_string()
+                    }
+                    KeySource::Override
+                    | KeySource::Env(_)
+                    | KeySource::Stored
+                    | KeySource::OAuth(_) => source.to_string(),
+                }),
+            ),
+            Self::ReadFile {
+                provider, source, ..
+            } => format!(
+                "cannot read the key file for provider `{provider}`: {}",
+                source.kind()
+            ),
+            Self::HelperIo {
+                provider,
+                program,
+                source,
+            } => format!(
+                "cannot run helper `{}` for provider `{provider}`: {}",
+                program_name(program),
+                source.kind()
+            ),
+            Self::HelperFailed {
+                provider,
+                program,
+                status,
+            } => Self::HelperFailed {
+                provider: provider.clone(),
+                program: program_name(program),
+                status: status.clone(),
+            }
+            .to_string(),
+            Self::HelperTimeout {
+                provider,
+                program,
+                timeout,
+            } => Self::HelperTimeout {
+                provider: provider.clone(),
+                program: program_name(program),
+                timeout: *timeout,
+            }
+            .to_string(),
+            Self::HelperOutput { provider, program } => Self::HelperOutput {
+                provider: provider.clone(),
+                program: program_name(program),
+            }
+            .to_string(),
+        }
     }
-    checked
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
+}
+
+/// The name of `program` without its directory.
+fn program_name(program: &str) -> String {
+    Path::new(program).file_name().map_or_else(
+        || "command".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn not_found_after(provider: &ProviderId, checked: impl Iterator<Item = String>) -> String {
+    let mut checked = checked.collect::<Vec<_>>().join(", ");
+    if checked.is_empty() {
+        checked.push_str("no sources (none configured)");
+    }
+    format!("no credentials for provider `{provider}`; checked {checked}")
 }
 
 /// Answers whether a provider has usable credentials, without revealing them.
@@ -750,6 +829,84 @@ mod tests {
     fn resolved(resolver: &CredentialResolver<Env>, provider: &str) -> (String, KeySource) {
         let r = resolver.resolve(&provider.into()).expect("resolves");
         (r.key.expose_secret().to_owned(), r.source)
+    }
+
+    #[test]
+    fn an_error_without_paths_still_says_which_source_failed() {
+        const DIR: &str = "/home/ada";
+        let io = || io::Error::new(io::ErrorKind::PermissionDenied, DIR);
+        let provider = || ProviderId::from("acme");
+        let program = || format!("{DIR}/get-key");
+        let checked = vec![
+            KeySource::Env("ACME_KEY".into()),
+            KeySource::File(DIR.into()),
+            KeySource::Helper(program()),
+            KeySource::Stored,
+        ];
+        for (error, expected) in [
+            (
+                not_found(&provider(), checked),
+                "no credentials for provider `acme`; checked environment variable ACME_KEY, \
+                 key file, helper command `get-key`, credential store",
+            ),
+            (
+                CredentialError::ReadFile {
+                    provider: provider(),
+                    path: DIR.into(),
+                    source: io(),
+                },
+                "cannot read the key file for provider `acme`: permission denied",
+            ),
+            (
+                CredentialError::HelperIo {
+                    provider: provider(),
+                    program: program(),
+                    source: io(),
+                },
+                "cannot run helper `get-key` for provider `acme`: permission denied",
+            ),
+            (
+                CredentialError::HelperFailed {
+                    provider: provider(),
+                    program: program(),
+                    status: "exit status: 1".into(),
+                },
+                "helper `get-key` for provider `acme` failed: exit status: 1",
+            ),
+            (
+                CredentialError::HelperTimeout {
+                    provider: provider(),
+                    program: program(),
+                    timeout: Duration::from_secs(3),
+                },
+                "helper `get-key` for provider `acme` timed out after 3s",
+            ),
+            (
+                CredentialError::HelperOutput {
+                    provider: provider(),
+                    program: program(),
+                },
+                "helper `get-key` for provider `acme` printed non-UTF-8 output",
+            ),
+            (
+                CredentialError::Store(io().into()),
+                "cannot access private credential storage: permission denied",
+            ),
+            (
+                CredentialError::OAuth(OAuthError::Storage(io().into())),
+                "cannot access private credential storage: permission denied",
+            ),
+            (
+                CredentialError::Layout(PathsError::RelativeHome("home/ada".into())),
+                "cannot locate host credential storage",
+            ),
+        ] {
+            let whole = verona_types::error::ErrorChain::new(&error).to_string();
+            assert!(whole.contains("home/ada"), "nothing to hide: {whole}");
+            assert_eq!(error.without_paths(), expected);
+        }
+        let empty = not_found(&provider(), vec![]);
+        assert_eq!(empty.without_paths(), empty.to_string());
     }
 
     #[test]

@@ -332,7 +332,7 @@ The spec defines these. Their ids are in `verona_model::id`.
   `BilledTokens`. Provider wire fields convert once on input. Server tool
   requests count requests, and `UsageTotals` uses `u128` to sum billed
   tokens across invocations.
-- `verona-model`'s `TokenCosts`, `Measurement`, `PressureThresholds` and
+- `verona-model`'s `Measurement`, `PressureThresholds` and
   `TransitionCost.tokens_billed_again` stay `u64`, because spec 10.1 and 17
   give them as numbers and do not say which kind they hold; `verona-core`
   converts with `get()`.
@@ -348,7 +348,9 @@ The spec defines these. Their ids are in `verona_model::id`.
   tool's `limit` or a `ReadWindow`'s `count`, is a plain integer. Where a
   stored or model-facing form writes 0 for "no line", the field is an
   `Option<LineNumber>` and keeps writing 0 (`SpillPage` in
-  `crates/verona-context/src/spill.rs`).
+  `crates/verona-context/src/spill.rs`). A truncation that left out no line
+  is `ElidedLines::Empty` there, and keeps writing a last line one below its
+  first.
 - JSON Schema `maxLength` counts characters, so a limit that a tool's schema
   advertises with `maxLength` is checked in characters. `archive_search`
   (`crates/verona-context/src/archive.rs`) and `tool_search`

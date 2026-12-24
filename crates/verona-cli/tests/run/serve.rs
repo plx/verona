@@ -35,6 +35,8 @@ pub(super) mod scope_inspection;
 mod search_epoch;
 #[path = "search_withdrawal.rs"]
 mod search_withdrawal;
+#[path = "serve_errors.rs"]
+mod serve_errors;
 #[cfg(unix)]
 #[path = "serve_resume.rs"]
 mod serve_resume;

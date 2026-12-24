@@ -74,6 +74,15 @@ conversions to the client protocol.
   permission mode and effort mirrors convert with `verona-protocol`'s `From`
   impls instead.
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
+- A client gets one event for the error of a failed turn: the journaled end of
+  the invocation, or one `Ephemeral::Error` that `AgentLoop::report` sends. Its
+  text comes from `AgentLoop::client_error` (`src/loop/client_error.rs`), which
+  leaves out paths, values of the configuration and text of the conversation. A
+  new variant or a cause that it shows needs the same check. The reason that a
+  provider has no key comes from `RoleProviders::set_no_key`, which keeps a text
+  without paths for clients. Only a caller in the process gets the whole error,
+  from `SessionHandle::wait_idle`.
+  ([protocol reference](../../docs/protocol.md#errors-of-a-turn), #1440)
 - Store calls, file locks and replays run on a blocking thread, never inline on
   a runtime worker, and a `std::sync::Mutex` guard covers in-memory state only,
   never a store call, a file lock or an `.await`.
@@ -116,7 +125,10 @@ conversions to the client protocol.
   [`opening`](src/scope_tools/opening.rs), once each and without a grant. A
   retry states the goal itself, in the message that opens the attempt. A
   new way to rebuild the context does the same, and counts them in its size.
-  ([spec 6.1](../../docs/spec/data-model.md#61-records), #1320, #1352)
+  Where it shows a brief, it also says how to read the full goal, if
+  [`goals::readable`](src/scope_tools/goals.rs) says that the epoch offers it.
+  ([spec 6.1](../../docs/spec/data-model.md#61-records), #1320, #1352,
+  #1363)
 - An instruction file loads only through `Access`
   ([`src/scheduler/instructions.rs`](src/scheduler/instructions.rs)), at the
   start (`SchedulerConfig::load_instructions`) and later. It refuses a file of

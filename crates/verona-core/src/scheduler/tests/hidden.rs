@@ -268,7 +268,7 @@ async fn gets_diagnostics(agent: &AgentLoop, path: &str) -> bool {
             PermissionMode::Default,
         )
         .await;
-    target.unwrap().readable
+    target.unwrap().readable()
 }
 
 /// The answer does not say whether a hidden file or directory exists, though

@@ -900,9 +900,39 @@ All three switches default to off. Enabling login capture runs your selected POS
 
 Local commands inherit the captured `PATH` and toolchain paths for Rust, Go, Java, Python, Node, Ruby, SDKMAN and mise. Other exports from startup files stay out of the capture. Known provider credential variables are excluded. A command that clears its environment skips the capture, and explicit command overrides take precedence.
 
-The session records the probe status and, on success, the variable names and a digest. The values stay in owner-only files under the project's private `login/` data directory, outside session exports. Commands can still print their own environment. If the probe fails, times out or produces more than 128 KiB of standard output, commands keep their original environment. Reopening a session reuses verified paths without running startup files again. Revoking trust or disabling capture, changing checkout, or moving a session without its private data prevents reuse. Start a new session to pick up a changed profile.
+The session records the probe status and, on success, the variable names and a digest. The values stay in owner-only files under the project's private `login/` data directory, outside session exports. Commands can still print their own environment. If the probe fails, times out or produces more than 128 KiB of standard output, commands keep their original environment, and Verona [says why](#find-out-why-login-capture-failed). Reopening a session reuses verified paths without running startup files again. Revoking trust or disabling capture, changing checkout, or moving a session without its private data prevents reuse. Start a new session to pick up a changed profile.
 
 The login snapshot and the private file name use the same 64 lowercase hex digits. Verona checks that format when it reads the snapshot and verifies the file contents against the session ID and working directory before reuse.
+
+### Find out why login capture failed
+
+`verona run` and `verona sessions resume` give the reason on standard error, once, in the turn in which Verona finds the failure. That is the first turn of the session, or a later one if the capture was interrupted or its private file cannot be used any more. For example, this is what you see if mise is on and not installed:
+
+```text
+verona run: Commands in this session do not get the toolchain paths from your login shell: the login shell exited with status 127. Start a new session to try again.
+```
+
+With `--output-format stream-json`, the text is in an event of type `notice` instead. The log, which also goes to standard error unless you pass `--log-file`, gets a warning with the kind of failure. That is where to look when you use `verona serve` with a client that does not show such notices.
+
+The session records the kind of failure too, so a host that reads its journal, or [an export of it](user-guide.md#manage-and-transfer-sessions-from-rust), still has it later. It is in the snapshot of the last `snapshot.recorded` event whose source is `shell:login`. The `status` is `timed_out` if the probe took longer than `timeout_ms`. If it is `failed` or `unavailable`, the `cause` is one of these:
+
+| `cause` | What happened |
+| --- | --- |
+| `not_started` | The login shell could not be started. Check that `SHELL` names a program that you can run. |
+| `exit_status` | The login shell ended with a status other than zero or by a signal. A startup file can do that, and so can mise or direnv, for example if it is not installed. |
+| `output_too_large` | The login shell printed more than 128 KiB. |
+| `invalid_output` | The login shell ended normally, but without printing its paths. A startup file that calls `exit` does that. So does one that leaves `PATH` empty. |
+| `interrupted` | You interrupted Verona while the login shell ran, or Verona stopped. |
+| `missing_file` | The private file with the captured paths is gone, for example because you moved the session to another computer. |
+| `unsafe_file` | The private file or its directory is a link, has the wrong type, or is open to other accounts. |
+| `digest_mismatch` | The private file has changed since Verona wrote it, or you resumed the session in another working directory. A capture counts only for the directory in which the shell ran. |
+| `other_variables` | The capture holds other variables than Verona captures now. This happens after you name one of them in `credentials.<provider>.env`, or after an update of Verona. |
+| `io` | The system refused to create, read or write the private file, or to wait for the login shell. The message on standard error has the system's reason. |
+| Any other name | A newer version of Verona recorded it. Rust code that reads the snapshot with this version gets `LoginCause::Unknown`. |
+
+A session that an older version recorded has no `cause`. The message, the log and the session leave out paths, the values of variables and what your shell printed. To see what your startup files print and how they end, run your shell with `-lc true` yourself.
+
+Verona does not run the login shell again for the same session, so fix the problem and start a new one. `verona config validate` checks the settings. Neither that command nor `verona doctor` can tell whether the capture works, because they would have to run your startup files.
 
 ## Environment and storage
 

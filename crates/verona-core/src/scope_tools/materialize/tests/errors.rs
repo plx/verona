@@ -189,6 +189,7 @@ fn scope_call<'a>(s: &Session, command: Command, call: &'a ToolCallBlock) -> Sco
         invocation: s.next_id(),
         operation: s.next_id(),
         group: None,
+        goals_readable: false,
         checkpoints: &[],
     }
 }
@@ -259,7 +260,7 @@ async fn a_compaction_that_cannot_read_an_entry_shows_the_cause() {
         let provider = Arc::new(ScriptedProvider::new(script));
         let mut agent = compacting(damage(&s, object, good_reads), provider);
         let error = Box::pin(agent.run()).await.unwrap_err();
-        if matches!(error, LoopError::Compaction(_)) {
+        if matches!(error, LoopError::CompactionInput(_)) {
             assert_eq!(
                 ErrorChain::new(&error).to_string(),
                 format!("could not compact working context: {}", damaged(object))
