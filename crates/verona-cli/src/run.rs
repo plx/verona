@@ -388,8 +388,9 @@ fn render_result(
     }
     out.flush()?;
     if let Some(message) = error {
-        // A provider or a file can supply part of the message, so a line
-        // break in it is not Verona's own (#1404).
+        // A provider or a file can supply part of the message, and nothing here
+        // tells its line breaks from those of Verona, as in the list of an
+        // output schema's violations. So all of them show as `\n` (#1404).
         eprintln!("verona run: {}", Escaped::line(message));
     }
     Ok(exit)
