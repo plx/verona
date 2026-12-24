@@ -12,6 +12,9 @@ to `verona-process`.
   the main process exits or the timeout passes, then reads output for at most
   `DRAIN_GRACE`. A change keeps `tests/run.rs` and `tests/tree.rs` passing and
   adds a test that fails without it.
+- Code that sends `SIGKILL` to a group sends `SIGSTOP` first, through
+  `kill_group` or `stop_group` (`crates/verona-process/src/tree.rs`). Linux
+  signals a group as one, so its tests also pass without the stop (#863).
 - `stop_runs` kills every tree that `run` has running or is starting, and
   `run` starts nothing after it. A tree is forgotten after `run` has killed
   it and before its main process is reaped, so a reused group ID is never

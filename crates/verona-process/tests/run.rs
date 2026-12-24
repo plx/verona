@@ -5,6 +5,7 @@
     reason = "the tests build the std commands that verona_process::run takes, check for perl with a short run, and join the thread that runs a command"
 )]
 
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -89,7 +90,7 @@ fn a_timeout_kills_a_grandchild_and_keeps_the_output() {
     };
     assert_eq!(timeout, Duration::from_millis(300));
     assert_eq!(output.stdout, b"started\n");
-    assert!(!output.status.success());
+    assert_eq!(output.status.signal(), Some(9), "{:?}", output.status);
     assert_never_created(&marker, Duration::from_millis(1500));
 }
 
