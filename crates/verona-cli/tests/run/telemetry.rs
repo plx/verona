@@ -1,4 +1,4 @@
-//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071, #1234, #1333).
+//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071, #1234, #1275, #1333).
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -90,9 +90,9 @@ async fn only_standalone_terminal_logging_warns_even_when_quiet() {
 }
 
 pub(super) const PROFILE_WARNINGS: [&str; 3] = [
-    "skipping invalid child agent profile",
-    "skipping invalid Claude subagent",
-    "partially imported Claude subagent",
+    "skipping invalid child agent profile; run `verona doctor` for details",
+    "skipping invalid Claude subagent; run `verona doctor` for details",
+    "partially imported Claude subagent; run `verona doctor` for details",
 ];
 
 pub(super) fn profile_fixture() -> Fixture {
@@ -253,15 +253,21 @@ async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
     }
 }
 
-/// How many of `AGENT_KEYS`, from the first, could be a misspelled tool limit.
-const MISSPELLED: usize = 2;
+/// How many of `AGENT_KEYS`, from the first, could be a misspelled limit.
+const MISSPELLED: usize = 8;
 
 /// The keys in the files that `agent_field_fixture` writes, in the order that
 /// discovery reads them, and the field that the log names for each.
-/// Claude Code documents all but the first two and the last.
-const AGENT_KEYS: [(&str, &str); 11] = [
+/// Claude Code documents all but the first `MISSPELLED` and the last.
+const AGENT_KEYS: [(&str, &str); 17] = [
     ("tool", "Tools"),
     ("disalowedTools", "DisallowedTools"),
+    ("pemissionMode", "PermissionMode"),
+    ("isolaton", "Isolation"),
+    ("hook", "Hooks"),
+    ("maxTurn", "MaxTurns"),
+    ("mcp_servers", "McpServers"),
+    ("skill", "Skills"),
     ("autoCompactWindow", "AutoCompactWindow"),
     ("background", "Background"),
     ("color", "Color"),
@@ -273,7 +279,7 @@ const AGENT_KEYS: [(&str, &str); 11] = [
     ("fixture-key", "Unrecognized"),
 ];
 
-/// Claude agents `fixture-00` to `fixture-10`, each with one of `AGENT_KEYS`.
+/// Claude agents `fixture-00` to `fixture-16`, each with one of `AGENT_KEYS`.
 fn agent_field_fixture() -> Fixture {
     let fixture = Fixture::new();
     let agents = fixture.root.join(".claude/agents");
@@ -288,7 +294,7 @@ fn agent_field_fixture() -> Fixture {
 }
 
 #[tokio::test]
-async fn a_misspelled_tool_limit_skips_the_agent_and_another_unused_field_only_warns() {
+async fn a_misspelled_limit_skips_the_agent_and_another_unused_field_only_warns() {
     let fixture = agent_field_fixture();
     let model = MockServer::start().await;
     Mock::given(method("POST"))
@@ -323,7 +329,7 @@ async fn a_misspelled_tool_limit_skips_the_agent_and_another_unused_field_only_w
     let expected = AGENT_KEYS.iter().enumerate().map(|(index, (_, field))| {
         if index < MISSPELLED {
             json!({
-                "message": "skipping invalid Claude subagent",
+                "message": "skipping invalid Claude subagent; run `verona doctor` for details",
                 "source": "Claude",
                 "path": hidden,
                 "field": field,
@@ -335,7 +341,7 @@ async fn a_misspelled_tool_limit_skips_the_agent_and_another_unused_field_only_w
                 documented => documented.to_owned(),
             };
             json!({
-                "message": "partially imported Claude subagent",
+                "message": "partially imported Claude subagent; run `verona doctor` for details",
                 "source": "Claude",
                 "path": hidden,
                 "field": field,

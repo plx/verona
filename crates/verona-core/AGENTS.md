@@ -36,7 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Pass every `ToolResult` through `redact::result` before the journal or
   the spill store sees it.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
-- Log edit, capture, compare and symbol-query failure kinds, no paths or causes.
+- Log edit, capture, compare, hook and symbol-query failure kinds, without paths
+  or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
 - Read a frozen object with `controls::read_object` and return its error.
 

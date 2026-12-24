@@ -111,6 +111,15 @@ conversions to the client protocol.
   retry states the goal itself, in the message that opens the attempt. A
   new way to rebuild the context does the same, and counts them in its size.
   ([spec 6.1](../../docs/spec/data-model.md#61-records), #1320, #1352)
+- An instruction file that joins the context after the start passes `Access`
+  and then `decide`
+  ([`src/scheduler/instructions.rs`](src/scheduler/instructions.rs)).
+  `Access` refuses what the `read` tool could not read without asking.
+  `decide` alone says whether any other file is loaded, so no caller assumes
+  its answer. What a session has loaded comes from its journal and its live
+  context, and is kept nowhere else.
+  ([spec 4.6](../../docs/spec/data-model.md#46-retention-classes-and-carry),
+  #797)
 - `tests/workspace_layout.rs` enforces the dependency rules for the whole
   workspace. A PR that edits it changes a rule, so it updates
   [AGENTS.md](../../AGENTS.md#dependency-direction) in the same PR and says

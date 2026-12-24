@@ -1,5 +1,6 @@
 //! Offline setup diagnostics for the headless CLI (#293).
 
+mod agents;
 mod layouts;
 
 use crate::settings::providers::{BuiltinProvider, chat::Clients, transport_failure};

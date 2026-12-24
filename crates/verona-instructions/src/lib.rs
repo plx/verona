@@ -7,8 +7,10 @@
 //! directory (see [`discover`] for the order), reads them under a size cap,
 //! and returns an [`InstructionSnapshot`] recording each file's path,
 //! digest, size and truncation, plus the concatenated text with provenance
-//! headers. [`InstructionLoader::load_closest`] loads the closest files for
-//! a path touched later in the session.
+//! headers. `verona` does this when a session starts.
+//! [`InstructionLoader::load_reached`] loads the files that apply to a path
+//! which the session reaches later. `verona-core` calls it after a file tool
+//! has used the path.
 
 pub mod discover;
 pub mod imports;
@@ -20,6 +22,6 @@ pub use discover::{
     InstructionScope, SearchPlan, SkippedFile, find_git_root,
 };
 pub use snapshot::{
-    DEFAULT_CAP_BYTES, InstructionFile, InstructionLoader, InstructionSnapshot, LoadError,
-    Truncation, digest_bytes,
+    DEFAULT_CAP_BYTES, FileGate, InstructionFile, InstructionLoad, InstructionLoader,
+    InstructionSnapshot, LoadError, Truncation, Verdict, digest_bytes,
 };

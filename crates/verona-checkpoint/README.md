@@ -54,6 +54,13 @@ Put the first two files at the workspace root. Both use Git ignore pattern
 syntax. For example, include `build/` in `.worktreeinclude` and exclude
 `build/cache/` in `.veronaignore`. Checkpoints read only these root files.
 
+The patterns in an ignore file ignore letter case
+[where those of the file tools do](../../docs/configuration.md#ignore-files):
+on macOS and Windows, and in a workspace on a disk that ignores case. So
+`Secrets/` also leaves out `secrets/`. `store.case_insensitive(yes)` changes
+the default. For `.worktreeinclude`, case counts on every system. For
+`.gitignore`, Git decides with its `core.ignoreCase` setting.
+
 The `.veronaignore` files also
 [hide paths from the model](../../docs/user-guide.md#keep-the-agent-away-from-files),
 and there they apply in subdirectories and above the workspace too. A
@@ -67,7 +74,8 @@ out when any one of them excludes it, and an empty list excludes nothing. The
 [`checkpoints.ignore_files` setting](../../docs/configuration.md#ignore-files)
 is for this, and `verona_config::ignore_files::checkpoints(&config)` reads it.
 The names can change between a capture and its restore. A restore stops before
-any change when a captured file is excluded now.
+any change when a captured file is on the disk and excluded now, with
+[one exception](#restoring-files).
 
 Set `store.with_untracked_limit(bytes)` to change the default 10,000,000-byte
 limit for each untracked file. Larger untracked files appear in `skipped`.
@@ -91,6 +99,14 @@ A missing object or an excluded file in
 the way stops restoration before edits begin. A later filesystem error can
 leave a multi-file restore partially applied. Capture while writers are idle
 to obtain a consistent view across files.
+
+Earlier versions matched ignore files with regard to case on every system. So
+on macOS and Windows, their checkpoints can hold `secrets/key` although
+`Secrets/` is in `.veronaignore`. Such a checkpoint still restores. A file in
+it that is excluded now only because case is ignored stays as it is: `restore`
+neither replaces nor recreates it, and restores all the others. It does the
+same if you add the pattern after the capture. A list of changes since such a
+checkpoint names the file, because only one of the two trees has it.
 
 See [workspace references in the data model](../../docs/spec/data-model.md#87-what-these-operations-do-not-roll-back).
 
