@@ -1682,6 +1682,35 @@ fn a_restore_reaches_a_file_in_a_directory_that_it_cannot_list() {
     assert_eq!(p.read("closed/file"), b"before");
 }
 
+/// An excluded file can be in a directory that has closed since the capture.
+/// The restore has nothing to do there. A process with every right gets in.
+#[cfg(unix)]
+#[test]
+fn a_closed_directory_with_excluded_files_does_not_stop_a_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write(".git/info/exclude", "private/\n");
+    p.write("private/deep/file", "mine");
+    p.write("covered", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    let private = p.root.join("private");
+    // Neither the list nor the files, and then the list alone.
+    for mode in [0o000, 0o600] {
+        p.write("covered", "after");
+        p.write("added", "after");
+        fs::set_permissions(&private, fs::Permissions::from_mode(mode)).unwrap();
+        let result = store.restore(&saved);
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+        assert_eq!(p.read("covered"), b"before");
+        assert_eq!(names(&p.root), ["covered", "private"]);
+        assert_eq!(p.read("private/deep/file"), b"mine");
+    }
+}
+
 /// The renamed file is never gone, not even when the restore fails before it
 /// gets to it. A process with every right gets past the failure.
 #[cfg(unix)]

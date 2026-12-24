@@ -59,7 +59,7 @@ impl<'a> DiskNames<'a> {
         // Where case counts, the disk never finds a name that is not listed.
         if !listed.is_empty()
             && !listed.contains(name)
-            && metadata(&self.root.join(dir).join(name))?.is_some()
+            && reachable(&self.root.join(dir).join(name))?.is_some()
         {
             let mut same = listed.iter().filter(|entry| same_name(entry, name));
             // With two of them, nothing says which one the disk finds.
@@ -74,7 +74,7 @@ impl<'a> DiskNames<'a> {
     fn list(&self, dir: &Path) -> Result<BTreeSet<OsString>, CheckpointError> {
         let path = self.root.join(dir);
         // Not through a link, which leads to files that no checkpoint has.
-        if !metadata(&path)?.is_some_and(|meta| meta.is_dir()) {
+        if !reachable(&path)?.is_some_and(|meta| meta.is_dir()) {
             return Ok(BTreeSet::new());
         }
         let names = fs::read_dir(&path)
@@ -85,6 +85,20 @@ impl<'a> DiskNames<'a> {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(BTreeSet::new()),
             names => names.map_err(|source| CheckpointError::Inspect { path, source }),
         }
+    }
+}
+
+/// What is at `path`, nothing if this process may not look. The path can name
+/// an excluded file, for which the restore has nothing to do. For any other,
+/// the checks before a restore's first change report the refusal.
+fn reachable(path: &Path) -> Result<Option<fs::Metadata>, CheckpointError> {
+    match metadata(path) {
+        Err(CheckpointError::Inspect { source, .. })
+            if source.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            Ok(None)
+        }
+        found => found,
     }
 }
 
