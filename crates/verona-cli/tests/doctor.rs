@@ -396,16 +396,24 @@ fn a_malformed_setting_is_named_with_its_location_and_without_its_value() {
 
 /// A section that is no table stops the configuration from loading, and the
 /// switch for Claude imports is read before the hooks and the layouts (#791).
+/// The error about a skill allowance can quote a path or a rule (#1429).
 #[test]
-fn a_setting_that_stops_loading_is_named_with_its_location() {
+fn a_setting_with_a_private_reason_is_named_with_its_location_only() {
     let claude = (
         "instructions.sources.claude='private-sentinel'",
         ("instructions.sources.claude", 22),
     );
+    let grants = |setting| {
+        let at = ("permissions.skill_grants", 13);
+        ("permissions.skill_grants", (setting, at))
+    };
     for (name, (setting, at_fault)) in [
         ("config", ("hooks='private-sentinel'", ("hooks", 1))),
         ("hooks", claude),
         ("layouts", claude),
+        grants("permissions.skill_grants=[{manifest='private-sentinel',allow='Read'}]"),
+        grants("permissions.skill_grants=[{manifest='/../private-sentinel',allow='Read'}]"),
+        grants("permissions.skill_grants=[{manifest='/x',allow='private-sentinel(*)'}]"),
     ] {
         let (key, column) = at_fault;
         let setup = Setup::new();
