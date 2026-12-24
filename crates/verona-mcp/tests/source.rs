@@ -26,7 +26,7 @@ use verona_tools::{
     result::ToolError,
     source::{SourceError, SourceTrust, ToolSource},
 };
-use verona_types::error::ErrorChain;
+use verona_types::{error::ErrorChain, escape::Escaped};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{header, method, path},
@@ -412,7 +412,7 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
     );
     assert_eq!(error.to_string(), "starting MCP server docs");
     let cause = error.source().expect("why the server did not start");
-    assert!(cause.is::<ToolError>(), "{cause:?}");
+    assert!(cause.is::<Escaped<ToolError>>(), "{cause:?}");
 
     let error = attach("unlisted", LIMIT).await;
     assert!(
@@ -421,7 +421,7 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
     );
     assert_eq!(error.to_string(), "starting MCP server docs");
     let cause = error.source().expect("why the tools were not listed");
-    assert!(cause.is::<SourceError>(), "{cause:?}");
+    assert!(cause.is::<Escaped<SourceError>>(), "{cause:?}");
 
     let error = attach("silent", DEADLINE).await;
     assert!(

@@ -21,6 +21,69 @@ async fn answering(text: &str) -> MockServer {
     server
 }
 
+#[tokio::test]
+async fn an_error_of_the_provider_cannot_add_a_line_to_the_error_of_a_run() {
+    let error = json!({"type":"error","error":{"type":"invalid_request_error","message":NAME}});
+    let page = ResponseTemplate::new(400).set_body_string(NAME);
+    for rejection in [ResponseTemplate::new(400).set_body_json(error), page] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(rejection)
+            .mount(&server)
+            .await;
+        let out = Fixture::new().run(&server.uri(), "json").await;
+        assert_eq!(out.status.code(), Some(1));
+        let shown = printed(out.stderr);
+        let expected = format!("verona run: invalid request: {SHOWN} (HTTP 400)\n");
+        assert!(shown.ends_with(&expected), "{shown}");
+        // A JSON parser still reads the original text.
+        let result: Value = serde_json::from_str(&printed(out.stdout)).expect("one JSON result");
+        assert_eq!(
+            result["error"],
+            format!("invalid request: {NAME} (HTTP 400)")
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_mcp_server_that_refuses_to_start_cannot_add_a_line_to_the_error() {
+    // One server refuses the handshake and the other the list of its tools.
+    for listed in [false, true] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let request: Value = request.body_json().expect("a JSON-RPC message");
+                let mut reply = json!({"jsonrpc":"2.0", "id":request["id"]});
+                if listed && request["method"] == "server/discover" {
+                    reply["result"] = json!({
+                        "resultType":"complete", "supportedVersions":["2026-07-28"],
+                        "capabilities":{"tools":{}}, "ttlMs":0, "cacheScope":"private"
+                    });
+                } else {
+                    reply["error"] = json!({"code":-32000, "message":NAME});
+                }
+                ResponseTemplate::new(200).set_body_json(reply)
+            })
+            .mount(&server)
+            .await;
+        let fixture = Fixture::new();
+        let config = fixture.root.join("home/config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("config.toml"),
+            format!("[mcp.servers.docs]\nurl = '{}/mcp'\n", server.uri()),
+        )
+        .unwrap();
+        let out = fixture.run("http://127.0.0.1:9", "text").await;
+        assert_eq!(out.status.code(), Some(1));
+        let shown = printed(out.stderr);
+        assert!(
+            shown.contains("starting MCP server docs: ") && shown.contains(SHOWN),
+            "{listed}: {shown}"
+        );
+    }
+}
+
 async fn stdout(command: &mut Command) -> Vec<u8> {
     let out = command.output().await.expect("run the CLI");
     assert!(
