@@ -71,8 +71,9 @@ impl CommandHook {
         })
     }
 
-    // Preserve the default host registration behavior. Settings can opt
-    // into Claude's onFailure handling for unsuccessful command statuses.
+    // A pre-tool command from settings fails on an unsuccessful status. One
+    // that a host registers without a policy completes, as it always has,
+    // because its failure would withhold the call.
     pub(crate) fn with_failure_policy(mut self, policy: FailurePolicy) -> Self {
         self.policy = Some(policy);
         self
@@ -110,14 +111,20 @@ impl Handler for CommandHook {
             .map_err(|error| HandlerError::Stdout(error.utf8_error()))?;
         let stdout = stdout.trim();
         let outcome = output::decode(event, code, stdout, &stderr.to_lossy_string())?;
-        if event == CommandEvent::PreToolUse
-            && !matches!(code, 0 | 2)
-            && let Some(policy) = self.policy
-            && (policy == FailurePolicy::Block
-                || !(stdout.starts_with('{') && stdout.ends_with('}')))
-            && !matches!(outcome, Outcome::Block { .. })
-        {
-            return Err(HandlerError::ExitCode(code));
+        let replied = output::is_json(stdout);
+        let unsuccessful = if event == CommandEvent::PreToolUse {
+            self.policy.is_some_and(|policy| {
+                (policy == FailurePolicy::Block || !replied)
+                    && !matches!(outcome, Outcome::Block { .. })
+            })
+        } else {
+            !replied
+        };
+        if unsuccessful && !matches!(code, 0 | 2) {
+            return Err(HandlerError::ExitCode {
+                point: event.point(),
+                code,
+            });
         }
         outcome.validate(request.event.point())?;
         Ok(outcome)

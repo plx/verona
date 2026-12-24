@@ -1,4 +1,4 @@
-//! Agent files that a session would skip or import only in part (#1276).
+//! Agent files that a session would skip or import only in part (#1276, #1370).
 
 use super::{Report, Status};
 use crate::run::profiles::{self, Found};
@@ -6,6 +6,7 @@ use std::{collections::BTreeSet, path::Path};
 use verona_catalog::refresh::CatalogCache;
 use verona_commands::claude::Sources;
 use verona_config::paths::StorageLayout;
+use verona_instructions::DiscoverError;
 use verona_types::error::ErrorChain;
 
 const NAME: &str = "layouts.agent";
@@ -15,7 +16,12 @@ const NAME: &str = "layouts.agent";
 ///
 /// The log hides the path, the field and the reason, so startup warnings
 /// point here for them. A field's value stays out of the report too.
-pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, claude: bool) {
+pub(super) fn check(
+    report: &mut Report,
+    cwd: &Path,
+    layout: &StorageLayout,
+    claude: bool,
+) -> Result<(), DiscoverError> {
     let sources = if claude {
         match CatalogCache::new(layout.cache_dir()).load() {
             Ok(loaded) => Some(Sources {
@@ -42,7 +48,7 @@ pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, cla
         );
         None
     };
-    let Found { native, claude } = profiles::discover(layout, cwd, sources.as_ref());
+    let Found { native, claude } = profiles::discover(layout, cwd, sources.as_ref())?;
     let (problems, warnings) =
         claude.map_or_default(|imported| (imported.problems, imported.warnings));
     let skipped = native
@@ -54,8 +60,8 @@ pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, cla
         let left_out = profiles::left_out(&warning.message);
         (warning.path, "imported in part", left_out)
     });
-    // Several tools in one list can give the same message. If the project is the
-    // home directory, a session finds its files for Claude Code twice.
+    // Several tools in one list can give the same message. If the project's
+    // root is the home directory, a session finds its files for Claude Code twice.
     let mut shown = BTreeSet::new();
     for (path, state, reason) in skipped.chain(partial) {
         let message = format!("{} ({state}: {reason})", path.display());
@@ -63,4 +69,5 @@ pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, cla
             report.add(NAME, Status::Warning, message, None);
         }
     }
+    Ok(())
 }

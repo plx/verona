@@ -27,6 +27,12 @@ to `verona-instructions`.
 - The crate reads no process environment: the caller passes the home and
   harness directories (`HarnessHomes::under`, `with_claude_dir` and
   `with_codex_dir`).
-- The crate docs describe what production does. Today they say
-  `InstructionLoader::load_closest` loads the files for a path touched later in
-  a session; only tests call it (#797).
+- `InstructionLoader::load_reached` asks its `FileGate` before it opens each
+  new file, a discovered one or an import (`Reader::visit`, `src/imports.rs`),
+  and before it looks whether an override is blank (`agents_name`,
+  `src/discover.rs`). A file that the gate skips is reported, and its imports
+  are not followed.
+- A session loads nothing twice. What it has is known by the names and files
+  of its earlier `InstructionLoad`s, taken below the current project root. The
+  name of a skipped file is not among them, so the file is tried again. A
+  change to the record still reads the ones in journals.
