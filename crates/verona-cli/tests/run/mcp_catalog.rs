@@ -97,6 +97,7 @@ async fn run(f: &Fixture, url: &str) -> SessionId {
         .expect("valid session ID")
 }
 
+/// The snapshots of MCP servers. A session also records its instructions.
 fn snapshots(store: &ProjectStore, id: SessionId) -> Vec<SnapshotRecorded> {
     store
         .read_events(&id, Seq::ZERO)
@@ -104,6 +105,7 @@ fn snapshots(store: &ProjectStore, id: SessionId) -> Vec<SnapshotRecorded> {
         .into_iter()
         .filter(|e| e.kind.as_str() == "snapshot.recorded")
         .map(|e| serde_json::from_value(e.data).expect("snapshot record"))
+        .filter(|snapshot: &SnapshotRecorded| snapshot.source.starts_with("mcp:"))
         .collect()
 }
 

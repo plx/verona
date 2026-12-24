@@ -18,9 +18,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Native tool search (`crates/verona-provider-openai/src/lower/search.rs`)
   and the `openai-beta` header go out only under the built-in adapter id.
 - A change in lowered bytes bumps the version in `lower::adapter_info` and
-  `open-responses-v2` (`crates/verona-provider-compat/src/responses.rs`).
+  `open-responses-v3` (`crates/verona-provider-compat/src/responses.rs`).
 - Send every request through `verona_provider::http::HttpClient`.
 - Bodies stay stateless: `store: false`, `stream: true`, whole history.
+- Keep a message's `phase` on its text blocks through `wire::phase_payload`.
+  Send it only to the namespace it came from, and start a new message where
+  it changes.
 - `classify` maps HTTP and stream errors alike. Status fallbacks and
   `MALFORMED_STREAM` come from `verona-provider`.
 - The decoder assigns block indices; never use `output_index` or

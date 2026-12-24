@@ -1,12 +1,73 @@
 //! Observe successful local file calls and journal external change notices (#174).
 
 use super::{
-    AgentLoop, Effect, LoopError, Matcher, Path, ScheduleError, SharedEnvironment, ToolCallBlock,
-    ToolInfo, check_argument_path, decide_paths, stricter,
+    Access, AgentLoop, Arc, CheckedPath, Effect, LoopError, Matcher, Path, PathBuf, PathPolicy,
+    PermissionMode, Refusal, ScheduleError, SharedEnvironment, ToolCallBlock, ToolInfo,
+    decide_paths, require_utf8, stricter,
 };
+use verona_permissions::provenance::Observations;
 use verona_prompt::notices::Notice;
 use verona_tools::registry::ToolOrigin;
 use verona_tools_fs::watch::FileWatch;
+
+/// What the `read` tool may read without asking anyone, for the harness to
+/// read or report on a file by itself.
+pub(super) struct UnaskedReads {
+    paths: Arc<PathPolicy>,
+    matcher: Matcher,
+    /// The primary root, which rules on a relative path start from.
+    root: PathBuf,
+    mode: PermissionMode,
+}
+
+impl UnaskedReads {
+    pub(super) fn new(
+        agent: &AgentLoop,
+        env: &SharedEnvironment,
+        paths: Arc<PathPolicy>,
+        observations: Observations,
+    ) -> Result<Self, LoopError> {
+        let bases = agent.rule_path_bases(Some(&paths));
+        let matcher = Matcher::new(&agent.tool_rules()?, bases).map_err(ScheduleError::from)?;
+        Ok(Self {
+            paths,
+            matcher: matcher.with_observations(observations),
+            root: env.roots().primary().to_path_buf(),
+            mode: agent.permission_mode()?,
+        })
+    }
+
+    /// Checks `path`, an absolute path, against the path policy and the rules
+    /// for `read`, which must allow it under each of its names.
+    pub(super) fn check(&self, path: &Path) -> Result<CheckedPath, Refusal> {
+        let read = ToolInfo::new("read").read_only().path_arg("path");
+        let checked = self
+            .paths
+            .check(path, Access::Read)
+            .map_err(|error| Refusal::path(&error))?;
+        require_utf8("path", &checked)?;
+        let arguments = |path: &Path| serde_json::json!({"path": path});
+        let decide = |path| self.matcher.decide(&read, &arguments(path), self.mode);
+        let given = stricter(
+            decide(path.strip_prefix(&self.root).unwrap_or(path)),
+            decide(path),
+        );
+        let canonical = arguments(checked.canonical());
+        let decision = decide_paths(
+            &self.matcher,
+            &read,
+            &canonical,
+            Some(&checked),
+            given,
+            self.mode,
+        );
+        if decision.effect == Effect::Allow {
+            Ok(checked)
+        } else {
+            Err(Refusal::permission(decision.explanation()))
+        }
+    }
+}
 
 impl AgentLoop {
     pub(super) fn observe_local_file(
@@ -90,23 +151,8 @@ impl AgentLoop {
         else {
             return Ok(());
         };
-        let matcher = Matcher::new(&self.tool_rules()?, self.rule_path_bases(Some(&paths)))
-            .map_err(ScheduleError::from)?;
-        let read = ToolInfo::new("read").read_only().path_arg("path");
-        let mode = self.permission_mode()?;
-        let allowed = |path: &Path| {
-            let rel = path.strip_prefix(env.roots().primary()).unwrap_or(path);
-            let original = serde_json::json!({"path":rel});
-            let absolute = serde_json::json!({"path":path});
-            let mut canonical = absolute.clone();
-            let checked = check_argument_path(&read, &mut canonical, &paths, Some(env)).ok()??;
-            let given = stricter(
-                matcher.decide(&read, &original, mode),
-                matcher.decide(&read, &absolute, mode),
-            );
-            let decision = decide_paths(&matcher, &read, &canonical, Some(&checked), given, mode);
-            (decision.effect == Effect::Allow).then(|| checked.canonical().to_path_buf())
-        };
+        let reads = UnaskedReads::new(self, env, paths, Observations::Absent)?;
+        let allowed = |path: &Path| Some(reads.check(path).ok()?.canonical().to_path_buf());
         let Some(watch) = self.file_watch.as_mut() else {
             return Ok(());
         };

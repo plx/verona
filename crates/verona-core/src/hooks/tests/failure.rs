@@ -127,6 +127,48 @@ async fn a_command_that_times_out_or_ends_early_does_not_show_its_output() {
     assert_warns(command(garbled), "invalid reply", record).await;
 }
 
+/// Nothing else tells the person that the program of a hook without `args`
+/// does not exist (#1366).
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exit_status_after_the_fact_warns_once_and_does_not_show_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join(PRIVATE);
+    // A new file has no right to run.
+    let file = dir.path().join(format!("{PRIVATE}-file"));
+    std::fs::write(&file, PRIVATE).unwrap();
+    let shell = |line: String| command(CommandSpec::shell(line));
+    let mut agent = agent_with(&[
+        (
+            Point::Stop,
+            "missing",
+            shell(format!("'{}'", missing.display())),
+        ),
+        (Point::Stop, "file", shell(format!("'{}'", file.display()))),
+        (
+            Point::Stop,
+            "script",
+            shell(format!("echo {PRIVATE}; echo {PRIVATE} >&2; exit 1")),
+        ),
+        (Point::Stop, "reply", shell("echo '{}'; exit 1".into())),
+    ])
+    .await;
+    let check = warnings();
+    for _ in 0..3 {
+        agent.notify(None, &mut stop()).await.unwrap();
+    }
+    check(
+        &[
+            warning("missing", "stop", "exited with status 127", 1),
+            warning("file", "stop", "exited with status 126", 1),
+            warning("script", "stop", "exited with status 1", 1),
+        ],
+        &[PRIVATE],
+    );
+    let record = json!({"error": "command hook exited unsuccessfully"});
+    assert_eq!(recorded(&agent), vec![record; 9]);
+}
+
 #[tokio::test]
 async fn an_endpoint_that_refuses_or_does_not_answer_is_not_shown() {
     let limit = Duration::from_secs(20);

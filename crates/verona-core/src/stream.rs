@@ -133,6 +133,7 @@ fn live_update(
         },
         ProviderEvent::ResponseStart { .. }
         | ProviderEvent::ReasoningMetadata { .. }
+        | ProviderEvent::TextMetadata { .. }
         | ProviderEvent::Stop { .. }
         | ProviderEvent::Passthrough(_) => return None,
     })

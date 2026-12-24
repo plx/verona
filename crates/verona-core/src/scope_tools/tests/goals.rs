@@ -30,11 +30,15 @@ async fn stated(agent: &mut AgentLoop, p: &ScriptedProvider) -> Vec<String> {
 }
 
 /// The handle of the attempt that has just opened.
-fn newest(agent: &AgentLoop) -> String {
+pub(super) fn newest(agent: &AgentLoop) -> String {
     format!("a{}", agent.session().state().context.revisions().count())
 }
 
-async fn enter_scope(agent: &mut AgentLoop, p: &ScriptedProvider, args: Value) -> String {
+pub(super) async fn enter_scope(
+    agent: &mut AgentLoop,
+    p: &ScriptedProvider,
+    args: Value,
+) -> String {
     let (accepted, text) = call(agent, p, "scope_enter", args).await;
     assert!(accepted, "{text}");
     newest(agent)
