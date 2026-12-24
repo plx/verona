@@ -52,8 +52,12 @@ Shared terms and the Types table are in the
   `HarnessSources` turns each on, `HarnessHomes` locates their user
   directories, and `LayoutKind` is `instruction`, `skill_directory` or
   `mcp_config` (`crates/verona-instructions/src/layouts.rs`).
-- **Closest load**: the crate docs say `InstructionLoader::load_closest`
-  (`crates/verona-instructions/src/snapshot.rs`) loads the files for a path
-  touched later in a session. Only tests call it; the CLI loads instructions
-  once, at startup (`crates/verona-cli/src/run/setup.rs`). #797 wires it in or
-  corrects the docs.
+- **Instruction load**: `InstructionLoad`
+  (`crates/verona-instructions/src/snapshot.rs`), the record of one load: the
+  project root, the closest directory with something new, the names followed
+  and the instruction snapshot. A session has one from its start
+  (`load_at_start`) and one for each later load (`load_reached`), which
+  `verona-core` makes when a file tool reaches a directory
+  (`crates/verona-core/src/scheduler/instructions.rs`).
+- **File gate**: `FileGate` (`crates/verona-instructions/src/snapshot.rs`),
+  which decides about each file that a later load finds, with a `Verdict`.

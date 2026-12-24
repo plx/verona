@@ -219,7 +219,7 @@ async fn a_revision_cannot_strand_an_outstanding_operation() {
     .await;
 }
 
-fn start_operation(
+pub(super) fn start_operation(
     session: &mut Session,
     attempt: verona_model::id::AttemptId,
 ) -> verona_model::id::OperationId {

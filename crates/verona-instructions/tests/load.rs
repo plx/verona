@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use verona_instructions::{
-    InstructionFile, InstructionLoader, InstructionScope, InstructionSnapshot, SkippedFile,
-    Truncation, digest_bytes,
+    Candidate, InstructionFile, InstructionLoad, InstructionLoader, InstructionScope,
+    InstructionSnapshot, SkippedFile, Truncation, Verdict, digest_bytes,
 };
 use verona_types::ByteSize;
 
@@ -49,6 +49,19 @@ fn paths(snapshot: &InstructionSnapshot) -> Vec<PathBuf> {
         .iter()
         .map(|file| file.path.clone())
         .collect()
+}
+
+/// What a session with `loads` loads when it reaches `path`, with a gate that
+/// lets every file through.
+fn reach(
+    loader: &InstructionLoader,
+    path: impl AsRef<Path>,
+    loads: &[InstructionLoad],
+) -> Option<InstructionLoad> {
+    let every_file = |_: &Candidate| Verdict::Load;
+    loader
+        .load_reached(path.as_ref(), loads, &every_file)
+        .expect("load reached")
 }
 
 #[test]
@@ -225,7 +238,7 @@ fn the_cap_cuts_on_a_character_boundary() {
 
 #[test]
 fn stored_truncation_and_snapshot_keep_their_bytes() {
-    let file = verona_instructions::Candidate {
+    let file = Candidate {
         path: PathBuf::from("AGENTS.md"),
         scope: InstructionScope::Project,
     };
@@ -401,52 +414,196 @@ fn a_missing_working_directory_is_an_error() {
 }
 
 #[test]
-fn load_closest_finds_new_files_for_a_touched_path() {
+fn a_reached_path_loads_each_new_file_outermost_first() {
     let tmp = TempRoot::new();
     tmp.mkdir(".git");
     let root_agents = tmp.write("AGENTS.md", "root\n");
     tmp.write("src/main.rs", "fn main() {}\n");
-    let deep = tmp.write("crates/x/AGENTS.md", "crate x\n");
+    let outer = tmp.write("crates/AGENTS.md", "all crates\n");
+    let inner = tmp.write("crates/x/AGENTS.md", "crate x\n");
     tmp.write("crates/x/src/lib.rs", "\n");
     let loader = InstructionLoader::new(tmp.path());
-    let session = loader.load().expect("load");
-    assert_eq!(paths(&session), vec![root_agents.clone()]);
+    let start = [loader.load_at_start().expect("load")];
+    assert_eq!(
+        paths(&start[0].snapshot),
+        std::slice::from_ref(&root_agents)
+    );
 
     // A file below a directory with its own instructions, including a file
     // that does not exist yet.
     for touched in ["crates/x/src/lib.rs", "crates/x/src/new.rs", "crates/x"] {
-        let found = loader
-            .load_closest(Path::new(touched), &session)
-            .expect("load closest")
-            .expect("new files");
-        assert_eq!(paths(&found), vec![deep.clone()], "{touched}");
-        assert!(found.text.contains("crate x"));
+        let found = reach(&loader, touched, &start).expect("new files");
+        let expected = [outer.clone(), inner.clone()];
+        assert_eq!(paths(&found.snapshot), expected, "{touched}");
+        assert_eq!(found.names, expected, "{touched}");
+        assert_eq!(found.root, tmp.path());
+        assert_eq!(found.directory, tmp.path().join("crates/x"));
+        let text = &found.snapshot.text;
+        assert!(text.find("all crates") < text.find("crate x"), "{text}");
     }
 
-    // Nothing new: the closest file is already loaded.
-    assert_eq!(
-        loader
-            .load_closest(&tmp.path().join("src/main.rs"), &session)
-            .expect("load closest"),
-        None
-    );
+    // The files of the outer directory alone, and then the inner ones.
+    let first = reach(&loader, "crates/y/lib.rs", &start).expect("new files");
+    assert_eq!(paths(&first.snapshot), [outer]);
+    assert_eq!(first.directory, tmp.path().join("crates"));
+    let loads = [start[0].clone(), first];
+    let second = reach(&loader, "crates/x/src/lib.rs", &loads).expect("new files");
+    assert_eq!(paths(&second.snapshot), std::slice::from_ref(&inner));
 
-    // Outside the root.
+    // Nothing new, and nothing for a path outside the root.
+    assert_eq!(reach(&loader, tmp.path().join("src/main.rs"), &start), None);
     let other = TempRoot::new();
     other.write("AGENTS.md", "elsewhere\n");
-    assert_eq!(
-        loader
-            .load_closest(&other.path().join("AGENTS.md"), &session)
-            .expect("load closest"),
-        None
-    );
-    assert!(session.contains(&root_agents));
-    assert!(!session.contains(&deep));
+    let outside = other.path().join("AGENTS.md");
+    assert_eq!(reach(&loader, outside, &start), None);
+    assert!(start[0].snapshot.contains(&root_agents));
+    assert!(!start[0].snapshot.contains(&inner));
+}
+
+/// The gate has the last word about each new file, an import too.
+#[test]
+fn a_file_that_the_gate_skips_is_reported_and_its_imports_are_not_followed() {
+    let tmp = TempRoot::new();
+    tmp.write("AGENTS.md", "root\n");
+    let agents = tmp.write("sub/AGENTS.md", "sub agents\n");
+    let claude = tmp.write("sub/CLAUDE.md", "sub claude @one.md @two.md\n");
+    let one = tmp.write("sub/one.md", "one @three.md\n");
+    let two = tmp.write("sub/two.md", "two\n");
+    tmp.write("sub/three.md", "three\n");
+    let loader = InstructionLoader::new(tmp.path());
+    let start = [loader.load_at_start().unwrap()];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let gate = |file: &Candidate| {
+        asked.borrow_mut().push(file.path.clone());
+        if file.path == agents || file.path == one {
+            let reason = "not this one".into();
+            Verdict::Skip { reason }
+        } else {
+            Verdict::Load
+        }
+    };
+    let found = loader.load_reached(Path::new("sub"), &start, &gate);
+    let found = found.unwrap().expect("new files");
+    assert_eq!(paths(&found.snapshot), [claude.clone(), two.clone()]);
+    let skipped = [&agents, &one].map(|path| SkippedFile {
+        path: path.clone(),
+        scope: InstructionScope::Project,
+        reason: "not this one".into(),
+    });
+    assert_eq!(found.snapshot.skipped, skipped);
+    assert!(!found.snapshot.text.contains("three"));
+    assert_eq!(asked.into_inner(), [agents, claude, one, two]);
+}
+
+/// A name that was skipped is not one that the session has, also when the same
+/// load brought in the other file of that directory.
+#[test]
+fn a_skipped_instruction_file_is_loaded_once_it_can_be() {
+    let tmp = TempRoot::new();
+    tmp.write("AGENTS.md", "root\n");
+    let agents = tmp.write("sub/AGENTS.md", "sub agents\n");
+    let claude = tmp.write("sub/CLAUDE.md", "sub claude\n");
+    let loader = InstructionLoader::new(tmp.path());
+    let mut loads = vec![loader.load_at_start().unwrap()];
+    let gate = |file: &Candidate| {
+        if file.path == agents {
+            let reason = "not this one".into();
+            Verdict::Skip { reason }
+        } else {
+            Verdict::Load
+        }
+    };
+    let found = loader.load_reached(Path::new("sub"), &loads, &gate);
+    let found = found.unwrap().expect("new files");
+    assert_eq!(found.names, std::slice::from_ref(&claude));
+    loads.push(found);
+    // The same answer is not reported again.
+    let found = loader.load_reached(Path::new("sub"), &loads, &gate);
+    assert_eq!(found.unwrap(), None);
+    let found = reach(&loader, "sub", &loads).expect("the skipped file");
+    assert_eq!(paths(&found.snapshot), std::slice::from_ref(&agents));
+    loads.push(found);
+    assert_eq!(reach(&loader, "sub", &loads), None);
+}
+
+/// Whether an override is blank takes opening it, so the gate comes first. One
+/// that it skips replaces `AGENTS.md` like any other that cannot be read.
+#[test]
+fn an_override_that_the_gate_skips_is_not_opened_and_agents_md_stays_unused() {
+    let tmp = TempRoot::new();
+    let agents = tmp.write("sub/AGENTS.md", "sub agents\n");
+    let blank = tmp.write("sub/AGENTS.override.md", " \n");
+    let loader = InstructionLoader::new(tmp.path());
+    let start = [loader.load_at_start().unwrap()];
+    let found = reach(&loader, "sub", &start).expect("new files");
+    assert_eq!(paths(&found.snapshot), [agents]);
+    let gate = |file: &Candidate| {
+        assert_eq!(file.path, blank);
+        let reason = "not this one".into();
+        Verdict::Skip { reason }
+    };
+    let found = loader.load_reached(Path::new("sub"), &start, &gate);
+    let found = found.unwrap().expect("a skipped record");
+    assert!(found.snapshot.is_empty());
+    let skipped = SkippedFile {
+        path: blank.clone(),
+        scope: InstructionScope::Project,
+        reason: "not this one".into(),
+    };
+    assert_eq!(found.snapshot.skipped, [skipped]);
+}
+
+/// The names of a load are followed once, so an import that did not fit then
+/// does not come in when the same directory is reached again.
+#[test]
+fn reaching_a_directory_again_does_not_retry_an_import_that_did_not_fit() {
+    let tmp = TempRoot::new();
+    tmp.write("CLAUDE.md", "@sub/a @sub/b");
+    let a = tmp.write("sub/a", &"a".repeat(30));
+    let b = tmp.write("sub/b", &"b".repeat(30));
+    tmp.write("sub/inner/CLAUDE.md", "@one @two");
+    let one = tmp.write("sub/inner/one", &"1".repeat(30));
+    let two = tmp.write("sub/inner/two", &"2".repeat(30));
+    let loader = InstructionLoader::new(tmp.path()).with_cap_bytes(50);
+    let mut loads = vec![loader.load_at_start().unwrap()];
+    assert!(loads[0].snapshot.contains(&a) && !loads[0].snapshot.contains(&b));
+    assert_eq!(reach(&loader, "sub/file", &loads), None);
+    let found = reach(&loader, "sub/inner/file", &loads).unwrap();
+    assert!(found.snapshot.contains(&one) && !found.snapshot.contains(&two));
+    loads.push(found);
+    assert_eq!(reach(&loader, "sub/inner/file", &loads), None);
+}
+
+/// A session can go on in another checkout of its project. The loads are
+/// stored in between.
+#[test]
+fn the_files_of_a_stored_load_are_known_in_another_checkout() {
+    let write = |tmp: &TempRoot| {
+        tmp.write("AGENTS.md", "root\n");
+        tmp.write("sub/CLAUDE.md", "sub @rules.md @missing.md\n");
+        tmp.write("sub/rules.md", "rules\n");
+        tmp.write("sub/inner/AGENTS.md", "inner\n")
+    };
+    let (old, new) = (TempRoot::new(), TempRoot::new());
+    write(&old);
+    let inner = write(&new);
+    let loader = InstructionLoader::new(old.path());
+    let mut loads = vec![loader.load_at_start().unwrap()];
+    loads.push(reach(&loader, "sub/file", &loads).unwrap());
+    assert_eq!(loads[1].snapshot.files.len(), 2);
+    assert_eq!(loads[1].snapshot.skipped.len(), 1);
+
+    let stored = serde_json::to_vec(&loads).unwrap();
+    let loads: Vec<InstructionLoad> = serde_json::from_slice(&stored).unwrap();
+    let loader = InstructionLoader::new(new.path());
+    assert_eq!(reach(&loader, "sub/file", &loads), None);
+    let found = reach(&loader, "sub/inner/file", &loads).unwrap();
+    assert_eq!(paths(&found.snapshot), [inner]);
 }
 
 #[cfg(unix)]
 #[test]
-fn load_closest_reports_broken_files_once() {
+fn a_broken_file_in_a_reached_directory_is_reported_once() {
     use std::os::unix::fs::symlink;
 
     let tmp = TempRoot::new();
@@ -456,25 +613,20 @@ fn load_closest_reports_broken_files_once() {
     let dangling = tmp.path().join("child/AGENTS.md");
     symlink(tmp.path().join("missing"), &dangling).expect("symlink");
     let loader = InstructionLoader::new(tmp.path());
-    let mut session = loader.load().expect("load");
+    let mut loads = vec![loader.load_at_start().expect("load")];
 
-    let found = loader
-        .load_closest(Path::new("child/new.rs"), &session)
-        .expect("load closest")
-        .expect("a skipped record");
-    assert!(found.is_empty());
-    assert_eq!(found.skipped.len(), 1);
-    assert_eq!(found.skipped[0].path, dangling);
-    assert_eq!(found.skipped[0].reason, "dangling symbolic link");
+    let found = reach(&loader, "child/new.rs", &loads).expect("a skipped record");
+    assert!(found.snapshot.is_empty());
+    assert_eq!(found.directory, tmp.path().join("child"));
+    let [skipped] = found.snapshot.skipped.as_slice() else {
+        panic!("one skipped file: {:?}", found.snapshot.skipped);
+    };
+    assert_eq!(skipped.path, dangling);
+    assert_eq!(skipped.reason, "dangling symbolic link");
 
     // Once the session has reported it, it is not reported again.
-    session.skipped.extend(found.skipped);
-    assert_eq!(
-        loader
-            .load_closest(Path::new("child/new.rs"), &session)
-            .expect("load closest"),
-        None
-    );
+    loads.push(found);
+    assert_eq!(reach(&loader, "child/new.rs", &loads), None);
 }
 
 #[test]
@@ -491,7 +643,7 @@ fn claude_imports_recursively_track_sources_and_detect_cycles_through_aliases() 
 }
 
 #[test]
-fn closer_instruction_discovery_respects_precedence_and_excludes_loaded_imports() {
+fn a_later_load_respects_precedence_and_excludes_loaded_imports() {
     use verona_instructions::imports::{InstructionSettings, Precedence};
     let tmp = TempRoot::new();
     let root = tmp.write("CLAUDE.md", "@shared.md");
@@ -503,13 +655,10 @@ fn closer_instruction_discovery_respects_precedence_and_excludes_loaded_imports(
         precedence: Precedence::AgentsLast,
         ..InstructionSettings::default()
     });
-    let startup = loader.load().unwrap();
-    assert_eq!(paths(&startup), [root, shared, agents]);
-    let later = loader
-        .load_closest(&tmp.path().join("sub/file.rs"), &startup)
-        .unwrap()
-        .unwrap();
-    assert_eq!(paths(&later), [sub_claude, sub_agents]);
+    let start = [loader.load_at_start().unwrap()];
+    assert_eq!(paths(&start[0].snapshot), [root, shared, agents]);
+    let later = reach(&loader, tmp.path().join("sub/file.rs"), &start).unwrap();
+    assert_eq!(paths(&later.snapshot), [sub_claude, sub_agents]);
 }
 
 #[test]
@@ -631,7 +780,8 @@ fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports()
     let big = tmp.write("big", &"x".repeat(25));
     tmp.write("sub/CLAUDE.md", "@../d @../big");
     let loader = InstructionLoader::new(tmp.path()).with_cap_bytes(30);
-    let startup = loader.load().unwrap();
+    let start = [loader.load_at_start().unwrap()];
+    let startup = &start[0].snapshot;
     assert!(startup.skipped.iter().any(|s| s.reason.contains("4 hops")));
     assert!(
         startup
@@ -639,10 +789,8 @@ fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports()
             .iter()
             .any(|s| s.reason.contains("byte budget"))
     );
-    let later = loader
-        .load_closest(&tmp.path().join("sub/file"), &startup)
-        .unwrap()
-        .unwrap();
+    let later = reach(&loader, tmp.path().join("sub/file"), &start).unwrap();
+    let later = later.snapshot;
     assert!(later.contains(&e));
     assert!(later.contains(&big));
     assert!(!later.contains(&tmp.path().join("d")));
@@ -691,20 +839,12 @@ fn touching_an_imported_claude_file_promotes_it_to_a_fresh_discovery_root() {
     tmp.write("sub/CLAUDE.md", "@rules");
     let rules = tmp.write("sub/rules", "Deep instructions");
     let loader = InstructionLoader::new(tmp.path());
-    let mut session = loader.load().unwrap();
-    assert!(!session.contains(&rules));
-    let fresh = loader
-        .load_closest(Path::new("sub/file.rs"), &session)
-        .unwrap()
-        .unwrap();
-    assert_eq!(paths(&fresh), [rules]);
-    session.files.extend(fresh.files);
-    assert!(
-        loader
-            .load_closest(Path::new("sub/again.rs"), &session)
-            .unwrap()
-            .is_none()
-    );
+    let mut loads = vec![loader.load_at_start().unwrap()];
+    assert!(!loads[0].snapshot.contains(&rules));
+    let fresh = reach(&loader, "sub/file.rs", &loads).unwrap();
+    assert_eq!(paths(&fresh.snapshot), [rules]);
+    loads.push(fresh);
+    assert_eq!(reach(&loader, "sub/again.rs", &loads), None);
 }
 
 #[cfg(unix)]
@@ -741,21 +881,13 @@ fn a_new_claude_alias_can_expand_previously_loaded_agents_content() {
     tmp.mkdir("sub");
     symlink(old, tmp.path().join("sub/CLAUDE.md")).unwrap();
     let loader = InstructionLoader::new(tmp.path());
-    let mut startup = loader.load().unwrap();
-    assert_eq!(startup.skipped, vec![]);
-    assert!(!startup.contains(&rules));
-    let fresh = loader
-        .load_closest(Path::new("sub/touched.rs"), &startup)
-        .unwrap()
-        .unwrap();
-    assert_eq!(paths(&fresh), [rules]);
-    startup.files.extend(fresh.files);
-    assert!(
-        loader
-            .load_closest(Path::new("sub/second.rs"), &startup)
-            .unwrap()
-            .is_none()
-    );
+    let mut loads = vec![loader.load_at_start().unwrap()];
+    assert_eq!(loads[0].snapshot.skipped, vec![]);
+    assert!(!loads[0].snapshot.contains(&rules));
+    let fresh = reach(&loader, "sub/touched.rs", &loads).unwrap();
+    assert_eq!(paths(&fresh.snapshot), [rules]);
+    loads.push(fresh);
+    assert_eq!(reach(&loader, "sub/second.rs", &loads), None);
 }
 
 #[test]
@@ -857,7 +989,8 @@ fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_an
     let nested = tmp.write("repo/sub/.claude/CLAUDE.md", "@notes.md");
     let note = tmp.write("repo/sub/.claude/notes.md", "nested note");
     let loader = InstructionLoader::new(&root).with_harness_homes(HarnessHomes::under(&home));
-    let snapshot = loader.load().unwrap();
+    let start = [loader.load_at_start().unwrap()];
+    let snapshot = &start[0].snapshot;
     for file in [&global, &user, &local_rule, &override_path] {
         assert!(snapshot.contains(file), "{file:?}");
     }
@@ -869,11 +1002,8 @@ fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_an
             .iter()
             .any(|skipped| skipped.path.ends_with("outside.md"))
     );
-    let closest = loader
-        .load_closest(&root.join("sub/next.txt"), &snapshot)
-        .unwrap()
-        .unwrap();
-    assert_eq!(paths(&closest), [nested, note]);
+    let later = reach(&loader, root.join("sub/next.txt"), &start).unwrap();
+    assert_eq!(paths(&later.snapshot), [nested, note]);
     let loader = loader.with_settings(InstructionSettings {
         sources: HarnessSources {
             claude: false,
@@ -882,14 +1012,9 @@ fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_an
         },
         ..Default::default()
     });
-    let snapshot = loader.load().unwrap();
-    assert_eq!(paths(&snapshot), [ordinary]);
-    assert!(
-        loader
-            .load_closest(&root.join("sub/next.txt"), &snapshot)
-            .unwrap()
-            .is_none()
-    );
+    let start = [loader.load_at_start().unwrap()];
+    assert_eq!(paths(&start[0].snapshot), [ordinary]);
+    assert_eq!(reach(&loader, root.join("sub/next.txt"), &start), None);
 }
 
 #[cfg(unix)]
@@ -988,13 +1113,10 @@ fn an_already_loaded_hidden_instruction_still_allows_a_new_parent_instruction() 
     tmp.mkdir(".git");
     tmp.write("sub/.claude/CLAUDE.md", "sub rules");
     let loader = InstructionLoader::new(tmp.path().join("sub"));
-    let startup = loader.load().unwrap();
+    let start = [loader.load_at_start().unwrap()];
     let new = tmp.write("AGENTS.md", "new parent rules");
-    let fresh = loader
-        .load_closest(Path::new("next.rs"), &startup)
-        .unwrap()
-        .unwrap();
-    assert_eq!(paths(&fresh), [new]);
+    let fresh = reach(&loader, "next.rs", &start).unwrap();
+    assert_eq!(paths(&fresh.snapshot), [new]);
 }
 
 #[test]
