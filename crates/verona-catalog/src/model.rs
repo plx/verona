@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use verona_types::{BilledTokens, ModelId, ProviderId, UsdPerMTok};
+use verona_types::{BilledTokens, ModelId, ModelIdParts, ProviderId, UsdPerMTok};
 
 use crate::anthropic::ModelCapabilities;
 
@@ -481,6 +481,56 @@ impl Catalog {
             .flat_map(BTreeMap::values)
     }
 
+    /// The newest model of each Claude model line that `provider` offers, by
+    /// the name of the line, such as `opus` (#1371).
+    ///
+    /// The model with the latest release date is the newest. Of two that came
+    /// out on one day it is the one with the higher version, and then the one
+    /// whose id has no snapshot date. A model without a release date comes
+    /// after all that have one.
+    ///
+    /// Leaves out deprecated models, so a line can be missing. It also leaves
+    /// out an id that has more than a line and a version, such as a preview or
+    /// a variant with another price, because the name of the line does not say
+    /// that.
+    #[must_use]
+    pub fn newest_claude_models<P>(&self, provider: &P) -> BTreeMap<&str, &Model>
+    where
+        ProviderId: Borrow<P>,
+        P: Ord + ?Sized,
+    {
+        let mut newest = BTreeMap::new();
+        for model in self.provider_models(provider) {
+            let id = ModelIdParts::parse(model.id.as_str());
+            let Some(claude) = id.claude() else { continue };
+            let (Some(line), Some(version)) = (claude.line(), claude.version()) else {
+                continue;
+            };
+            if model.is_deprecated() {
+                continue;
+            }
+            // By length and then by text puts each number of a version in
+            // numeric order.
+            let version: Vec<_> = version
+                .split(['-', '.'])
+                .map(|number| (number.len(), number))
+                .collect();
+            let rank = (
+                model.release_date.as_deref(),
+                version,
+                id.suffix().is_empty(),
+            );
+            let best = newest.entry(line).or_insert_with(|| (rank.clone(), model));
+            if rank > best.0 {
+                *best = (rank, model);
+            }
+        }
+        newest
+            .into_iter()
+            .map(|(line, (_, model))| (line, model))
+            .collect()
+    }
+
     /// The number of models.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -578,6 +628,106 @@ mod tests {
         assert_eq!(found(&ProviderId::new("r"), "m"), None);
         assert_eq!(catalog.provider_models(&p).count(), 1);
         assert_eq!(catalog.provider_models(&ProviderId::new("r")).count(), 0);
+    }
+
+    /// What [`Catalog::newest_claude_models`] finds among `models` of the
+    /// provider `p`, each an id and a release date.
+    fn newest(models: &[(&str, Option<&str>)]) -> Vec<(String, String)> {
+        let models = models.iter().map(|(id, released)| {
+            let mut model = model("p", id, &[]);
+            model.release_date = released.map(str::to_owned);
+            model
+        });
+        lines(&Catalog::new(None, models).unwrap(), "p")
+    }
+
+    fn lines(catalog: &Catalog, provider: &str) -> Vec<(String, String)> {
+        let newest = catalog.newest_claude_models(provider).into_iter();
+        newest
+            .map(|(line, model)| (line.to_owned(), model.id.to_string()))
+            .collect()
+    }
+
+    fn line(line: &str, id: &str) -> (String, String) {
+        (line.to_owned(), id.to_owned())
+    }
+
+    #[test]
+    fn the_bundled_catalog_has_a_newest_model_of_each_claude_line() {
+        let bundled = crate::snapshot::bundled().unwrap();
+        assert_eq!(
+            lines(&bundled, "anthropic"),
+            [
+                line("fable", "claude-fable-5-2"),
+                line("haiku", "claude-haiku-5-5"),
+                line("opus", "claude-opus-5-6"),
+                line("sonnet", "claude-sonnet-5-6"),
+            ]
+        );
+        assert_eq!(lines(&bundled, "openai"), []);
+        assert_eq!(lines(&bundled, "missing"), []);
+    }
+
+    #[test]
+    fn the_newest_claude_model_has_the_latest_release_date_and_then_the_highest_version() {
+        // A model with a lower version can come out after one with a higher one.
+        let dates = [
+            ("claude-opus-5", Some("2026-07")),
+            ("claude-opus-4-9", Some("2026-07-24")),
+            ("claude-opus-4-8", Some("2026-05-28")),
+        ];
+        assert_eq!(newest(&dates), [line("opus", "claude-opus-4-9")]);
+        // Text order would choose the first of each group.
+        let day = Some("2026-07-24");
+        let versions = [
+            ("claude-opus-5-9", day),
+            ("claude-opus-5-10", day),
+            ("claude-opus-5", day),
+            ("claude-3-5-sonnet-20241022", day),
+            ("claude-3-10-sonnet-20241022", day),
+        ];
+        assert_eq!(
+            newest(&versions),
+            [
+                line("opus", "claude-opus-5-10"),
+                line("sonnet", "claude-3-10-sonnet-20241022"),
+            ]
+        );
+        for undated in ["claude-haiku-4-5", "claude-haiku-4.5"] {
+            let same = [
+                ("claude-haiku-4-5-20251001", day),
+                ("claude-haiku-4-5-latest", day),
+                (undated, day),
+            ];
+            assert_eq!(newest(&same), [line("haiku", undated)]);
+        }
+        let unknown = [("claude-opus-9", None), ("claude-opus-4", Some("2025"))];
+        assert_eq!(newest(&unknown), [line("opus", "claude-opus-4")]);
+        assert_eq!(newest(&unknown[..1]), [line("opus", "claude-opus-9")]);
+    }
+
+    #[test]
+    fn a_deprecated_model_or_a_variant_is_not_the_newest_of_its_line() {
+        let mut deprecated = model("p", "claude-opus-5-6", &[]);
+        deprecated.status = ModelStatus::Deprecated;
+        let mut retires = model("p", "claude-opus-5-5", &[]);
+        retires.deprecation_date = Some("2027-01-01".to_owned());
+        let left = model("p", "claude-opus-5", &[]);
+        let catalog = Catalog::new(None, [deprecated.clone(), retires.clone(), left]).unwrap();
+        assert_eq!(lines(&catalog, "p"), [line("opus", "claude-opus-5")]);
+        let catalog = Catalog::new(None, [deprecated, retires]).unwrap();
+        assert_eq!(lines(&catalog, "p"), []);
+
+        let day = Some("2026-07-24");
+        let variants = [
+            ("claude-opus-5", day),
+            ("claude-opus-5-6-fast", Some("2026-12-24")),
+            ("claude-opus-latest", Some("2026-12-24")),
+            ("claude-mythos-preview", day),
+            ("claude-2.1", day),
+            ("gpt-5", day),
+        ];
+        assert_eq!(newest(&variants), [line("opus", "claude-opus-5")]);
     }
 
     #[test]

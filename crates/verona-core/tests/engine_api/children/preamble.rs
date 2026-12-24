@@ -22,7 +22,11 @@ type Built = Arc<Mutex<Vec<(String, Option<BTreeSet<String>>)>>>;
 
 /// An engine whose `child` role is on another provider than `main`, which is
 /// also the fallback of `main`.
-fn builder(f: &Fixture, main: &ScriptedProvider, child: &ScriptedProvider) -> EngineBuilder {
+pub(super) fn builder(
+    f: &Fixture,
+    main: &ScriptedProvider,
+    child: &ScriptedProvider,
+) -> EngineBuilder {
     builder_with_roles(main, child, |main| f.builder_with_provider(main))
 }
 
