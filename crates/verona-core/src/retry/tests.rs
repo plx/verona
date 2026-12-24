@@ -1,5 +1,7 @@
 //! Scripted transport retry, provider selection, steering, and replay. Owned by #112.
 
+mod omitted;
+
 use std::sync::Arc;
 
 use futures::{StreamExt, TryStreamExt};
@@ -139,6 +141,7 @@ fn attempts_keep_their_omitted_and_prefixed_preamble_digests() {
             .agent
             .input_estimate(
                 &request,
+                &OmittedBlocks::default(),
                 &"one".into(),
                 &AdapterInfo::new("adapter-one", "test"),
                 h.agent.session().epoch().unwrap().preamble_ref,
@@ -254,6 +257,7 @@ fn an_invalid_override_cannot_train_the_main_request_after_reopen() {
     let estimate = resumed
         .input_estimate(
             &turn.prepared.request,
+            &turn.prepared.lowered.omitted_blocks(),
             &choice.provider,
             &turn.provider.adapter.info(),
             turn.prepared.input.preamble_ref,

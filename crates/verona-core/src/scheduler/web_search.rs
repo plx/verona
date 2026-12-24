@@ -47,7 +47,7 @@ use verona_model::state::SessionState;
 use verona_model::transition::{NewEntry, TransitionError};
 use verona_permissions::matcher::Matcher;
 use verona_prompt::notices::Notice;
-use verona_provider::adapter::WireDialect;
+use verona_provider::adapter::{OmittedBlocks, WireDialect};
 use verona_provider::request::{CanonicalRequest, Provenance, ToolSpec};
 use verona_roles::resolve::Resolution;
 use verona_tools_web::search::WEB_SEARCH;
@@ -208,8 +208,20 @@ impl AgentLoop {
         }
         let preamble = input.epoch.preamble_ref;
         let dropped = strip_bound(built, input.session_id);
-        let estimate =
-            self.input_estimate(&built.request, &choice.provider, &adapter, preamble, false)?;
+        // This estimate is only for the record. If the adapter refuses these
+        // items, the next request reports why, and the estimate counts all.
+        let omitted = provider
+            .adapter
+            .lower(&built.request)
+            .map_or_else(|_| OmittedBlocks::default(), |body| body.omitted_blocks());
+        let estimate = self.input_estimate(
+            &built.request,
+            &omitted,
+            &choice.provider,
+            &adapter,
+            preamble,
+            false,
+        )?;
         Ok(Some(ToolChange::Epoch(ChangedTools {
             cost: TransitionCost {
                 tokens_billed_again: estimate.estimated.get(),
