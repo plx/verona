@@ -124,13 +124,26 @@ pub fn latest_version() -> usize {
 /// Returns [`SchemaError`] if the file cannot be opened, a pragma cannot be
 /// set, or a migration fails.
 pub fn open(path: &Path, options: &StoreOptions) -> Result<Connection, SchemaError> {
-    let mut conn = Connection::open(path)?;
+    let mut conn = connect(path, OpenFlags::default())?;
     prepare(&mut conn, options)?;
     Ok(conn)
 }
 
+/// Opens the database file at `path`. An error does not name the file.
+///
+/// A client of `verona serve` sees the error and must not see the path. A
+/// caller that may show the path adds it. If SQLite cannot open the file,
+/// `rusqlite` writes the path into the message. The rest of that message only
+/// repeats the description of the result code, so this keeps the code alone.
+fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(path, flags).map_err(|error| match error {
+        rusqlite::Error::SqliteFailure(code, _) => rusqlite::Error::SqliteFailure(code, None),
+        other => other,
+    })
+}
+
 pub(crate) fn open_read_only(path: &Path, options: &StoreOptions) -> rusqlite::Result<Connection> {
-    let conn = Connection::open_with_flags(
+    let conn = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;

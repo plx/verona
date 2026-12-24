@@ -50,7 +50,9 @@ use verona_protocol::{
 use verona_provider::request::{PreambleSource, SystemBlock};
 use verona_roles::resolve::Resolution;
 use verona_skills::discover::Discovery;
-use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::ObjectStore};
+use verona_store::{
+    catalog::ModelIndexer, journal::JournalError, layout::ProjectStore, objects::ObjectStore,
+};
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
 use verona_tools::{
     context::EnvironmentHandle,
@@ -928,13 +930,15 @@ struct Recorded {
 
 impl Recorded {
     fn open(id: SessionId, paths: &ProjectDataPaths) -> Result<Self> {
-        anyhow::ensure!(
-            paths
-                .dir()
-                .join(verona_store::layout::session_file(&id))
-                .try_exists()?,
-            Unusable::NotFound(id)
-        );
+        let exists = paths
+            .dir()
+            .join(verona_store::layout::session_file(&id))
+            .try_exists()
+            .map_err(|error| Unusable::Unreadable {
+                id,
+                source: SessionError::Journal(JournalError::Check(error)),
+            })?;
+        anyhow::ensure!(exists, Unusable::NotFound(id));
         let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
         let env = verona_core::session::SessionEnv::new(store.clone(), store.objects().clone());
         let session = verona_core::session::Session::open(env, id).map_err(|e| match e {
