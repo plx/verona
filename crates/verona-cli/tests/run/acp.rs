@@ -3,6 +3,8 @@
 mod approval_timeout;
 #[path = "acp_compaction.rs"]
 mod compaction;
+#[path = "acp_errors.rs"]
+mod errors;
 #[path = "acp_mcp.rs"]
 mod mcp;
 use super::{

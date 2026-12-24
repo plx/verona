@@ -47,6 +47,7 @@
 //! model and measures again before dispatch.
 
 mod catalog;
+mod client_error;
 #[cfg(unix)]
 mod login;
 
@@ -87,8 +88,8 @@ use verona_tools::result::{ToolContent, ToolResult};
 use crate::controls::{SessionSettings, SettingsError, read_object};
 use crate::interrupt::{RunInput, Waited};
 use crate::prepare::{
-    CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
-    build_request, freeze_selection,
+    CachePlacement, MaterializeError, ModelConfig, PrepareError, PrepareInput, PreparedInvocation,
+    RequestPreamble, build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
 use crate::scheduler::{Offer, ScheduleError, SchedulerConfig, Sent, ToolChange};
@@ -273,14 +274,19 @@ pub enum LoopError {
         handler: HandlerName,
     },
     /// The context cannot be compacted into a valid, fitting continuation.
+    /// Clients read the reason, so it holds fixed words only.
     #[error("could not compact working context: {0}")]
-    Compaction(String),
+    Compaction(&'static str),
+    /// The context to compact could not be read.
+    #[error("could not compact working context")]
+    CompactionInput(#[source] MaterializeError),
     /// The shared provider-dispatch lock could not be used.
     #[error("could not lock the session family budget")]
     BudgetLock(#[source] std::io::Error),
     /// Cross-session accounting could not verify the journaled links.
+    /// Clients read the reason, so it holds fixed words only.
     #[error("invalid session family budget: {0}")]
-    BudgetFamily(String),
+    BudgetFamily(&'static str),
     /// The versioned budget notice could not be rendered.
     #[error(transparent)]
     BudgetNotice(#[from] verona_prompt::template::TemplateError),
@@ -885,6 +891,9 @@ impl AgentLoop {
     /// Runs the loop from the current context until the model ends its turn,
     /// stops for another reason, or reaches the iteration guard.
     ///
+    /// A client gets one event for an error: the end of the failed invocation,
+    /// or otherwise an [`Ephemeral::Error`](verona_protocol::event::Ephemeral).
+    ///
     /// # Errors
     ///
     /// A [`LoopError`] when an invocation cannot be prepared, the model's
@@ -942,12 +951,19 @@ impl AgentLoop {
         };
         self.steering = RunInput::default();
         self.enter(LoopState::Idle);
-        if let Err(LoopError::Role(error)) = &stop {
-            let message = self.providers.describe(&self.session, error);
-            self.events.role_error(&self.session, message);
+        let stop = match stop {
+            Ok(stop) => {
+                let observed = self.observe_stop(&mut stops, &stop, None, 0).await;
+                observed.map(|_| stop)
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &stop
+            && !error.is_journaled()
+        {
+            self.report(self.client_error(error));
         }
         let stop = stop?;
-        self.observe_stop(&mut stops, &stop, None, 0).await?;
         Ok(RunOutcome {
             stop,
             invocations,
@@ -1171,7 +1187,7 @@ impl AgentLoop {
             let hard = pressure.filter(|m| m.tier == PressureTier::Hard);
             if hard.is_some() && compaction.is_some() {
                 return Err(LoopError::Compaction(
-                    "the calibrated compaction request exceeds the role's input budget".into(),
+                    "the calibrated compaction request exceeds the role's input budget",
                 ));
             }
             if scoped && hard.is_none() && (notice.is_none() || shown != tier) {
@@ -1287,9 +1303,7 @@ impl AgentLoop {
                 .catalog
                 .get(&choice.provider, &choice.model)
                 .ok_or_else(|| {
-                    LoopError::Compaction(
-                        "the selected compaction model has no catalog limits".into(),
-                    )
+                    LoopError::Compaction("the selected compaction model has no catalog limits")
                 })?;
             let selection =
                 pending.selection(self, &input, &provider.adapter.info(), catalog_model)?;
@@ -2389,10 +2403,9 @@ mod tests {
 
         let mut receiver = h.agent.subscribe();
         let error = h.agent.run().await.expect_err("the head moved");
-        assert!(
-            receiver.try_recv().is_err(),
-            "a refused append published a start"
-        );
+        let event = receiver.try_recv().expect("the error of the turn");
+        assert_eq!(event.kind(), "error", "a refused append published a start");
+        assert!(receiver.try_recv().is_err(), "the error came twice");
         assert!(error.is_head_conflict(), "{error}");
         assert_eq!(h.agent.state(), LoopState::Idle);
         assert_eq!(h.state(), &before);

@@ -428,6 +428,35 @@ async fn the_turn_of_a_session_whose_provider_has_no_key_names_the_key_as_the_co
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_names_a_missing_key_file_without_its_path() {
+    let project = Project::new().await;
+    // The other session pins no model, so its error gives every reason.
+    let pinned = project.record(&["--model", GPT]).await;
+    let order = "providers.priority.global=['openai']";
+    let unpinned = project.record(&["-c", order]).await;
+    let key = "credentials.openai.file = '/fixture-home/ada/openai-key'\n";
+    project.configure("['anthropic', 'openai']", key);
+    let mut server = project.serve().await;
+    for session in [&pinned, &unpinned] {
+        assert_eq!(opened(&server.resume(session).await), session);
+        let failed = server.fail(&project, session).await;
+        let reason = "unavailable (cannot read the key file for provider `openai`: entity not \
+                      found)";
+        assert!(failed.ends_with(&format!("{reason}{RESTART}")), "{failed}");
+        assert!(!failed.contains("ada"), "{failed}");
+    }
+    server.stop().await;
+
+    // The person at the command line reads which file it is.
+    let url = project.server.uri();
+    let mut resume = project.fixture.subcommand(&url, "sessions");
+    resume.args(["resume", &pinned, "--prompt", "Again."]);
+    let output = resume.output().await.expect("resume");
+    let error = String::from_utf8(output.stderr).expect("UTF-8");
+    assert!(error.contains("/fixture-home/ada/openai-key"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_and_a_command_name_a_failed_credential_helper_without_its_output() {
     let project = Project::new().await;
     let session = project.record(&["--model", GPT]).await;

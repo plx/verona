@@ -8,6 +8,9 @@ to `verona-credentials`.
   its kind in `KeychainFailure`. `failure` (`src/keychain/native.rs`) maps each
   variant, and an update of `keyring-core` can add one.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
+- `CredentialError::without_paths` gives what a client of `verona serve` reads
+  (#1440). A new variant or `KeySource` there shows no path, and no text of a
+  system's error.
 - The resolution order in the module docs of `src/resolve.rs` holds. A
   blank value counts as absent, and a configured source that fails stops
   the chain with an error instead of falling through. A new source adds a

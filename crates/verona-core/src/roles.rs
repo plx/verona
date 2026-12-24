@@ -149,6 +149,15 @@ pub struct RoleCandidates {
     pub fallbacks: Vec<Resolution>,
 }
 
+/// Why the host could not register a provider.
+#[derive(Debug, Clone)]
+struct Unusable {
+    /// The whole reason, for the host and for the recorded traces.
+    reason: String,
+    /// The reason as a client gets it, without a path.
+    client: String,
+}
+
 /// The available transports and the catalog used to resolve roles for an agent.
 /// Register providers whose credentials are available. A local provider that
 /// needs no credentials may be registered with [`Credentials::None`].
@@ -158,7 +167,7 @@ pub struct RoleProviders {
     oauth: BTreeMap<ProviderId, verona_credentials::oauth::OAuthAccount>,
     bindings: BTreeMap<ProviderId, CatalogBinding>,
     /// Why the host could not register a provider. Never has a registered one.
-    unavailable: BTreeMap<ProviderId, String>,
+    unavailable: BTreeMap<ProviderId, Unusable>,
     /// See [`Self::advise_unavailable`].
     advice: Option<String>,
     /// Replace it through [`Self::set_catalog`], which keeps bound adapters in step.
@@ -308,20 +317,41 @@ impl RoleProviders {
     /// The errors of role resolution give the reason to the client, and each
     /// resolution that skips the provider records it in the session. It can
     /// name an environment variable or another credential source. Leave out
-    /// the value of a credential, and a header or URL that can hold one.
+    /// the value of a credential, a header or URL that can hold one, and a
+    /// path. For an error that can name a path, use
+    /// [`set_no_key`](Self::set_no_key).
     pub fn set_unavailable(&mut self, id: impl Into<ProviderId>, reason: impl Into<String>) {
-        let id = id.into();
+        let reason = reason.into();
+        let client = reason.clone();
+        self.set_unusable(id.into(), Unusable { reason, client });
+    }
+
+    /// Says that `id` cannot be called because `error` left it without a key,
+    /// as [`set_unavailable`](Self::set_unavailable) does. The host and the
+    /// recorded traces get the whole error. A client gets it
+    /// [without paths](CredentialError::without_paths).
+    pub fn set_no_key(&mut self, id: impl Into<ProviderId>, error: &CredentialError) {
+        // These messages name the credential's source, never its value.
+        let reason = ErrorChain::new(error).to_string();
+        let client = error.without_paths();
+        self.set_unusable(id.into(), Unusable { reason, client });
+    }
+
+    fn set_unusable(&mut self, id: ProviderId, why: Unusable) {
         self.providers.remove(&id);
         self.oauth.remove(&id);
         self.bindings.remove(&id);
-        self.unavailable.insert(id, reason.into());
+        self.unavailable.insert(id, why);
     }
 
-    /// The reason given to [`set_unavailable`](Self::set_unavailable), unless
-    /// the provider was registered since.
+    /// The whole reason given to [`set_unavailable`](Self::set_unavailable) or
+    /// [`set_no_key`](Self::set_no_key), unless the provider was registered
+    /// since.
     #[must_use]
     pub fn unavailable(&self, provider: &ProviderId) -> Option<&str> {
-        self.unavailable.get(provider).map(String::as_str)
+        self.unavailable
+            .get(provider)
+            .map(|why| why.reason.as_str())
     }
 
     /// Ends the error that a client gets for an
@@ -342,7 +372,7 @@ impl RoleProviders {
     /// Registers a keyed adapter if its provider has a usable credential
     /// from the configured resolver. A missing key removes any old registration
     /// for that id and returns `false`. Either failure becomes the reason that
-    /// the provider is [unavailable](Self::set_unavailable).
+    /// the provider is [unavailable](Self::set_no_key).
     ///
     /// # Errors
     ///
@@ -360,8 +390,7 @@ impl RoleProviders {
                 Ok(true)
             }
             Err(error) => {
-                // These messages name the credential's source, never its value.
-                self.set_unavailable(id, ErrorChain::new(&error).to_string());
+                self.set_no_key(id, &error);
                 match error {
                     CredentialError::NotFound { .. } => Ok(false),
                     error => Err(error),

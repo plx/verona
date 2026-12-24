@@ -20,6 +20,8 @@ mod documents;
 mod edit_tools;
 #[path = "run/escapes.rs"]
 mod escapes;
+#[path = "run/failed_turns.rs"]
+mod failed_turns;
 #[path = "run/file_changes.rs"]
 mod file_changes;
 #[path = "run/gemini.rs"]
