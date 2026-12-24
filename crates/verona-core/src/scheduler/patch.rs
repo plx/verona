@@ -13,6 +13,7 @@ use verona_permissions::{
     matcher::{Decision, Matcher, ToolInfo},
     paths::{Access, CheckedPath, PathPolicy},
 };
+use verona_tools::result::ToolResult;
 use verona_tools_fs::visibility::AgentAccess;
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
@@ -182,6 +183,18 @@ fn named_path(info: &ToolInfo, call: &ToolCallBlock, env: &SharedEnvironment) ->
         given.to_owned()
     };
     Some(NamedPath { absolute, shown })
+}
+
+/// What a patch did last with the file it names `absolute`, as `PatchTool`
+/// reports it: "wrote" or "removed". `None` when it did not get that far, and
+/// for the result of another tool.
+pub(super) fn last_action<'a>(result: &'a ToolResult, absolute: &Path) -> Option<&'a str> {
+    let files = result.structured.as_ref()?["files"].as_array()?;
+    files
+        .iter()
+        .rev()
+        .find(|file| file["path"].as_str().map(Path::new) == Some(absolute))?["action"]
+        .as_str()
 }
 
 impl AgentLoop {

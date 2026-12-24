@@ -2,6 +2,7 @@
 
 mod arguments;
 mod assessments;
+mod diagnostics;
 mod edit_tools;
 mod handoff;
 mod hidden;

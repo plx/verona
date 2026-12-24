@@ -3,6 +3,10 @@
 //! A file that the model may not see has no report: the scheduler asks its
 //! filter (`SchedulerConfig::visibility`, #869) before it reads the file, and
 //! before it shows a report collected earlier.
+//!
+//! The log says why an edited file has no report, also when its path cannot be
+//! resolved (#1434). Only a file that no language server handles is left out
+//! without a word, and one that is too large or is not text ([`CollectionError`]).
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -22,6 +26,7 @@ use verona_lsp::{
     registry::{Registry, RegistryError},
 };
 use verona_model::id::SessionId;
+use verona_permissions::paths::PathViolation;
 use verona_tools::{
     context::{EnvironmentHandle, ToolContext},
     meta::ToolMeta,
@@ -33,7 +38,7 @@ use verona_tools::{
 pub const TOOL: &str = "lsp_diagnostics";
 
 #[derive(Clone, Copy)]
-enum EditPhase {
+pub(crate) enum EditPhase {
     Before,
     After,
 }
@@ -89,11 +94,41 @@ impl Loggable for DiagnosticFailure<'_> {
     }
 }
 
+/// Why an edited file gets no diagnostics.
+#[derive(Debug)]
+pub(crate) enum Omission {
+    /// They could not be collected.
+    Failed(CollectionError),
+    /// The model may edit the file, but not read it without asking.
+    NotReadable,
+    /// The path leads to another file than the one that was checked.
+    PathChanged,
+}
+
+impl From<PathViolation> for Omission {
+    fn from(violation: PathViolation) -> Self {
+        Self::Failed(CollectionError::Route(violation.into()))
+    }
+}
+
+impl Loggable for Omission {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        match self {
+            Self::Failed(error) => DiagnosticFailure(error).write_visible(out),
+            Self::NotReadable => out.text("not_readable"),
+            Self::PathChanged => out.text("path_changed"),
+        }
+    }
+}
+
 /// Workspace-local LSP processes, with on-request reports isolated by session.
 #[derive(Debug)]
 pub struct DiagnosticFeedback {
     mode: Mode,
     root: PathBuf,
+    registry: Registry,
     monitor: tokio::sync::Mutex<EditDiagnostics>,
     timeout: std::time::Duration,
     reports: Mutex<BTreeMap<(SessionId, PathBuf), Report>>,
@@ -112,10 +147,11 @@ impl DiagnosticFeedback {
         }
         let root = cwd.canonicalize()?;
         let timeout = registry.diagnostics().deadline();
-        let monitor = EditDiagnostics::new(registry, [root.clone()])?;
+        let monitor = EditDiagnostics::new(registry.clone(), [root.clone()])?;
         Ok(Some(Arc::new(Self {
             mode,
             root,
+            registry,
             timeout,
             monitor: tokio::sync::Mutex::new(monitor),
             reports: Mutex::default(),
@@ -128,10 +164,9 @@ impl DiagnosticFeedback {
         self.mode == Mode::OnRequest
     }
 
-    pub(crate) fn path(&self, args: &Value) -> Option<PathBuf> {
-        let candidate = self.root.join(args.get("path")?.as_str()?);
-        let (path, _) = verona_permissions::paths::resolve(&candidate).ok()?;
-        path.starts_with(&self.root).then_some(path)
+    /// Whether `path`, a canonical path, is in the workspace.
+    pub(crate) fn covers(&self, path: &Path) -> bool {
+        path.starts_with(&self.root)
     }
 
     pub(crate) async fn before(&self, path: PathBuf) -> Option<Baseline> {
@@ -193,12 +228,24 @@ impl DiagnosticFeedback {
         collected: Result<Option<T>, CollectionError>,
     ) -> Option<T> {
         collected.unwrap_or_else(|error| {
-            let path = path.strip_prefix(&self.root).unwrap_or(path);
-            verona_log::warn!("could not collect language-server diagnostics";
-                path, edit, failure = DiagnosticFailure(&error)
-            );
+            self.warn(path, edit, &Omission::Failed(error));
             None
         })
+    }
+
+    /// Log why the edited file at `path` was not given to its language server.
+    /// No server handles some files, which then miss nothing.
+    pub(crate) fn omitted(&self, path: &Path, edit: EditPhase, why: &Omission) {
+        // `Manager::handles` would follow the path again, and that can be what
+        // failed. The caller already knows where the file is.
+        if self.covers(path) && self.registry.detect(path).is_some() {
+            self.warn(path, edit, why);
+        }
+    }
+
+    fn warn(&self, path: &Path, edit: EditPhase, failure: &Omission) {
+        let path = path.strip_prefix(&self.root).unwrap_or(path);
+        verona_log::warn!("could not collect language-server diagnostics"; path, edit, failure);
     }
 
     pub(crate) fn access(self: &Arc<Self>, session: SessionId, path: PathBuf) -> EnvironmentHandle {
@@ -265,8 +312,6 @@ pub(crate) mod tests {
     use std::time::Duration;
     use verona_lsp::{client::CloseReason, diagnostics::Settings};
     use verona_model::id::{IdGen, SequentialIdGen};
-    #[cfg(unix)]
-    use verona_permissions::paths::PathViolation;
     use verona_telemetry::{LogConfig, init::FileSink};
     use verona_types::{Millis, error::ErrorChain};
 
@@ -323,7 +368,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn warning(edit: &str, failure: &str) -> Value {
+    pub(crate) fn warning(edit: &str, failure: &str) -> Value {
         json!({
             "message": "could not collect language-server diagnostics",
             "path": verona_types::secret::REDACTED,

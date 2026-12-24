@@ -99,7 +99,9 @@ Feedback uses local UTF-8 source files up to 2 MiB and language servers that pub
 - For `synchronization`, check the server definition and whether the server accepts the document.
 - For `server_protocol_error`, check that the command and its arguments start a language server on stdio, and that nothing else prints to its standard output. Verona could not read something the server sent as a protocol message, so it closed the connection.
 - For `timeout`, check server responsiveness and consider raising `timeout_ms`.
-- For `path_unresolved` and `path_unsupported`, do as for a [symbol query](#symbol-queries).
+- For `path_unresolved` and `path_unsupported`, do as for a [symbol query](#symbol-queries). A patch that removes a file and creates another below its old name also logs `path_unresolved`. That needs no repair, and the next edit of the new file is compared as usual.
+- For `not_readable`, allow the `read` tool for the file if the model should see its diagnostics. The model may edit the file, but not read it without asking.
+- For `path_changed`, find what replaced a link in the file's path during the edit. The path then led to another file.
 
 The `path` field normally reads `[REDACTED]`. [Private logging in development](../../docs/user-guide.md#private-values-in-development) can reveal the workspace-relative path. These warnings omit the executable, error text and file contents in both modes.
 
