@@ -151,6 +151,59 @@ if not event["stop_hook_active"]:
     assert_eq!(agent.session().state().operations.records().count(), 2);
 }
 
+/// Runs a turn with a `python3` command at its end, and checks that the model
+/// gets another turn exactly when there is a `reason` for it.
+async fn assert_turns(arguments: &[&str], reason: Option<&str>) {
+    let mut hooks = Registry::default();
+    let command = CommandSpec::program("python3", arguments).timeout(Duration::from_secs(20));
+    let hook = CommandHook::new(command).unwrap();
+    hooks
+        .register(Point::Stop, "review", Arc::new(hook))
+        .unwrap();
+    let mut script = Script::new().turn(Turn::new().text("1"));
+    if let Some(reason) = reason {
+        script = script.turn(Turn::new().expect(Matcher::contains_text(reason)).text("2"));
+    }
+    let mut agent = configured(script, hooks, 5).await;
+    let run = agent.run().await.unwrap();
+    assert_eq!(run.stop, LoopStop::EndTurn);
+    let turns = 1 + usize::from(reason.is_some());
+    assert_eq!(run.invocations.len(), turns, "{arguments:?}");
+    let states: Vec<_> = agent
+        .session()
+        .state()
+        .operations
+        .records()
+        .map(|operation| operation.state)
+        .collect();
+    let state = if reason.is_some() {
+        OperationState::Completed
+    } else {
+        OperationState::Failed
+    };
+    assert_eq!(states, vec![state; turns], "{arguments:?}");
+}
+
+/// `python3` exits with 2 both when a script asks for another turn and when
+/// the script does not exist (#1382).
+#[tokio::test]
+async fn a_missing_stop_script_ends_the_turn_and_a_refusal_with_exit_2_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.py");
+    assert_turns(&[missing.to_str().unwrap()], None).await;
+
+    let refusal = "import sys; print('Add the notes.', file=sys.stderr); sys.exit(2)";
+    assert_turns(&["-c", refusal], Some("Add the notes.")).await;
+
+    let both = r#"
+import json, sys
+print(json.dumps({"decision":"block","reason":"Add the missing notes."}))
+print("cat: notes: No such file or directory", file=sys.stderr)
+sys.exit(2)
+"#;
+    assert_turns(&["-c", both], Some("Add the missing notes.")).await;
+}
+
 #[tokio::test]
 async fn a_timeout_fails_the_check_without_consuming_another_turn() {
     let mut hooks = Registry::default();

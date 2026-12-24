@@ -502,6 +502,7 @@ hook, as in `claude.user.PreToolUse.0.0`. The `failure` field gives the reason:
 | `timed out` | The hook's own timeout passed. |
 | `stopped at the engine's time limit` | The engine's deadline for a handler came before the hook's timeout. |
 | `exited with status 127`, or another number | A command left with a status other than 0 or 2. If it also printed a JSON reply, the reply counts and the run has not failed, except at `before_tool` with the failure policy `"block"`. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `exited with status 2, probably because its script is missing` | A `stop` command left with status 2, printed nothing to its standard output and wrote `No such file` or `can't open` to its error output. Correct the path of the script. If the hook asks for another turn on purpose, see [how to give such a reason](../crates/verona-hooks/README.md#command-hooks). |
 | `ended by a signal` | The command ended without a status. |
 | `connection refused` | Nothing listens at the address of an HTTP hook. |
 | `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |

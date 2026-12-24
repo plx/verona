@@ -86,6 +86,9 @@ pub(super) enum FailureKind {
     NoExitCode,
     /// The command left with this status.
     Exited(i32),
+    /// The command left with status 2 and an error output that says that a
+    /// file is missing.
+    MissingScript,
     /// Nothing listens at the endpoint's address.
     Refused,
     /// No connection for another reason, such as an unknown host.
@@ -124,6 +127,7 @@ impl FailureKind {
             HandlerError::Cancelled(_) => Self::Cancelled,
             HandlerError::NoExitCode(_) => Self::NoExitCode,
             HandlerError::ExitCode { code, .. } => Self::Exited(*code),
+            HandlerError::MissingScript => Self::MissingScript,
             HandlerError::Status(status) => Self::HttpStatus(*status),
             HandlerError::Request(error) => Self::of_request(error),
             HandlerError::Process { .. }
@@ -178,6 +182,7 @@ impl Loggable for FailureKind {
             Self::EngineTimeout => "stopped at the engine's time limit",
             Self::Cancelled => "cancelled",
             Self::NoExitCode => "ended by a signal",
+            Self::MissingScript => "exited with status 2, probably because its script is missing",
             Self::Refused => "connection refused",
             Self::NoConnection => "could not connect",
             Self::NoResponse => "request failed",
