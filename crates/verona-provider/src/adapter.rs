@@ -125,7 +125,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use bytes::Bytes;
@@ -184,6 +184,11 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
     /// it produced back to a [`RequestSourceRef`], and records every material change
     /// in [`LoweredRequest::transformations`]. It never truncates or drops
     /// content silently.
+    ///
+    /// The estimate of the request's size follows this record. Give the change
+    /// for a block that is left out the block's position, and give each block
+    /// that is sent a mapping with its position
+    /// ([`LoweredRequest::omitted_blocks`]).
     ///
     /// # Errors
     ///
@@ -383,6 +388,89 @@ impl LoweredRequest {
             .filter(|source| !accounted.contains(source))
             .collect()
     }
+
+    /// The blocks that the body leaves out whole.
+    #[must_use]
+    pub fn omitted_blocks(&self) -> OmittedBlocks {
+        OmittedBlocks::new(&self.transformations, &self.source_map)
+    }
+}
+
+/// The blocks of a request's items that a lowered body leaves out whole, each
+/// by the item's source and the block's position in the item.
+///
+/// This is how an estimate knows what the model will not receive. It adds no
+/// rule of its own. It reads what the adapter recorded while it lowered the
+/// request, so the estimate and the body cannot disagree.
+///
+/// ```
+/// use verona_provider::adapter::{Change, OmittedBlocks, SourceMap, Transformation};
+///
+/// let omitted = |block| Transformation {
+///     source: "e1".into(),
+///     block: Some(block),
+///     change: Change::Omitted { reason: "sample".into() },
+/// };
+/// // The body holds block 0 without its citations, and nothing of block 1.
+/// let mut map = SourceMap::new();
+/// map.push("/messages/0/content/0", "e1".into(), Some(0));
+/// let blocks = OmittedBlocks::new(&[omitted(0), omitted(1)], &map);
+/// assert!(!blocks.contains(&"e1".into(), 0));
+/// assert!(blocks.contains(&"e1".into(), 1));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OmittedBlocks(BTreeMap<RequestSourceRef, BTreeSet<usize>>);
+
+impl OmittedBlocks {
+    /// The blocks that `transformations` says were omitted and that `sent`, the
+    /// source map of the same body, does not map.
+    ///
+    /// An adapter also records [`Change::Omitted`] when it leaves out only a
+    /// part of a block, such as the citations of a text or one part of a tool
+    /// result. The body then still holds the block, and the map names it.
+    #[must_use]
+    pub fn new(transformations: &[Transformation], sent: &SourceMap) -> Self {
+        let sent: BTreeSet<_> = sent
+            .mappings()
+            .iter()
+            .filter_map(|mapping| Some((&mapping.source, mapping.block?)))
+            .collect();
+        let mut omitted = Self::default();
+        for Transformation {
+            source,
+            block,
+            change,
+        } in transformations
+        {
+            let left_out = match change {
+                Change::OmittedBound | Change::Omitted { .. } => true,
+                Change::Truncated { .. }
+                | Change::CacheBreakpointDropped { .. }
+                | Change::Converted { .. } => false,
+            };
+            if let Some(block) = *block
+                && left_out
+                && !sent.contains(&(source, block))
+            {
+                omitted.insert(source.clone(), block);
+            }
+        }
+        omitted
+    }
+
+    /// Adds the block at `position` of the item from `source`.
+    pub fn insert(&mut self, source: RequestSourceRef, position: usize) {
+        self.0.entry(source).or_default().insert(position);
+    }
+
+    /// Whether the body leaves out the block at `position` of the item from
+    /// `source`.
+    #[must_use]
+    pub fn contains(&self, source: &RequestSourceRef, position: usize) -> bool {
+        self.0
+            .get(source)
+            .is_some_and(|positions| positions.contains(&position))
+    }
 }
 
 /// Maps parts of a lowered body back to the request elements they came from.
@@ -430,7 +518,7 @@ impl SourceMap {
     /// Link mapped capability sources to their logical tool names in sequence
     /// order. This works for inline declarations and fallback manuals alike.
     pub fn record_tool_loads(&mut self, request: &CanonicalRequest) {
-        let loads: std::collections::BTreeMap<_, _> = request
+        let loads: BTreeMap<_, _> = request
             .items
             .iter()
             .filter_map(|item| {
@@ -666,6 +754,50 @@ mod tests {
         let json = serde_json::to_string(&changes).expect("serialize");
         let back: Vec<Transformation> = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, changes);
+    }
+
+    #[test]
+    fn only_a_block_that_the_body_lacks_is_omitted() {
+        let reason = || "sample".to_owned();
+        let changes = [
+            (Some(0), Change::OmittedBound),
+            (Some(1), Change::Omitted { reason: reason() }),
+            // The text of block 2 was sent without its citations.
+            (Some(2), Change::Omitted { reason: reason() }),
+            (Some(3), Change::Converted { reason: reason() }),
+            (
+                Some(4),
+                Change::Truncated {
+                    original_bytes: 2,
+                    kept_bytes: 1,
+                    reason: reason(),
+                },
+            ),
+            (Some(5), Change::CacheBreakpointDropped { reason: reason() }),
+            (None, Change::Omitted { reason: reason() }),
+        ];
+        let mut lowered = LoweredRequest::new(
+            AdapterInfo::new("test", "1"),
+            ModelId::new("m"),
+            "{}",
+            SourceMap::new(),
+        );
+        let push = |(block, change)| Transformation {
+            source: "e1".into(),
+            block,
+            change,
+        };
+        lowered.transformations = changes.map(push).into();
+        // A mapping of the whole item, or of another item, sends no block.
+        let map = &mut lowered.source_map;
+        map.push("/messages/0", "e1".into(), None);
+        map.push("/messages/0/content/0", "e1".into(), Some(2));
+        map.push("/messages/1/content/0", "e2".into(), Some(0));
+        let mut omitted = OmittedBlocks::default();
+        omitted.insert("e1".into(), 0);
+        omitted.insert("e1".into(), 1);
+        assert_eq!(lowered.omitted_blocks(), omitted);
+        assert!(!omitted.contains(&"e2".into(), 0));
     }
 
     #[test]

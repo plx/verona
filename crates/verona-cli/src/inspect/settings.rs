@@ -1,11 +1,11 @@
 //! Recorded session settings and configuration provenance at one frontier (#698).
 
-use super::{read_only_env, write_json};
+use super::{reading, session_reader, write_json};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::Path};
-use verona_core::{api::SessionReader, controls::ModelOverride};
+use verona_core::controls::ModelOverride;
 use verona_model::{
     control::{ApprovalModes, ConfigLayer},
     id::{ObjectRef, Seq, SessionId},
@@ -58,8 +58,7 @@ pub(super) fn show(
     objects: &Path,
     through: Option<Seq>,
 ) -> Result<()> {
-    let env = read_only_env(project, session_id, objects)?;
-    let reader = SessionReader::open(&env, session_id)?;
+    let reader = session_reader(project, session_id, objects)?;
     let head = reader.head()?;
     let at = through.unwrap_or(head);
     ensure!(
@@ -70,7 +69,8 @@ pub(super) fn show(
     // can quote private values from a malformed configuration snapshot.
     let state = reader
         .state_at(at)
-        .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))?;
+        .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))
+        .with_context(|| reading(project, session_id))?;
     let settings = reader.settings_at(at).map_err(|_| {
         anyhow!("cannot read recorded settings for session {session_id} through event {at}")
     })?;

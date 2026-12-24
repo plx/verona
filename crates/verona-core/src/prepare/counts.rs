@@ -1,6 +1,6 @@
 //! Runtime-only counts for repeated request measurements (#639).
 
-use super::{CanonicalRequest, RequestCosts, TokenEstimator};
+use super::{CanonicalRequest, OmittedBlocks, RequestCosts, TokenEstimator};
 use std::num::NonZeroUsize;
 use verona_tokens::{
     cache::CountCache,
@@ -25,17 +25,19 @@ impl RequestCounter {
     pub(crate) fn measure(
         &self,
         request: &CanonicalRequest,
+        omitted: &OmittedBlocks,
         estimator: &dyn TokenEstimator,
     ) -> RequestCosts {
         // The fallback uses just the byte length. Hashing that text would
         // replace constant-time arithmetic with a scan of every byte.
         if estimator.family() == &TokenizerFamily::HEURISTIC {
-            return RequestCosts::count(request, estimator);
+            return RequestCosts::count(request, omitted, estimator);
         }
         // Always account for the current framing, projections and sources.
         // Limits and calibration are applied by the caller on every pass.
         RequestCosts::count(
             request,
+            omitted,
             &CachedText {
                 cache: &self.0,
                 estimator,
@@ -87,12 +89,14 @@ mod tests {
             .preamble
             .system
             .push(SystemBlock::new("instructions", "one"));
-        counter.measure(&request, &HeuristicEstimator::default());
+        let omitted = OmittedBlocks::default();
+        counter.measure(&request, &omitted, &HeuristicEstimator::default());
         assert_eq!(counter.stats(), verona_tokens::cache::CacheStats::default());
         for text in ["one", "one", "two", "one"] {
             text.clone_into(&mut request.preamble.system[0].text);
-            let cold = RequestCosts::count(&request, estimator.as_ref());
-            assert_eq!(counter.measure(&request, estimator.as_ref()), cold);
+            let cold = RequestCosts::count(&request, &omitted, estimator.as_ref());
+            let warm = counter.measure(&request, &omitted, estimator.as_ref());
+            assert_eq!(warm, cold);
         }
         let stats = counter.stats();
         assert_eq!((stats.hits, stats.misses, stats.evictions), (1, 3, 2));
@@ -107,6 +111,7 @@ mod tests {
             let entries = [entry_source(ids.next_id()), entry_source(ids.next_id())];
             let registry = EstimatorRegistry::default();
             let counter = RequestCounter(CountCache::new(NonZeroUsize::new(4).unwrap()));
+            let omitted = OmittedBlocks::default();
             let mut request = CanonicalRequest::new("gpt-4");
             request.preamble.system.push(SystemBlock::new("system", "お誕生日おめでとう"));
             for (text, modern, source) in edits {
@@ -119,8 +124,8 @@ mod tests {
                     request.preamble.system[0].text = text;
                 }
                 prop_assert_eq!(
-                    counter.measure(&request, estimator.as_ref()),
-                    RequestCosts::count(&request, estimator.as_ref())
+                    counter.measure(&request, &omitted, estimator.as_ref()),
+                    RequestCosts::count(&request, &omitted, estimator.as_ref())
                 );
             }
         }

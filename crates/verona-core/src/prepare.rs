@@ -12,14 +12,15 @@
 //!    item's [`RequestSourceRef`] is its entry's id ([`entry_source`]), so
 //!    the adapter's source map leads back to entries.
 //! 2. **Hooks.** [`PrepareHooks`] places cache breakpoints, given the resume
-//!    points of the open attempts, and checks that the request fits. A
-//!    request that does not fit is a preparation failure (spec 13.2).
+//!    points of the open attempts. After step 3 it checks that the request
+//!    fits. A request that does not fit is a preparation failure (spec 13.2).
 //!    [`CachePlacement`] places breakpoints with `verona_context::cache`, and
 //!    [`ContextFit`] measures the path with `verona_model::pressure` and
 //!    refuses a hard measurement. One [`ContextFit`] can wrap a
 //!    [`CachePlacement`], so a single hooks value does both.
 //! 3. **Lower.** The adapter's [`ProviderAdapter::lower`] produces the exact
-//!    body, a source map, and the transformations it made.
+//!    body, a source map, and the transformations it made. [`RequestCosts`]
+//!    reads there which blocks the adapter left out, so they cost nothing.
 //! 4. **Freeze.** [`prepare`] stores the body bytes, the source map, the
 //!    model configuration, and the transformations as objects, and builds
 //!    the [`InvocationInput`] that names them. Its `cache_marks` name the
@@ -82,11 +83,13 @@ use verona_model::refs::{EntryRef, EventRef, SourceRef};
 use verona_model::tree::{Path, StackError};
 use verona_permissions::provenance::Observations;
 use verona_prompt::system::SystemPrompt;
-use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAdapter};
+use verona_provider::adapter::{
+    Capabilities, Change, LoweredRequest, OmittedBlocks, ProviderAdapter,
+};
 use verona_provider::error::LowerError;
 use verona_provider::request::{
-    CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestSourceRef,
-    SystemBlock, ToolChoice, ToolDefinition, ToolLoad, ToolSpec,
+    CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestItem,
+    RequestSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolLoad, ToolSpec,
 };
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
@@ -787,10 +790,10 @@ pub trait Materialize {
         entry: &ContextEntry,
         action: CapabilityAction,
         reference: &ObjectRef,
-    ) -> Result<Option<verona_provider::request::RequestItem>, MaterializeError> {
+    ) -> Result<Option<RequestItem>, MaterializeError> {
         Ok(self
             .capability(entry, action, reference)?
-            .map(|item| verona_provider::request::RequestItem::new(entry_source(entry.id()), item)))
+            .map(|item| RequestItem::new(entry_source(entry.id()), item)))
     }
 }
 
@@ -829,7 +832,7 @@ impl FitFailure {
     }
 }
 
-/// Hooks run on the built request before it is lowered.
+/// Hooks run on the built request, before and after it is lowered.
 ///
 /// Cache placement (#99) and the fit check (#98) plug in here. The defaults
 /// place no breakpoints and accept every request.
@@ -850,8 +853,10 @@ pub trait PrepareHooks {
 
     /// Checks that `request`, built from `path`, fits the model.
     ///
-    /// Runs after [`place_cache_breakpoints`](Self::place_cache_breakpoints)
-    /// and before the request is lowered.
+    /// Runs once the adapter has lowered `request`, and before anything is
+    /// stored. `lowered` is what would be stored. It says what the adapter
+    /// left out ([`LoweredRequest::omitted_blocks`]) and what preparation
+    /// converted.
     ///
     /// # Errors
     ///
@@ -860,9 +865,10 @@ pub trait PrepareHooks {
         &self,
         path: &Path,
         request: &CanonicalRequest,
+        lowered: &LoweredRequest,
         capabilities: &Capabilities,
     ) -> Result<(), FitFailure> {
-        let _ = (path, request, capabilities);
+        let _ = (path, request, lowered, capabilities);
         Ok(())
     }
 }
@@ -959,8 +965,12 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 /// any item that names no entry are fixed tokens. Text is
 /// counted as the model reads it: block text, tool names, and the JSON of
 /// tool arguments and schemas. What text counting cannot see costs
-/// [`MEDIA_TOKENS`]. Provider-bound blocks are counted even on copies, where
-/// the adapter will omit them, so the estimate errs high.
+/// [`MEDIA_TOKENS`].
+///
+/// A block that the adapter left out costs nothing. The [`OmittedBlocks`] of
+/// the lowered request say which blocks those are, such as another provider's
+/// search results or bound blocks on a copy. A block that the adapter sent
+/// without some part of it counts in full, so the estimate errs high.
 ///
 /// It counts the built request rather than the stored content objects, so
 /// scope results and capabilities are charged as they are materialized.
@@ -983,22 +993,44 @@ impl RequestCosts {
     }
 
     /// Estimates one materialized item's baseline token cost including
-    /// message framing. Shared by preparation and the offline context
-    /// inspector.
+    /// message framing, with every block it holds. For an item of a request
+    /// that an adapter lowered, use [`Self::sent_tokens`].
     #[must_use]
     pub fn item_tokens(item: &Item, estimator: &dyn TokenEstimator) -> BaselineTokens {
-        item.content
-            .iter()
-            .map(|block| block_tokens(block, estimator))
-            .fold(
-                BaselineTokens::new(MESSAGE_OVERHEAD_TOKENS),
-                BaselineTokens::saturating_add,
-            )
+        message_tokens(&item.content, estimator)
     }
 
-    /// Counts `request` with `estimator`.
+    /// Estimates what one item of a lowered request costs: its message framing
+    /// and the blocks that are not in `omitted`. An item that has no block
+    /// left sends no message, so it costs nothing. Shared by preparation and
+    /// the offline context inspector.
     #[must_use]
-    pub fn count(request: &CanonicalRequest, estimator: &dyn TokenEstimator) -> Self {
+    pub fn sent_tokens(
+        item: &RequestItem,
+        omitted: &OmittedBlocks,
+        estimator: &dyn TokenEstimator,
+    ) -> BaselineTokens {
+        let content = item.item.content.iter();
+        let sent: Vec<_> = content
+            .enumerate()
+            .filter(|(position, _)| !omitted.contains(&item.source, *position))
+            .map(|(_, block)| block)
+            .collect();
+        if sent.is_empty() {
+            return BaselineTokens::ZERO;
+        }
+        message_tokens(sent, estimator)
+    }
+
+    /// Counts `request` with `estimator`, without the blocks in `omitted`,
+    /// which an adapter reports when it lowers the request
+    /// ([`LoweredRequest::omitted_blocks`]).
+    #[must_use]
+    pub fn count(
+        request: &CanonicalRequest,
+        omitted: &OmittedBlocks,
+        estimator: &dyn TokenEstimator,
+    ) -> Self {
         let text = |text: &str| estimator.count_text(text).tokens;
         let json = |value: &Value| text(&value.to_string());
         let mut fixed = request
@@ -1025,7 +1057,7 @@ impl RequestCosts {
         }
         let mut entries: BTreeMap<EntryId, BaselineTokens> = BTreeMap::new();
         for item in &request.items {
-            let tokens = Self::item_tokens(&item.item, estimator);
+            let tokens = Self::sent_tokens(item, omitted, estimator);
             match entry_of(&item.source) {
                 Some(entry) => {
                     let total = entries.entry(entry).or_default();
@@ -1055,6 +1087,19 @@ impl TokenCosts for RequestCosts {
     fn fixed_tokens(&self) -> u64 {
         self.fixed.as_uncalibrated_billed().get()
     }
+}
+
+fn message_tokens<'a>(
+    content: impl IntoIterator<Item = &'a ContentBlock>,
+    estimator: &dyn TokenEstimator,
+) -> BaselineTokens {
+    content
+        .into_iter()
+        .map(|block| block_tokens(block, estimator))
+        .fold(
+            BaselineTokens::new(MESSAGE_OVERHEAD_TOKENS),
+            BaselineTokens::saturating_add,
+        )
 }
 
 fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> BaselineTokens {
@@ -1254,10 +1299,12 @@ impl<H: PrepareHooks> PrepareHooks for ContextFit<'_, H> {
         &self,
         path: &Path,
         request: &CanonicalRequest,
+        lowered: &LoweredRequest,
         capabilities: &Capabilities,
     ) -> Result<(), FitFailure> {
         let measured = self.thresholds(request).map(|thresholds| {
-            let mut costs = self.counts.measure(request, self.estimator);
+            let omitted = lowered.omitted_blocks();
+            let mut costs = self.counts.measure(request, &omitted, self.estimator);
             // Archived trace sources can be outside the live path. Their
             // bytes are still in the request and must count against its budget.
             let live: BTreeSet<_> = path.iter_rev().map(ContextEntry::id).collect();
@@ -1283,7 +1330,7 @@ impl<H: PrepareHooks> PrepareHooks for ContextFit<'_, H> {
                 measurement: Some(measured),
             });
         }
-        self.inner.check_fit(path, request, capabilities)
+        self.inner.check_fit(path, request, lowered, capabilities)
     }
 }
 
@@ -1421,13 +1468,25 @@ impl RequestView<'_> {
             report_notices(request, &mut conversions);
         }
         hooks.place_cache_breakpoints(request, &built.resume_points, &capabilities);
-        hooks.check_fit(self.path, request, &capabilities)?;
-
         let mut lowered = adapter.lower(request)?;
         lowered.source_map.record_tool_loads(request);
         lowered.transformations.splice(..0, conversions);
+        hooks.check_fit(self.path, request, &lowered, &capabilities)?;
         Ok(lowered)
     }
+}
+
+/// The blocks that `adapter` leaves out of `request`, for an estimate that is
+/// made before the request is prepared. It first converts the tool media in
+/// `request` as preparation does, because the adapter can refuse them as they
+/// are.
+pub(crate) fn omitted_blocks(
+    request: &mut CanonicalRequest,
+    adapter: &dyn ProviderAdapter,
+) -> Result<OmittedBlocks, LowerError> {
+    let capabilities = adapter.capabilities(&request.model);
+    pdf::fit_tool_media(request, &capabilities, adapter.uses_inline_media_types());
+    Ok(adapter.lower(request)?.omitted_blocks())
 }
 
 /// A built request and what preparing it needs to know about the path.
@@ -1865,6 +1924,7 @@ fn put_json(store: &dyn ObjectStore, value: &impl Serialize) -> Result<ObjectRef
 #[cfg(test)]
 mod tests {
     mod catalog;
+    mod omitted;
     mod variants;
 
     use std::collections::HashMap;
@@ -2914,6 +2974,7 @@ mod tests {
             &self,
             _path: &Path,
             request: &CanonicalRequest,
+            _lowered: &LoweredRequest,
             _capabilities: &Capabilities,
         ) -> Result<(), FitFailure> {
             if request.items.len() > self.max_items {
@@ -3102,7 +3163,8 @@ mod tests {
             &fixture,
         )
         .expect("build");
-        let costs = RequestCosts::count(&built.request, &PerChar::default());
+        let omitted = OmittedBlocks::default();
+        let costs = RequestCosts::count(&built.request, &omitted, &PerChar::default());
         assert_eq!(costs.fixed_tokens(), FIXED_TOKENS);
         let per_entry: Vec<u64> = fixture
             .path

@@ -3,12 +3,21 @@
 //! A host owns one [`Checkpoints`] per live session and workspace. On restart
 //! open the same project database and start with an empty cache. Journal
 //! replay projects the evidence without running a capture or a restore.
+//!
+//! A rewind notice names changed files to the model. [`PathVisibility`] says
+//! which ones it may see, as it does for the file tools (#1374).
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde_json::json;
 use verona_checkpoint::{
-    journal::{self, Evidence, EvidenceError},
-    snapshot::{CheckpointError, CheckpointStore},
+    journal::{self, Evidence, EvidenceError, VisiblePaths},
+    snapshot::{CheckpointError, CheckpointPath, CheckpointStore},
 };
+use verona_exec::env::Roots;
 use verona_model::{
     apply::Payload,
     cut::{CutError, LegalCut},
@@ -20,7 +29,12 @@ use verona_model::{
     transition::TransitionError,
     workspace::{Tracker, WorkspaceCheckpoint, WorkspaceRef, WorkspaceRefRecorded},
 };
-use verona_types::{MediaType, error::ErrorChain};
+use verona_tools_fs::visibility::{AgentExclusion, PathVisibility};
+use verona_types::{
+    MediaType,
+    error::ErrorChain,
+    links::{Hop, LinkWalk, TooManyLinks},
+};
 
 use crate::{
     scope_tools::materialize::StoreMaterializer,
@@ -116,6 +130,7 @@ enum EvidenceFailure {
     ObjectStore,
     Encoding,
     Snapshot,
+    IgnoreFile,
 }
 
 impl From<&EvidenceError> for EvidenceFailure {
@@ -125,6 +140,7 @@ impl From<&EvidenceError> for EvidenceFailure {
             EvidenceError::Store(_) | EvidenceError::Read(_) => Self::ObjectStore,
             EvidenceError::Encoding(_) => Self::Encoding,
             EvidenceError::Unavailable | EvidenceError::Mismatch => Self::Snapshot,
+            EvidenceError::IgnoreFile { .. } => Self::IgnoreFile,
         }
     }
 }
@@ -163,16 +179,21 @@ impl From<&CheckpointError> for EvidenceFailure {
 #[derive(Debug)]
 pub struct Checkpoints<S> {
     files: S,
+    visibility: PathVisibility,
     cache: Cache,
 }
 
 impl<S: CheckpointStore> Checkpoints<S> {
     /// Start observing a live workspace. Earlier checkpoints remain available
     /// through the supplied session's journal projection.
+    ///
+    /// Pass the `visibility` that the session's file tools have. A rewind
+    /// notice leaves out each path that it hides now.
     #[must_use]
-    pub fn new(files: S) -> Self {
+    pub fn new(files: S, visibility: PathVisibility) -> Self {
         Self {
             files,
+            visibility,
             cache: Cache::default(),
         }
     }
@@ -191,6 +212,7 @@ impl<S: CheckpointStore> Checkpoints<S> {
             session.store(),
             &state.workspace,
             session.next_id(),
+            self,
         );
         // Treat any operation as a potential edit. Never reuse an observation
         // across a running or uncertain operation, even when the count is stable.
@@ -391,6 +413,52 @@ impl<S: CheckpointStore> Checkpoints<S> {
             }),
         }
     }
+}
+
+/// Asks the filter of the file tools about each name that a path has on the way
+/// to its file, as they do.
+impl<S: CheckpointStore> VisiblePaths for Checkpoints<S> {
+    fn shows(&self, path: &CheckpointPath) -> Result<bool, EvidenceError> {
+        if self.visibility.hides_nothing() {
+            return Ok(true);
+        }
+        let root = self.files.root();
+        let roots = Roots::new(root).map_err(|error| CheckpointError::Backend(error.into()))?;
+        let Ok(hops) = link_hops(root, &root.join(path)) else {
+            return Ok(false);
+        };
+        let names: Vec<_> = hops.iter().flat_map(Hop::names).collect();
+        let names = names.iter().map(PathBuf::as_path);
+        match self.visibility.exclusion_of(&roots, names) {
+            None => Ok(true),
+            Some(AgentExclusion::UnreadableFile { file, problem }) => {
+                Err(EvidenceError::IgnoreFile { file, problem })
+            }
+            Some(
+                AgentExclusion::Path
+                | AgentExclusion::Target
+                | AgentExclusion::Route
+                | AgentExclusion::TooManyLinks,
+            ) => Ok(false),
+        }
+    }
+}
+
+/// Follows the links in `path` as they are on the disk now. An entry that is
+/// missing or cannot be looked at ends the walk, as it does in
+/// [`verona_tools_fs::visibility::link_hops`]: no tool gets past it either.
+fn link_hops(root: &Path, path: &Path) -> Result<Vec<Hop>, TooManyLinks> {
+    let mut walk = LinkWalk::new(path, Some(root));
+    while let Some(entry) = walk.entry() {
+        let target = match fs::symlink_metadata(entry) {
+            Ok(meta) if meta.is_symlink() => fs::read_link(entry).map(Some),
+            Ok(_) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let Ok(target) = target else { break };
+        walk.found(target)?;
+    }
+    Ok(walk.finish().hops)
 }
 
 fn settle(

@@ -1,4 +1,4 @@
-//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276, #1370, #1371).
+//! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276, #1370, #1371, #1372).
 
 use super::DiscoveryFailure;
 use crate::settings::providers::BuiltinProvider;
@@ -8,7 +8,7 @@ use verona_commands::{
     agent::{Agent, AgentError, ModelPin},
     claude::{self, ClaudeImportError, Sources},
     command::CommandError,
-    discover::{self, AgentDiscovery, Cause, LocatedAgent, Origin},
+    discover::{self, Cause, LocatedAgent, Origin, Problem},
 };
 use verona_config::paths::StorageLayout;
 use verona_instructions::{DiscoverError, SearchPlan};
@@ -123,6 +123,9 @@ fn rejection(cause: &Cause) -> (Field, DiscoveryFailure) {
         Cause::Io(error) => return (Field::File, DiscoveryFailure::Read(error.kind())),
         Cause::Outside => return (Field::File, DiscoveryFailure::OutsideBoundary),
         Cause::NotFile => return (Field::File, DiscoveryFailure::NotFile),
+        Cause::LinkedDirectory | Cause::TooDeep | Cause::TooMany => {
+            return (Field::File, DiscoveryFailure::NotSearched);
+        }
         Cause::Definition(error)
         | Cause::Agent(AgentError::Format(error))
         | Cause::Claude(ClaudeImportError::Format(error)) => Field::format(error),
@@ -191,10 +194,35 @@ pub(crate) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
 
 /// The agent files in the project's and the user's directories. Startup and
 /// `verona doctor` share it, so that doctor names each file that startup warns
-/// about.
+/// about. Each file is here once.
 pub(crate) struct Found {
-    pub(crate) native: AgentDiscovery,
-    pub(crate) claude: Option<claude::Report<LocatedAgent>>,
+    /// The agents that load. The first one with a name is the one that a
+    /// session offers ([`EngineBuilder::with_child_tools`]).
+    ///
+    /// [`EngineBuilder::with_child_tools`]: verona_core::api::EngineBuilder::with_child_tools
+    pub(crate) agents: Vec<LocatedAgent>,
+    /// Verona's own files that do not load.
+    pub(crate) native: Vec<Problem>,
+    /// Files for Claude Code that do not load.
+    pub(crate) claude: Vec<Problem>,
+    /// What an agent for Claude Code loads without.
+    pub(crate) partial: Vec<claude::Warning>,
+}
+
+impl Found {
+    /// The path of each agent that a session cannot offer, because an earlier
+    /// one has its name, and the path of that one.
+    pub(crate) fn unused(&self) -> Vec<(&Path, &Path)> {
+        let mut used = BTreeMap::new();
+        self.agents
+            .iter()
+            .filter_map(|found| {
+                let path = found.path.as_path();
+                let first = *used.entry(&found.agent.name).or_insert(path);
+                (first != path).then_some((path, first))
+            })
+            .collect()
+    }
 }
 
 /// Finds the agent files of a session in `cwd`. Without `sources` it leaves out
@@ -212,11 +240,24 @@ pub(crate) fn discover(
     let mut directories = plan.project_dirs();
     directories.reverse();
     let native = discover::discover_agents(layout, &plan.root, &directories);
-    let claude = sources.map(|sources| {
+    let mut found = Found {
+        agents: native.agents,
+        native: native.problems,
+        claude: Vec::new(),
+        partial: Vec::new(),
+    };
+    if let Some(sources) = sources {
         let homes = crate::settings::harness_homes();
-        claude::discover_agents(&plan.root, &directories, homes.claude.as_deref(), sources)
-    });
-    Ok(Found { native, claude })
+        let personal = homes.claude.as_deref();
+        let imported = claude::discover_agents(&plan.root, &directories, personal, sources);
+        found.agents.extend(imported.definitions);
+        // Stable sort retains Verona before Claude within each scope, and the
+        // closest directory first within each of them.
+        found.agents.sort_by_key(|p| p.origin == Origin::User);
+        found.claude = imported.problems;
+        found.partial = imported.warnings;
+    }
+    Ok(found)
 }
 
 pub(super) fn load(
@@ -241,28 +282,21 @@ pub(super) fn load(
             .collect(),
         models,
     });
-    let Found { native, claude } = discover(layout, cwd, sources.as_ref())?;
-    let mut profiles = native.agents;
-    for problem in native.problems {
+    let found = discover(layout, cwd, sources.as_ref())?;
+    for problem in found.native {
         let (field, failure) = rejection(&problem.cause);
         verona_log::warn!("skipping invalid child agent profile; run `verona doctor` for details";
             source = ProfileSource::Native, path = problem.path, field, failure);
     }
-    if let Some(imported) = claude {
-        for problem in imported.problems {
-            let (field, failure) = rejection(&problem.cause);
-            verona_log::warn!("skipping invalid Claude subagent; run `verona doctor` for details";
-                source = ProfileSource::Claude, path = problem.path, field, failure);
-        }
-        for warning in imported.warnings {
-            verona_log::warn!("partially imported Claude subagent; run `verona doctor` for details";
-                source = ProfileSource::Claude, path = warning.path,
-                field = Field::partial(warning.message));
-        }
-        profiles.extend(imported.definitions);
-        // Stable sort retains Verona before Claude within each scope, and the
-        // closest directory first within each of them.
-        profiles.sort_by_key(|p| p.origin == Origin::User);
+    for problem in found.claude {
+        let (field, failure) = rejection(&problem.cause);
+        verona_log::warn!("skipping invalid Claude subagent; run `verona doctor` for details";
+            source = ProfileSource::Claude, path = problem.path, field, failure);
     }
-    Ok(profiles.into_iter().map(|p| p.agent).collect())
+    for warning in found.partial {
+        verona_log::warn!("partially imported Claude subagent; run `verona doctor` for details";
+            source = ProfileSource::Claude, path = warning.path,
+            field = Field::partial(warning.message));
+    }
+    Ok(found.agents.into_iter().map(|p| p.agent).collect())
 }

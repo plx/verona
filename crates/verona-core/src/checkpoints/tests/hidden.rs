@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 
 use proptest::prelude::*;
 use verona_exec::local::LocalEnvironment;
-use verona_tools_fs::visibility::PathVisibility;
 use verona_types::IgnoreFileName;
 
 use super::*;

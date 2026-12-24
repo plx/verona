@@ -790,12 +790,20 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
 }
 
 fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {
+    store_under(&fixture.root.join("home"), &fixture.root)
+}
+
+/// The store of the project at `root`, with `home` as `VERONA_HOME`.
+fn store_under(
+    home: &std::path::Path,
+    root: &std::path::Path,
+) -> verona_store::layout::ProjectStore {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
-    let layout = StorageLayout::under_home(fixture.root.join("home"));
+    let layout = StorageLayout::under_home(home);
     let project = layout
-        .project_data(&ProjectIdentity::resolve(&fixture.root).expect("fixture project"))
+        .project_data(&ProjectIdentity::resolve(root).expect("fixture project"))
         .expect("project data");
     ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store")
 }

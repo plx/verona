@@ -3,7 +3,7 @@
 use std::{fmt, str::FromStr};
 
 use url::Url;
-use verona_types::ModelId;
+use verona_types::{ModelId, ModelIdParts};
 
 use super::ClientError;
 
@@ -115,30 +115,42 @@ pub(super) enum Publisher {
 }
 
 impl Publisher {
+    /// The publisher that serves `model`, or `None` for an id that this
+    /// adapter does not send: one of another family, with a routing or
+    /// platform prefix, with a version other than Claude's `@YYYYMMDD`, or
+    /// with a name that is not a plain path segment.
     pub(super) fn for_model(model: &ModelId) -> Option<Self> {
-        let name = model.as_str();
-        let (family, suffix) = name.split_once('-')?;
-        let (id, version) = match suffix.split_once('@') {
-            Some((id, version)) => (id, Some(version)),
-            None => (suffix, None),
+        let id = model.as_str();
+        let parts = ModelIdParts::parse(id);
+        let publisher = match (parts.routing(), parts.platform()) {
+            ("", "") if parts.claude().is_some() => Self::Claude,
+            ("", "") if parts.name().starts_with("gemini-") => Self::Gemini,
+            // The parser takes lowercase words before a `.` for a platform,
+            // so it reads `claude-sonnet.` as the platform of
+            // `claude-sonnet.x`. No platform's name starts with a family, so
+            // here those words are the start of the model's name.
+            ("", platform) if platform.starts_with("claude-") => Self::Claude,
+            ("", platform) if platform.starts_with("gemini-") => Self::Gemini,
+            _ => return None,
         };
-        if !id.starts_with(|c: char| c.is_ascii_alphanumeric())
-            || !id
+        // The parser accepts any text, and `url` puts the id in the request
+        // path, so these checks keep it to one plain path segment. The version
+        // is read here because the parser's date can also be a `-YYYYMMDD`.
+        let (name, version) = match id.split_once('@') {
+            Some((name, version)) => (name, Some(version)),
+            None => (id, None),
+        };
+        let (_, rest) = name.split_once('-')?;
+        let plain = rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && rest
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
-        {
-            return None;
-        }
-        match family {
-            "claude"
-                if version
-                    .is_none_or(|s| s.len() == 8 && s.bytes().all(|c| c.is_ascii_digit())) =>
-            {
-                Some(Self::Claude)
-            }
-            "gemini" if version.is_none() => Some(Self::Gemini),
-            _ => None,
-        }
+                .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c));
+        let known_version = version.is_none_or(|version| {
+            publisher == Self::Claude
+                && version.len() == 8
+                && version.bytes().all(|c| c.is_ascii_digit())
+        });
+        (plain && known_version).then_some(publisher)
     }
 
     pub(super) fn url(self, root: &Url, model: &ModelId) -> Option<Url> {

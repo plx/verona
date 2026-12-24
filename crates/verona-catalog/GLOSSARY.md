@@ -54,9 +54,6 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   [`ModelIdParts`](../../GLOSSARY.md#model-id-and-model-family) reads: the
   model id without its routing prefix, platform prefix, or a Claude id's
   date, `-latest` alias or Bedrock version. The capability tables key on it.
-  Vertex's `Publisher::for_model`
-  (`crates/verona-provider-cloud/src/vertex/endpoint.rs`) still checks a
-  Vertex id's form by hand.
 - **Model capabilities**: `ModelCapabilities`
   (`crates/verona-catalog/src/anthropic.rs`), the one table of what the
   Messages API accepts from each Claude model: its reasoning capabilities,

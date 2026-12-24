@@ -28,8 +28,10 @@ use verona_model::{
     refs::EventRef,
     workspace::{Workspace, WorkspaceHistory, WorkspaceRef},
 };
-use verona_store::objects::{MemoryObjectStore, ObjectError, ObjectStore};
-use verona_types::{IgnoreFileName, MediaType, NormalizedPath, error::ErrorChain};
+use verona_store::objects::{
+    MemoryObjectStore, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome,
+};
+use verona_types::{Blake3Digest, IgnoreFileName, MediaType, NormalizedPath, error::ErrorChain};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -561,6 +563,10 @@ struct ListingError {
 }
 
 impl CheckpointStore for Unavailable {
+    fn root(&self) -> &Path {
+        Path::new("/")
+    }
+
     fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
         Err(CheckpointError::Backend(Box::new(ListingError {
             source: io::Error::other("device not ready"),
@@ -585,7 +591,7 @@ fn a_failed_capture_keeps_its_cause_and_records_nothing() {
     let ids = SequentialIdGen::new();
     let objects = MemoryObjectStore::new();
     let history = WorkspaceHistory::default();
-    let mut evidence = Evidence::new(&Unavailable, &objects, &history, ids.next_id());
+    let mut evidence = Evidence::new(&Unavailable, &objects, &history, ids.next_id(), &everything);
     let at = EventRef {
         session_id: ids.next_id(),
         event_id: ids.next_id(),
@@ -600,47 +606,133 @@ fn a_failed_capture_keeps_its_cause_and_records_nothing() {
     assert!(objects.is_empty());
 }
 
+/// An object store that loses what it is given.
+#[derive(Default)]
+struct Losing(MemoryObjectStore);
+
+impl ObjectStore for Losing {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+        self.0.put(media_type, bytes)
+    }
+
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
+        Err(ObjectError::NotFound(*digest))
+    }
+
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
+        Err(ObjectError::NotFound(*digest))
+    }
+
+    fn exists(&self, _: &Blake3Digest) -> Result<bool, ObjectError> {
+        Ok(false)
+    }
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it stands in for a filter that can fail"
+)]
+const fn everything(_: &CheckpointPath) -> Result<bool, EvidenceError> {
+    Ok(true)
+}
+
+fn boundary(ids: &SequentialIdGen) -> EventRef {
+    EventRef {
+        session_id: ids.next_id(),
+        event_id: ids.next_id(),
+    }
+}
+
 /// `Workspace` can say only that the paths are missing, so the host asks for
 /// the cause (#791).
 #[test]
 fn a_missing_path_list_keeps_the_first_cause() {
     let ids = SequentialIdGen::new();
-    let objects = MemoryObjectStore::new();
+    let (kept, lost) = (MemoryObjectStore::new(), Losing::default());
     let history = WorkspaceHistory::default();
-    let evidence = || Evidence::new(&Unavailable, &objects, &history, ids.next_id());
-    let names = objects
-        .put(&MediaType::JSON, br#"["large.bin"]"#)
-        .unwrap()
-        .meta
-        .object_ref();
-    let absent = ObjectRef::of(b"absent");
+    let p = Project::new();
+    p.write("large.bin", "over the limit");
+    let store = p.store().with_untracked_limit(8);
 
-    let read = evidence();
-    assert_eq!(read.skipped_paths(names), Some(vec!["large.bin".into()]));
+    let mut read = Evidence::new(&store, &kept, &history, ids.next_id(), &everything);
+    let captured = read.capture(boundary(&ids)).expect("captured workspace");
+    assert_eq!(
+        read.skipped_paths(&captured),
+        Some(vec!["large.bin".into()])
+    );
     assert!(read.paths_error().is_none());
 
-    assert_eq!(read.skipped_paths(absent), None);
+    let mut read = Evidence::new(&store, &lost, &history, ids.next_id(), &everything);
+    let captured = read.capture(boundary(&ids)).expect("captured workspace");
+    assert_eq!(read.skipped_paths(&captured), None);
     let error = read.paths_error().expect("missing object");
     assert!(
         matches!(error, EvidenceError::Read(ObjectError::NotFound(_))),
         "{error:?}"
     );
 
-    let compared = evidence();
+    let mut compared = Evidence::new(&store, &lost, &history, ids.next_id(), &everything);
+    let captured = compared
+        .capture(boundary(&ids))
+        .expect("captured workspace");
     let unrecorded = WorkspaceRef {
         id: ids.next_id(),
         kind: "git_tree".into(),
         reference: "tree".into(),
         skipped_ref: None,
-        taken_at: EventRef {
-            session_id: ids.next_id(),
-            event_id: ids.next_id(),
-        },
+        taken_at: boundary(&ids),
     };
     assert_eq!(compared.changed_paths(&unrecorded, &unrecorded), None);
-    assert_eq!(compared.skipped_paths(absent), None);
+    assert_eq!(compared.skipped_paths(&captured), None);
     let error = compared.paths_error().expect("missing descriptor");
     assert!(matches!(error, EvidenceError::Unavailable), "{error:?}");
+}
+
+/// Both lists go into a notice for the model (#1374). One path that nobody can
+/// judge makes the list unavailable, because leaving it out would hide a change
+/// that the model may see.
+#[test]
+fn the_path_lists_hold_only_what_the_model_may_see() {
+    let ids = SequentialIdGen::new();
+    let objects = MemoryObjectStore::new();
+    let p = Project::new();
+    p.write("large.bin", "over the limit");
+    p.write("secret.bin", "over the limit");
+    let store = p.store().with_untracked_limit(8);
+    let history = WorkspaceHistory::default();
+    let hide = |path: &CheckpointPath| match path.to_str() {
+        Some("unclear.bin") => Err(EvidenceError::IgnoreFile {
+            file: "rules".into(),
+            problem: "it is a directory".into(),
+        }),
+        name => Ok(name != Some("secret.bin")),
+    };
+    let mut evidence = Evidence::new(&store, &objects, &history, ids.next_id(), &hide);
+    let captured = evidence
+        .capture(boundary(&ids))
+        .expect("captured workspace");
+    // A person can still read every name.
+    assert_eq!(
+        captured.skipped_ref,
+        Some(ObjectRef::of(br#"["large.bin","secret.bin"]"#))
+    );
+    assert_eq!(
+        evidence.skipped_paths(&captured),
+        Some(vec!["large.bin".into()])
+    );
+    assert!(evidence.paths_error().is_none());
+
+    p.write("unclear.bin", "over the limit");
+    let mut evidence = Evidence::new(&store, &objects, &history, ids.next_id(), &hide);
+    let captured = evidence
+        .capture(boundary(&ids))
+        .expect("captured workspace");
+    assert_eq!(evidence.skipped_paths(&captured), None);
+    let error = evidence.paths_error().expect("unreadable ignore file");
+    assert_eq!(
+        ErrorChain::new(error).to_string(),
+        "reading the ignore file `rules`: it is a directory"
+    );
 }
 
 // macOS file systems reject names that are not UTF-8.
@@ -734,8 +826,13 @@ mod non_utf8 {
             objects: &dyn ObjectStore,
         ) -> WorkspaceRef {
             let event = self.ids.next_id();
-            let mut evidence =
-                Evidence::new(files, objects, &self.state.workspace, self.ids.next_id());
+            let mut evidence = Evidence::new(
+                files,
+                objects,
+                &self.state.workspace,
+                self.ids.next_id(),
+                &everything,
+            );
             let reference = evidence.capture(self.at(event));
             assert!(evidence.capture_error().is_none());
             let reference = reference.expect("captured workspace");
@@ -793,6 +890,7 @@ mod non_utf8 {
             &objects,
             &session.state.workspace,
             session.ids.next_id(),
+            &everything,
         );
         assert_eq!(
             evidence.changed_paths(&before, &now),
@@ -807,8 +905,26 @@ mod non_utf8 {
             ObjectRef::of("[\"big\u{fffd}.bin\",\"large.bin\"]".as_bytes())
         );
         assert_eq!(
-            evidence.skipped_paths(skipped),
+            evidence.skipped_paths(&now),
             Some(vec!["big\u{fffd}.bin".to_owned(), "large.bin".to_owned()])
+        );
+        // The host judges the exact names, since a pattern can match only those.
+        let hidden = [name(BIG), name(b"note\xfe.txt")];
+        let shown = |path: &CheckpointPath| Ok(!hidden.iter().any(|name| path == name));
+        let evidence = Evidence::new(
+            &store,
+            &objects,
+            &session.state.workspace,
+            session.ids.next_id(),
+            &shown,
+        );
+        assert_eq!(
+            evidence.changed_paths(&before, &now),
+            Some(vec!["plain.txt".to_owned()])
+        );
+        assert_eq!(
+            evidence.skipped_paths(&now),
+            Some(vec!["large.bin".to_owned()])
         );
         // The descriptor keeps the exact name, so restore leaves it alone.
         fs::write(p.root.join(name(BIG)), "tiny").unwrap();

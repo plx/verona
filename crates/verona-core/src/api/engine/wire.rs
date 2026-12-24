@@ -12,6 +12,7 @@ use verona_protocol::{
 };
 
 use super::{Engine, SessionHandle};
+use crate::api::ApiError;
 
 #[async_trait]
 impl WireEngine for Engine {
@@ -77,24 +78,30 @@ impl Engine {
         id: SessionId,
     ) -> Result<super::SessionReader, ErrorInfo> {
         crate::api::assert_blocking_allowed();
+        let refused = |error: ApiError| match error {
+            ApiError::Missing(_) => ErrorInfo::new(ErrorKind::UnknownSession, error.to_string()),
+            other => super::unreadable(id, &other),
+        };
         let path = project_dir.join(verona_store::layout::session_file(&id));
-        if !path.try_exists().map_err(super::storage)? {
+        if !path.try_exists().map_err(|e| super::unreadable(id, &e))? {
             return Err(ErrorInfo::new(
                 ErrorKind::UnknownSession,
                 format!("session {id} was not found"),
             ));
         }
-        let db = verona_store::journal::SqliteJournal::open_read_only(
+        let db = verona_store::journal::SqliteJournal::open_if_created(
             &path,
             &verona_store::schema::StoreOptions::default(),
         )
-        .map_err(super::storage)?;
+        .map_err(ApiError::from)
+        .and_then(|db| db.ok_or(ApiError::Missing(id)))
+        .map_err(refused)?;
         let objects = verona_store::objects::FsObjectStore::existing(
             verona_store::layout::objects_dir(project_dir),
         );
         let env =
             crate::session::SessionEnv::new(std::sync::Arc::new(db), std::sync::Arc::new(objects));
-        super::SessionReader::open(&env, id).map_err(super::storage)
+        super::SessionReader::open(&env, id).map_err(refused)
     }
 }
 
@@ -102,16 +109,17 @@ async fn event_feed(
     reader: &super::SessionReader,
     request: Subscribe,
 ) -> Result<stream::BoxStream<'static, Result<FeedItem, ErrorInfo>>, ErrorInfo> {
+    let unreadable = move |error: ApiError| super::unreadable(request.session, &error);
     Ok(reader
         .subscribe_frames(request.after)
         .await
-        .map_err(super::storage)?
-        .map(|item| {
+        .map_err(unreadable)?
+        .map(move |item| {
             item.map(|frame| match frame {
                 crate::api::CursorUpdate::Event(event) => FeedItem::Event(event),
                 crate::api::CursorUpdate::PreviewGap => FeedItem::PreviewGap,
             })
-            .map_err(super::storage)
+            .map_err(unreadable)
         })
         .boxed())
 }
