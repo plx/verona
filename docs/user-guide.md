@@ -423,7 +423,7 @@ During a live session, Verona reuses up to 4,096 token counts for unchanged text
 
 Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. An open attempt’s handle then names its successor. Attempt-scoped grants expire at their original boundary.
 
-Each open scope then shows again what `scope_finish` holds it to and what it opened with: its result contract and its skill, or a command’s manuals. A manual that an outer scope already shows is not repeated. This text counts in the size of the new context. It takes at most half of the room that the carried inputs leave, so that the summary and new work fit too. Contracts come first, then the manuals of the innermost scope. Verona leaves out whole what does not fit, and a short notice tells the model. A session compacted by an earlier version stays as it was until its next compaction or retry.
+Each open scope then shows again what holds for it: its goal, its result contract and what it opened with, which is its skill or a command’s manuals. The goal comes with the attempt’s handle. It is the brief if the scope has one, and the latest goal if `scope_succeed` revised it. A manual that an outer scope already shows is not repeated. This text counts in the size of the new context. It takes at most half of the room that the carried inputs leave, so that the summary and new work fit too. Goals come first, then contracts, then manuals, and within each of these the innermost scope comes first. Verona leaves out whole what does not fit, and a short notice tells the model. A session compacted by an earlier version stays as it was until its next compaction or retry.
 
 The focus comes from the latest retained message sent by the user. A later reminder or message from another session travels with the rebuilt context without changing that focus. If no user input is present, Verona records a neutral instruction to continue the task and omits the user excerpt.
 
@@ -1206,18 +1206,32 @@ Search indexes text and JSON objects whatever the case of their media type, so a
 If Verona skips a child profile, the warning identifies its source
 (`Native` or `Claude`), the field and a failure category. The failure
 `Misspelled` means that a Claude profile has an unrecognized field that
-could be a misspelled `tools` or `disallowedTools`. The field `Tools` or
-`DisallowedTools` says which is closer. Verona skips the profile, because
-its child could otherwise get more tools than the author intended. The log
-hides the file's path, so look for the field in the project's
-`.claude/agents/` and in the personal
-[Claude directory](configuration.md#other-harness-layouts)'s `agents/`.
-[Fields that could be a tool limit](../crates/verona-commands/README.md#claude-code-compatibility)
+could be a misspelled limit, such as `tools` or `maxTurns`. The warning's
+field, such as `Tools` or `MaxTurns`, says which limit is closest. Verona
+skips the profile, because its child could otherwise do more than the
+author intended. Correct a misspelled `tools` or `disallowedTools`. Remove
+any other, because Verona cannot apply it and also skips a profile that
+spells it correctly.
+[Fields that could be a limit](../crates/verona-commands/README.md#claude-code-compatibility)
 
 A partial Claude import can report a skipped tool or a field that Verona
 does not use. The log names a field that Claude Code documents, such as
 `Color`. It shows any other as `Unrecognized` and hides the name, as it
 hides the spelling of a misspelled field, because it could be any text.
+
+The log hides the path of the profile too. Run `verona doctor` with the same
+`-C` and `-c` options to see it. A `layouts.agent` check gives the path of
+each file that Verona skips or imports in part, with the field or the line
+and the reason. It never prints a field's value:
+
+```text
+[warning] layouts.agent: /work/.claude/agents/review.md (skipped: unrecognized field maxTurn could be a misspelled maxTurns)
+[warning] layouts.agent: /work/.claude/agents/tests.md (imported in part: Verona does not use the field color)
+```
+
+A session reads these files before you
+[trust the checkout](configuration.md#workspace-trust), so the checks cover
+them in an untrusted checkout too.
 
 Rejected values and parser messages stay out of the log. A Git warning
 identifies the failed step, such as `head` or `status`. The model sees
@@ -1225,7 +1239,9 @@ that Git information is unavailable. A directory outside a Git repository
 produces no warning.
 
 Automatic discovery reports skipped skills and counts command problems.
-Use `verona commands list` for the detailed command report. A command's
+Use `verona commands list` for the detailed command report. `verona doctor`
+does not check command files. The command report names a
+field in a Claude command file that could be a misspelled limit. A command's
 answer stays separate from the log. The usual log level, `--quiet` and
 `--log-file` also apply to these warnings. Only an eligible development
 terminal can reveal a private path, as described below.

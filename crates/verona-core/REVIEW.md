@@ -104,12 +104,13 @@ conversions to the client protocol.
   [`StopReason::ends_turn`](../verona-provider/src/event.rs) to recognize
   a natural end of turn. Check that a stop sequence and an ordinary end
   take the same path through queued input and [stop hooks](src/hooks.rs).
-- The model sees what holds for each open scope: the contract that
+- The model sees what holds for each open scope: its goal, the contract that
   `scope_finish` checks, and the manuals the scope opened with. A retry and a
   compaction take them out of the context and add them again through
   [`opening`](src/scope_tools/opening.rs), once each and without a grant. A
+  retry states the goal itself, in the message that opens the attempt. A
   new way to rebuild the context does the same, and counts them in its size.
-  ([spec 6.1](../../docs/spec/data-model.md#61-records), #1320)
+  ([spec 6.1](../../docs/spec/data-model.md#61-records), #1320, #1352)
 - `tests/workspace_layout.rs` enforces the dependency rules for the whole
   workspace. A PR that edits it changes a rule, so it updates
   [AGENTS.md](../../AGENTS.md#dependency-direction) in the same PR and says

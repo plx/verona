@@ -563,7 +563,10 @@ fn assemble(
         // The registry supplies rendered diagnostics for `verona commands`.
         // They can contain file contents, even under private disclosure.
         if !diagnostics.is_empty() {
-            verona_log::warn!("command discovery reported problems"; count = diagnostics.len());
+            verona_log::warn!(
+                "command discovery reported problems; run `verona commands list` for details";
+                count = diagnostics.len()
+            );
         }
         builder = builder.with_commands(registry);
     }
