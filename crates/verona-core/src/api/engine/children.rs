@@ -186,13 +186,9 @@ pub(super) struct InitialTask {
 }
 
 impl InitialTask {
-    pub(super) fn loads_deferred_tools(&self) -> bool {
-        let tools = self.verona_child_tools.tools.as_ref();
-        tools.is_none_or(|tools| {
-            [ToolLoad::SEARCH, tool_search::DISPATCH]
-                .iter()
-                .all(|name| tools.contains(*name))
-        })
+    /// The tools that the child is limited to.
+    pub(super) fn tools(&self) -> Option<&BTreeSet<String>> {
+        self.verona_child_tools.tools.as_ref()
     }
 }
 
@@ -545,7 +541,7 @@ pub(crate) fn apply_child_profile(
     setup: &mut crate::r#loop::LoopSetup,
 ) -> Result<(), crate::controls::SettingsError> {
     let task = stored_policy(s)?;
-    if let Some(tools) = task.tools {
+    if let Some(mut tools) = task.tools {
         let registry = Arc::make_mut(&mut setup.tools);
         for name in registry
             .names()
@@ -555,7 +551,20 @@ pub(crate) fn apply_child_profile(
         {
             registry.unregister(&name);
         }
+        // A listed tool can be deferred. The child can then load it, even if its
+        // list leaves out the tools for that. They reach only the definitions
+        // that stay deferred, so no tool that the list leaves out (#1330).
+        let deferred = setup.preamble.deferred_tools().definitions();
+        if deferred.iter().any(|tool| tools.contains(&tool.name)) {
+            let loaders = [ToolLoad::SEARCH, tool_search::DISPATCH];
+            let installed = |name: &&str| tool_search::installed(&setup.preamble.base, name);
+            tools.extend(loaders.into_iter().filter(installed).map(str::to_owned));
+        }
         setup.preamble.retain_tools(|name| tools.contains(name));
+        // A recorded preamble keeps its bytes.
+        if s.epoch().is_none() {
+            setup.preamble.retain_guidance();
+        }
     }
     if let Some(profile) = task.profile
         && s.epoch().is_none()
