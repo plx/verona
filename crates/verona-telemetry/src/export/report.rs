@@ -23,6 +23,7 @@ use verona_log::{
     Loggable, RenderResult, Visible,
     policy::{Public, Rules},
 };
+use verona_provider::http::is_refused;
 
 /// The shortest time between two warnings from one exporter.
 const WARNING_INTERVAL: Duration = Duration::from_mins(10);
@@ -59,18 +60,6 @@ impl ExportFailure {
             Some(_) | None => Self::Other,
         }
     }
-}
-
-/// Whether the operating system refused the connection.
-fn is_refused(error: &reqwest::Error) -> bool {
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        if let Some(error) = error.downcast_ref::<io::Error>() {
-            return error.kind() == io::ErrorKind::ConnectionRefused;
-        }
-        cause = error.source();
-    }
-    false
 }
 
 impl Loggable for ExportFailure {
