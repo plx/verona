@@ -31,8 +31,10 @@
 //!   declared for two targets and named under one of them.
 //! - Any path that starts with the name counts, so a module or an import of
 //!   the same name can hide an unused entry.
-//! - `#[cfg(test)]` on an expression counts as test code only on a whole
-//!   statement, and a `cfg` inside a macro's arguments does not count.
+//! - `#[cfg(test)]` inside a function counts as test code on an item, a
+//!   `let`, a match arm, a struct's field and a statement that is a block, an
+//!   `if`, or a macro, function or method call. It does not count on another
+//!   expression, on a parameter or inside a macro's arguments.
 //! - The separate projects under `crates/` are not members, so the rule does
 //!   not read their manifests.
 //! - A path in a string, as in `#[serde(with = "..")]`, and a doctest do not
@@ -136,21 +138,25 @@ pub(crate) fn check(facts: &Facts, out: &mut Vec<Finding>) {
         if ok {
             continue;
         }
-        let other = if named(Area::Production) {
-            Some(("production code", "[dependencies]"))
+        // Test code can use a `[dependencies]` entry, so it needs one of its
+        // own only when production code does not name the crate.
+        let mut users = Vec::new();
+        if named(Area::Production) {
+            users.push("[dependencies] for production code");
         } else if named(Area::Test) {
-            Some(("test code", "[dev-dependencies]"))
-        } else if named(Area::Build) {
-            Some(("the build script", "[build-dependencies]"))
+            users.push("[dev-dependencies] for test code");
+        }
+        if named(Area::Build) {
+            users.push("[build-dependencies] for the build script");
+        }
+        let fix = if users.is_empty() {
+            "remove the entry".to_owned()
         } else {
-            None
+            format!(
+                "declare it in {}, and remove this entry",
+                users.join(" and in ")
+            )
         };
-        let fix = other.map_or_else(
-            || "remove the entry".to_owned(),
-            |(user, section)| {
-                format!("only {user} names it: declare it in {section} and remove this entry")
-            },
-        );
         out.push(Finding {
             rule: "R12.unnamed",
             path: dep.manifest.clone(),
@@ -229,6 +235,11 @@ mod tests {
                 Some("[dev-dependencies]"),
             ),
             (None, vec![(Build, USE)], Some("[build-dependencies]")),
+            (
+                None,
+                vec![(Build, USE), (Test, USE)],
+                Some("[dev-dependencies] for test code and in [build-dependencies] for the build"),
+            ),
             (Some("dev"), vec![(Test, USE)], None),
             (Some("dev"), vec![(Production, TEST_USE)], None),
             (Some("dev"), vec![(Production, USE)], None),

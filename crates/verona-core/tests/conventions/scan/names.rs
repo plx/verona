@@ -244,7 +244,8 @@ fn names_a_crate(trees: &[TokenTree], at: usize) -> bool {
 /// can stand in front of a path.
 fn is_segment(ident: &Ident) -> bool {
     ![
-        "as", "dyn", "for", "impl", "in", "mut", "return", "use", "where",
+        "as", "break", "const", "dyn", "for", "if", "impl", "in", "let", "match", "mut", "return",
+        "use", "where", "while",
     ]
     .iter()
     .any(|keyword| ident == keyword)
@@ -291,6 +292,9 @@ mod tests {
             "fn f() { go!(a, dep::X); }",
             "fn f() { go!(a => ::dep::X); }",
             "fn f() { go!({ dep::from_str::<X>(a) }); }",
+            "fn f() { go!(if ::dep::ok() { 1 } else { 2 }); }",
+            "fn f() { go!(match ::dep::get() { _ => 1 }); }",
+            "fn f() { go!({ while let ::dep::X(a) = b {} }); }",
             "go! { use dep; }",
             "go! { use dep as other; }",
             "go! { extern crate dep; }",
