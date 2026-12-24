@@ -100,6 +100,10 @@ const REVIEWED: &[Reviewed] = &[
     (
         "proptest! takes synchronous test functions, so #[tokio::test] cannot apply",
         &[
+            (
+                "crates/verona-core/src/checkpoints/tests/hidden.rs",
+                "test fn a_checkpoint_and_the_file_tools_agree_on_every_path",
+            ),
             ("crates/verona-core/src/compaction/focus.rs", "test file"),
             ("crates/verona-core/src/decisions/tests.rs", "test file"),
             (
