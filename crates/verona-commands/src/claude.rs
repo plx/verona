@@ -26,8 +26,9 @@ pub struct Sources {
     /// The Verona tools that the host registers. A deny-list without an
     /// allow-list allows these and [`Self::engine_tools`], except the denied ones.
     pub tools: BTreeSet<String>,
-    /// The tools that the engine adds itself. Claude Code has no name of its
-    /// own for most of them, so a deny-list can also use their Verona names (#1328).
+    /// The tools that the engine adds itself. The importer maps a Claude Code
+    /// name, `Agent`, only to the child tools, so a deny-list can also use the
+    /// Verona names of these tools (#1328).
     pub engine_tools: BTreeSet<String>,
     /// Claude model aliases that this host can resolve to concrete models.
     pub models: BTreeMap<String, ModelPin>,
