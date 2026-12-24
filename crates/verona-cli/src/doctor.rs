@@ -19,6 +19,7 @@ use verona_config::{
     load::{Config, ConfigError, WarningKind},
     paths::StorageLayout,
     personal::ProjectIdentity,
+    schema::PERMISSIONS,
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
@@ -27,6 +28,7 @@ use verona_roles::{
     config::{RolesConfig, load_roles},
     resolve::Resolver,
 };
+use verona_skills::grants::{Policy, SkillGrantsError};
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
 use verona_types::{ByteSize, ProviderId, error::ErrorChain, escape::Escaped};
 
@@ -360,6 +362,30 @@ fn check_permissions(report: &mut Report, config: &Config, host: &Config, cwd: &
     }
 }
 
+/// Reads the skill allowances as a session does when it starts (#1429).
+///
+/// The report leaves out the reason, because it can quote a path or a rule.
+/// `verona config validate` prints it.
+fn check_skill_grants(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
+    let Err(err) = Policy::from_config(config, &settings::config_root(cwd)) else {
+        return;
+    };
+    let (key, at) = match err {
+        SkillGrantsError::Config(ConfigError::Invalid { key, at, .. }) => (key, at),
+        SkillGrantsError::Config(_) | SkillGrantsError::Path | SkillGrantsError::Rules(_) => {
+            let key = PERMISSIONS.key(["skill_grants"]);
+            // A checkout can set the key too, but a session ignores it there.
+            let at = host.locate(&key);
+            (key, at)
+        }
+    };
+    report.failed(
+        "permissions.skill_grants",
+        invalid_setting(&key, at),
+        "Give each entry its own absolute manifest path without '..' and an allow list of supported rules. Run verona config validate for the reason.",
+    );
+}
+
 fn check_config(
     report: &mut Report,
     config: &Config,
@@ -397,6 +423,7 @@ fn check_config(
         }
     }
     check_permissions(report, config, host, cwd);
+    check_skill_grants(report, config, host, cwd);
     let roles = match load_roles(config) {
         Ok(roles) => Some(roles),
         Err(err) => {

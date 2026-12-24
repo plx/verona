@@ -70,7 +70,8 @@ settings, and what it runs and serves.
   without a sandbox, even if login capture is off.
   `Checkout::load` (`src/run/setup.rs`), `config validate` and `doctor` check
   the permission rules with `settings::validate_permissions`. A session gets
-  the rules that it returns, with the directories that it used.
+  the rules that it returns, with the directories that it used. All three read
+  the skill allowances with `verona_skills::grants::Policy::from_config`.
   `check_credentials` takes the variable name from `BuiltinProvider::base_url_var`.
   Startup and `doctor` find the instruction files of a new session with
   `settings::start_instructions` and the settings from `settings::reads`, so

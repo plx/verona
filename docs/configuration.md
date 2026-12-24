@@ -842,7 +842,10 @@ frontmatter](https://agentskills.io/specification), for example
 unchanged. Separate rules with spaces or commas outside parentheses. Rules
 must match after parsing, including argument patterns. An unsupported rule
 in the skill prevents the entire request from taking effect. Use
-`verona config validate` to check your own tables.
+`verona config validate` to check your own tables. With an invalid table,
+no session starts. `verona doctor` then reports a failed
+`permissions.skill_grants` check. It names the file and the line where the
+list starts, and leaves out the values.
 
 The table applies to the selected manifest at that path. Project and local
 files cannot authorize a grant. A skill in a checkout also requires

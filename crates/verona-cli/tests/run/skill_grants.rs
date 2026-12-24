@@ -4,7 +4,7 @@ use super::{
     AtomicUsize, Fixture, Mock, MockServer, Ordering, ResponseTemplate, Value, calls, fixture,
     json, method, response, thinking_first, tool_result,
 };
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{fs, path::PathBuf, process::Stdio, sync::Arc};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_model::{
     control::{Grant, GrantScope},
@@ -108,11 +108,16 @@ fn grants_in(f: &Fixture) -> Vec<(Grant, bool)> {
         .collect()
 }
 
+/// `verona run`, `config validate` and `doctor` read the same tables (#1429).
 #[tokio::test]
-async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
+async fn each_command_rejects_ambiguous_or_unsupported_host_approvals() {
     let f = fixture();
     let config = grants(&f, REQUESTS, true);
-    let server = provider(Vec::new()).await;
+    // A session ignores this table, so no command may blame it.
+    let checkout = f.root.join(".verona/config.toml");
+    fs::write(checkout, "permissions.skill_grants=[{manifest='x'}]").unwrap();
+    // Only the accepted table lets a run reach the model.
+    let server = provider(vec![response()]).await;
     let paths = "permissions.skill_grants requires unique absolute manifest paths without '..'";
     for (entry, error) in [
         (
@@ -133,7 +138,8 @@ async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
             Some(paths),
         ),
     ] {
-        fs::write(&config, format!("[[permissions.skill_grants]]\n{entry}\n")).unwrap();
+        let text = format!("# Host settings\n[[permissions.skill_grants]]\n{entry}\n");
+        fs::write(&config, text).unwrap();
         let out = f
             .subcommand(&server.uri(), "config")
             .args(["validate", "--json"])
@@ -146,6 +152,50 @@ async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
         if let Some(error) = error {
             assert!(body["error"].as_str().unwrap().contains(error), "{body}");
         }
+
+        let run = f
+            .command(&server.uri())
+            .arg("Go")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(run.status.success(), error.is_none(), "{entry}: {run:?}");
+        if let Some(error) = error {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(stderr.contains(error), "{stderr}");
+        }
+
+        let doctor = f
+            .subcommand(&server.uri(), "doctor")
+            .arg("--json")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            doctor.status.code(),
+            Some(i32::from(error.is_some())),
+            "{entry}: {doctor:?}"
+        );
+        let body: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        let failed: Vec<_> = body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|check| check["status"] == "failed")
+            .map(|check| (&check["name"], &check["message"]))
+            .collect();
+        let expected = error.map(|_| {
+            let message = format!(
+                "Invalid value for permissions.skill_grants at {}:2:15 (user layer).",
+                config.display()
+            );
+            (json!("permissions.skill_grants"), json!(message))
+        });
+        assert_eq!(
+            failed,
+            expected.iter().map(|(n, m)| (n, m)).collect::<Vec<_>>()
+        );
     }
 }
 
