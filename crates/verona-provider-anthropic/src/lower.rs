@@ -159,9 +159,9 @@ pub struct ModelRules {
 }
 
 impl ModelRules {
-    /// The rules for `model` from its catalog entry, matched on its base id:
-    /// a cloud prefix such as `us.anthropic.`, a `@` or `:` version, a `-v1`
-    /// suffix and a date suffix are ignored.
+    /// The rules for `model` from its catalog entry, matched on the base id
+    /// that [`base_model_id`] returns. [`ModelIdParts`](verona_types::ModelIdParts)
+    /// lists the prefixes and suffixes that a base id leaves out.
     #[must_use]
     pub fn for_model(model: &str) -> Self {
         ModelCapabilities::for_model(model).map_or_else(Self::default, |model| Self {
