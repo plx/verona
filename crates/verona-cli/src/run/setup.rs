@@ -30,7 +30,7 @@ use verona_core::{
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
-use verona_instructions::{InstructionLoader, InstructionSnapshot};
+use verona_instructions::{InstructionLoad, InstructionLoader};
 use verona_model::{
     id::SessionId,
     session::{ProjectBasis, SessionProjectAssigned},
@@ -553,6 +553,7 @@ fn assemble(
         file_tracker: Some(files),
         diagnostics,
         visibility,
+        instructions: prompts.later_instructions.clone(),
         secrets,
         rules,
         ..permission_settings(&config, &host, &cwd, &layout)?
@@ -817,11 +818,11 @@ fn report_config_warnings(config: &verona_config::load::Config) {
 ///
 /// The reason for a skip is free text that can hold a path, so it is private
 /// like the path. `verona doctor` prints both.
-fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> {
+fn load_instructions(loader: &InstructionLoader) -> Result<InstructionLoad> {
     static SKIPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static CUT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    let snapshot = loader.load()?;
-    for file in &snapshot.skipped {
+    let load = loader.load_at_start()?;
+    for file in &load.snapshot.skipped {
         // The snapshot has one record for each attempt to load a file, such
         // as finding it and then importing it.
         if first_report(&SKIPPED, file.path.clone()) {
@@ -833,7 +834,7 @@ fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> 
             );
         }
     }
-    for file in snapshot.files.iter().filter(|file| file.truncated) {
+    for file in load.snapshot.files.iter().filter(|file| file.truncated) {
         if first_report(&CUT, file.path.clone()) {
             verona_log::warn!(
                 "cut an instruction file at the size cap; run `verona doctor` for details";
@@ -844,7 +845,7 @@ fn load_instructions(loader: &InstructionLoader) -> Result<InstructionSnapshot> 
             );
         }
     }
-    Ok(snapshot)
+    Ok(load)
 }
 
 /// Why a recorded session cannot be resumed here, whatever its model.
@@ -1080,7 +1081,10 @@ struct Prompts {
     environment: EnvironmentFacts,
     store: Arc<ProjectStore>,
     skills: Discovery,
-    instructions: String,
+    instructions: Arc<InstructionLoad>,
+    /// Finds the instruction files for the directories that a session reaches
+    /// later, unless a setting turns that off.
+    later_instructions: Option<InstructionLoader>,
     editing: EditPolicy,
     web_search: Option<verona_tools_web::search::Registration>,
 }
@@ -1102,6 +1106,7 @@ impl Prompts {
             git: git_state(cwd),
         };
         let homes = settings::harness_homes();
+        let nested = instructions.nested;
         let loader = settings::instruction_loader(cwd, layout, instructions, homes.clone());
         let skills =
             crate::skills::discover(layout, &loader.plan()?, &homes, &loader.harness_layouts()?);
@@ -1122,7 +1127,8 @@ impl Prompts {
             environment,
             store,
             skills,
-            instructions: load_instructions(&loader)?.text,
+            instructions: Arc::new(load_instructions(&loader)?),
+            later_instructions: nested.then_some(loader),
             editing: config.section(&EDITING)?.unwrap_or_default(),
             web_search,
         })
@@ -1217,12 +1223,7 @@ impl Prompts {
             &self.skills,
             verona_skills::snapshot::DEFAULT_LISTING_BYTES,
         )?;
-        if !self.instructions.is_empty() {
-            preamble.push_system(SystemBlock::new(
-                PreambleSource::Block("project-instructions"),
-                self.instructions.clone(),
-            ));
-        }
+        preamble.set_instructions(self.instructions.clone());
         preamble.set_editing(Some(self.editing.clone()));
         preamble.set_web_search(self.web_search);
         Ok(preamble)

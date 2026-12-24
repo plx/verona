@@ -299,6 +299,7 @@ impl AgentLoop {
         let (result, end, reports) = outcome;
         if matches!(end, End::Known) {
             self.observe_local_file(op.call, &result);
+            self.note_reached(op, &result);
             effects.edited |= crate::checks::changed_file(op.call, &result);
         }
         // A data-heavy script gets the whole redacted result, even when
