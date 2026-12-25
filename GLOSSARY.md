@@ -1091,6 +1091,7 @@ by line, so every row keeps this format:
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
 | Name of an ignore file that the settings list | `IgnoreFileName` | `crates/verona-types/src/ignore_file.rs` |  | 1 to 64 ASCII letters, digits, `.`, `_` and `-`, except `.` and `..`, such as `.veronaignore` |  |
 | Patterns in one ignore file | `IgnorePatterns` | `crates/verona-config/src/ignore_patterns.rs` |  | in memory only |  |
+| Way to read the lines of an ignore file, as the `ignore` crate or as Git | `Reading` | `crates/verona-config/src/ignore_patterns.rs` |  | in memory only |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Id of a Git object | `GitOid` | `crates/verona-checkpoint/src/oid.rs` |  | 40 or 64 lowercase hex digits |  |

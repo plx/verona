@@ -207,6 +207,23 @@ pattern brings none of it back. With `secrets/` and `!*.md`, `secrets/notes.md`
 stays excluded. To bring some files back, exclude what is in the directory and
 not the directory: `secrets/*` and `!secrets/*.md`.
 
+Braces have two readings, and each one excludes files. `{a,b}.env` excludes
+`a.env` and `b.env`. It also excludes a file with the name `{a,b}.env`, which is
+the only one that the pattern names in Git. To exclude that file alone, put a
+backslash before each brace: `\{a,b\}.env`. A brace without a partner, as in
+`key{`, stands for itself.
+
+A `!` pattern brings a file back only when the file is not excluded in either
+reading. With `*.md` and `!{a,b}.md`, `a.md` stays excluded, as in Git. Write
+`!a.md` and `!b.md` instead. With `*.{pem,key}` and `!public.{pem,key}`,
+`public.pem` comes back.
+
+A few rarer patterns have two readings as well, because Verona used to read them
+in another way than Git: a class with a backslash, such as `[\]]`, a class with a
+name and a range, such as `[[:digit:]-a]`, and `**` next to other text or a third
+`*`, such as `logs**/old` or `***/old`. There, too, a file is excluded when either
+reading excludes it.
+
 On macOS and Windows, the patterns in the files that either list names ignore
 letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 `secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
@@ -217,8 +234,8 @@ For the paths that the model names, the name on the disk counts too, in case
 the disk takes yet another spelling for it.
 
 A file checkpoint from an earlier version can hold files that are excluded now.
-For those versions, case always counted, or a `!` pattern could bring back a
-file in an excluded directory. A restore
+For those versions, case always counted, a `!` pattern could bring back a file in
+an excluded directory, or Git's reading of a pattern did not count. A restore
 [leaves such files alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid

@@ -45,6 +45,11 @@ Shared terms and the Types table are in the
   replacing it. `Config::get` still returns the highest layer's value alone.
   `IgnorePatterns` (`crates/verona-config/src/ignore_patterns.rs`) matches the
   lines of one such file for both crates.
+- **Reading** (of an ignore file): `Reading`
+  (`crates/verona-config/src/ignore_patterns.rs`), one of the two ways to
+  understand its lines, as the `ignore` crate does or as Git does. `{a,b}` is
+  `a` or `b` for the crate and a name with braces for Git. A path is excluded
+  when either reading excludes it.
 - **Profile**: a table under `[profiles.<name>]` that a layer applies after
   its own keys. A `profile=<name>` flag, `Loader::profile` or
   `VERONA_PROFILE` selects it, in that order of precedence

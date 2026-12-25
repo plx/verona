@@ -21,6 +21,12 @@
 //! the disk, and it applies its own `core.ignoreCase` to the patterns in
 //! `.gitignore`. Case always counts for `.worktreeinclude`.
 //!
+//! Where the `ignore` crate and Git read a line differently, as in
+//! `{a,b}.env`, a path is left out when either reading excludes it (#1475). Only
+//! the crate's reading counts for `.worktreeinclude`, as before. Its lines keep
+//! nothing away, and a checkpoint that covers a file must go on covering it to
+//! be restored.
+//!
 //! An excluded directory excludes everything below it, whatever a `!` line says
 //! about something in it, as for Git and the file tools (#1373). The tools get
 //! there by reading the ignore file of each directory on the way down. Here
@@ -40,7 +46,7 @@ use std::{
     path::Path,
 };
 
-use verona_config::ignore_patterns::{IgnorePatterns, ignores_case_in};
+use verona_config::ignore_patterns::{IgnorePatterns, Reading, ignores_case_in};
 use verona_types::{IgnoreFileName, layout::GIT_MARKER};
 
 use super::{
@@ -79,7 +85,7 @@ impl GitCheckpoints {
                     // took every file there. A checkpoint that holds one still
                     // restores it.
                     target.is_some_and(|files| files.contains_key(&path))
-                        && include.excludes(Path::new(""), true) == Some(true)
+                        && include.excludes(Path::new(""), true, Reading::Crate) == Some(true)
                 });
                 if included {
                     paths.insert(path);
@@ -196,15 +202,22 @@ impl GitCheckpoints {
 pub(super) struct Exclusions(Vec<IgnorePatterns>);
 
 impl Exclusions {
-    /// Whether any one file excludes `path` or a directory above it.
+    /// Whether any one file excludes `path` or a directory above it, in any
+    /// reading of its lines.
     pub(super) fn exclude(&self, path: &Path) -> bool {
-        self.0
-            .iter()
-            .any(|file| names(path).any(|(name, is_dir)| file.excludes(name, is_dir) == Some(true)))
+        let excludes = |file: &IgnorePatterns, reading| {
+            names(path).any(|(name, is_dir)| file.excludes(name, is_dir, reading) == Some(true))
+        };
+        self.0.iter().any(|file| {
+            Reading::ALL
+                .into_iter()
+                .any(|reading| excludes(file, reading))
+        })
     }
 
-    /// Whether they excluded `path` before #1373, when a `!` line for a file
-    /// brought it back from an excluded directory.
+    /// Whether they excluded `path` in every earlier version. Before #1373 a `!`
+    /// line for a file brought it back from an excluded directory, and before
+    /// #1475 only the `ignore` crate's reading of a line counted.
     pub(super) fn excluded_before(&self, path: &Path) -> bool {
         let excludes = |file| deepest_match(file, path) == Some(true);
         self.0.iter().any(excludes)
@@ -235,9 +248,10 @@ fn patterns(
 }
 
 /// What the deepest name of the file `path` with a match says, its own first
-/// and then those of the directories above it. `None` when nothing matches.
+/// and then those of the directories above it, with the lines as the `ignore`
+/// crate reads them. `None` when nothing matches.
 fn deepest_match(patterns: &IgnorePatterns, path: &Path) -> Option<bool> {
-    names(path).find_map(|(name, is_dir)| patterns.excludes(name, is_dir))
+    names(path).find_map(|(name, is_dir)| patterns.excludes(name, is_dir, Reading::Crate))
 }
 
 /// The file `path`, relative to the root, and the directories above it from the

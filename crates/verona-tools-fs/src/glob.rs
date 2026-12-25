@@ -959,6 +959,24 @@ pub(crate) mod tests {
         assert_eq!(result.structured.expect("structured")["excluded"], 0);
     }
 
+    /// The walk reads an ignore file with the `ignore` crate, too, which cannot
+    /// use each line (#1475). The listing says nothing about that.
+    #[tokio::test]
+    async fn a_listing_leaves_out_names_with_braces_and_quotes_no_pattern() {
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "hidden{\nsecret{1}.txt\n!shown.log\n");
+        repo.write(".ignore", "*.log\n");
+        for name in ["hidden{", "secret{1}.txt", "secret1.txt", "shown.log", "x"] {
+            repo.write(name, "x\n");
+        }
+        let result = glob(repo.path(), json!({"pattern": "*"})).await;
+        assert_eq!(paths(&result), ["shown.log", "x"]);
+        assert_eq!(
+            result.joined_text(),
+            "shown.log\nx\n\n[Left out 3 entries that a .veronaignore file excludes.]"
+        );
+    }
+
     #[tokio::test]
     async fn path_scopes_the_search_and_results_stay_workspace_relative() {
         let repo = sample_repo();

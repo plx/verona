@@ -64,6 +64,12 @@ With `secrets/` and `!*.md`, `secrets/notes.md` is left out. In
 `!build/cache/` include `build` without its cache. A pattern for directories,
 such as `*/`, never matches the workspace root in either file.
 
+An ignore file has
+[two readings of braces](../../docs/configuration.md#ignore-files), and a file is
+left out when either one excludes it. `{a,b}.env` leaves out `a.env` and `b.env`,
+and also a file with the name `{a,b}.env`. In `.worktreeinclude`, `{a,b}.env`
+includes only `a.env` and `b.env`, and `\{a,b\}.env` the file with the braces.
+
 The patterns in an ignore file ignore letter case
 [where those of the file tools do](../../docs/configuration.md#ignore-files):
 on macOS and Windows, and in a workspace on a disk that ignores case. So
@@ -125,7 +131,7 @@ It does the same for directories. Three things follow:
 
 On a disk that keeps case apart, two such names are two files.
 
-Checkpoints from earlier versions can hold files that are excluded now, for two
+Checkpoints from earlier versions can hold files that are excluded now, for three
 reasons:
 
 - Case counted on every system. On macOS and Windows, such a checkpoint can
@@ -133,6 +139,9 @@ reasons:
 - A `!` pattern brought a file back from an excluded directory. Such a
   checkpoint can hold `secrets/notes.md` although `.veronaignore` has `secrets/`
   and `!*.md`.
+- Braces had one reading. Such a checkpoint can hold a file with the name
+  `secret{1}.txt` although that is in `.veronaignore`, or `a.md` although the
+  patterns are `*.md` and `!{a,b}.md`.
 
 Such a checkpoint still restores. A file that one of these versions would have
 captured stays as it is: `restore` neither replaces nor recreates it, and

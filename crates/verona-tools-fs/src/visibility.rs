@@ -33,6 +33,9 @@
 //!   link among them, so it can show a link that leads to a hidden file.
 //! - A name is judged by the rules of the deepest root that contains it. One
 //!   in no root is left to path protection.
+//! - A line that the `ignore` crate and Git read differently, such as
+//!   `{a,b}.env`, counts in both readings (#1475). A path is hidden when either
+//!   reading of the files hides it. [`IgnorePatterns`] has the rules.
 //! - A pattern, also one that starts with `!`, matches whatever the case and
 //!   the Unicode composition where the file system ignores case (#1296). That
 //!   is on macOS and Windows ([`NormalizedPath::HOST_IGNORES_CASE`]), and
@@ -98,7 +101,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ::ignore::{DirEntry, WalkBuilder};
-use verona_config::ignore_patterns::{IgnorePatterns, ignores_case_in};
+use verona_config::ignore_patterns::{IgnorePatterns, Reading, ignores_case_in};
 use verona_exec::env::{Environment, FileKind, Roots};
 use verona_tools::result::ToolError;
 use verona_types::layout::GIT_MARKER;
@@ -821,21 +824,21 @@ impl Matcher {
         }
     }
 
-    /// Is an error when `patterns` exclude `path`.
+    /// Is an error when `patterns` exclude `path` in any reading of them.
     fn check(&self, patterns: &Patterns, path: &Path, is_dir: bool) -> Result<(), Closed> {
-        for layer in patterns.layers() {
-            let root = if layer.is_above_root {
-                &self.real_root
-            } else {
-                &self.root
-            };
-            if let Some(hides) = layer.patterns.excludes(&root.join(path), is_dir) {
-                return if hides {
-                    let by = layer.file.clone();
-                    Err(Closed::Hidden { by })
+        for reading in Reading::ALL {
+            // The deepest file with a pattern for the path decides.
+            let found = patterns.layers().find_map(|layer| {
+                let root = if layer.is_above_root {
+                    &self.real_root
                 } else {
-                    Ok(())
+                    &self.root
                 };
+                let hides = layer.patterns.excludes(&root.join(path), is_dir, reading)?;
+                Some(hides.then(|| layer.file.clone()))
+            });
+            if let Some(Some(by)) = found {
+                return Err(Closed::Hidden { by });
             }
         }
         Ok(())
@@ -1398,7 +1401,7 @@ pub(crate) mod tests {
         repo.write("ws/vault/open.md", "x\n");
         repo.write("ws/docs/.veronaignore", "!a.key\nnotes.md\n");
         repo.write("ws/docs/.other", "both.md\n");
-        repo.write("ws/bad/.veronaignore", "{one,two\n");
+        repo.write("ws/bad/.veronaignore", "[z-a]\n");
         repo.write(".veronaignore", "above.md\n");
         let base = repo.path().canonicalize().expect("a resolved directory");
         let root = base.join("ws");
@@ -2038,6 +2041,93 @@ pub(crate) mod tests {
         }
     }
 
+    /// The `ignore` crate and Git read some lines differently, and what either
+    /// one hides is hidden (#1475). A `!` line shows a path only when it is
+    /// shown in both readings.
+    #[tokio::test]
+    async fn a_path_is_hidden_when_either_reading_of_a_line_hides_it() {
+        let repo = Workspace::new();
+        repo.write(
+            ".veronaignore",
+            "secret{1}.txt\n{a,b}.env\n*.{pem,key}\n*.md\n!{a,b}.md\nopen{\n[\\]]x\n{\u{c9},b}.log\n",
+        );
+        repo.write(
+            "sub/.veronaignore",
+            "!*.{pem,key}\n!a.env\n!c.md\nold**/x\n",
+        );
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let root = env.roots().primary();
+        for ignores_case in [false, true] {
+            let filter = PathVisibility::default().case_insensitive(ignores_case);
+            let walk = filter.walk(&env, root, ".").await.expect("may walk");
+            let mut cases = vec![
+                ("secret{1}.txt", true),
+                ("secret1.txt", true),
+                ("secret2.txt", false),
+                ("sub/{a,b}.env", true),
+                ("b.env", true),
+                ("c.env", false),
+                ("{a,b}.env/file", true),
+                ("server.key", true),
+                ("server.{pem,key}", true),
+                // `*.md` hides the first one in Git, and the second one in the
+                // crate.
+                ("a.md", true),
+                ("{a,b}.md", true),
+                // A line that is only good for Git.
+                ("open{", true),
+                ("open", false),
+                ("]x", true),
+                // A deeper file takes back in both readings what it names.
+                ("sub/server.key", false),
+                ("sub/server.{pem,key}", false),
+                ("sub/a.env", false),
+                ("sub/c.md", false),
+                ("sub/a.md", true),
+                ("sub/old/deep/x", true),
+                ("sub/old/deep/y", false),
+                ("\u{c9}.log", true),
+                ("{\u{c9},b}.log", true),
+                ("e\u{301}.txt", false),
+            ];
+            if ignores_case {
+                cases.extend([
+                    ("SECRET{1}.TXT", true),
+                    ("SECRET1.TXT", true),
+                    ("sub/SERVER.{PEM,KEY}", false),
+                    ("OPEN{", true),
+                    ("e\u{301}.LOG", true),
+                    ("{e\u{301},B}.LOG", true),
+                ]);
+            }
+            for (path, hidden) in cases {
+                let found = exclusion(&filter, &env, path, false).await;
+                assert_eq!(found.is_some(), hidden, "{path}, {ignores_case}: {found:?}");
+                assert_eq!(walk.hides(&root.join(path), false), hidden, "{path}");
+            }
+        }
+    }
+
+    /// Before #1475 an ignore file with a single brace was unreadable, and all
+    /// that it could hide was refused.
+    #[tokio::test]
+    async fn a_line_with_a_single_brace_hides_the_name_with_the_brace() {
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "classified/{a\n");
+        repo.write("classified/{a", "x\n");
+        repo.write("classified/b", "x\n");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let filter = PathVisibility::default();
+        let path = "classified/{a";
+        let refused = refusal(&filter, &env, path, false, AgentAccess::Read).await;
+        let refused = refused.expect("refused");
+        let reason = "`classified/{a` is excluded by a .veronaignore file, ";
+        assert!(refused.contains(reason), "{refused}");
+        let path = "classified/b";
+        let shown = refusal(&filter, &env, path, false, AgentAccess::Read).await;
+        assert_eq!(shown, None);
+    }
+
     /// The ignore file in a hidden directory is not named under another
     /// spelling of the directory either.
     #[tokio::test]
@@ -2087,7 +2177,7 @@ pub(crate) mod tests {
                 fs::write(file, b"unrelated\ncaf\xe9/\nkey.txt\n").expect("write");
             }),
             ("line 2 is not a valid pattern", |file| {
-                fs::write(file, "unrelated\nclassified/{a,b\nkey.txt\n").expect("write");
+                fs::write(file, "unrelated\nclassified/[b-a]\nkey.txt\n").expect("write");
             }),
         ]
     };
