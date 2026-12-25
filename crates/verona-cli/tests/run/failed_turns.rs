@@ -1,5 +1,5 @@
 //! A turn that fails outside of a model request tells its caller why, once
-//! (#1440).
+//! (#1440). It keeps its exit code if nobody reads the reason (#1479).
 use super::*;
 
 /// The prompt of the turn that breaks the output contract. The model repeats it
@@ -90,4 +90,33 @@ async fn a_run_prints_the_error_of_a_failed_turn_once_with_its_details() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_failed_turn_keeps_its_exit_code_and_result_if_nobody_reads_standard_error() {
+    let server = provider().await;
+    let fixture = Fixture::new();
+    let mut run = fixture.command(&server.uri());
+    let output = notices::without_a_reader(run.args(["-o", "json", "Fail."])).await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let first: Value = serde_json::from_slice(&output.stdout).expect("one JSON result");
+    assert_eq!(first["status"], "failed");
+    assert!(first["error"].to_string().contains(REFUSAL), "{first}");
+
+    for (format, reports) in [("text", 0), ("stream-json", 1)] {
+        let mut run = fixture.command(&server.uri());
+        let output = notices::without_a_reader(run.args(["-o", format, "Fail."])).await;
+        assert_eq!(output.status.code(), Some(1), "{format}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8");
+        assert_eq!(stdout.matches(REFUSAL).count(), reports, "{stdout}");
+    }
+
+    let session = first["session"].as_str().expect("session ID");
+    let mut resume = fixture.subcommand(&server.uri(), "sessions");
+    resume.args(["resume", session, "--prompt", "Fail.", "--json"]);
+    let output = notices::without_a_reader(&mut resume).await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let resumed: Value = serde_json::from_slice(&output.stdout).expect("one JSON result");
+    assert_eq!(resumed["session"], first["session"]);
+    assert_eq!(resumed["status"], "failed");
 }

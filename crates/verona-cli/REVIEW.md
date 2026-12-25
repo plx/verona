@@ -61,9 +61,14 @@ settings, and what it runs and serves.
   with `tests/fixtures/hostile.rs`, as text and as JSON.
 - In the text and JSON formats, `render_event` (`src/run.rs`) prints each
   notice, live or recorded, on standard error and never on standard output.
-  It must not panic if nobody reads standard error. A run that ends with the
-  text of a notice that it printed does not print it again
-  ([tests](tests/run/notices.rs)).
+  A run that ends with the text of a notice that it printed does not print it
+  again ([tests](tests/run/notices.rs)).
+- A command keeps its exit code and its output if nobody reads standard error.
+  `tell` (`src/output.rs`) writes a message there and ignores a failure.
+  `eprintln!` would panic. `clippy::print_stderr` rejects it, and nothing in
+  `src` needs an exception. Only text that the command cannot do without, such
+  as the question of `verona trust` or the report of `decision-import export`,
+  ends it with an error ([tests](tests/exit_codes.rs)).
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes
