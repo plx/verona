@@ -12,14 +12,18 @@ use super::*;
 /// The names are few, so that patterns match them often. They differ in more
 /// than case, because some disks take two such names for one file.
 fn paths() -> impl Strategy<Value = Vec<String>> {
-    let name = prop::sample::select(vec!["a", "ab", "b", "a.md", "b.md"]);
+    let name = prop::sample::select(vec![
+        "a", "ab", "b", "a.md", "b.md", "{a,b}", "{a,b}.md", "{a",
+    ]);
     let path = prop::collection::vec(name, 1..=4).prop_map(|names| names.join("/"));
     prop::collection::vec(path, 1..12)
 }
 
 fn patterns() -> impl Strategy<Value = Vec<String>> {
     let name = prop::sample::select(vec![
-        "a", "A", "ab", "b", "a.md", "*.md", "*.MD", "*", "**", "a*", "?", "[ab]",
+        "a", "A", "ab", "b", "a.md", "*.md", "*.MD", "*", "**", "a*", "?", "[ab]", "a**",
+        // The `ignore` crate and Git read these differently (#1475).
+        "{a,b}", "{A,b}.md", "*.{md,b}", "{a", "[!\\-]*",
     ]);
     let pattern = (
         prop::sample::select(vec!["", "!"]),
