@@ -51,7 +51,10 @@ use verona_provider::request::{PreambleSource, SystemBlock};
 use verona_roles::resolve::Resolution;
 use verona_skills::discover::Discovery;
 use verona_store::{
-    catalog::ModelIndexer, journal::JournalError, layout::ProjectStore, objects::ObjectStore,
+    catalog::ModelIndexer,
+    journal::JournalError,
+    layout::{LayoutError, ProjectStore, catalog_file},
+    objects::ObjectStore,
 };
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
 use verona_tools::{
@@ -186,7 +189,7 @@ impl ServerEngine {
         // An error here only means that the caller builds an engine for the
         // session, which finds the error again and reports it.
         blocking(move || {
-            let recorded = Recorded::open(id, &resumes.paths)?;
+            let recorded = Recorded::open(id, &resumes.paths, Launch::Server)?;
             Ok(recorded
                 .model(&resumes.providers)
                 .is_some_and(|m| m.is_ok()))
@@ -292,7 +295,7 @@ impl Checkout {
     /// runtime until then.
     pub(super) fn configure(self) -> Result<Configured> {
         let loaded = self.providers()?;
-        let selection = loaded.startup_model()?;
+        let selection = loaded.startup_model(&loaded.providers)?;
         loaded.configured(selection)
     }
 
@@ -300,7 +303,7 @@ impl Checkout {
         let paths = self.layout.project_data(&self.project)?;
         let recorded = self
             .existing
-            .map(|id| Recorded::open(id, &paths))
+            .map(|id| Recorded::open(id, &paths, self.launch))
             .transpose()?;
         let chat = settings::providers::chat::Clients::load(&self.host)?;
         // New sessions use the current catalog. So do the new children of a
@@ -335,23 +338,26 @@ struct Loaded {
 }
 
 impl Loaded {
-    /// Selects the model that a new session starts on.
-    fn new_model(&self) -> Result<Resolution> {
+    /// Selects the model that a new session starts on. `providers` are the
+    /// checkout's, with the reasons that the reader of an error may see.
+    fn new_model(&self, providers: &settings::providers::HeadlessProviders) -> Result<Resolution> {
         let main = RoleId::new("main");
         let args = &self.checkout.args;
         let role = args.role.as_ref().unwrap_or(&main);
-        self.providers
-            .select(&self.checkout.config, role, args.model.as_ref())
+        providers.select(&self.checkout.config, role, args.model.as_ref())
     }
 
     /// Selects the model that the engine is set up for, which is the one that a
     /// new session starts on. A resumed session keeps the model that it
     /// recorded, and this only checks that a provider can serve that one. The
     /// children that it starts are new sessions (#1282).
-    fn startup_model(&self) -> Result<Resolution> {
-        let new = self.new_model();
+    fn startup_model(
+        &self,
+        providers: &settings::providers::HeadlessProviders,
+    ) -> Result<Resolution> {
+        let new = self.new_model(providers);
         let recorded = self.recorded.as_ref();
-        let Some(resumed) = recorded.and_then(|r| r.model(&self.providers)) else {
+        let Some(resumed) = recorded.and_then(|r| r.model(providers)) else {
             return new;
         };
         let resumed = resumed?;
@@ -368,15 +374,17 @@ impl Loaded {
         &mut self,
         session: Option<SessionId>,
     ) -> Result<(Resolution, Option<Resumes>)> {
-        let error = match self.new_model() {
+        // Only the error depends on these. The engine keeps the whole reasons.
+        let providers = self.providers.with_client_reasons();
+        let error = match self.new_model(&providers) {
             Ok(selection) => return Ok((selection, None)),
             Err(error) => error,
         };
         let Some(id) = session else {
             return Err(error);
         };
-        self.recorded = Some(Recorded::open(id, &self.paths)?);
-        let selection = self.startup_model()?;
+        self.recorded = Some(Recorded::open(id, &self.paths, Launch::Server)?);
+        let selection = self.startup_model(&providers)?;
         let resumes = Resumes {
             providers: self.providers.clone(),
             paths: self.paths.clone(),
@@ -533,7 +541,7 @@ fn assemble(
     let claude = instructions.sources.claude;
     let store = match &recorded {
         Some(recorded) => recorded.store.clone(),
-        None => Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?),
+        None => open_store(&paths, launch)?,
     };
     let mut scheduler = SchedulerConfig {
         shell_sandbox,
@@ -574,7 +582,7 @@ fn assemble(
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
     let assignment = assignment(&paths, &cwd)?;
-    let (opening, structured) = opening(recorded, &args, &selection.provider);
+    let (opening, structured) = opening(recorded, &args, &selection.provider, paths.dir());
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
         let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude);
@@ -673,6 +681,7 @@ fn opening(
     recorded: Option<Recorded>,
     args: &RunArgs,
     provider: &ProviderId,
+    project: &Path,
 ) -> (super::Opening, bool) {
     if let Some(recorded) = recorded {
         let structured = recorded
@@ -682,7 +691,10 @@ fn opening(
         (super::Opening::Resume(recorded.id), structured)
     } else {
         (
-            super::Opening::New(controls(args, provider)),
+            super::Opening::New {
+                controls: controls(args, provider),
+                project: project.to_owned(),
+            },
             args.output_schema.is_some(),
         )
     }
@@ -895,6 +907,27 @@ impl Instructions {
     }
 }
 
+/// Opens the project's sessions, objects and catalog.
+///
+/// The store's error has no path, because a client of `verona serve` sees it.
+/// Any other command names the file or directory that the error is about.
+fn open_store(paths: &ProjectDataPaths, launch: Launch) -> Result<Arc<ProjectStore>> {
+    let error = match ProjectStore::open(paths.dir(), Arc::new(ModelIndexer)) {
+        Ok(store) => return Ok(Arc::new(store)),
+        Err(error) => error,
+    };
+    let path = match &error {
+        LayoutError::Io { path, .. } => path.clone(),
+        LayoutError::Catalog(_) => catalog_file(paths.dir()),
+        LayoutError::Journal(_) => paths.dir().to_owned(),
+    };
+    let error = anyhow::Error::from(error);
+    Err(match launch {
+        Launch::Server => error,
+        Launch::Headless => error.context(format!("opening {}", path.display())),
+    })
+}
+
 /// Why a recorded session cannot be resumed here, whatever its model.
 #[derive(Debug, thiserror::Error)]
 enum Unusable {
@@ -926,7 +959,7 @@ struct Recorded {
 }
 
 impl Recorded {
-    fn open(id: SessionId, paths: &ProjectDataPaths) -> Result<Self> {
+    fn open(id: SessionId, paths: &ProjectDataPaths, launch: Launch) -> Result<Self> {
         let exists = paths
             .dir()
             .join(verona_store::layout::session_file(&id))
@@ -936,7 +969,7 @@ impl Recorded {
                 source: SessionError::Journal(JournalError::Check(error)),
             })?;
         anyhow::ensure!(exists, Unusable::NotFound(id));
-        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
+        let store = open_store(paths, launch)?;
         let env = verona_core::session::SessionEnv::new(store.clone(), store.objects().clone());
         let session = verona_core::session::Session::open(env, id).map_err(|e| match e {
             SessionError::NotFound(id) => Unusable::NoEvents(id),

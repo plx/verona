@@ -26,8 +26,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   whether a file holds a session. Never migrate or delete the file: another
   process may be creating the session. A read-only command opens the catalog
   in the same way.
-- Open a session's file through `schema::connect`. Its error leaves out the
-  path, which a client must not see.
+- Open a session's file or the catalog through `schema::connect`. Its error
+  leaves out the path, which a client must not see. So does the message of
+  `LayoutError`.
 - Migrate a database with `schema::migrate`, never with
   `Migrations::to_latest` alone. Two processes can open one database at once,
   and only `migrate` reads the version under the write lock.

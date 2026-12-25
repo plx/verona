@@ -111,10 +111,12 @@ pub fn catalog_file(project: &Path) -> PathBuf {
 /// An error from opening or scanning a project's files.
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {
-    /// A filesystem operation failed.
-    #[error("{action} {path:?}")]
+    /// A filesystem operation failed. The message leaves out the path, which
+    /// a client of `verona serve` must not see. A caller that may show it
+    /// takes it from the field.
+    #[error("cannot {action}")]
     Io {
-        /// What was being done, such as "create directory".
+        /// What was being done, such as "open the object store".
         action: &'static str,
         /// The path the operation was on.
         path: PathBuf,
@@ -209,7 +211,7 @@ impl ProjectStore {
             create_dir(path)?;
         }
         let objects = FsObjectStore::open(&objects_root).map_err(|source| LayoutError::Io {
-            action: "open object store",
+            action: "open the object store",
             path: objects_root,
             source,
         })?;
@@ -377,7 +379,7 @@ impl ProjectStore {
     pub fn session_ids_in(project: &Path) -> Result<Vec<SessionId>, LayoutError> {
         let dir = sessions_dir(project);
         let io_error = |source| LayoutError::Io {
-            action: "read sessions directory",
+            action: "read the sessions directory",
             path: dir.clone(),
             source,
         };
@@ -535,7 +537,7 @@ impl Journal for ProjectStore {
 /// [`create_private_dir`], reporting a failure as [`LayoutError::Io`].
 fn create_dir(dir: &Path) -> Result<(), LayoutError> {
     create_private_dir(dir).map_err(|source| LayoutError::Io {
-        action: "create directory",
+        action: "create a directory for the project's data",
         path: dir.to_path_buf(),
         source,
     })
