@@ -1354,6 +1354,12 @@ host-only section. It hides an unknown key or variable name. Run
 name and where it is set. Use it too when startup fails, because a failure
 before logging starts leaves these warnings out.
 
+When you resume a session, Verona logs a warning if the working directory
+that the session recorded is not an absolute path on your system, for example
+because the session comes from another operating system. The session still
+runs, in the directory that you resume it in. The log leaves the path out, and
+`verona sessions show` prints it.
+
 Verona also logs each instruction file that a new session skips or cuts:
 
 - an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot

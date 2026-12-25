@@ -930,7 +930,7 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
 }
 
 #[tokio::test]
-async fn a_start_takes_the_configured_workspace_in_any_spelling_that_names_it() {
+async fn a_start_takes_the_configured_workspace_also_with_a_dot_component() {
     let f = Fixture::new();
     let engine = f.builder(Script::new()).build();
     for (id, cwd) in [("same", f.root.clone()), ("dotted", f.root.join("."))] {
