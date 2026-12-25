@@ -55,6 +55,21 @@ impl Setup {
         fs::create_dir_all(self.root.join("store/config")).expect("create user config directory");
         fs::write(self.root.join("store/config/config.toml"), text).expect("write user config");
     }
+
+    fn trust(&self) {
+        let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.root.join("home"))
+            .env("VERONA_HOME", self.root.join("store"))
+            .arg("trust")
+            .arg("-C")
+            .arg(self.root.join("project"))
+            .arg("--yes")
+            .output()
+            .expect("run trust");
+        assert!(decision.status.success(), "{decision:?}");
+    }
 }
 
 fn report(command: &mut Command, expected: i32) -> Vec<Value> {
@@ -887,6 +902,58 @@ fn mcp_merged_layouts_follow_the_host_execution_switch() {
     }));
 }
 
+/// No session reads the `.mcp.json` of a checkout that turns off the Claude
+/// files, so doctor does not say that one fails after the approval (#1472).
+#[test]
+fn a_manifest_that_the_checkout_turns_off_is_not_checked() {
+    let setup = Setup::new();
+    let manifest = setup.root.join("project/.mcp.json");
+    fs::write(&manifest, "bad JSON").expect("invalid MCP manifest");
+    let settings = setup.root.join("project/.verona/config.toml");
+    fs::write(settings, "instructions.sources.claude = false").expect("project config");
+    for trusted in [false, true] {
+        if trusted {
+            setup.trust();
+        }
+        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+        assert!(!checks.iter().any(|c| c["name"] == "servers.project"));
+        let layout = check(&checks, "layouts.claude.mcp")["message"].as_str();
+        let expected = format!(
+            "{} (disabled by configuration)",
+            manifest.canonicalize().unwrap().display()
+        );
+        assert_eq!(layout, Some(expected.as_str()));
+    }
+}
+
+#[test]
+fn a_manifest_over_the_size_limit_is_named() {
+    let setup = Setup::new();
+    let manifest = setup.root.join("project/.mcp.json");
+    fs::write(&manifest, " ".repeat((1 << 20) + 1)).expect("large MCP manifest");
+    let problem = format!(
+        "{} exceeds 1 MiB.",
+        manifest.canonicalize().unwrap().display()
+    );
+    for (trusted, exit, status, start) in [
+        (
+            false,
+            0,
+            "warning",
+            "Awaits checkout approval. After that, no session can start: ",
+        ),
+        (true, 1, "failed", ""),
+    ] {
+        if trusted {
+            setup.trust();
+        }
+        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), exit);
+        let project = check(&checks, "servers.project");
+        assert_eq!(project["status"], status);
+        assert_eq!(project["message"], format!("{start}{problem}"));
+    }
+}
+
 #[test]
 fn project_manifest_enablement_follows_the_session_startup_rule() {
     let setup = Setup::new();
@@ -895,18 +962,7 @@ fn project_manifest_enablement_follows_the_session_startup_rule() {
     let disabled = "Disabled in configuration.";
     for trusted in [false, true] {
         if trusted {
-            let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
-                .env_clear()
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                .env("HOME", setup.root.join("home"))
-                .env("VERONA_HOME", setup.root.join("store"))
-                .arg("trust")
-                .arg("-C")
-                .arg(setup.root.join("project"))
-                .arg("--yes")
-                .output()
-                .expect("run trust");
-            assert!(decision.status.success(), "{decision:?}");
+            setup.trust();
         }
         let enabled = if trusted {
             ("ok", "Enabled. Connectivity is checked at session startup.")

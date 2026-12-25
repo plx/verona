@@ -674,7 +674,8 @@ fn check_manifest(
                 ),
                 ManifestError::TooLarge => (
                     format!(
-                        "The MCP manifest exceeds {}.",
+                        "{} exceeds {}.",
+                        path.display(),
                         ByteSize::new(MAX_MANIFEST_BYTES)
                     ),
                     "Reduce the size of the project MCP manifest.",

@@ -31,17 +31,20 @@ pub(super) fn check(
     let settings = settings::instruction_settings(config, host)?;
     super::agents::check(report, cwd, layout, host, settings.sources.claude)?;
     let claude = settings::claude_execution(config, host)?;
+    // No session reads the `.mcp.json` of a checkout whose settings turn it off.
+    // Before the approval the file does not count, and after it the switch does.
+    let manifest = claude && settings.sources.claude;
     let homes = settings::harness_homes();
     let loader = settings::instruction_loader(cwd.as_path(), layout, settings, homes.clone());
     let plan = loader.plan()?;
     let root = config_root(cwd)?;
     let state = homes.claude_state.as_deref().filter(|_| claude);
-    let inspection = Servers::inspect(config, &root, layout.config_dir(), claude, state)?;
+    let inspection = Servers::inspect(config, &root, layout.config_dir(), manifest, state)?;
     super::check_servers(report, &inspection);
     if let (Some(path), Err(error)) = (state, &inspection.claude_state) {
         super::check_claude_state(report, path, error);
     }
-    if claude {
+    if manifest {
         super::check_manifest(
             report,
             &root.as_path().join(PROJECT_MCP_MANIFEST),
@@ -53,7 +56,10 @@ pub(super) fn check(
     // A checkout can enable instructions while the host still forbids execution.
     for item in &mut paths.paths {
         if item.source == Harness::Claude && item.kind == LayoutKind::McpConfig {
-            item.enabled = claude;
+            item.enabled = match item.scope {
+                InstructionScope::Project => manifest,
+                InstructionScope::User => claude,
+            };
         }
     }
     let skills = crate::skills::discover(layout, &plan, &homes, &paths);
