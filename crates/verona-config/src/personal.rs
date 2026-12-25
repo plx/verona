@@ -12,8 +12,8 @@
 //! | `personal` | `<config>/projects/<key>/config.toml` | you, in this project and every worktree of it |
 //! | `local` | `.verona/config.local.toml` | you, in this checkout only |
 //!
-//! The file lives under Verona's config root (see [`crate::paths`]), never in
-//! the project, so it cannot be committed, survives `git clean`, and needs no
+//! The file lives under Verona's config directory (see [`crate::paths`]), never
+//! in the project, so it cannot be committed, survives `git clean`, and needs no
 //! ignore rules. Nothing in it comes from the repository, so it is the place
 //! for settings such as "this MCP server in this project, just for me", and
 //! its rules need no workspace trust.
@@ -59,7 +59,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use verona_types::layout::GIT_MARKER;
+use verona_types::{ConfigRoot, layout::GIT_MARKER};
 
 use crate::paths::{
     PROJECTS_DIR, PathsError, READ_GIT, StorageLayout, create_dir, if_exists, project_key,
@@ -129,6 +129,20 @@ impl ProjectIdentity {
             key,
             linked,
         })
+    }
+
+    /// The identity of the project whose settings are read from `root`, for
+    /// its personal file and its remembered approvals.
+    ///
+    /// The root is canonicalized first, as [`ProjectIdentity::resolve`] does.
+    /// Pass the working directory to that function instead when you look for
+    /// the project's data directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] as [`ProjectIdentity::resolve`] does.
+    pub fn for_config_root(root: &ConfigRoot) -> Result<Self, PathsError> {
+        Self::resolve(root.as_path())
     }
 
     /// The canonical root this identity was resolved from.
@@ -332,6 +346,7 @@ fn canonical(path: &Path) -> Result<Option<PathBuf>, PathsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verona_testkit::checkout::config_root;
 
     /// A temporary directory, removed on drop. Its path is resolved (macOS
     /// `/var` is a link), so it matches the resolved paths identities record.
@@ -407,6 +422,24 @@ mod tests {
         assert_eq!(from_worktree.key(), from_main.key());
         assert!(from_worktree.is_linked_worktree());
         assert!(!from_main.is_linked_worktree());
+    }
+
+    #[test]
+    fn a_config_root_has_the_identity_of_its_canonical_path() {
+        let tmp = TempRoot::new();
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("repo-feature");
+        git_worktree(&main, &worktree, "repo-feature");
+        let identity = |path: &Path| ProjectIdentity::for_config_root(&config_root(path));
+
+        let expected = ProjectIdentity::resolve(&worktree).expect("worktree");
+        assert!(expected.is_linked_worktree());
+        // Another spelling of the root is not another project.
+        for path in [&worktree, &main.join("../repo-feature")] {
+            assert_eq!(identity(path).expect("resolves"), expected);
+        }
+        let missing = identity(&tmp.path().join("missing"));
+        assert!(matches!(missing, Err(PathsError::Io { .. })), "{missing:?}");
     }
 
     #[test]
@@ -643,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn the_personal_file_sits_under_the_config_root() {
+    fn the_personal_file_sits_under_the_config_directory() {
         let layout = StorageLayout::under_home("/vh");
         let identity = ProjectIdentity {
             root: "/w/wt".into(),

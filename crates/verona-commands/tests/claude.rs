@@ -10,6 +10,7 @@ use verona_commands::{
     command::CommandError,
     discover::Origin,
 };
+use verona_testkit::checkout::config_root;
 
 const FIXTURE: &str = include_str!("fixtures/claude/commands/maintenance/describe.md");
 
@@ -35,7 +36,7 @@ fn fixture_runs_as_a_versioned_verona_command() {
     let home = tmp.path().join("personal");
     fs::create_dir_all(home.join("commands")).unwrap();
     fs::write(home.join("commands/plain.md"), "\nPlain prompt").unwrap();
-    let found = discover_commands(&project, Some(&home), &Sources::default());
+    let found = discover_commands(&config_root(&project), Some(&home), &Sources::default());
     assert_eq!(found.problems.len(), 1);
     assert_eq!(found.problems[0].path, commands.join("bad.md"));
     assert_eq!(found.definitions.len(), 2);
@@ -138,7 +139,12 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
     let dir = tmp.path().join(".claude/agents");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("profile.md"), source).unwrap();
-    let report = discover_agents(tmp.path(), &[tmp.path().to_owned()], None, &sources);
+    let report = discover_agents(
+        &config_root(tmp.path()),
+        &[tmp.path().to_owned()],
+        None,
+        &sources,
+    );
     assert!(report.problems.is_empty());
     let profile = &report.definitions[0].agent;
     assert_eq!(profile.name.as_str(), "investigator");
@@ -553,7 +559,7 @@ fn discovery_skips_linked_directories_and_rejects_an_escaping_file() {
     symlink(&commands, commands.join("cycle")).unwrap();
     symlink(tmp.path().join("external.md"), commands.join("outside.md")).unwrap();
     fs::write(commands.join("good.md"), "good").unwrap();
-    let found = discover_commands(&repo, None, &Sources::default());
+    let found = discover_commands(&config_root(&repo), None, &Sources::default());
     assert_eq!(found.definitions.len(), 1);
     assert_eq!(found.problems.len(), 1);
     assert_eq!(found.problems[0].path, commands.join("outside.md"));

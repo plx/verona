@@ -7,17 +7,15 @@ use crate::{
 };
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{io::Write, path::PathBuf};
 use verona_commands::{
     claude::Sources,
     command::CommandName,
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::paths::StorageLayout;
-use verona_types::escape::Escaped;
+use verona_instructions::config_root;
+use verona_types::{AbsolutePath, escape::Escaped};
 
 /// Options shared by slash-command operations.
 #[derive(Debug, Args)]
@@ -91,14 +89,14 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
 
 pub(crate) fn discover(
     layout: &StorageLayout,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     claude: bool,
 ) -> (Registry, Vec<String>) {
     let homes = settings::harness_homes();
     let sources = Sources::default();
     discover_local(
         layout,
-        &settings::config_root(cwd),
+        &config_root(cwd),
         claude.then_some((homes.claude.as_deref(), &sources)),
     )
 }

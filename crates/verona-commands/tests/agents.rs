@@ -18,6 +18,7 @@ use verona_roles::{
     resolve::ResolverInput,
     role::RoleDef,
 };
+use verona_testkit::checkout::config_root;
 
 fn definition(extra: &str) -> String {
     format!("---\ndescription: Review code.\n{extra}---\nKeep the review focused.\n")
@@ -56,7 +57,11 @@ fn listed_profiles_resolve_their_own_roles_and_pins_without_modifying_the_parent
     )
     .unwrap();
     fs::write(local.join("empty.md"), "---\ndescription: x\n---\n").unwrap();
-    let found = discover_agents(&layout, &project, std::slice::from_ref(&project));
+    let found = discover_agents(
+        &layout,
+        &config_root(&project),
+        std::slice::from_ref(&project),
+    );
     assert_eq!(found.problems.len(), 1);
     assert_eq!(found.problems[0].path, local.join("empty.md"));
     let mut input = ResolverInput::default();
@@ -163,9 +168,9 @@ fn directories_are_searched_in_the_order_given_with_the_project_as_their_boundar
     let imported = [&nested, &project].map(|dir| write(&dir.join(".claude/agents/a.md")));
     let sources = Sources::default();
     let find = |directories: &[_]| {
-        let found = discover_agents(&layout, &project, directories);
+        let found = discover_agents(&layout, &config_root(&project), directories);
         assert!(found.agents.is_empty());
-        let report = claude::discover_agents(&project, directories, None, &sources);
+        let report = claude::discover_agents(&config_root(&project), directories, None, &sources);
         assert!(report.problems.is_empty());
         (
             found.problems.into_iter().map(|p| p.path).collect(),
@@ -192,7 +197,7 @@ fn a_link_in_a_nested_directory_must_stay_inside_the_project() {
         fs::write(&target, definition("")).unwrap();
         std::os::unix::fs::symlink(target, agents.join(link)).unwrap();
     }
-    let found = discover_agents(&layout, &project, &[nested]);
+    let found = discover_agents(&layout, &config_root(&project), &[nested]);
     let names: Vec<_> = found.agents.iter().map(|a| a.agent.name.as_str()).collect();
     assert_eq!(names, ["inside"]);
     assert_eq!(found.problems.len(), 1);

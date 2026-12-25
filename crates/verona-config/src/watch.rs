@@ -9,12 +9,14 @@
 //! ```no_run
 //! use verona_config::{load::Loader, watch::ConfigWatcher};
 //!
-//! let mut watch = ConfigWatcher::new(Loader::new().project_root("."))?;
+//! # fn watch(root: &verona_types::ConfigRoot) -> Result<(), verona_config::load::ConfigError> {
+//! let mut watch = ConfigWatcher::new(Loader::new().project_root(root))?;
 //! let change = watch.wait_for_change()?;
 //! for key in change.keys {
 //!     println!("changed {key}");
 //! }
-//! # Ok::<(), verona_config::load::ConfigError>(())
+//! # Ok(())
+//! # }
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -31,7 +31,7 @@
 //! [`project_key`]). The key depends only on that path, so it is the same on
 //! every run.
 //!
-//! Each project also has a personal settings file under the config root,
+//! Each project also has a personal settings file under the config directory,
 //! `<config>/projects/<key>/config.toml`, whose key every worktree of the
 //! project shares. [`crate::personal`] (#347) resolves that key and the file.
 //!
@@ -75,13 +75,13 @@ const APP_DIR: &str = "verona";
 const APPLE_APP_DIR: &str = "Verona";
 
 /// The name of the directory, under the state root, that holds project state,
-/// and under the config root, that holds personal project settings.
+/// and under the config directory, that holds personal project settings.
 pub(crate) const PROJECTS_DIR: &str = "projects";
 
 /// The file name of the database, inside the data root.
 const DATABASE_FILE: &str = "verona.db";
 
-/// The user configuration file's name, inside the config root.
+/// The user configuration file's name, inside the config directory.
 pub const USER_FILE: &str = "config.toml";
 
 /// The domain-separation context for project ids derived from an origin URL.

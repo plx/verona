@@ -74,7 +74,7 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 use verona_tools_patch::selection::EditPolicy;
-use verona_types::{ProviderId, RoleId, time::Timestamp};
+use verona_types::{AbsolutePath, ProviderId, RoleId, time::Timestamp};
 
 #[derive(Clone, Copy)]
 enum Launch {
@@ -208,7 +208,7 @@ impl ServerEngine {
 /// its blocking thread and drops the result. The process may exit first.
 async fn builder(configured: Configured) -> Result<(EngineBuilder, super::Opening, bool)> {
     let (environment, shell_sandbox) = shell_environment(
-        &configured.checkout.cwd,
+        configured.checkout.cwd.as_path(),
         &configured.checkout.host,
         &configured.checkout.config,
         &configured.paths,
@@ -236,7 +236,7 @@ pub(super) struct Checkout {
     args: RunArgs,
     logging: LoggingArgs,
     existing: Option<SessionId>,
-    cwd: PathBuf,
+    cwd: AbsolutePath,
     output_contract: Option<OutputContract>,
     layout: StorageLayout,
     project: ProjectIdentity,
@@ -265,15 +265,19 @@ impl Checkout {
         launch: Launch,
     ) -> Result<Self> {
         let cwd = settings::working_directory(args.cwd.as_deref())?;
-        let output_contract = output_contract(&args, &cwd)?;
+        let output_contract = output_contract(&args, cwd.as_path())?;
         let layout = StorageLayout::from_env()?;
         let project = ProjectIdentity::resolve(&cwd)?;
         let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
         crate::trust::before_run(&cwd, &layout, &mut config, &host, &args)?;
         // Trust decides which of the checkout's rules count, so this follows
         // the answer.
-        let rules =
-            settings::validate_permissions(&config, &host, &cwd, settings::permission_home())?;
+        let rules = settings::validate_permissions(
+            &config,
+            &host,
+            cwd.as_path(),
+            settings::permission_home(),
+        )?;
         Ok(Self {
             launch,
             args,
@@ -481,7 +485,7 @@ impl Tooling {
         } = configured;
         let visibility = settings::visibility(config)?;
         let (mut tools, files) = tools(egress, &visibility)?;
-        let diagnostics = language_tools(config, cwd, &visibility, &mut tools)?;
+        let diagnostics = language_tools(config, cwd.as_path(), &visibility, &mut tools)?;
         let registration = register_search(&mut tools, host)?;
         let instructions = settings::instruction_settings(config, host)?;
         let servers = settings::mcp_servers(config, host, layout, cwd, &providers.secret_env)?;
@@ -556,14 +560,14 @@ fn assemble(
             settings::reads(rules, visibility),
         )?
     };
-    let instructions = Instructions::load(&cwd, &layout, instructions, &scheduler)?;
+    let instructions = Instructions::load(cwd.as_path(), &layout, instructions, &scheduler)?;
     if instructions.nested {
         scheduler.instructions = Some(instructions.loader.clone());
     }
     // A session that already has a preamble replays that one. The children that
     // it starts are new sessions, so they need a current one (#1282).
     let prompts = Prompts::load(
-        &cwd,
+        cwd.as_path(),
         &layout,
         &config,
         tools,
@@ -581,7 +585,7 @@ fn assemble(
     }
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
-    let assignment = assignment(&paths, &cwd)?;
+    let assignment = assignment(&paths, cwd.as_path())?;
     let (opening, structured) = opening(recorded, &args, &selection.provider, paths.dir());
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
@@ -648,7 +652,7 @@ async fn shell_environment(
 fn permission_settings(
     config: &verona_config::load::Config,
     host: &verona_config::load::Config,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     reads: SchedulerConfig,
 ) -> Result<SchedulerConfig> {

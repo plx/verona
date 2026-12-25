@@ -26,7 +26,7 @@ use verona_tools::{
     source::{SourceError, SourceListing, SourceTrust, ToolSource},
     tool::ToolDefinition,
 };
-use verona_types::{ByteSize, escape::Escaped, layout::PROJECT_MCP_MANIFEST};
+use verona_types::{ByteSize, ConfigRoot, escape::Escaped, layout::PROJECT_MCP_MANIFEST};
 
 use verona_types::{EnvVarName, HttpEndpoint, InvalidEndpoint, endpoint::McpServerUrl};
 
@@ -206,7 +206,7 @@ impl Servers {
     /// Reports malformed declarations or inaccessible approved files without printing their contents.
     pub fn discover(
         config: &Config,
-        root: &Path,
+        root: &ConfigRoot,
         host_dir: &Path,
         claude_project: bool,
         claude_state: Option<&Path>,
@@ -224,7 +224,7 @@ impl Servers {
             None
         };
         let project = if claude_project && config.workspace_trusted() {
-            let path = root.join(PROJECT_MCP_MANIFEST);
+            let path = root.as_path().join(PROJECT_MCP_MANIFEST);
             read_project_manifest(&path).map_err(|error| unreadable(&path, error))?
         } else {
             None
@@ -269,7 +269,7 @@ impl Servers {
     /// Manifest and declaration errors are reported separately in the inspection.
     pub fn inspect(
         config: &Config,
-        root: &Path,
+        root: &ConfigRoot,
         host_dir: &Path,
         claude_project: bool,
         claude_state: Option<&Path>,
@@ -288,7 +288,7 @@ impl Servers {
         };
         let mut project_entries = None;
         let project = if claude_project {
-            read_project_manifest(&root.join(PROJECT_MCP_MANIFEST)).map(|manifest| {
+            read_project_manifest(&root.as_path().join(PROJECT_MCP_MANIFEST)).map(|manifest| {
                 project_entries = manifest;
                 project_entries.as_ref().map(Declarations::len)
             })
@@ -382,7 +382,7 @@ impl Servers {
 fn imported(
     state: Option<(&Path, Declarations)>,
     project: Option<Declarations>,
-    root: &Path,
+    root: &ConfigRoot,
     host_dir: &Path,
 ) -> Entries {
     let mut entries = Entries::new();
@@ -407,7 +407,7 @@ fn imported(
         );
     }
     if let Some(declarations) = project {
-        add(declarations, ServerSource::Project, root);
+        add(declarations, ServerSource::Project, root.as_path());
     }
     entries
 }
@@ -415,7 +415,7 @@ fn imported(
 fn configure(
     entries: &mut Entries,
     settings: &Config,
-    root: &Path,
+    root: &ConfigRoot,
     host_dir: &Path,
 ) -> Result<(), ServerError> {
     let Some(mcp) = settings.values().get(MCP.name) else {
@@ -438,7 +438,7 @@ fn configure(
             let source = settings.provenance(&MCP.key(["servers", name, "command"]));
             let cwd = source
                 .and_then(|p| match (&p.effective.layer, &p.effective.origin) {
-                    (Layer::Project | Layer::Local, _) => Some(root),
+                    (Layer::Project | Layer::Local, _) => Some(root.as_path()),
                     (_, Origin::File { path, .. }) => path.parent(),
                     _ => None,
                 })
@@ -603,16 +603,16 @@ pub fn inspect_project_manifest(path: &Path) -> Result<Option<Vec<DeclaredServer
 }
 
 /// List the servers a Claude state file declares for every project and for
-/// the canonical `project` root, with the reading and enablement rules
-/// [`Servers::discover`] applies. The project entry replaces a user entry of
-/// the same name. Other projects' entries are not read. A missing file yields
-/// `None`. Inspection starts nothing.
+/// the project whose canonical config root is `project`, with the reading and
+/// enablement rules [`Servers::discover`] applies. The project entry replaces
+/// a user entry of the same name. Other projects' entries are not read. A
+/// missing file yields `None`. Inspection starts nothing.
 ///
 /// # Errors
 /// Reports a file that discovery would reject, without quoting its contents.
 pub fn inspect_claude_state(
     path: &Path,
-    project: &Path,
+    project: &ConfigRoot,
 ) -> Result<Option<Vec<DeclaredServer>>, ManifestError> {
     Ok(read_claude_state(path, project)?.map(declared))
 }
@@ -628,13 +628,20 @@ fn declared(declarations: Declarations) -> Vec<DeclaredServer> {
 }
 
 // Read the user-wide declarations, then the entry for this canonical project.
-fn read_claude_state(path: &Path, root: &Path) -> Result<Option<Declarations>, ManifestError> {
+fn read_claude_state(
+    path: &Path,
+    root: &ConfigRoot,
+) -> Result<Option<Declarations>, ManifestError> {
     let Some(json) = manifest(path)? else {
         return Ok(None);
     };
     let mut declarations = Declarations::new();
     import(&mut declarations, json.get("mcpServers"))?;
-    if let Some(project) = root.to_str().and_then(|key| json.get("projects")?.get(key)) {
+    if let Some(project) = root
+        .as_path()
+        .to_str()
+        .and_then(|key| json.get("projects")?.get(key))
+    {
         import(&mut declarations, project.get("mcpServers"))?;
     }
     Ok(Some(declarations))
@@ -858,6 +865,7 @@ mod tests {
     use proptest::{collection::btree_set, option, prelude::*};
     use serde_json::json;
     use verona_config::load::Loader;
+    use verona_testkit::checkout::config_root;
     use verona_types::error::ErrorChain;
 
     fn chain(error: &ServersError) -> String {
@@ -881,13 +889,13 @@ mod tests {
         std::fs::write(&state, json!({"mcpServers":{"global":{"command":"host"}}, "projects":{(root.to_str().unwrap()):{"mcpServers":{"own":{"command":"host"}}}, "elsewhere":{"mcpServers":{"unrelated":{"command":"other"}}}}}).to_string()).unwrap();
         let mut config = Loader::new()
             .user_file(user)
-            .project_root(&root)
+            .project_root(&config_root(&root))
             .load()
             .unwrap();
         let discover = |config: &Config, imports| {
             Servers::discover(
                 config,
-                &root,
+                &config_root(&root),
                 dir.path(),
                 imports,
                 Some(&state),
@@ -942,14 +950,14 @@ mod tests {
             .unwrap();
             Loader::new()
                 .user_file(&user)
-                .project_root(root)
+                .project_root(&config_root(root))
                 .load()
                 .unwrap()
         };
         let discover = |config: &Config| {
             Servers::discover(
                 config,
-                root,
+                &config_root(root),
                 root,
                 false,
                 None,
@@ -963,7 +971,7 @@ mod tests {
         assert!(failure.contains("mcp.servers.docs.url"), "{failure}");
         assert!(failure.contains("user name or password"), "{failure}");
         assert!(!failure.contains("private"), "{failure}");
-        let inspection = Servers::inspect(&bad, root, root, false, None).unwrap();
+        let inspection = Servers::inspect(&bad, &config_root(root), root, false, None).unwrap();
         let (source, error) = inspection.servers["docs"].enabled.as_ref().unwrap_err();
         assert_eq!(*source, ServerSource::Native);
         assert!(failure.contains(&error.to_string()));
@@ -971,7 +979,7 @@ mod tests {
         std::fs::write(&user, "[mcp.servers.docs]\nurl=['private']\n").unwrap();
         let malformed = Loader::new()
             .user_file(&user)
-            .project_root(root)
+            .project_root(&config_root(root))
             .load()
             .unwrap();
         let failure = chain(&discover(&malformed).unwrap_err());
@@ -1017,7 +1025,7 @@ mod tests {
         let load = || {
             let mut config = Loader::new()
                 .user_file(&user)
-                .project_root(root)
+                .project_root(&config_root(root))
                 .load()
                 .unwrap();
             config.set_workspace_trusted(true);
@@ -1025,7 +1033,7 @@ mod tests {
         };
         let discover = |config: &Config| {
             let secrets = SecretEnvironment::default();
-            Servers::discover(config, root, root, true, None, &secrets)
+            Servers::discover(config, &config_root(root), root, true, None, &secrets)
         };
         for (field, native, project) in [
             (
@@ -1060,7 +1068,8 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                     format!("invalid MCP server notes: {expected}"),
                     "{source:?}"
                 );
-                let inspection = Servers::inspect(&config, root, root, true, None).unwrap();
+                let inspection =
+                    Servers::inspect(&config, &config_root(root), root, true, None).unwrap();
                 let (reported, error) = inspection.servers["notes"].enabled.as_ref().unwrap_err();
                 assert_eq!(*reported, source);
                 assert_eq!(error.to_string(), expected);
@@ -1101,13 +1110,15 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 std::fs::write(&manifest, imports.to_string()).unwrap();
                 let mut config = Loader::new()
                     .user_file(&user)
-                    .project_root(root)
+                    .project_root(&config_root(root))
                     .load()
                     .unwrap();
                 config.set_workspace_trusted(true);
                 let secrets = SecretEnvironment::default();
-                let servers = Servers::discover(&config, root, root, true, None, &secrets);
-                let inspection = Servers::inspect(&config, root, root, true, None).unwrap();
+                let servers =
+                    Servers::discover(&config, &config_root(root), root, true, None, &secrets);
+                let inspection =
+                    Servers::inspect(&config, &config_root(root), root, true, None).unwrap();
                 let inspected = inspection.servers["notes"].enabled.as_ref();
                 let Some(expected) = refused else {
                     let env = &servers.unwrap().0["notes"].env;
@@ -1129,7 +1140,10 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let manifest = root.join(".mcp.json");
-        let mut config = Loader::new().project_root(root).load().unwrap();
+        let mut config = Loader::new()
+            .project_root(&config_root(root))
+            .load()
+            .unwrap();
         config.set_workspace_trusted(true);
         for (declaration, expected) in [
             (json!({"command":"a","enabled":false}), Enablement::Disabled),
@@ -1152,7 +1166,7 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             );
             let discovered = Servers::discover(
                 &config,
-                root,
+                &config_root(root),
                 root,
                 true,
                 None,
@@ -1200,11 +1214,12 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             std::fs::write(&user, format!("[mcp.servers.x]\n{declaration}\n")).unwrap();
             let mut config = Loader::new()
                 .user_file(&user)
-                .project_root(root)
+                .project_root(&config_root(root))
                 .load()
                 .unwrap();
             config.set_workspace_trusted(true);
-            let inspection = Servers::inspect(&config, root, root, true, Some(&state)).unwrap();
+            let inspection =
+                Servers::inspect(&config, &config_root(root), root, true, Some(&state)).unwrap();
             assert_eq!(inspection.servers.len(), 2);
             assert_eq!(inspection.servers["only"].source, ServerSource::ClaudeState);
             assert!(!format!("{inspection:?}").contains("PRIVATE-SENTINEL"));
@@ -1213,7 +1228,7 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             assert!(x.approved);
             let discovered = Servers::discover(
                 &config,
-                root,
+                &config_root(root),
                 root,
                 true,
                 Some(&state),
@@ -1255,15 +1270,19 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             r#"{"mcpServers":{"x":{"disabled":true},"pending":{"command":"untrusted"}}}"#,
         )
         .unwrap();
-        let config = Loader::new().project_root(root).load().unwrap();
-        let inspected = Servers::inspect(&config, root, root, true, Some(&state)).unwrap();
+        let config = Loader::new()
+            .project_root(&config_root(root))
+            .load()
+            .unwrap();
+        let inspected =
+            Servers::inspect(&config, &config_root(root), root, true, Some(&state)).unwrap();
         assert!(inspected.servers["x"].approved);
         assert_eq!(inspected.servers["x"].source, ServerSource::ClaudeState);
         assert!(matches!(inspected.servers["x"].enabled, Ok(true)));
         assert!(!inspected.servers["pending"].approved);
         let active = Servers::discover(
             &config,
-            root,
+            &config_root(root),
             root,
             true,
             Some(&state),
@@ -1271,7 +1290,7 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         )
         .unwrap();
         assert_eq!(active.names().collect::<Vec<_>>(), ["x"]);
-        let disabled = Servers::inspect(&config, root, root, false, None).unwrap();
+        let disabled = Servers::inspect(&config, &config_root(root), root, false, None).unwrap();
         assert!(disabled.servers.is_empty());
     }
 
@@ -1280,7 +1299,11 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join(".claude.json");
         let project = dir.path().join("checkout");
-        assert!(inspect_claude_state(&state, &project).unwrap().is_none());
+        assert!(
+            inspect_claude_state(&state, &config_root(&project))
+                .unwrap()
+                .is_none()
+        );
         std::fs::write(&state, json!({
             "mcpServers":{"shared":{"command":"a","token":"PRIVATE-SENTINEL"},"own":{"command":"a"}},
             "projects":{
@@ -1288,7 +1311,9 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 "/elsewhere":{"mcpServers":{"foreign":{"command":"a"}}}
             }
         }).to_string()).unwrap();
-        let declared = inspect_claude_state(&state, &project).unwrap().unwrap();
+        let declared = inspect_claude_state(&state, &config_root(&project))
+            .unwrap()
+            .unwrap();
         let summary: Vec<_> = declared
             .iter()
             .map(|server| (server.name.as_str(), server.enablement))
@@ -1317,7 +1342,8 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             std::fs::write(&user, settings).unwrap();
             let config = Loader::new().user_file(&user).load().unwrap();
             let secrets = SecretEnvironment::default();
-            let error = Servers::discover(&config, root, root, false, None, &secrets).unwrap_err();
+            let error = Servers::discover(&config, &config_root(root), root, false, None, &secrets)
+                .unwrap_err();
             assert!(chain(&error).starts_with(expected), "{}", chain(&error));
         }
     }

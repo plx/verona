@@ -5,14 +5,14 @@ use crate::settings;
 use std::{collections::BTreeSet, fs::File, io::Read, path::Path, sync::LazyLock};
 use verona_config::{load::Config, paths::StorageLayout};
 use verona_instructions::{
-    InstructionScope, InstructionSnapshot,
+    InstructionScope, InstructionSnapshot, config_root,
     layouts::{Harness, LayoutKind, LayoutPath, LayoutReport},
 };
 use verona_mcp::config::{
     Inspection, MAX_MANIFEST_BYTES, ManifestError, ServerError, ServerSource, Servers,
 };
 use verona_skills::discover;
-use verona_types::{ByteSize, layout::PROJECT_MCP_MANIFEST};
+use verona_types::{AbsolutePath, ByteSize, layout::PROJECT_MCP_MANIFEST};
 
 static DISCOVERY_TOO_LARGE: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -25,7 +25,7 @@ const CUT: &str = "Limited by the instruction byte cap";
 
 pub(super) fn check(
     report: &mut Report,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     config: &Config,
     host: &Config,
@@ -34,11 +34,12 @@ pub(super) fn check(
     super::agents::check(report, cwd, layout, settings.sources.claude)?;
     let claude = settings::claude_execution(config, host)?;
     let homes = settings::harness_homes();
-    let loader = settings::instruction_loader(cwd, layout, settings, homes.clone());
+    let loader = settings::instruction_loader(cwd.as_path(), layout, settings, homes.clone());
     let plan = loader.plan()?;
+    let root = config_root(cwd);
     let inspection = Servers::inspect(
         config,
-        &plan.root,
+        &root,
         layout.config_dir(),
         claude,
         homes.claude_state.as_deref().filter(|_| claude),
@@ -47,7 +48,7 @@ pub(super) fn check(
     if claude {
         super::check_manifest(
             report,
-            &plan.root.join(PROJECT_MCP_MANIFEST),
+            &root.as_path().join(PROJECT_MCP_MANIFEST),
             &inspection.project,
         );
     }
@@ -81,10 +82,10 @@ pub(super) fn check(
         );
     }
     let home = settings::permission_home();
-    let snapshot = match settings::validate_permissions(config, host, cwd, home) {
+    let snapshot = match settings::validate_permissions(config, host, cwd.as_path(), home) {
         Ok(rules) => {
             let reads = settings::reads(rules, settings::visibility(config)?);
-            Some(settings::start_instructions(&loader, &reads, cwd)?.snapshot)
+            Some(settings::start_instructions(&loader, &reads, cwd.as_path())?.snapshot)
         }
         // The permissions check reports the error. No session starts with it.
         Err(_) => None,

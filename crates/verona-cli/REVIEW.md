@@ -96,7 +96,7 @@ settings, and what it runs and serves.
   (`src/run/profiles.rs`), so each file in a startup warning has a check.
   `Found::unused` names the files that another one with the same name hides,
   and startup says nothing about them. `profiles::discover` also chooses the
-  directories, from the working directory up to `settings::config_root`.
+  directories, from the working directory up to the config root.
   Doctor prints a field's name and never its value.
 - A process builds at most one Tokio runtime through the
   [CLI runtime](src/runtime.rs). Every entry point uses `build` and

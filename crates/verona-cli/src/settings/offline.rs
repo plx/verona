@@ -6,12 +6,10 @@
 //! `verona run` with a valid and an invalid value of each section.
 
 use super::{
-    config_root, hooks, instruction_settings, mcp_servers, permission_home,
-    providers::chat::Clients, sandbox, shell, skill_grants, validate_permissions, visibility,
-    web_search,
+    hooks, instruction_settings, mcp_servers, permission_home, providers::chat::Clients, sandbox,
+    shell, skill_grants, validate_permissions, visibility, web_search,
 };
 use anyhow::Result;
-use std::path::Path;
 use verona_config::{
     ignore_files,
     layer::KeyPath,
@@ -25,7 +23,9 @@ use verona_config::{
 };
 use verona_core::{checks, controls, decisions};
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
+use verona_instructions::config_root;
 use verona_tools_patch::selection::EditPolicy;
+use verona_types::AbsolutePath;
 
 /// What the readers take.
 pub(crate) struct Views<'a> {
@@ -34,7 +34,7 @@ pub(crate) struct Views<'a> {
     /// The settings without those of the checkout.
     pub(crate) host: &'a Config,
     pub(crate) layout: &'a StorageLayout,
-    pub(crate) cwd: &'a Path,
+    pub(crate) cwd: &'a AbsolutePath,
 }
 
 /// The failed check of `verona doctor` for a setting that no session can start
@@ -126,7 +126,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
     },
     Setting {
         sections: &[SANDBOX],
-        read: |s| sandbox(s.host, s.cwd).map(drop),
+        read: |s| sandbox(s.host, s.cwd.as_path()).map(drop),
         doctor: Some(Failure::shown(
             "sandbox",
             "Check the host [sandbox] section and workspace.",
@@ -134,8 +134,8 @@ pub(crate) const SETTINGS: &[Setting] = &[
     },
     Setting {
         sections: &[LOGIN_ENVIRONMENT],
-        read: |s| match sandbox(s.host, s.cwd) {
-            Ok(_) => shell(s.host, s.cwd).map(drop),
+        read: |s| match sandbox(s.host, s.cwd.as_path()) {
+            Ok(_) => shell(s.host, s.cwd.as_path()).map(drop),
             // The entry above returns this error.
             Err(_) => Ok(()),
         },
@@ -154,7 +154,9 @@ pub(crate) const SETTINGS: &[Setting] = &[
     },
     Setting {
         sections: &[PERMISSIONS],
-        read: |s| validate_permissions(s.config, s.host, s.cwd, permission_home()).map(drop),
+        read: |s| {
+            validate_permissions(s.config, s.host, s.cwd.as_path(), permission_home()).map(drop)
+        },
         doctor: Some(Failure::located("permissions", SEE_REASON)),
     },
     Setting {
@@ -170,7 +172,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
         read: |s| {
             // The switch for the Claude imports is read first, and an error in
             // it would hide one in this section.
-            verona_hooks::config::load(s.config, s.cwd, &config_root(s.cwd), false, None)?;
+            verona_hooks::config::load(
+                s.config,
+                s.cwd.as_path(),
+                &config_root(s.cwd),
+                false,
+                None,
+            )?;
             hooks(s.config, s.host, s.cwd).map(drop)
         },
         // The hook loader's errors show a handler's name and no other value.

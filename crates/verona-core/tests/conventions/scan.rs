@@ -19,7 +19,7 @@
 //! - what the public functions return, with the type aliases and imports that
 //!   say what those types are, which R10 looks at ([`returns`], #790);
 //! - every path to a constructor of Tokio's runtime builder, which R11 looks
-//!   at (#909).
+//!   at (#909), or to `ConfigRoot::new`, which R13 looks at (#770).
 //!
 //! [`ledger`] records migrations before the definition checks skip deprecated
 //! items. Literals in attributes, such as doc comments, serde
@@ -43,7 +43,7 @@ use syn::{
     TypeParamBound, Visibility,
 };
 
-use crate::rules::{r7, r11, r12};
+use crate::rules::{r7, r11, r12, r13};
 
 /// A file as the rules see it.
 #[derive(Debug, Clone, Copy)]
@@ -301,10 +301,10 @@ pub(crate) struct ErrorImpl {
     pub(crate) test: bool,
 }
 
-/// A written path to a constructor of `tokio::runtime::Builder`, which R11
-/// looks at.
+/// A written path to a constructor that a rule reserves: one of
+/// `tokio::runtime::Builder` for R11, or `ConfigRoot::new` for R13.
 #[derive(Debug, Clone)]
-pub(crate) struct RuntimeBuilder {
+pub(crate) struct Constructor {
     pub(crate) path: String,
     pub(crate) line: usize,
     /// The items around it, as for a [`Def`].
@@ -314,19 +314,22 @@ pub(crate) struct RuntimeBuilder {
     pub(crate) name: String,
 }
 
-impl RuntimeBuilder {
-    /// The builder that a written path names, from every path in a file:
+impl Constructor {
+    /// The constructors that `reserved` accepts, from every path in a file:
     /// the scan for R9 also reads the tokens of a macro that is not a list
     /// of expressions, such as `proptest!`.
-    fn from_site(site: &logging::Site) -> Option<Self> {
-        let constructor = site.name.rsplit("::").next()?;
-        (site.kind == "path" && r11::CONSTRUCTORS.contains(&constructor)).then(|| Self {
-            path: site.path.clone(),
-            line: site.line,
-            scope: site.scope.clone(),
-            test: site.test,
-            name: site.name.clone(),
-        })
+    fn among(sites: &[logging::Site], reserved: fn(&str) -> bool) -> Vec<Self> {
+        let sites = sites.iter().filter(|site| site.kind == "path");
+        sites
+            .filter(|site| reserved(&site.name))
+            .map(|site| Self {
+                path: site.path.clone(),
+                line: site.line,
+                scope: site.scope.clone(),
+                test: site.test,
+                name: site.name.clone(),
+            })
+            .collect()
     }
 }
 
@@ -347,7 +350,8 @@ pub(crate) struct Facts {
     pub(crate) bindings: Vec<Binding>,
     pub(crate) error_messages: Vec<ErrorMessage>,
     pub(crate) error_impls: Vec<ErrorImpl>,
-    pub(crate) runtime_builders: Vec<RuntimeBuilder>,
+    pub(crate) runtime_builders: Vec<Constructor>,
+    pub(crate) config_roots: Vec<Constructor>,
     pub(crate) signatures: returns::Signatures,
     /// The names each crate's code uses, added as the walk assigns each file
     /// to the crates that compile it, for R12.
@@ -406,6 +410,11 @@ impl Facts {
             .extend(other.runtime_builders.into_iter().map(|mut b| {
                 b.test |= file_is_test;
                 b
+            }));
+        self.config_roots
+            .extend(other.config_roots.into_iter().map(|mut c| {
+                c.test |= file_is_test;
+                c
             }));
         if !file_is_test {
             self.signatures.extend(other.signatures);
@@ -664,9 +673,9 @@ pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
         facts: Facts::default(),
     };
     scan.visit_file(ast);
-    // R9 keeps only its own candidates, so take the runtimes first.
-    let builders = scan.facts.logging.iter();
-    scan.facts.runtime_builders = builders.filter_map(RuntimeBuilder::from_site).collect();
+    // R9 keeps only its own candidates, so take the constructors first.
+    scan.facts.runtime_builders = Constructor::among(&scan.facts.logging, r11::reserves);
+    scan.facts.config_roots = Constructor::among(&scan.facts.logging, r13::reserves);
     logging::retain_candidates(&mut scan.facts.logging);
     scan.facts
 }

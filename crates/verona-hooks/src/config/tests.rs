@@ -10,6 +10,7 @@ use verona_model::{
     id::{IdGen, SequentialIdGen},
     operation::OperationState,
 };
+use verona_testkit::checkout::config_root;
 use verona_tools::result::ToolResult;
 use verona_types::error::ErrorChain;
 
@@ -41,13 +42,19 @@ fn put(root: &Path, name: &str, text: impl AsRef<[u8]>) {
 )]
 fn discover(root: &Path, trust: bool) -> Result<Registry, HookSettingsError> {
     let mut config = Loader::new()
-        .project_root(root)
+        .project_root(&config_root(root))
         .user_file(root.join("user.toml"))
         .personal_file(root.join("personal.toml"))
         .load()
         .unwrap();
     config.set_workspace_trusted(trust);
-    load(&config, root, root, true, Some(&root.join("user")))
+    load(
+        &config,
+        root,
+        &config_root(root),
+        true,
+        Some(&root.join("user")),
+    )
 }
 
 #[test]
@@ -523,7 +530,7 @@ fn a_handler_from_an_override_is_named_without_the_argument() {
         )
         .load()
         .unwrap();
-    let error = load(&config, root, root, false, None).unwrap_err();
+    let error = load(&config, root, &config_root(root), false, None).unwrap_err();
     assert_eq!(
         error.to_string(),
         "command-line overrides (flags layer): key `hooks.handlers`: \

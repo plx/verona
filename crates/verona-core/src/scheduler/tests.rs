@@ -616,7 +616,7 @@ async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_c
         let config = Loader::new()
             .user_file(home.user_file())
             .personal_file(home.personal_file(&project))
-            .project_root(&root)
+            .project_root(&verona_testkit::checkout::config_root(&root))
             .load()
             .unwrap();
         let saved: Vec<Rule> = config

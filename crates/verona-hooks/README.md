@@ -255,7 +255,7 @@ preserves the observed message, tool outcome or scope transition.
 ## Settings files
 
 `verona_hooks::config::load` reads the current executable configuration.
-Call it with the same checkout root used to decide workspace trust. The
+Call it with the same `ConfigRoot` used to decide workspace trust. The
 loader never starts a handler. `Registry::matching` lists subscriptions,
 while `Registry::for_event` selects handlers for delivery. A skipped
 matcher produces no operation. Verona attaches subscriptions before it
