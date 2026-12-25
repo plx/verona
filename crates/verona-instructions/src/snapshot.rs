@@ -433,7 +433,8 @@ impl InstructionLoader {
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory cannot be resolved.
+    /// Returns an error if the working directory cannot be resolved, or the
+    /// search for the git root fails at a directory.
     pub fn plan(&self) -> Result<SearchPlan, LoadError> {
         Ok(SearchPlan::new(
             &self.cwd,

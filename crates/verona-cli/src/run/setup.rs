@@ -589,7 +589,7 @@ fn assemble(
     let (opening, structured) = opening(recorded, &args, &selection.provider, paths.dir());
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
-        let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude);
+        let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude)?;
         // The registry supplies rendered diagnostics for `verona commands`.
         // They can contain file contents, even under private disclosure.
         if !diagnostics.is_empty() {

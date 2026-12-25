@@ -251,7 +251,7 @@ pub(crate) fn discover(
     cwd: &AbsolutePath,
     sources: Option<&Sources>,
 ) -> Result<Found, DiscoverError> {
-    let root = config_root(cwd);
+    let root = config_root(cwd)?;
     let plan = SearchPlan::new(cwd.as_path(), Some(root.as_path()), None)?;
     let mut directories = plan.project_dirs();
     directories.reverse();

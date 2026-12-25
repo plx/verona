@@ -175,7 +175,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
             verona_hooks::config::load(
                 s.config,
                 s.cwd.as_path(),
-                &config_root(s.cwd),
+                &config_root(s.cwd)?,
                 false,
                 None,
             )?;

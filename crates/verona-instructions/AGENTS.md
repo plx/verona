@@ -8,8 +8,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   their `@` imports, and other harnesses' file layouts (`HarnessHomes`).
 - Owns finding the config root (`config_root`). Nothing else but a test makes
   a `verona_types::ConfigRoot`.
-- Depends on nothing in the workspace but `verona-types`, and reads no
-  process environment:
+- Depends on nothing in the workspace but `verona-types`, and
+  `verona-testkit` for its tests, and reads no process environment:
   the caller passes the home and harness directories
   (`HarnessHomes::under`, `with_claude_dir` and `with_codex_dir`).
 
@@ -21,6 +21,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   reason, an entry of `external_imports` too. Such an entry allows nothing.
 - Discovery walks the working directory's path components and never
   traverses the file system.
+- Only a path that does not exist or is no directory has no `.git` entry. Any
+  other error stops the search for the root with
+  `DiscoverError::GitLookup`, and never leads to a directory further up.
 - The cap counts content bytes and cuts the closest files first, on a UTF-8
   boundary, after `FileGate::clean` had the whole text. No import is read past
   the remaining budget.
