@@ -1167,6 +1167,10 @@ pub(crate) mod tests {
                 "`README.md` is a file, not a directory.",
             ),
             (
+                json!({"pattern": "*", "path": "./README.md/x"}),
+                "Cannot open `./README.md/x`: `README.md/x` is not a directory.",
+            ),
+            (
                 json!({"pattern": "*", "path": "/"}),
                 "Permission denied: `/` is outside the workspace",
             ),

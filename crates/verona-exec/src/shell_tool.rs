@@ -1044,9 +1044,14 @@ mod tests {
             .call(&ws.ctx, json!({"command": "touch ran", "cwd": "link"}))
             .await
             .unwrap_err();
-        assert!(
-            error.to_string().contains("outside the workspace"),
-            "{error}"
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Invalid arguments: the working directory `link` leads to `{}`, outside the \
+                 workspace. Use a directory inside `{}`.",
+                outside.canonicalize().unwrap().display(),
+                ws.root.display()
+            )
         );
         assert!(!outside.join("ran").exists());
 

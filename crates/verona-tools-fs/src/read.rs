@@ -1806,6 +1806,25 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_out_of_the_workspace_is_refused_by_its_display_path() {
+        let fx = Fixture::new();
+        let outside = tempfile::tempdir().expect("directory");
+        let target = outside.path().canonicalize().expect("canonical");
+        std::os::unix::fs::symlink(&target, fx.dir.path().join("out")).expect("links");
+        let result = fx.read(json!({"path": "./out"})).await;
+        assert_eq!(
+            result.joined_text(),
+            format!(
+                "./out cannot be read: `out` leads to `{}`, outside the environment's roots. \
+                 Only files under {} can be read.",
+                target.display(),
+                fx.env.roots().primary().display()
+            )
+        );
+    }
+
     /// The structured result keeps the absolute path.
     #[tokio::test]
     async fn the_client_text_of_images_and_documents_has_the_display_path() {

@@ -1927,6 +1927,24 @@ mod tests {
         }
     }
 
+    /// A link out of the workspace is named as the model sees it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_out_of_the_workspace_is_refused_by_its_display_path() {
+        let repo = sample_repo();
+        let outside = tempfile::tempdir().expect("directory");
+        let target = outside.path().canonicalize().expect("canonical");
+        std::os::unix::fs::symlink(&target, repo.path().join("src/out")).expect("link");
+        let result = run(&tool(), &repo, json!({"pattern": "x", "path": "src/out"})).await;
+        assert_eq!(
+            result.joined_text(),
+            format!(
+                "Permission denied: `src/out` leads to `{}`, outside the environment's roots",
+                target.display()
+            )
+        );
+    }
+
     #[tokio::test]
     async fn bad_paths_and_arguments() {
         let repo = sample_repo();
