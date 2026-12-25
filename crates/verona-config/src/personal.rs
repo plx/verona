@@ -62,7 +62,8 @@ use std::path::{Path, PathBuf};
 use verona_types::{ConfigRoot, layout::GIT_MARKER};
 
 use crate::paths::{
-    PROJECTS_DIR, PathsError, READ_GIT, StorageLayout, create_dir, if_exists, project_key,
+    PROJECTS_DIR, PathsError, ProjectKey, READ_GIT, StorageLayout, create_dir, if_exists,
+    project_key,
 };
 
 /// The personal file's name, inside the project's personal directory.
@@ -76,7 +77,7 @@ pub const PERSONAL_FILE: &str = "config.toml";
 pub struct ProjectIdentity {
     root: PathBuf,
     path: PathBuf,
-    key: String,
+    key: ProjectKey,
     linked: bool,
 }
 
@@ -160,7 +161,7 @@ impl ProjectIdentity {
 
     /// The project's key, [`project_key`] of [`Self::path`].
     #[must_use]
-    pub fn key(&self) -> &str {
+    pub fn key(&self) -> &ProjectKey {
         &self.key
     }
 
@@ -207,7 +208,7 @@ impl StorageLayout {
     #[must_use]
     pub fn personal_file(&self, identity: &ProjectIdentity) -> PathBuf {
         self.personal_projects_dir()
-            .join(identity.key())
+            .join(identity.key().as_str())
             .join(PERSONAL_FILE)
     }
 
@@ -392,7 +393,7 @@ mod tests {
         let identity = ProjectIdentity::resolve(tmp.path()).expect("resolves");
         assert_eq!(identity.root(), tmp.path());
         assert_eq!(identity.path(), tmp.path());
-        assert_eq!(identity.key(), project_key(tmp.path()));
+        assert_eq!(identity.key(), &project_key(tmp.path()));
         assert!(!identity.is_linked_worktree());
     }
 
@@ -678,15 +679,16 @@ mod tests {
     #[test]
     fn the_personal_file_sits_under_the_config_directory() {
         let layout = StorageLayout::under_home("/vh");
+        let main = Path::new("/home/ada/src/verona");
         let identity = ProjectIdentity {
             root: "/w/wt".into(),
-            path: "/w/repo".into(),
-            key: "repo-0123456789abcdef".into(),
+            path: main.into(),
+            key: project_key(main),
             linked: true,
         };
         assert_eq!(
             layout.personal_file(&identity),
-            Path::new("/vh/config/projects/repo-0123456789abcdef/config.toml")
+            Path::new("/vh/config/projects/verona-691889fcb8e66f2b/config.toml")
         );
         assert_eq!(
             layout.personal_projects_dir(),
@@ -725,7 +727,7 @@ mod tests {
         let identity = ProjectIdentity {
             root: "/w/a\nb".into(),
             path: "/w/a\nb".into(),
-            key: "k".into(),
+            key: project_key(Path::new("/w/a\nb")),
             linked: false,
         };
         let header = identity.header();

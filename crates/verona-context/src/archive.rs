@@ -5,7 +5,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_model::{id::SessionId, refs::EventRef};
+use verona_model::{
+    id::{ProjectId, SessionId},
+    refs::EventRef,
+};
 use verona_provider::request::{Preamble, PreambleSource, ToolDefinition};
 use verona_store::{
     layout::ProjectStore,
@@ -30,7 +33,7 @@ const SEARCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("archive_
 #[derive(Clone, Debug)]
 pub struct ArchiveTools {
     store: Arc<ProjectStore>,
-    project: String,
+    project: ProjectId,
     session: SessionId,
 }
 
@@ -40,7 +43,7 @@ impl ArchiveTools {
 
     /// Binds the tools to the session currently running in this project.
     #[must_use]
-    pub fn new(store: Arc<ProjectStore>, project: String, session: SessionId) -> Self {
+    pub fn new(store: Arc<ProjectStore>, project: ProjectId, session: SessionId) -> Self {
         Self {
             store,
             project,

@@ -48,8 +48,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `Outcome` (`crates/verona-telemetry/src/span.rs`) is a span's outcome,
   not `verona_model::outcome::Outcome`.
 - `UsageReport` keys roles, providers and models by
-  `verona_types::{RoleId, ProviderId, ModelId}`, and projects by `String`
-  until #784.
+  `verona_types::{RoleId, ProviderId, ModelId}`, and projects by
+  `ProjectId`.
 
 ## Tests
 

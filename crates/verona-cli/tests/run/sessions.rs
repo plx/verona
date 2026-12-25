@@ -508,3 +508,34 @@ async fn a_resumed_session_checks_the_current_checkout_trust_before_running_tool
         );
     }
 }
+
+#[tokio::test]
+async fn a_session_recorded_for_another_project_is_not_resumed() {
+    use verona_model::session::{ProjectBasis, SessionProjectAssigned};
+    use verona_store::sessions::SessionStart;
+
+    let f = Fixture::new();
+    let id: SessionId = SystemIdGen.next_id();
+    let start = SessionStart {
+        project: SessionProjectAssigned {
+            project_id: "another-0123456789abcdef".into(),
+            basis: ProjectBasis::Declared,
+            working_directory: None,
+            source: None,
+        },
+        config: Vec::new(),
+        title: None,
+    };
+    project_store(&f)
+        .create_session(id, start)
+        .expect("record a session of another project");
+    let refused = sessions(&f, "http://127.0.0.1:9", false)
+        .args(["resume", &id.to_string(), "--prompt", "Go on."])
+        .output()
+        .await
+        .expect("run the command");
+    assert_eq!(refused.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&refused.stderr);
+    let expected = format!("session {id} belongs to a different project");
+    assert!(error.contains(&expected), "{error}");
+}

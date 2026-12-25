@@ -166,27 +166,29 @@ the provider's checked root or a `BaseUrlError` naming its variable.
   takes a `&SessionId`, and `StoredEvent.session` is a `SessionId`
   (`crates/verona-store/src/journal.rs`).
 - **Project**: spec sections 2 and 3.7. The code has two project identities,
-  both `String`, and #784 types them. Both have the form
-  `<name>-<16 hex digits>`, or the 16 digits alone when the name part is
-  empty.
-  - **Project id**: names the data directory, `<data>/projects/<project_id>`.
+  each with a type of its own. Both have the form `<name>-<16 hex digits>`, or
+  the 16 digits alone when the name part is empty.
+  - **Project id**: `ProjectId` (`crates/verona-types/src/project.rs`), which
+    spec-facing code names as `verona_model::id::ProjectId`. It names the data
+    directory, `<data>/projects/<project_id>`.
     `ProjectSource::project_id` (`crates/verona-config/src/paths.rs`) derives
     it from the normalized origin URL, else from the repository root, else
     from the working directory, and `ProjectDataPaths` holds it. The CLI
     journals it as `SessionProjectAssigned.project_id`
     (`crates/verona-model/src/session.rs`; `assignment` in
-    `crates/verona-cli/src/run/setup.rs`). Spec 3.8 and the field's doc
-    comment word this field differently; #784 settles the wording with a spec
-    edit first.
-  - **Project key**: names the state directory, `<state>/projects/<key>`.
-    `project_key` (`crates/verona-config/src/paths.rs`) hashes the project's
+    `crates/verona-cli/src/run/setup.rs`). A recorded id can be any string,
+    such as `github.com/plx/verona`, so reading one checks nothing.
+  - **Project key**: `ProjectKey` (`crates/verona-config/src/paths.rs`). It
+    names the state directory, `<state>/projects/<key>`, and the trust record
+    of a checkout, and no session records it. `project_key` hashes the project's
     canonical root, and `ProjectPaths::key` returns it. The personal
     settings file, `<config>/projects/<key>/config.toml`, is named by
     `ProjectIdentity::key` (`crates/verona-config/src/personal.rs`), the
     project key of the matching path in the main checkout. It is the same
     key except in a linked worktree.
-  - The `verona_model::id` module docs say every identity in spec section 2
-    has its own type. Project ID does not yet; #784 adds `ProjectId`.
+  - For a project without a usable origin URL, `ProjectSource::project_id`
+    gives the id the text of the project key. Nothing else turns one into the
+    other.
 - **Workspace**: the set of directories the agent works in, `Roots`
   (`crates/verona-exec/src/env.rs`). Its primary root is the working
   directory that relative paths resolve against. A captured state of it is a
@@ -1094,8 +1096,8 @@ by line, so every row keeps this format:
 | Generated ids that spec section 2 names, one per prefix in the `verona_model::id` module docs | `define_id!` | `crates/verona-model/src/id.rs` |  | the type's prefix and `_`, followed by 32 lowercase hex digits |  |
 | Session sequence number | `Seq` | `crates/verona-model/src/id.rs` |  | a decimal number; a session's first event is 1 |  |
 | Scope text origins in a replay | `ScopeTextOrigins` | `crates/verona-core/src/api.rs` |  | in memory only |  |
-| Project id, which names the data directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
-| Project key, which names the state directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
+| Project id, which names the data directory | `ProjectId` | `crates/verona-types/src/project.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone; a recorded one can be any string |  |
+| Project key, which names the state directory | `ProjectKey` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone |  |
 | Why a Git inspection failed, by step | `InspectError` | `crates/verona-checkpoint/src/git.rs` |  | in memory only |  |
 | A project's data paths | `ProjectDataPaths` | `crates/verona-config/src/paths.rs` |  |  |  |
 | Advisory lock held on an open file | `FileLock` | `crates/verona-config/src/lock.rs` |  |  |  |

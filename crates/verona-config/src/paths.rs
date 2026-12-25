@@ -57,12 +57,13 @@
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use etcetera::BaseStrategy;
-use verona_types::layout::GIT_MARKER;
+use verona_types::{ProjectId, layout::GIT_MARKER};
 
 use crate::personal::ProjectIdentity;
 
@@ -335,7 +336,7 @@ impl StorageLayout {
     pub fn project_for_canonical_root(&self, canonical_root: impl Into<PathBuf>) -> ProjectPaths {
         let root = canonical_root.into();
         let key = project_key(&root);
-        let dir = self.projects_dir().join(&key);
+        let dir = self.projects_dir().join(key.as_str());
         ProjectPaths { root, key, dir }
     }
 
@@ -381,7 +382,7 @@ impl StorageLayout {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectPaths {
     root: PathBuf,
-    key: String,
+    key: ProjectKey,
     dir: PathBuf,
 }
 
@@ -394,7 +395,7 @@ impl ProjectPaths {
 
     /// The project's key, as [`project_key`] computes it.
     #[must_use]
-    pub fn key(&self) -> &str {
+    pub fn key(&self) -> &ProjectKey {
         &self.key
     }
 
@@ -415,6 +416,69 @@ impl ProjectPaths {
     }
 }
 
+/// The key that names a project's state directory, its personal settings
+/// directory and the trust record of a checkout.
+///
+/// Only [`project_key`] makes one, from a path. A session does not record it,
+/// but the project's [`ProjectId`], which is another value if it comes from an
+/// origin URL. So a key does not stand in for an id:
+///
+/// ```
+/// use std::path::Path;
+/// use verona_config::paths::{ProjectSource, project_key};
+/// use verona_types::ProjectId;
+///
+/// fn same_project(recorded: &ProjectId, current: &ProjectId) -> bool {
+///     recorded == current
+/// }
+///
+/// let root = Path::new("/work/verona");
+/// let id = ProjectSource::WorkingDirectory(root.into()).project_id();
+/// let key = project_key(root);
+/// # let _ = &key;
+/// assert!(same_project(&id, &id));
+/// ```
+///
+/// ```compile_fail,E0308
+/// use std::path::Path;
+/// use verona_config::paths::{ProjectSource, project_key};
+/// use verona_types::ProjectId;
+///
+/// fn same_project(recorded: &ProjectId, current: &ProjectId) -> bool {
+///     recorded == current
+/// }
+///
+/// let root = Path::new("/work/verona");
+/// let id = ProjectSource::WorkingDirectory(root.into()).project_id();
+/// let key = project_key(root);
+/// # let _ = &key;
+/// assert!(same_project(&id, &key));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectKey(String);
+
+impl ProjectKey {
+    /// The key as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The id, with the same text, of a project that is identified by this
+    /// key's path. It is private because an id that comes from an origin URL
+    /// has another text. Other code takes an id from
+    /// [`ProjectSource::project_id`].
+    fn into_project_id(self) -> ProjectId {
+        ProjectId::new(self.0)
+    }
+}
+
+impl fmt::Display for ProjectKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// The key for a project's state directory, derived from its canonical root.
 ///
 /// The key is `<name>-<hash>`: a readable prefix taken from the root's last
@@ -425,14 +489,18 @@ impl ProjectPaths {
 /// the same path. Pass a canonical path: the function does not touch the
 /// filesystem, so two spellings of one directory give two keys.
 #[must_use]
-pub fn project_key(canonical_root: &Path) -> String {
+pub fn project_key(canonical_root: &Path) -> ProjectKey {
     let name = canonical_root
         .file_name()
         .map_or_default(|name| name.to_string_lossy());
-    readable_key(PROJECT_KEY_CONTEXT, &path_bytes(canonical_root), &name)
+    ProjectKey(readable_key(
+        PROJECT_KEY_CONTEXT,
+        &path_bytes(canonical_root),
+        &name,
+    ))
 }
 
-/// A key of the form `<name>-<hash>`, as [`project_key`] describes, hashing
+/// A name of the form `<name>-<hash>`, as [`project_key`] describes, hashing
 /// `bytes` under `context` and taking the readable prefix from `name`.
 fn readable_key(context: &str, bytes: &[u8], name: &str) -> String {
     let mut hasher = blake3::Hasher::new_derive_key(context);
@@ -520,13 +588,15 @@ impl ProjectSource {
     /// is the last segment of its path, and its hash covers the normalized
     /// URL. A path's id is its [`project_key`].
     #[must_use]
-    pub fn project_id(&self) -> String {
+    pub fn project_id(&self) -> ProjectId {
         match self {
             Self::Origin(url) => {
                 let name = url.rsplit('/').next().unwrap_or_default();
-                readable_key(ORIGIN_KEY_CONTEXT, url.as_bytes(), name)
+                ProjectId::new(readable_key(ORIGIN_KEY_CONTEXT, url.as_bytes(), name))
             }
-            Self::RepositoryRoot(path) | Self::WorkingDirectory(path) => project_key(path),
+            Self::RepositoryRoot(path) | Self::WorkingDirectory(path) => {
+                project_key(path).into_project_id()
+            }
         }
     }
 }
@@ -635,7 +705,7 @@ pub fn normalize_origin_url(url: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDataPaths {
     source: ProjectSource,
-    id: String,
+    id: ProjectId,
     dir: PathBuf,
 }
 
@@ -648,7 +718,7 @@ impl ProjectDataPaths {
 
     /// The project id, [`ProjectSource::project_id`] of the source.
     #[must_use]
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &ProjectId {
         &self.id
     }
 
@@ -683,7 +753,7 @@ impl StorageLayout {
     #[must_use]
     pub fn project_data_for(&self, source: ProjectSource) -> ProjectDataPaths {
         let id = source.project_id();
-        let dir = self.project_data_root().join(&id);
+        let dir = self.project_data_root().join(id.as_str());
         ProjectDataPaths { source, id, dir }
     }
 }
@@ -1074,31 +1144,34 @@ mod tests {
     fn project_key_is_stable() {
         // Pinned values: if these change, every user's project state moves.
         assert_eq!(
-            project_key(Path::new("/home/ada/src/verona")),
+            project_key(Path::new("/home/ada/src/verona")).as_str(),
             "verona-691889fcb8e66f2b"
         );
         // The root has no name, so its key is the bare hash. It is compared as
         // a number because the spell checker reads some hex runs as words.
         let root = project_key(Path::new("/"));
-        assert_eq!(u64::from_str_radix(&root, 16), Ok(0x7ba6_2534_d19d_a08c));
+        assert_eq!(
+            u64::from_str_radix(root.as_str(), 16),
+            Ok(0x7ba6_2534_d19d_a08c)
+        );
     }
 
     #[test]
     fn project_key_shape() {
         let key = project_key(Path::new("/work/My Project (copy)"));
-        let (name, hash) = key.rsplit_once('-').expect("name-hash");
+        let (name, hash) = key.as_str().rsplit_once('-').expect("name-hash");
         assert_eq!(name, "My_Project__copy_");
         assert_eq!(hash.len(), PROJECT_KEY_HASH_HEX_LEN);
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
 
         let long = project_key(Path::new(&format!("/work/{}", "x".repeat(100))));
         assert_eq!(
-            long.len(),
+            long.as_str().len(),
             PROJECT_KEY_NAME_MAX + 1 + PROJECT_KEY_HASH_HEX_LEN
         );
 
         let hidden = project_key(Path::new("/work/.dotfiles"));
-        assert!(hidden.starts_with("dotfiles-"), "{hidden}");
+        assert!(hidden.as_str().starts_with("dotfiles-"), "{hidden}");
     }
 
     #[test]
@@ -1116,11 +1189,11 @@ mod tests {
         assert_eq!(project.root(), Path::new("/home/ada/src/verona"));
         assert_eq!(
             project.key(),
-            project_key(Path::new("/home/ada/src/verona"))
+            &project_key(Path::new("/home/ada/src/verona"))
         );
         assert_eq!(
             project.state_dir(),
-            Path::new("/vh/state/projects").join(project.key())
+            Path::new("/vh/state/projects").join(project.key().as_str())
         );
     }
 
@@ -1345,23 +1418,23 @@ mod tests {
     fn project_ids_are_stable_and_separate_sources() {
         let origin = ProjectSource::Origin("github.com/plx/verona".to_owned());
         let id = origin.project_id();
-        let (name, hash) = id.rsplit_once('-').expect("name-hash");
-        assert_eq!(name, "verona");
-        assert_eq!(hash.len(), PROJECT_KEY_HASH_HEX_LEN);
-        assert_eq!(origin.project_id(), id, "the id is deterministic");
+        // Pinned: if this changes, every user's project data moves.
+        assert_eq!(id.as_str(), "verona-c9fe821e9a7b969e");
         assert_ne!(
             ProjectSource::Origin("gitlab.com/plx/verona".to_owned()).project_id(),
             id
         );
 
         let root = Path::new("/home/ada/src/verona");
+        let path_id = project_key(root).into_project_id();
+        assert_eq!(path_id.as_str(), "verona-691889fcb8e66f2b");
         assert_eq!(
             ProjectSource::RepositoryRoot(root.to_path_buf()).project_id(),
-            project_key(root)
+            path_id
         );
         assert_eq!(
             ProjectSource::WorkingDirectory(root.to_path_buf()).project_id(),
-            project_key(root)
+            path_id
         );
     }
 
@@ -1370,10 +1443,10 @@ mod tests {
         let layout = StorageLayout::under_home("/vh");
         let source = ProjectSource::Origin("github.com/plx/verona".to_owned());
         let paths = layout.project_data_for(source.clone());
-        let dir = Path::new("/vh/data/projects").join(source.project_id());
+        let dir = Path::new("/vh/data/projects").join(source.project_id().as_str());
         assert_eq!(layout.project_data_root(), Path::new("/vh/data/projects"));
         assert_eq!(paths.source(), &source);
-        assert_eq!(paths.id(), source.project_id());
+        assert_eq!(paths.id(), &source.project_id());
         assert_eq!(paths.dir(), dir);
     }
 

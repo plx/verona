@@ -18,7 +18,7 @@ use verona_core::{
     api::{ApiError, SessionReader},
     session::SessionEnv,
 };
-use verona_model::id::{ObjectRef, SessionId};
+use verona_model::id::{ObjectRef, ProjectId, SessionId};
 use verona_store::{
     journal::SqliteJournal,
     layout::{OBJECTS_DIR, ProjectStore, session_file, sessions_dir},
@@ -77,7 +77,7 @@ pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
                         let id = entry.file_name().into_string().map_err(|_| {
                             anyhow::anyhow!("invalid project directory name in {}", root.display())
                         })?;
-                        projects.push((id, entry.path()));
+                        projects.push((ProjectId::new(id), entry.path()));
                     }
                 }
             }
@@ -135,7 +135,7 @@ impl CurrentCatalog<'_> {
 fn add_project(
     report: &mut UsageReport,
     current: &mut CurrentCatalog<'_>,
-    project: &str,
+    project: &ProjectId,
     path: &Path,
     selected: Option<SessionId>,
 ) -> Result<()> {
