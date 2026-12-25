@@ -1580,8 +1580,9 @@ The warning comes back at most once every ten minutes while exports fail or
 spans are rejected. If all the spans of an export arrive after a warning,
 Verona logs `traces are reaching the OpenTelemetry collector again` at the
 `info` level, which the CLI shows only with `-v` or `--log-level info`. The
-outage can return within those ten minutes without a new warning. These messages go only to the
-[local log](#read-local-session-traces), never to the collector.
+outage can return within those ten minutes without a new warning. These
+messages go only to the [local log](#read-local-session-traces), never to
+the collector.
 A failed export does not fail the run or change its output on stdout.
 
 If spans end faster than they can be sent, the SDK's queue can fill up, and

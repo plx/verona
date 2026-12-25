@@ -86,7 +86,8 @@ impl Loggable for ExportFailure {
 
 /// The part of the OTLP `ExportTraceServiceResponse` that counts rejected
 /// spans. The answer can also hold an `error_message`, which can quote the
-/// spans. It is left out here, so it is never decoded.
+/// spans. It is left out here, so Verona never decodes it. The SDK does, but
+/// only for its own log, which stays off.
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 struct TraceResponse {
     #[prost(message, optional, tag = "1")]
