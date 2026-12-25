@@ -411,6 +411,12 @@ async fn commands_name_the_part_of_a_project_that_they_cannot_open() {
     refused(LIST, "reading the catalog in", &project, reason).await;
     fs::remove_file(&catalog).expect("remove the link");
 
+    // The system cannot say what is behind a link to itself.
+    let reason = "Too many levels of symbolic links";
+    symlink(&catalog, &catalog).expect("write a link");
+    refused(LIST, "reading the catalog in", &project, reason).await;
+    fs::remove_file(&catalog).expect("remove the link");
+
     // No process can open a directory for writing.
     let lock = project.join("session-start.lock");
     fs::remove_file(&lock).expect("remove the lock file");
@@ -427,4 +433,11 @@ async fn commands_name_the_part_of_a_project_that_they_cannot_open() {
     }
     let reason = "cannot create a directory for the project's data: ";
     refused(RUN, "opening", &sessions, reason).await;
+
+    fs::remove_file(&sessions).expect("remove the file");
+    symlink(&sessions, &sessions).expect("write a link");
+    for args in [USAGE, USAGE_OF_ALL, LIST] {
+        let reason = "Too many levels of symbolic links";
+        refused(args, "reading", &sessions, reason).await;
+    }
 }

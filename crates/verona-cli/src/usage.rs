@@ -21,7 +21,7 @@ use verona_core::{
 use verona_model::id::{ObjectRef, SessionId};
 use verona_store::{
     journal::SqliteJournal,
-    layout::{OBJECTS_DIR, ProjectStore, SESSIONS_DIR, session_file, sessions_dir},
+    layout::{OBJECTS_DIR, ProjectStore, session_file, sessions_dir},
     objects::{FsObjectStore, ObjectStore},
     schema::StoreOptions,
 };
@@ -101,6 +101,8 @@ fn add_project(
     path: &Path,
     selected: Option<SessionId>,
 ) -> Result<()> {
+    let dir = sessions_dir(path);
+    let listing = || format!("reading {}", dir.display());
     let sessions = if let Some(id) = selected {
         let exists = path.join(session_file(&id)).try_exists();
         ensure!(
@@ -108,9 +110,8 @@ fn add_project(
             "session {id} was not found in project {project}"
         );
         vec![id]
-    } else if path.join(SESSIONS_DIR).try_exists()? {
-        ProjectStore::session_ids_in(path)
-            .with_context(|| format!("reading {}", sessions_dir(path).display()))?
+    } else if dir.try_exists().with_context(listing)? {
+        ProjectStore::session_ids_in(path).with_context(listing)?
     } else {
         return Ok(());
     };

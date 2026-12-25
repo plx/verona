@@ -14,7 +14,7 @@ use verona_model::state::SessionStatus;
 use verona_store::{
     catalog::{Catalog, CatalogFact, CatalogIndexer, ModelIndexer, SessionRecord},
     journal::{Journal, SqliteJournal},
-    layout::{CATALOG_FILE, ProjectStore, SESSIONS_DIR, session_file, sessions_dir},
+    layout::{CATALOG_FILE, ProjectStore, session_file, sessions_dir},
     projections::open_if_created,
     schema::StoreOptions,
 };
@@ -188,25 +188,26 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
         rows: Vec::new(),
         unreadable: Vec::new(),
     };
-    if !project.join(SESSIONS_DIR).try_exists()? {
+    let sessions = sessions_dir(project);
+    let reading_sessions = || format!("reading {}", sessions.display());
+    if !sessions.try_exists().with_context(reading_sessions)? {
         return Ok(found);
     }
     let options = StoreOptions::default();
     let catalog = project.join(CATALOG_FILE);
+    let reading_catalog = || format!("reading the catalog in {}", project.display());
     let mut cached = BTreeMap::new();
-    if catalog.try_exists()? {
+    if catalog.try_exists().with_context(reading_catalog)? {
         let records = open_if_created(&catalog, &options)
             .map_err(anyhow::Error::from)
             // The catalog has no tables yet if another process is creating it
             // or was killed while it did. It lists nothing then, and the scan
             // below still finds every session.
             .and_then(|conn| Ok(conn.as_ref().map(Catalog::read_sessions).transpose()?))
-            .with_context(|| format!("reading the catalog in {}", project.display()))?;
+            .with_context(reading_catalog)?;
         cached.extend(records.into_iter().flatten().map(|r| (r.session_id, r)));
     }
-    let ids = ProjectStore::session_ids_in(project)
-        .with_context(|| format!("reading {}", sessions_dir(project).display()))?;
-    for id in ids {
+    for id in ProjectStore::session_ids_in(project).with_context(reading_sessions)? {
         match read_current(project, id, cached.remove(&id), &options) {
             Ok(row) => found.rows.extend(row),
             Err(error) => found.unreadable.push((id, error)),
