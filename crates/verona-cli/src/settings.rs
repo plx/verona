@@ -183,7 +183,7 @@ pub(crate) fn workspace_trust(
     cwd: &AbsolutePath,
     layout: &StorageLayout,
 ) -> Result<WorkspaceTrust> {
-    Ok(WorkspaceTrust::new(layout, &config_root(cwd))?)
+    Ok(WorkspaceTrust::new(layout, &config_root(cwd)?)?)
 }
 
 pub(crate) fn approval_files(
@@ -191,7 +191,7 @@ pub(crate) fn approval_files(
     layout: &StorageLayout,
     config: &Config,
 ) -> Result<verona_permissions::remember::ApprovalFiles> {
-    let project = ProjectIdentity::for_config_root(&config_root(cwd))?;
+    let project = ProjectIdentity::for_config_root(&config_root(cwd)?)?;
     Ok(
         verona_permissions::remember::ApprovalFiles::new(layout, project)
             .with_profile(config.selected_profile())
@@ -207,7 +207,7 @@ pub(crate) fn skill_grants(
 ) -> Result<verona_skills::grants::Policy> {
     Ok(verona_skills::grants::Policy::from_config(
         config,
-        &config_root(cwd),
+        &config_root(cwd)?,
     )?)
 }
 
@@ -236,7 +236,7 @@ pub(crate) fn mcp_servers(
     let state = homes.claude_state.as_deref().filter(|_| claude);
     Ok(verona_mcp::config::Servers::discover(
         config,
-        &config_root(cwd),
+        &config_root(cwd)?,
         layout.config_dir(),
         claude,
         state,
@@ -253,7 +253,7 @@ pub(crate) fn hooks(
     Ok(verona_hooks::config::load(
         config,
         cwd.as_path(),
-        &config_root(cwd),
+        &config_root(cwd)?,
         claude_execution(config, host)?,
         homes.claude.as_deref(),
     )?)
@@ -264,7 +264,7 @@ pub(crate) fn loader(
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<Loader> {
-    let root = config_root(cwd);
+    let root = config_root(cwd)?;
     Ok(Loader::new()
         .defaults(verona_roles::defaults::builtin_table()?)
         .user_file(layout.user_file())

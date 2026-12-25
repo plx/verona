@@ -434,7 +434,8 @@ Given and resolved paths are `PathBuf` or `&Path`.
   that a file checkpoint stores: plain names only, and no `.git` component in
   any letter case. A stored snapshot is checked the same way when it is read.
 - **Config root and working directory**: the config root is the enclosing git
-  root, or the working directory when there is none. It is a `ConfigRoot`
+  root, or the working directory when there is none. A failed search for the
+  root is an error and not a missing repository. It is a `ConfigRoot`
   (`crates/verona-types/src/path.rs`), and only
   `verona_instructions::config_root` makes one. Project configuration,
   commands, hooks and workspace trust are read from the config root, not the
