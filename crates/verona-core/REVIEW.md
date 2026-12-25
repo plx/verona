@@ -69,6 +69,15 @@ conversions to the client protocol.
   answer. A new check goes into the path that both share.
   ([#873](https://github.com/plx/verona/issues/873),
   [#1453](https://github.com/plx/verona/issues/1453))
+- The model reads a refused path as the tools show it, and never where a link
+  on the way leads. The words are those for a path with nothing there: a name
+  that is refused whatever is behind it decides (`PathPolicy::refused_by_name`),
+  in a patch before any other path. `checked_arguments` asks
+  `SchedulerConfig::visibility` when the refusal depends on what is there
+  (`Refusal::tells_what_is_there`, `src/scheduler/refusal.rs`). The filter
+  reports a loop of links as one, also in a hidden place. The record's `denial` keeps the policy's own
+  reason, with the absolute path.
+  (`a_refusal_does_not_say_whether_a_hidden_or_protected_file_exists`, #1508)
 - Each approval request has an id of its own. `Approvals::answer`
   (`src/api/approvals.rs`) settles a request by its id alone, so with a shared
   id a late answer to one request settles another, which the person may not

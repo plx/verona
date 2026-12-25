@@ -291,18 +291,20 @@ async fn a_name_that_is_not_utf8_is_refused_at_any_hop() {
                     PermissionMode::Default,
                 )
                 .await;
+            let refusal = checked.denied.unwrap();
+            let reason = format!("{field} does not resolve to a UTF-8 path");
+            assert_eq!(refusal.reason(), reason, "{tool} {path}");
             assert_eq!(
-                checked.denied,
-                Some(Refusal::other(format!(
-                    "{field} does not resolve to a UTF-8 path"
-                ))),
+                refusal.message(tool),
+                format!("{tool} was not run: {reason}"),
                 "{tool} {path}"
             );
         }
     }
 }
 
-/// The call is refused before its tool runs, and the reason names the hop.
+/// The call is refused before its tool runs. The record names the hop, and the
+/// model reads the path that it asked for.
 #[tokio::test]
 async fn a_chain_through_a_guarded_place_is_denied_before_the_tool_runs() {
     let tmp = tempfile::tempdir().unwrap();
@@ -326,12 +328,15 @@ async fn a_chain_through_a_guarded_place_is_denied_before_the_tool_runs() {
         "write access to {} is refused: it matches protected pattern \"**/.git/**\"",
         root.join(".git/out").display()
     );
+    let shown_left = "out-chain follows a symbolic link that leads outside the workspace";
+    let shown_protected = "write access to git-chain is refused: it follows a symbolic link to a \
+                           path that matches protected pattern \"**/.git/**\"";
     let calls = [
-        ("read", "out-chain", Some(left.clone())),
-        ("grep", "out-chain", Some(left)),
+        ("read", "out-chain", Some((shown_left, left.clone()))),
+        ("grep", "out-chain", Some((shown_left, left))),
         // Git internals are readable, so a read may pass through them.
         ("read", "git-chain", None),
-        ("write", "git-chain", Some(protected)),
+        ("write", "git-chain", Some((shown_protected, protected))),
     ];
     let mut turn = Turn::new();
     for (n, (tool, path, _)) in calls.iter().enumerate() {
@@ -362,11 +367,11 @@ async fn a_chain_through_a_guarded_place_is_denied_before_the_tool_runs() {
             reason.is_some(),
             "{tool} {path}: {result}"
         );
-        if let Some(reason) = reason {
+        if let Some((shown, reason)) = reason {
             assert_eq!(result["denial"], *reason);
             assert_eq!(
                 result["content"],
-                json!([{"type": "text", "text": format!("Permission denied for {tool}: {reason}")}])
+                json!([{"type": "text", "text": format!("Permission denied for {tool}: {shown}")}])
             );
         }
     }

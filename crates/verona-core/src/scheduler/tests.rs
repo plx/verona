@@ -11,6 +11,8 @@ mod instructions;
 mod links;
 mod progress;
 mod refusals;
+#[cfg(unix)]
+mod refused_paths;
 mod scripts;
 mod search;
 mod shadow_capture;
