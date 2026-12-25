@@ -8,11 +8,14 @@
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use tokio::time::Instant;
 use verona_process::{RunError, run};
+
+const MINUTE: Duration = Duration::from_secs(60);
 
 /// `sh -c script` with null stdin and both output streams piped.
 fn sh(script: &str) -> Command {
@@ -139,6 +142,42 @@ fn background_jobs_do_not_outlive_the_command() {
     // The background job holds stdout open; the run must not wait for it.
     assert!(started.elapsed() < Duration::from_millis(900));
     assert_never_created(&marker, Duration::from_millis(1500));
+}
+
+#[test]
+fn no_process_outlives_a_tree_that_is_starting_processes() {
+    // As in `STARTING_SHELL` in tests/tree.rs: the newest process is always
+    // about to start the next one, which a single kill can miss on macOS.
+    let starting = "start() { [ $1 -lt 100 ] || exec sleep 30; \
+        sleep 30 & (start $(($1 + 1))); }; start 0; wait";
+    // The main process is killed, or has exited when its background job is.
+    let timed_out = format!("echo started; {starting}");
+    let completed = format!("({starting}) & echo started");
+    for _ in 0..20 {
+        for (script, timeout) in [
+            (&timed_out, Duration::from_millis(20)),
+            (&completed, MINUTE),
+        ] {
+            // Every process of the tree holds the write end of this pipe.
+            let (mut reader, writer) = std::io::pipe().expect("pipe");
+            let mut command = sh(script);
+            command.stderr(writer);
+            let result = run(command, Some(timeout));
+            let output = match &result {
+                Ok(output) | Err(RunError::TimedOut { output, .. }) => output,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            };
+            assert_eq!(result.is_ok(), timeout == MINUTE, "{result:?}");
+            assert_eq!(output.stdout, b"started\n");
+            // `run` has dropped the command, and the write end with it.
+            let (gone, all_gone) = mpsc::channel();
+            thread::spawn(move || gone.send(std::io::copy(&mut reader, &mut std::io::sink())));
+            all_gone
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a process outlived its tree")
+                .expect("read");
+        }
+    }
 }
 
 #[test]

@@ -18,7 +18,7 @@ use process_wrap::std::{ChildWrapper, CommandWrap};
 use crate::running::process_id;
 use crate::running::{RUNS, Running, Runs};
 #[cfg(unix)]
-use crate::tree::begin_kill;
+use crate::tree::{begin_kill, finish_kill};
 
 /// How long capture keeps reading after the process tree has ended. Pipes
 /// normally close at once; this bounds the wait when a process that left the
@@ -33,7 +33,9 @@ pub enum RunError {
     /// The command could not be started, for example because the program
     /// does not exist or [`stop_runs`](crate::stop_runs) was called before.
     Spawn(io::Error),
-    /// Waiting for the command, or reading its output, failed.
+    /// Waiting for the command, ending its process tree or reading its output
+    /// failed. On macOS that includes a process of the tree that is still
+    /// running after about a second of kills.
     Io(io::Error),
     /// The command ran past its timeout, and its process tree was killed.
     TimedOut {
@@ -67,7 +69,9 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Spawn(_) => f.write_str("failed to start the command"),
-            Self::Io(_) => f.write_str("failed to wait for the command or read its output"),
+            Self::Io(_) => f.write_str(
+                "failed to wait for the command, end its process tree or read its output",
+            ),
             Self::TimedOut { timeout, .. } => write!(f, "the command timed out after {timeout:?}"),
         }
     }
@@ -122,8 +126,8 @@ impl std::error::Error for RunError {
 /// # Errors
 ///
 /// [`RunError::Spawn`] if the command cannot be started, [`RunError::Io`] if
-/// waiting for it or reading its output fails, and [`RunError::TimedOut`],
-/// with what it wrote, if `timeout` passes first.
+/// waiting for it, ending its tree or reading its output fails, and
+/// [`RunError::TimedOut`], with what it wrote, if `timeout` passes first.
 pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunError> {
     run_among(&RUNS, command, timeout)
 }
@@ -176,13 +180,17 @@ fn end(mut child: Box<dyn ChildWrapper>, running: Running<'_>) -> io::Result<Exi
     #[cfg(unix)]
     begin_kill(running.group());
     let _ = child.start_kill();
+    #[cfg(unix)]
+    let killed = finish_kill(running.group());
+    #[cfg(not(unix))]
+    let killed = Ok(());
     // The tree is killed, so `stop_runs` need not see it any more.
     drop(running);
     let status = child.wait();
     // Remove the kill-on-drop layer, so that dropping the child does not
     // signal the group again.
     drop(child.into_inner());
-    status
+    killed.and(status)
 }
 
 /// Capture `child`'s output and wait for its main process to exit until
@@ -257,7 +265,7 @@ fn has_exited(main: &mut dyn ChildWrapper, block: bool) -> io::Result<bool> {
 /// Waiting on it waits for that one process, where a job object's wait on
 /// Windows lasts until every process in the job has exited.
 fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
-    // The innermost child returns itself, as in `crate::main_process`.
+    // The innermost child returns itself, as in `crate::tree::main_process`.
     loop {
         let address = std::ptr::from_mut(child).cast::<()>();
         let kind = (&*child as &dyn Any).type_id();
