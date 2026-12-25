@@ -132,6 +132,10 @@ dependencies for `verona-types` and for the two pure crates.
   spelled, each link, where each one points and the final file. Drive the
   one walk, `verona_types::links::LinkWalk`. Never check only the two ends,
   and never follow links by hand (#869).
+- A lookup of project settings, commands, hooks or workspace trust takes a
+  `ConfigRoot`, never the working directory. Get one from
+  `verona_instructions::config_root`. Only a test makes its own, with
+  `verona_testkit::checkout::config_root` or `ConfigRoot::new` (R13).
 - Ids that the data-model spec names come from `verona_model::id`. Other
   shared vocabulary comes from `verona-types`, whose crate documentation
   describes the two kinds of string newtype: tagging names and validated

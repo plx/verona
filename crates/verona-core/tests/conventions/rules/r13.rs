@@ -3,7 +3,7 @@
 //! `R13.config_root`: no production code writes a path that ends in
 //! `ConfigRoot::new`, except the one function that
 //! [`crate::ALLOWED`] names. A `ConfigRoot` says that a directory is the one
-//! that configuration, commands, hooks, skills and trust are read from. Code
+//! that configuration, commands, hooks and workspace trust are read from. Code
 //! that wraps the working directory in one brings back the lookup that #487
 //! fixed. A test may make one for a directory of its own.
 //!

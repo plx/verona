@@ -113,8 +113,8 @@ impl Borrow<Path> for AbsolutePath {
     }
 }
 
-/// The directory that a project's configuration, commands, hooks, skills and
-/// workspace trust are read from.
+/// The directory that a project's configuration, commands, hooks and workspace
+/// trust are read from.
 ///
 /// It is the root of the repository that contains the working directory, or
 /// the working directory itself outside a repository.
