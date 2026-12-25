@@ -14,9 +14,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `# Rules`, any rules of its own. Read it before you change the module.
   Describe a new type and its rules there, not in the crate docs, this
   file or `REVIEW.md`.
-- The ids of spec section 2 stay in `verona_model::id`. A spec-named type
-  that moves here keeps its `verona_model` path, as `Timestamp` keeps
-  `verona_model::refs::Timestamp`.
+- The ids of spec section 2 stay in `verona_model::id`, except `ProjectId`,
+  which `verona-config` makes. A spec-named type that is defined here has its
+  `verona_model` path too, as `Timestamp` has `verona_model::refs::Timestamp`.
 
 ## Rules
 

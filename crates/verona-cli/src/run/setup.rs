@@ -756,7 +756,7 @@ fn assignment(paths: &ProjectDataPaths, cwd: &AbsolutePath) -> Result<SessionPro
         ProjectSource::WorkingDirectory(_) => ProjectBasis::WorkingDirectory,
     };
     Ok(SessionProjectAssigned {
-        project_id: paths.source().project_id(),
+        project_id: paths.id().clone(),
         basis,
         working_directory: Some(cwd.clone().try_into()?),
         source: None,
@@ -1023,7 +1023,7 @@ impl Recorded {
         anyhow::ensure!(!session.state().session.is_sealed(), Unusable::Sealed(id));
         if let Some(assignment) = &session.state().session.project {
             anyhow::ensure!(
-                assignment.assigned.project_id == paths.source().project_id(),
+                assignment.assigned.project_id == *paths.id(),
                 Unusable::OtherProject(id)
             );
         }

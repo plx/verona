@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use verona_types::AbsolutePath;
 
-use crate::id::{AttemptId, ObjectRef, SessionId};
+use crate::id::{AttemptId, ObjectRef, ProjectId, SessionId};
 use crate::refs::{EventRef, SourceRef};
 
 /// The payload of `session.created` (spec 3.8).
@@ -64,8 +64,8 @@ pub struct SessionChildOf {
 /// A later assignment corrects an earlier one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProjectAssigned {
-    /// The project's key.
-    pub project_id: String,
+    /// The project ID. Names the data directory (spec 3.7).
+    pub project_id: ProjectId,
     /// How the project was found.
     pub basis: ProjectBasis,
     /// The absolute path the session works in.
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn project_assignment_round_trips() {
         let full = SessionProjectAssigned {
-            project_id: "github.com/plx/verona".to_owned(),
+            project_id: "github.com/plx/verona".into(),
             basis: ProjectBasis::OriginUrl,
             working_directory: Some(RecordedWorkingDirectory("/work/verona".to_owned())),
             source: Some(SourceRef::External {
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(json["working_directory"], "/work/verona");
 
         let bare = SessionProjectAssigned {
-            project_id: "/work/scratch".to_owned(),
+            project_id: "/work/scratch".into(),
             basis: ProjectBasis::WorkingDirectory,
             working_directory: None,
             source: None,
@@ -307,6 +307,21 @@ mod tests {
             (ProjectBasis::Declared, "declared"),
         ] {
             assert_eq!(round_trip(&basis), json!(name));
+        }
+    }
+
+    #[test]
+    fn a_recorded_project_id_keeps_its_bytes_whatever_its_text() {
+        for text in [
+            "verona-691889fcb8e66f2b",
+            "github.com/plx/verona",
+            "/work/scratch",
+            r#"Café \"1\""#,
+            "",
+        ] {
+            let bytes = format!(r#"{{"project_id":"{text}","basis":"declared"}}"#);
+            let assigned: SessionProjectAssigned = serde_json::from_str(&bytes).unwrap();
+            assert_eq!(serde_json::to_string(&assigned).unwrap(), bytes);
         }
     }
 

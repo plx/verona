@@ -9,7 +9,10 @@ use crate::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use verona_model::{id::SessionId, refs::EventRef};
+use verona_model::{
+    id::{ProjectId, SessionId},
+    refs::EventRef,
+};
 
 /// Identifies a specific searchable record. Several records may share an event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +59,7 @@ impl ProjectStore {
     /// is missing, or the offset is invalid.
     pub fn archive_page(
         &self,
-        project: &str,
+        project: &ProjectId,
         session: SessionId,
         handle: &ArchiveHandle,
         offset: u64,
@@ -81,7 +84,7 @@ impl ProjectStore {
              WHERE r.session=?1 AND s.project_id=?2 AND r.event=?3 AND r.kind=?4 AND r.id=?5",
                 params![
                     key,
-                    project,
+                    project.as_str(),
                     handle.event.event_id.to_string(),
                     handle.kind.as_str(),
                     handle.record_id,

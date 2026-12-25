@@ -1193,6 +1193,29 @@ async fn session_cost_budget_stops_before_a_proposed_write_and_reports_its_reaso
     }
 }
 
+/// Checks that a usage report has each project under the id that names its
+/// directory in `root`, and that each of its sessions recorded.
+fn check_project_ids(report: &Value, root: &std::path::Path) {
+    use verona_model::id::Seq;
+    use verona_store::journal::{Journal, SqliteJournal};
+    for (project, usage) in report["projects"].as_object().unwrap() {
+        let sessions = usage["sessions"].as_object().unwrap();
+        assert!(!sessions.is_empty(), "{report}");
+        for session in sessions.keys() {
+            let session: SessionId = session.parse().unwrap();
+            let file = verona_store::layout::session_file(&session);
+            let assigned = SqliteJournal::open(&root.join(project).join(file))
+                .unwrap()
+                .read_events(&session, Seq::ZERO)
+                .unwrap()
+                .into_iter()
+                .find(|event| event.kind == EventKind::SessionProjectAssigned)
+                .unwrap();
+            assert_eq!(assigned.data["project_id"], **project);
+        }
+    }
+}
+
 #[tokio::test]
 async fn usage_reports_read_existing_projects_and_sessions_offline() {
     let server = MockServer::start().await;
@@ -1258,6 +1281,7 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
     drop(verona_store::journal::SqliteJournal::open(&unused).unwrap());
     let aggregate = json(&["--all", "--json"]);
     assert_eq!(aggregate["projects"].as_object().unwrap().len(), 2);
+    check_project_ids(&aggregate, &root);
     assert_eq!(aggregate["total"]["invocations"], 3);
     assert_eq!(aggregate["total"]["input_tokens"], 24);
     assert_eq!(aggregate["total"]["output_tokens"], 6);

@@ -165,7 +165,7 @@ fn project_and_session_filters_use_identity_and_preserve_global_limit() {
     for (session, project) in [(&a, "first"), (&b, "second")] {
         let result = store
             .search(&ArchiveQuery {
-                project: Some(project),
+                project: Some(&project.into()),
                 ..query.clone()
             })
             .unwrap();
@@ -732,7 +732,9 @@ fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode
         ("two", second.session),
     ] {
         assert_eq!(
-            store.archive_page(project, session, &handle, 0).unwrap(),
+            store
+                .archive_page(&project.into(), session, &handle, 0)
+                .unwrap(),
             None
         );
     }
@@ -752,19 +754,19 @@ fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode
     ] {
         assert_eq!(
             store
-                .archive_page("one", first.session, &forged, 0)
+                .archive_page(&"one".into(), first.session, &forged, 0)
                 .unwrap(),
             None
         );
     }
     let page = store
-        .archive_page("one", first.session, &handle, 0)
+        .archive_page(&"one".into(), first.session, &handle, 0)
         .unwrap()
         .unwrap();
     let next = page.next_offset.unwrap();
     assert_eq!(next, page.text.len() as u64);
     let tail = store
-        .archive_page("one", first.session, &handle, next)
+        .archive_page(&"one".into(), first.session, &handle, next)
         .unwrap()
         .unwrap();
     assert_eq!(tail.text, "雪\0μ");
@@ -772,12 +774,12 @@ fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode
     assert_eq!(page.text + &tail.text, body);
     for offset in [next + 1, body.len() as u64 + 1, u64::MAX] {
         assert!(matches!(
-            store.archive_page("one", first.session, &handle, offset),
+            store.archive_page(&"one".into(), first.session, &handle, offset),
             Err(SearchError::InvalidOffset)
         ));
     }
     let eof = store
-        .archive_page("one", first.session, &handle, body.len() as u64)
+        .archive_page(&"one".into(), first.session, &handle, body.len() as u64)
         .unwrap()
         .unwrap();
     assert!(eof.text.is_empty() && eof.next_offset.is_none());
@@ -801,12 +803,12 @@ fn partial_archive_records_can_be_loaded_after_their_objects_arrive() {
         .append_events(&b.session, Seq::ZERO, &b.events)
         .unwrap();
     assert!(matches!(
-        store.archive_page("restoring", b.session, &handle, 0),
+        store.archive_page(&"restoring".into(), b.session, &handle, 0),
         Err(SearchError::Incomplete)
     ));
     put(&store, &MediaType::TEXT_UTF8, bytes);
     let page = store
-        .archive_page("restoring", b.session, &handle, 0)
+        .archive_page(&"restoring".into(), b.session, &handle, 0)
         .unwrap()
         .unwrap();
     assert_eq!(page.text.as_bytes(), bytes);

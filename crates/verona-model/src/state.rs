@@ -36,7 +36,7 @@ use verona_types::AbsolutePath;
 use crate::control::{ConfigApplied, ConfigLayer, CurrentControlState, Grant, GrantEnded};
 use crate::id::{
     AttemptId, EpochId, GrantId, InvocationId, MessageId, NoteId, ObjectRef, OperationId,
-    RevisionId, ScopeId, Seq, SessionId,
+    ProjectId, RevisionId, ScopeId, Seq, SessionId,
 };
 use crate::invocation::InvocationRecord;
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
@@ -164,12 +164,10 @@ pub struct SessionInfo {
 }
 
 impl SessionInfo {
-    /// The session's project key, from the latest assignment.
+    /// The id of the session's project, from the latest assignment.
     #[must_use]
-    pub fn project_id(&self) -> Option<&str> {
-        self.project
-            .as_ref()
-            .map(|p| p.assigned.project_id.as_str())
+    pub fn project_id(&self) -> Option<&ProjectId> {
+        self.project.as_ref().map(|p| &p.assigned.project_id)
     }
 
     /// The directory the session works in, from the latest assignment. It is

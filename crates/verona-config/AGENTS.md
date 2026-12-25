@@ -35,7 +35,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Find personal settings with `ProjectIdentity::for_config_root`, and a data
   directory with `resolve` and the working directory.
 - `project_key`, `ProjectSource::project_id` and their hash contexts name
-  every user's directories; `project_key_is_stable` pins them.
+  every user's directories. Keep the ids and keys that tests pin.
 - Keep a variable that a host layer names in `credentials.<provider>.env`
   out of the environment layer (`provider_key_vars`). Ignore that list in
   project and checkout-local files, or a repository could switch off a
@@ -50,7 +50,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Use `KeyPath` for configuration keys. Parse `-c` once with
   `Override::parse` and pass the result to `Loader::overrides`.
-- Project id and key are `String` until #784.
+- `ProjectId` names the data directory, `ProjectKey` the others.
 
 ## Tests
 
