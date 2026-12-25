@@ -72,8 +72,11 @@ settings, and what it runs and serves.
 - A command that cannot write its answer to standard output returns the
   error, as `writeln!` with `?` does. `println!` would panic.
   `clippy::print_stdout` rejects it, and nothing in `src` needs an exception.
-  By then `verona trust` has saved the decision, so its error says so
-  ([tests](tests/exit_codes.rs), #1489).
+  If the command has changed something by then, `shown_after` (`src/output.rs`)
+  adds that to the error, without any part of a credential. `verona run` names
+  the session. A command that changed nothing this time does not claim it
+  ([tests](tests/exit_codes.rs), [runs](tests/run/unread_output.rs), #1489,
+  #1498).
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes

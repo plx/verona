@@ -82,6 +82,7 @@ wiremock = { workspace = true }
 verona-testkit = { workspace = true }
 insta = { workspace = true }
 rusqlite = { workspace = true }
+verona-credentials = { workspace = true, features = ["test-support"] }
 verona-tools = { workspace = true, features = ["test-support"] }
 
 [[test]]

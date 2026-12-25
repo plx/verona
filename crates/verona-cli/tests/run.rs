@@ -66,6 +66,9 @@ mod secret_output;
 mod shadow;
 #[path = "run/telemetry.rs"]
 mod telemetry;
+#[cfg(unix)]
+#[path = "run/unread_output.rs"]
+mod unread_output;
 #[path = "run/unusable_rules.rs"]
 mod unusable_rules;
 #[path = "run/visibility.rs"]
@@ -97,6 +100,9 @@ struct Fixture {
 
 #[path = "run/activate_skill.rs"]
 mod activate_skill;
+#[cfg(unix)]
+#[path = "fixtures/closed_output.rs"]
+mod closed_output;
 #[path = "run/commands.rs"]
 mod commands;
 #[path = "run/compaction.rs"]
