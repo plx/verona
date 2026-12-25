@@ -40,8 +40,8 @@
 //! project id comes from the repository's normalized origin URL, then the
 //! repository root, then the working directory (see [`ProjectSource`]), so
 //! every clone of one repository shares a data directory.
-//! [`ProjectDataPaths`] names that directory only: `verona_store::layout`
-//! names the files inside it.
+//! [`ProjectDataPaths`] holds the id and that directory:
+//! `verona_store::layout` names the files inside it.
 //!
 //! The user configuration file is `<config>/config.toml`
 //! ([`StorageLayout::user_file`]). The user's changes to the model catalog are
@@ -60,7 +60,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use etcetera::BaseStrategy;
 use verona_types::{ProjectId, layout::GIT_MARKER};
@@ -701,22 +701,16 @@ pub fn normalize_origin_url(url: &str) -> Option<String> {
 /// holds its sessions, objects and catalog (spec 3.7).
 ///
 /// This names the directory only. `verona_store::layout` names the files
-/// inside it and creates them when the project is opened.
+/// inside it and creates them when the project is opened. A [`StorageLayout`]
+/// makes it, so [`dir`](Self::dir) always ends in [`id`](Self::id).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDataPaths {
-    source: ProjectSource,
     id: ProjectId,
     dir: PathBuf,
 }
 
 impl ProjectDataPaths {
-    /// What the project's identity came from.
-    #[must_use]
-    pub fn source(&self) -> &ProjectSource {
-        &self.source
-    }
-
-    /// The project id, [`ProjectSource::project_id`] of the source.
+    /// The project id, which is the name of the directory.
     #[must_use]
     pub fn id(&self) -> &ProjectId {
         &self.id
@@ -745,16 +739,37 @@ impl StorageLayout {
     /// Returns [`PathsError::Io`] if the project's Git metadata exists but
     /// cannot be read, as [`ProjectSource::infer`] describes.
     pub fn project_data(&self, identity: &ProjectIdentity) -> Result<ProjectDataPaths, PathsError> {
-        Ok(self.project_data_for(ProjectSource::infer(identity)?))
+        Ok(self.project_data_for(&ProjectSource::infer(identity)?))
     }
 
     /// The data paths for a project with a known source, such as one the user
     /// declared because inference gets it wrong.
     #[must_use]
-    pub fn project_data_for(&self, source: ProjectSource) -> ProjectDataPaths {
-        let id = source.project_id();
+    pub fn project_data_for(&self, source: &ProjectSource) -> ProjectDataPaths {
+        self.project_data_named(source.project_id())
+    }
+
+    /// The data paths for the project with this id, such as one that was found
+    /// by the name of its directory in [`StorageLayout::project_data_root`].
+    ///
+    /// Returns `None` if the id is not the name of one directory. A session can
+    /// have recorded such an id, for example `github.com/plx/verona` or `..`,
+    /// and its path would be another directory than the project's.
+    #[must_use]
+    pub fn project_data_by_id(&self, id: ProjectId) -> Option<ProjectDataPaths> {
+        let mut components = Path::new(id.as_str()).components();
+        let is_name = matches!(
+            (components.next(), components.next()),
+            // `components` ignores a slash or a `/.` at the end.
+            (Some(Component::Normal(name)), None) if name == id.as_str()
+        );
+        is_name.then(|| self.project_data_named(id))
+    }
+
+    /// The data paths for an id that is the name of one directory.
+    fn project_data_named(&self, id: ProjectId) -> ProjectDataPaths {
         let dir = self.project_data_root().join(id.as_str());
-        ProjectDataPaths { source, id, dir }
+        ProjectDataPaths { id, dir }
     }
 }
 
@@ -1442,12 +1457,42 @@ mod tests {
     fn project_data_paths_follow_the_spec_layout() {
         let layout = StorageLayout::under_home("/vh");
         let source = ProjectSource::Origin("github.com/plx/verona".to_owned());
-        let paths = layout.project_data_for(source.clone());
+        let paths = layout.project_data_for(&source);
         let dir = Path::new("/vh/data/projects").join(source.project_id().as_str());
         assert_eq!(layout.project_data_root(), Path::new("/vh/data/projects"));
-        assert_eq!(paths.source(), &source);
         assert_eq!(paths.id(), &source.project_id());
         assert_eq!(paths.dir(), dir);
+        assert_eq!(layout.project_data_by_id(source.project_id()), Some(paths));
+    }
+
+    #[test]
+    fn project_data_by_id_takes_only_the_name_of_one_directory() {
+        let layout = StorageLayout::under_home("/vh");
+        for name in ["verona-c9fe821e9a7b969e", "c9fe821e9a7b969e", "a b", "..."] {
+            let paths = layout
+                .project_data_by_id(ProjectId::new(name))
+                .expect("the name of a directory");
+            assert_eq!(paths.id().as_str(), name);
+            assert_eq!(paths.dir(), layout.project_data_root().join(name));
+        }
+        // A session can have recorded any of these.
+        for text in [
+            "",
+            ".",
+            "..",
+            "/",
+            "/etc",
+            "a/",
+            "a/.",
+            "../a",
+            "github.com/plx/verona",
+        ] {
+            assert_eq!(
+                layout.project_data_by_id(ProjectId::new(text)),
+                None,
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -1461,8 +1506,7 @@ mod tests {
         let identity = ProjectIdentity::resolve(tmp.path().join("repo")).expect("identity");
         let paths = layout.project_data(&identity).expect("project data");
         let source = ProjectSource::Origin("example.com/team/app".to_owned());
-        assert_eq!(paths.source(), &source);
-        assert_eq!(paths, layout.project_data_for(source));
+        assert_eq!(paths, layout.project_data_for(&source));
         assert!(!layout.data_dir().exists());
     }
 

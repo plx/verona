@@ -173,8 +173,10 @@ the provider's checked root or a `BaseUrlError` naming its variable.
     directory, `<data>/projects/<project_id>`.
     `ProjectSource::project_id` (`crates/verona-config/src/paths.rs`) derives
     it from the normalized origin URL, else from the repository root, else
-    from the working directory, and `ProjectDataPaths` holds it. The CLI
-    journals it as `SessionProjectAssigned.project_id`
+    from the working directory. `ProjectDataPaths` holds the id and the
+    directory. `StorageLayout::project_data_by_id` makes one from the name of
+    a directory, for `verona usage --all`. The CLI journals the id as
+    `SessionProjectAssigned.project_id`
     (`crates/verona-model/src/session.rs`; `assignment` in
     `crates/verona-cli/src/run/setup.rs`). A recorded id can be any string,
     such as `github.com/plx/verona`, so reading one checks nothing.

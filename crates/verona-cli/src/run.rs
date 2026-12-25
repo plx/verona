@@ -5,6 +5,7 @@ use futures::StreamExt;
 use serde_json::json;
 use std::io::{Read, Write};
 use verona_commands::command::CommandName;
+use verona_config::paths::ProjectDataPaths;
 use verona_core::{
     api::{Engine, SessionReader},
     r#loop::{LoopStop, RunOutcome},
@@ -134,8 +135,8 @@ pub(crate) fn resume(
 pub(super) enum Opening {
     New {
         controls: Vec<Control>,
-        /// The project's data directory, for an error.
-        project: std::path::PathBuf,
+        /// Names the project's data directory in an error.
+        project: ProjectDataPaths,
     },
     Resume(SessionId),
 }
@@ -177,10 +178,10 @@ fn rejection(error: &Rejection) -> anyhow::Error {
 /// The error of a new session that the engine refused. The engine names no file,
 /// because a client can get the same error, so this names the project's data
 /// directory if the storage failed.
-fn refused_start(refused: &Rejection, project: &std::path::Path) -> anyhow::Error {
+fn refused_start(refused: &Rejection, project: &ProjectDataPaths) -> anyhow::Error {
     let error = rejection(refused);
     if refused.error.kind == ErrorKind::Storage {
-        error.context(format!("starting a session in {}", project.display()))
+        error.context(format!("starting a session in {}", project.dir().display()))
     } else {
         error
     }
@@ -528,6 +529,7 @@ fn show_notice(notice: &Notice, shown: &mut Shown) {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use verona_config::paths::StorageLayout;
     use verona_core::{
         api::EngineBuilder,
         r#loop::{LoopConfig, LoopSetup},
@@ -565,10 +567,13 @@ mod tests {
         limit: usize,
     ) -> (Exit, Vec<u8>) {
         let root = tempfile::tempdir().unwrap();
-        let store = Arc::new(ProjectStore::open(root.path(), Arc::new(ModelIndexer)).unwrap());
+        let paths = StorageLayout::under_home(root.path())
+            .project_data_by_id("test".into())
+            .unwrap();
+        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer)).unwrap());
         let provider = Arc::new(ScriptedProvider::new(script));
         let project = SessionProjectAssigned {
-            project_id: "test".into(),
+            project_id: paths.id().clone(),
             basis: ProjectBasis::Declared,
             working_directory: None,
             source: None,
@@ -588,7 +593,7 @@ mod tests {
             &engine,
             Opening::New {
                 controls: vec![],
-                project: root.path().to_owned(),
+                project: paths,
             },
             RunInput::Message(vec![InputPart::text("scripted input")]),
             format,

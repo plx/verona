@@ -154,6 +154,10 @@ settings, and what it runs and serves.
   model of another session. `ServerEngine::opens` (`src/run/setup.rs`) decides
   this for each open. `EngineBuilder::build_replacing` keeps the active sessions
   when a later open needs another engine. ([tests](tests/run/serve_resume.rs))
+- Code that needs the data directory of a project takes `&ProjectDataPaths`,
+  never a `&Path`, and finds the files in it with `verona_store::layout`. It
+  takes no path of the object store beside it, which could be another
+  project's. (#784)
 - If the project's store cannot be opened, or no provider can serve the
   session, a client of `verona serve` gets the reason without a path.
   `Loaded::server_model` (`src/run/setup.rs`) resolves with
