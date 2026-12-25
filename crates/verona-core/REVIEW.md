@@ -110,6 +110,13 @@ conversions to the client protocol.
   mutex. A subscription reads in bounded batches on the blocking pool, and
   other reads from async code go through `SessionReader::offload`
   (`src/api.rs`). A debug build panics on a replay that runs on a worker.
+- The model that a client chooses is recorded by its id, and a child inherits
+  the choice by the id that it has in its parent's catalog. The parent keeps
+  its catalog and the child gets the current one, where an alias can be another
+  model's. A new way to choose or inherit a model goes through `use_model_id`
+  (`src/roles.rs`) with the catalog of the session that made the choice.
+  (`a_child_of_a_resumed_session_runs_on_the_model_that_its_parent_chose_by_alias`,
+  [#1490](https://github.com/plx/verona/issues/1490))
 - Adapter behavior is chosen from what the adapter declares, such as
   `ProviderAdapter::dialect`, not by comparing its id with a string. Replay,
   compaction and scope cost take a recorded invocation's dialect from

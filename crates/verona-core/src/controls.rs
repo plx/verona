@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use verona_catalog::model::Catalog;
 use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
 use verona_config::schema::{
@@ -35,6 +36,7 @@ use verona_store::objects::{ObjectError, ObjectStore};
 use verona_types::{ModelId, PermissionMode, ProviderId, RoleId};
 
 use crate::r#loop::LoopConfig;
+use crate::roles::use_model_id;
 use crate::session::{EventDraft, Session, SessionError};
 
 /// Why a configuration snapshot could not be recorded or used.
@@ -146,6 +148,18 @@ pub struct ModelOverride {
     pub model: ModelId,
     /// A reasoning effort explicitly chosen by the client.
     pub effort: Option<Effort>,
+}
+
+/// `control` with the id of the model that a client chose, if the client named
+/// it by an alias of `catalog`.
+pub(crate) fn with_model_id(mut control: Control, catalog: &Catalog) -> Control {
+    if let Control::ModelOverride {
+        provider, model, ..
+    } = &mut control
+    {
+        use_model_id(catalog, provider, model);
+    }
+    control
 }
 
 /// Authority that supplied a recorded after-edit command.
@@ -721,6 +735,9 @@ impl Session {
 
     /// Commits a user's change to the role, model override, or permission
     /// mode. Later invocations observe it through the reducer.
+    ///
+    /// This records a model by the name that `control` has. The engine puts
+    /// the model's id there first, if a client chose the model by an alias.
     ///
     /// # Errors
     ///

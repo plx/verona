@@ -22,7 +22,7 @@ const OLD_ALIAS: &str = "claude-sonnet-5-5";
 
 /// Ends each turn at once, except that a parent told to delegate starts a
 /// child with the arguments `spawn` and waits for its result.
-async fn provider(spawn: Value) -> MockServer {
+pub(super) async fn provider(spawn: Value) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(move |request: &wiremock::Request| {

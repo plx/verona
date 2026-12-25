@@ -576,6 +576,21 @@ impl ProviderAvailability for RemainingProviders<'_> {
     }
 }
 
+/// See [`ModelCatalog::model_id`].
+fn model_id(catalog: &Catalog, provider: &ProviderId, name: &ModelId) -> Option<ModelId> {
+    catalog.get(provider, name).map(|found| found.id.clone())
+}
+
+/// Replaces the name that a client or a parent session chose a model by with
+/// the model's id, before a session records it. Another session can look the
+/// choice up in a later catalog, where an alias can be another model's (#1490).
+/// A name that `catalog` does not know stays, because it can still be an id.
+pub(crate) fn use_model_id(catalog: &Catalog, provider: &ProviderId, name: &mut ModelId) {
+    if let Some(id) = model_id(catalog, provider, name) {
+        *name = id;
+    }
+}
+
 impl ModelCatalog for RoleProviders {
     fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
         let found = self.catalog.get(provider, model)?;
@@ -589,9 +604,7 @@ impl ModelCatalog for RoleProviders {
     }
 
     fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
-        self.catalog
-            .get(provider, model)
-            .map(|found| found.id.clone())
+        model_id(&self.catalog, provider, model)
     }
 
     fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {

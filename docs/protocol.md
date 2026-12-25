@@ -38,6 +38,8 @@ Each command uses the Rust command fields below as named parameters, with `comma
 
 The session then gets the system prompt for that model. If the model has a [small context window](roles.md#local-server-profiles), the session loads some tools through tool search. Neither changes later in the session. If you send `session/set_control` after the session has started, even before its first message, its next turn runs on the new model, with the prompt that the session started with. To get the prompt for another model, start a new session.
 
+The `model` of a `model_override` can be an [alias](configuration.md#your-changes-to-the-model-catalog) from the session's model catalog. Verona then records the model's ID, so the `control_changed` event has the ID and not the name that you sent. Compare its `command`, and not its `model`, to match it to your command. A name that the catalog does not know is recorded as it is. A session that an earlier version recorded can still show an alias. It keeps its model.
+
 | Server notification | Parameters |
 | --- | --- |
 | `session/event` | One canonical client event from this session |
