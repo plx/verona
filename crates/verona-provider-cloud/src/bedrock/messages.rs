@@ -7,7 +7,7 @@ use verona_provider::{
     error::{LowerError, ProviderError},
     request::CanonicalRequest,
 };
-use verona_provider_anthropic::lower::{self, ToolDelivery};
+use verona_provider_anthropic::lower::{self, Route};
 use verona_types::{ModelId, ProviderRequestId};
 
 use super::error::malformed;
@@ -60,8 +60,7 @@ pub(super) fn prepare(
     {
         return Err(unsupported("supply Messages extras under anthropic"));
     }
-    // Bedrock does not accept the inline-tools beta.
-    let mut prepared = lower::lower_for(request, catalog, ToolDelivery::Manual)?;
+    let mut prepared = lower::lower_for(request, catalog, Route::PARTNER_OPERATED)?;
     let mut body: Map<String, Value> =
         serde_json::from_slice(&prepared.body).map_err(|e| encode(&e))?;
     if body.contains_key("anthropic_version") || body.contains_key("anthropic_beta") {
@@ -78,6 +77,9 @@ pub(super) fn prepare(
             }
             "anthropic-beta" => {
                 let flags: Vec<_> = value.split(',').map(str::trim).collect();
+                if flags.iter().any(|flag| flag.starts_with("inline-tools-")) {
+                    return Err(unsupported("Bedrock does not accept the inline-tools beta"));
+                }
                 body.insert("anthropic_beta".into(), json!(flags));
             }
             _ => return Err(unsupported("unknown Messages header")),

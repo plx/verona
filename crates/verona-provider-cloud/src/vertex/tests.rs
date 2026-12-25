@@ -1020,6 +1020,78 @@ async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages(
 }
 
 #[tokio::test]
+async fn google_managed_claude_reports_and_enforces_its_own_request_size() {
+    const LIMIT: usize = 30_000_000;
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let model = ModelId::new(CLAUDE);
+    let limits = client.capabilities(&model).media_limits.expect("limits");
+    assert_eq!(limits.inline_bytes, LIMIT);
+    let first_party = AnthropicClient::with_http(client.http.clone()).capabilities(&model);
+    let mut first_party = first_party.media_limits.expect("limits");
+    assert_eq!(first_party.inline_bytes, 128 * 1024 * 1024);
+    first_party.inline_bytes = LIMIT;
+    assert_eq!(limits, first_party, "only the size differs");
+
+    let mut request = question(CLAUDE);
+    request
+        .items
+        .push(RequestItem::new("padding", Item::text(Role::User, "a")));
+    let (small, _) = prepare(&client, &request);
+    let mut pad = |bytes: usize| {
+        let text = "a".repeat(1 + bytes - small.body.len());
+        request.items[1].item = Item::text(Role::User, text);
+        request.clone()
+    };
+    let largest = client.lower(&pad(LIMIT)).expect("at the limit");
+    assert_eq!(largest.body.len(), LIMIT);
+    let over = pad(LIMIT + 1);
+    let refused = client.lower(&over).expect_err("above the limit");
+    assert_eq!(
+        refused,
+        LowerError::Unsupported {
+            what: "Vertex Claude request exceeds 30,000,000 bytes".into()
+        }
+    );
+    lower::lower(&over).expect("within the first-party limit");
+}
+
+#[tokio::test]
+async fn google_managed_claude_counts_documents_toward_the_large_image_threshold() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    // The header of a GIF of 3,001 by 1 pixels, which is all that lowering reads.
+    let image = ContentBlock::Image(ImageBlock {
+        source: MediaSource::Base64 {
+            media_type: MediaType::IMAGE_GIF,
+            data: "R0lGODlhuQsBAAAAADs=".into(),
+        },
+    });
+    let document = ContentBlock::Document(DocumentBlock {
+        source: MediaSource::Text {
+            media_type: MediaType::TEXT_PLAIN,
+            text: "Notes".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    });
+    let mut request = question(CLAUDE);
+    let content = &mut request.items[0].item.content;
+    content.push(image);
+    content.extend(vec![document.clone(); 19]);
+    client.lower(&request).expect("20 images and documents");
+    request.items[0].item.content.push(document);
+    lower::lower(&request).expect("the Claude API counts one image");
+    let refused = client.lower(&request).expect_err("21 images and documents");
+    assert!(
+        matches!(&refused, LowerError::Unsupported { what }
+            if what.contains("is 3001, above the limit of 3000")),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn vertex_gemini_keeps_its_own_inline_media_support() {
     let server = MockServer::start().await;
     let client = local(&server, Rotating::default());

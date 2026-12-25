@@ -329,9 +329,11 @@ impl ProviderAdapter for Vertex {
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         match Publisher::for_model(model) {
-            Some(Publisher::Claude) => AnthropicClient::with_http(self.http.clone())
-                .with_catalog(Arc::clone(&self.catalog))
-                .capabilities(model),
+            Some(Publisher::Claude) => protocol::claude_capabilities(
+                AnthropicClient::with_http(self.http.clone())
+                    .with_catalog(Arc::clone(&self.catalog))
+                    .capabilities(model),
+            ),
             Some(Publisher::Gemini) => gemini::capabilities_for(model),
             None => Capabilities::default(),
         }
