@@ -287,10 +287,10 @@ async fn the_same_fixture_reports_new_diagnostics_when_it_publishes() {
     assert_eq!(report.omitted, 0);
 }
 
-/// A URI may not hold `[`, `]` or `|`, and servers differ in what they encode
-/// (#1433).
+/// A URI may not hold some characters of this path, and servers differ in what
+/// they encode (#1433, #1448).
 #[tokio::test]
-async fn a_path_with_brackets_or_a_bar_gets_its_diagnostics_in_every_spelling() {
+async fn a_path_with_special_characters_gets_its_diagnostics_in_every_spelling() {
     for spelling in SPELLINGS {
         let (_dir, root) = workspace();
         let args = [&[SERVER, "--edit-diagnostics"], spelling].concat();

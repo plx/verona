@@ -269,9 +269,9 @@ async fn locations_in_a_file_the_model_may_not_see_are_left_out() {
 }
 
 /// A server can encode more or fewer characters than Verona does, among
-/// them `[`, `]` and `|`, which a URI may not hold (#1433).
+/// them some that a URI may not hold (#1433, #1448).
 #[tokio::test]
-async fn a_path_with_brackets_or_a_bar_gets_the_same_answers_in_every_spelling() {
+async fn a_path_with_special_characters_gets_the_same_answers_in_every_spelling() {
     let source = format!("{SPECIAL}/{SPECIAL}.sym");
     let build = |mode: &[&str], spelling: &[&str]| {
         Fixture::for_file(
@@ -325,8 +325,9 @@ async fn a_path_with_brackets_or_a_bar_gets_the_same_answers_in_every_spelling()
 #[tokio::test]
 async fn a_hidden_file_stays_hidden_in_every_spelling() {
     let source = format!("{SPECIAL}/{SPECIAL}.sym");
-    let more: [&[&str]; 3] = [
+    let more: [&[&str]; 4] = [
         &["--spell=other:%6Fther"],
+        &["--spell=%20: ", "--spell=other:%6Fther"],
         &["--spell=/other:/folder/%2E%2E/other"],
         &["--spell=/other:/%2E%2Fother"],
     ];
@@ -336,10 +337,9 @@ async fn a_hidden_file_stays_hidden_in_every_spelling() {
         let seen = f.query(references.clone()).await;
         assert!(seen.to_string().contains("other.sym"), "{spelling:?}");
 
-        let ignored = format!(
-            "{}/other.sym\n",
-            SPECIAL.replace('[', "\\[").replace(']', "\\]")
-        );
+        // Brackets and braces mean something else in a pattern.
+        let folder = SPECIAL.replace(['[', ']', '{', '}'], "?");
+        let ignored = format!("{folder}/other.sym\n");
         fs::write(f.root.join(".veronaignore"), ignored).unwrap();
         let seen = f.query(references).await;
         assert_eq!(seen["items"].as_array().unwrap().len(), 2, "{spelling:?}");

@@ -87,6 +87,7 @@ impl Loggable for DiagnosticFailure<'_> {
             {
                 "server_protocol_error"
             }
+            Wait(ClientError::Diagnostics(_)) => "server_protocol_error",
             Synchronize(_) => "synchronization",
             Route(_) | Client(_) => "server_unavailable",
             Wait(_) => "diagnostics_unsettled",
@@ -543,6 +544,12 @@ pub(crate) mod tests {
                 "diagnostics_unsettled",
             ),
             (client(ClientError::Closed(None)), "server_unavailable"),
+            (
+                CollectionError::Wait(ClientError::Diagnostics(Arc::new(
+                    serde_json::from_value::<u8>(json!(TEXT)).unwrap_err(),
+                ))),
+                "server_protocol_error",
+            ),
             // These protocol errors did not close the connection.
             (synchronize(ClientError::Protocol(TEXT)), "synchronization"),
             (
@@ -648,6 +655,52 @@ pub(crate) mod tests {
                 &root.to_string_lossy(),
             ],
         );
+    }
+
+    // `/bin/sh` finds `python3` on the inherited `PATH` and starts the scripted
+    // server that the `verona-lsp` tests use.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn messages_that_do_not_decode_are_logged_without_their_uris() {
+        const PEER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../verona-lsp/tests/server.py");
+        for (target, expected) in [
+            // The client says what it lost, and the edit why it has no report.
+            (
+                "verona_lsp::client::incoming",
+                ["Request", "Diagnostics"]
+                    .map(|kind| {
+                        json!({
+                            "message": "ignored a language server's message that does not decode",
+                            "kind": kind,
+                        })
+                    })
+                    .to_vec(),
+            ),
+            (
+                "verona_core::diagnostics",
+                vec![warning("before", "server_protocol_error")],
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("workspace");
+            let root = dir.path().canonicalize().expect("resolve workspace");
+            let definitions = serde_json::from_value(json!({"test":{
+                "command":"/bin/sh",
+                "args":["-c", r#"exec python3 "$1" --edit-diagnostics --bad-uris"#, "sh", PEER],
+                "languages":{"fixture":["diag"]},
+            }}))
+            .expect("server definition");
+            let feedback =
+                auto_feedback(Registry::new(definitions).expect("valid registry"), &root);
+            let path = root.join("private.diag");
+            std::fs::write(&path, "bad_type\n").expect("source file");
+            let filter = format!("{target}=warn");
+            let check = observe(&filter, target, "WARN");
+            assert!(feedback.before(path).await.is_none());
+            check(
+                &expected,
+                &["private", "href", "unexpected", &root.to_string_lossy()],
+            );
+        }
     }
 
     // The paused clock stands still while the first collection looks for the

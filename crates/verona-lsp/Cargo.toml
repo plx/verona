@@ -14,6 +14,7 @@ verona-tools = { workspace = true }
 verona-tools-fs = { workspace = true }
 verona-credentials = { workspace = true }
 verona-exec = { workspace = true }
+verona-log = { workspace = true }
 serde = { workspace = true }
 url = { workspace = true }
 verona-config = { workspace = true }

@@ -25,8 +25,15 @@ to `verona-lsp`.
   `src/uri.rs` turns a path into a URI or back. A URI that a server sent is
   compared by its `FileKey`, never by its text, and a location is checked by
   the path that its URI names (`Scope::visible`). A new message field that
-  holds a URI is added to `uri::accept`, or one `[` in it loses the whole
-  message.
+  holds a URI is added to `uri::accept`, or one space in it loses the whole
+  message. `uri::accept` never changes text or `data`.
+- A message from the server that is JSON but does not decode loses only
+  itself, not the connection (`src/client/incoming.rs`). A request that it
+  answers fails with the cause, and so does a wait for the document whose
+  diagnostics it holds. Only a message that is not JSON-RPC 2.0 or a reply
+  without a usable id closes the connection. No caller waits for any other lost message, so
+  the client logs its kind, never its URI, its text or the decoding error,
+  which can quote both.
 - LSP positions use zero-based lines and UTF-16 columns. The tool and edit
   diagnostics display both from 1. Conversions go through `src/position.rs`.
   Code actions include overlapping diagnostics and points inside the

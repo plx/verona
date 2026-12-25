@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_lsp::ResponseError;
 use lsp_types::request::Request;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
@@ -92,7 +93,7 @@ pub(super) async fn write_frames(
     writer.shutdown().await
 }
 
-type Replies = HashMap<i32, oneshot::Sender<Result<Value, ResponseError>>>;
+type Replies = HashMap<i32, oneshot::Sender<Result<Value, ClientError>>>;
 
 #[derive(Debug, Default)]
 struct Requests {
@@ -202,9 +203,11 @@ impl Connection {
             .and_then(|id| i32::try_from(id).ok())
             .ok_or(CloseReason::Protocol("invalid response id"))?;
         let result = match (message.get("error"), message.get("result")) {
-            (Some(error), None) => Err(serde_json::from_value(error.clone())?),
+            // A reply that is wrong fails its request and no other.
+            (Some(error), None) => Err(ResponseError::deserialize(error)
+                .map_or_else(ClientError::Json, ClientError::Response)),
             (None, Some(result)) => Ok(result.clone()),
-            _ => return Err(CloseReason::Protocol("invalid response payload")),
+            _ => Err(ClientError::Protocol("invalid response payload")),
         };
         if let Some(tx) = self
             .pending

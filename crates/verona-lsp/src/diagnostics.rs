@@ -111,7 +111,8 @@ pub enum CollectionError {
     /// The language server was gone after the document was synchronized.
     #[error("could not reach the language server after synchronizing the document")]
     Client(#[source] ManagerError),
-    /// The server disconnected or did not settle a publication for the document.
+    /// The server disconnected, did not settle a publication for the document
+    /// or published one that does not decode.
     #[error("did not receive settled diagnostics from the language server")]
     Wait(#[source] ClientError),
     /// The collection did not finish within the configured deadline.
