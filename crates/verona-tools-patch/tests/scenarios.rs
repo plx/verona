@@ -291,7 +291,7 @@ async fn named_environment_and_ordered_changes_are_preserved() {
     assert!(tracker.get(&a).is_none());
     assert!(
         tracker
-            .check_write(&b, Some(&FileSnapshot::new(b"second\n", None)))
+            .check_write(&b, "b", Some(&FileSnapshot::new(b"second\n", None)))
             .is_ok()
     );
 }

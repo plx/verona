@@ -27,7 +27,6 @@ use crate::{
     state::{FileSnapshot, FileStateTracker, ReadRange},
     visibility::PathVisibility,
 };
-use verona_types::error::ErrorChain;
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 192 * 1024 * 1024;
@@ -77,7 +76,7 @@ pub(crate) async fn read_bytes(
     let too_large = || {
         ToolError::failed(format!(
             "{} exceeds the {} image input limit",
-            path.display(),
+            env.roots().display(path),
             ByteSize::from_len(MAX_SOURCE_BYTES)
         ))
     };
@@ -88,16 +87,19 @@ pub(crate) async fn read_bytes(
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         result => result,
     }
-    .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
+    .map_err(|e| ToolError::failed(e.describe(env.roots())))?;
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(too_large());
     }
     Ok(bytes)
 }
 
+/// Shows the image in `bytes`. `shown` is the display path of `path`, for the
+/// client.
 pub(crate) async fn render(
     ctx: &ToolContext,
     path: PathBuf,
+    shown: &str,
     bytes: Vec<u8>,
     modified: Option<SystemTime>,
     tracker: &FileStateTracker,
@@ -133,10 +135,7 @@ pub(crate) async fn render(
     )])
     .with_structured(structured)
     .with_rendering(ClientRendering::Text {
-        text: format!(
-            "{} ({source_width}×{source_height}, shown at {width}×{height})",
-            path.display()
-        ),
+        text: format!("{shown} ({source_width}×{source_height}, shown at {width}×{height})"),
     });
     tracker.record_read(&path, snapshot, ReadRange::Full);
     Ok(result)

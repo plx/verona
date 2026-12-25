@@ -20,7 +20,6 @@ mod notebook;
 mod pdf;
 
 pub use pdf::{extract_pdf_text, pdf_page_count, pdf_text_matches};
-use verona_types::error::ErrorChain;
 
 const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
 static WORKERS: Semaphore = Semaphore::const_new(2);
@@ -73,7 +72,7 @@ pub(crate) async fn read_bytes(
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         other => other,
     }
-    .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
+    .map_err(|e| ToolError::failed(e.describe(env.roots())))?;
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(too_large());
     }
@@ -83,6 +82,8 @@ pub(crate) async fn read_bytes(
 pub(crate) struct Input {
     pub kind: Kind,
     pub path: PathBuf,
+    /// The display path of `path`, for the client.
+    pub shown: String,
     pub bytes: Vec<u8>,
     pub modified: Option<SystemTime>,
 }
@@ -138,7 +139,7 @@ impl Input {
         let last = offset.saturating_sub(1) + view.returned;
         let summary = format!(
             "{} ({} {} of {}, starting at {})",
-            path.display(),
+            self.shown,
             view.returned,
             if matches!(kind, Kind::Pdf) {
                 "pages"

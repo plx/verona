@@ -57,10 +57,10 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, LineNumber, error::ErrorChain};
+use verona_types::{ByteSize, LineNumber};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::glob::unless_cancelled;
+use crate::glob::{unless_cancelled, walk_error};
 use crate::ignore::{FilteredWalk, IgnoreOptions};
 use crate::read::cut_line;
 use crate::structural::Dialect;
@@ -378,8 +378,9 @@ impl Tool for GrepTool {
         }
 
         let requested = args.path.as_deref().unwrap_or(".");
-        let target = env.resolve(Path::new(requested)).map_err(env_error)?;
-        let target_kind = env.metadata(&target).await.map_err(env_error)?;
+        let fail = |error| env_error(env.roots(), error);
+        let target = env.resolve(Path::new(requested)).map_err(fail)?;
+        let target_kind = env.metadata(&target).await.map_err(fail)?;
         let is_dir = match target_kind.kind {
             FileKind::Dir => true,
             FileKind::File => false,
@@ -416,11 +417,12 @@ impl Tool for GrepTool {
     }
 }
 
-/// Lowers an environment error to a tool error.
-fn env_error(error: EnvError) -> ToolError {
+/// Lowers an environment error to a tool error, with its paths as `roots`
+/// display them.
+fn env_error(roots: &Roots, error: EnvError) -> ToolError {
     match error {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
-            ToolError::permission_denied(error.to_string())
+            ToolError::permission_denied(error.describe(roots))
         }
         other @ (EnvError::InvalidPath { .. }
         | EnvError::NotFound { .. }
@@ -430,9 +432,7 @@ fn env_error(error: EnvError) -> ToolError {
         | EnvError::Unsupported { .. }
         | EnvError::Io { .. }
         | EnvError::Backend(_)
-        | EnvError::Process(_)) => {
-            ToolError::failed(capitalize(&ErrorChain::new(&other).to_string()))
-        }
+        | EnvError::Process(_)) => ToolError::failed(capitalize(&other.describe(roots))),
     }
 }
 
@@ -554,7 +554,7 @@ impl Search {
                     Ok(entry) => entry,
                     Err(error) => {
                         if error.io_error().is_some() {
-                            run.stats.record_error(&error.to_string());
+                            run.stats.record_error(&walk_error(&self.roots, &error));
                         }
                         continue;
                     }
@@ -1927,16 +1927,35 @@ mod tests {
         }
     }
 
+    /// A link out of the workspace is named as the model sees it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_out_of_the_workspace_is_refused_by_its_display_path() {
+        let repo = sample_repo();
+        let outside = tempfile::tempdir().expect("directory");
+        let target = outside.path().canonicalize().expect("canonical");
+        std::os::unix::fs::symlink(&target, repo.path().join("src/out")).expect("link");
+        let result = run(&tool(), &repo, json!({"pattern": "x", "path": "src/out"})).await;
+        assert_eq!(
+            result.joined_text(),
+            format!(
+                "Permission denied: `src/out` leads to `{}`, outside the environment's roots",
+                target.display()
+            )
+        );
+    }
+
     #[tokio::test]
     async fn bad_paths_and_arguments() {
         let repo = sample_repo();
-        let result = run(&tool(), &repo, json!({"pattern": "add", "path": "missing"})).await;
+        let result = run(
+            &tool(),
+            &repo,
+            json!({"pattern": "add", "path": "src/missing"}),
+        )
+        .await;
         assert!(result.is_error);
-        assert!(
-            result.joined_text().contains("does not exist"),
-            "{}",
-            result.joined_text()
-        );
+        assert_eq!(result.joined_text(), "`src/missing` does not exist.");
 
         let result = run(&tool(), &repo, json!({"pattern": "add", "path": "../.."})).await;
         assert!(result.is_error);

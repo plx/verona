@@ -108,6 +108,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use verona_types::NormalizedPath;
+use verona_types::error::ErrorChain;
 
 use crate::process::{CommandSpec, ProcessError, ProcessOutput, Shell};
 
@@ -244,7 +245,8 @@ impl Roots {
     /// between components on every platform, and the primary root itself is
     /// `.`. Any other path, including one in an additional root, is shown
     /// absolute. Every tool that names a workspace path in its output uses
-    /// this, so one file is always shown the same way.
+    /// this, so one file is always shown the same way. [`EnvError::describe`]
+    /// does it for the paths in an error.
     #[must_use]
     pub fn display(&self, path: &Path) -> String {
         match path.strip_prefix(&self.primary) {
@@ -459,6 +461,43 @@ impl EnvError {
                 source,
             },
         }
+    }
+
+    /// This error and its causes for the model, with each path shown as
+    /// [`Roots::display`] shows it.
+    ///
+    /// The error's own message has the resolved path, which is a second name
+    /// for a file that the rest of a tool's text shows relative to the root.
+    /// A path in a backend's or a process's own error stays as it is.
+    #[must_use]
+    pub fn describe(self, roots: &Roots) -> String {
+        let shown = |path: PathBuf| PathBuf::from(roots.display(&path));
+        let error = match self {
+            Self::InvalidPath { path, reason } => Self::InvalidPath {
+                path: shown(path),
+                reason,
+            },
+            Self::OutsideRoots { path } => Self::OutsideRoots { path: shown(path) },
+            Self::EscapesRoots { path, target } => Self::EscapesRoots {
+                path: shown(path),
+                target: shown(target),
+            },
+            Self::NotFound { path } => Self::NotFound { path: shown(path) },
+            Self::IsADirectory { path } => Self::IsADirectory { path: shown(path) },
+            Self::NotADirectory { path } => Self::NotADirectory { path: shown(path) },
+            Self::PermissionDenied { path } => Self::PermissionDenied { path: shown(path) },
+            Self::Io {
+                operation,
+                path,
+                source,
+            } => Self::Io {
+                operation,
+                path: shown(path),
+                source,
+            },
+            error @ (Self::Unsupported { .. } | Self::Backend(_) | Self::Process(_)) => error,
+        };
+        ErrorChain::new(&error).to_string()
     }
 
     /// Whether this error means nothing exists at the path.
@@ -756,6 +795,81 @@ mod tests {
             roots.display(&abs("/work/project-other/x")),
             abs("/work/project-other/x").display().to_string()
         );
+    }
+
+    /// A path in the primary root is shown relative to it, and a path in
+    /// another root or outside all of them is absolute.
+    #[test]
+    fn an_error_describes_its_paths_as_the_model_sees_them() {
+        let source = || std::io::Error::other("the disk is on fire");
+        let (inside, shared, outside) = (
+            abs("/work/project/src/lib.rs"),
+            abs("/work/shared/x.rs"),
+            abs("/etc/passwd"),
+        );
+        let (shared_shown, outside_shown) = (shared.display(), outside.display());
+        for (error, expected) in [
+            (
+                EnvError::InvalidPath {
+                    path: inside.clone(),
+                    reason: "it is odd".to_owned(),
+                },
+                "invalid path `src/lib.rs`: it is odd".to_owned(),
+            ),
+            (
+                EnvError::OutsideRoots {
+                    path: outside.clone(),
+                },
+                format!("`{outside_shown}` is outside the environment's roots"),
+            ),
+            (
+                EnvError::EscapesRoots {
+                    path: inside.clone(),
+                    target: outside.clone(),
+                },
+                format!("`src/lib.rs` leads to `{outside_shown}`, outside the environment's roots"),
+            ),
+            (
+                EnvError::NotFound {
+                    path: inside.clone(),
+                },
+                "`src/lib.rs` does not exist".to_owned(),
+            ),
+            (
+                EnvError::NotFound {
+                    path: shared.clone(),
+                },
+                format!("`{shared_shown}` does not exist"),
+            ),
+            (
+                EnvError::IsADirectory {
+                    path: abs("/work/project"),
+                },
+                "`.` is a directory".to_owned(),
+            ),
+            (
+                EnvError::NotADirectory {
+                    path: inside.clone(),
+                },
+                "`src/lib.rs` is not a directory".to_owned(),
+            ),
+            (
+                EnvError::PermissionDenied {
+                    path: inside.clone(),
+                },
+                "permission denied for `src/lib.rs`".to_owned(),
+            ),
+            (
+                EnvError::from_io("read", &inside, source()),
+                "read `src/lib.rs` failed: the disk is on fire".to_owned(),
+            ),
+            (
+                EnvError::Backend(Box::new(source())),
+                "environment backend failed: the disk is on fire".to_owned(),
+            ),
+        ] {
+            assert_eq!(error.describe(&roots()), expected);
+        }
     }
 
     #[test]

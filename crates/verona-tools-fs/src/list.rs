@@ -19,6 +19,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use ignore::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -305,7 +306,9 @@ impl Tool for ListTool {
         if let Some(notice) = &unreadable {
             let _ = write!(text, "\n\n[{notice}]");
         }
-        if let Some(notice) = walk_errors_notice(walked.errors, walked.first_error.as_deref()) {
+        if let Some(notice) =
+            walk_errors_notice(env.roots(), walked.errors, walked.first_error.as_ref())
+        {
             let _ = write!(text, "\n\n{notice}");
         }
 
@@ -373,8 +376,8 @@ struct Walked {
     excluded: usize,
     /// How many errors the walk met.
     errors: usize,
-    /// The first error's message.
-    first_error: Option<String>,
+    /// The first of them.
+    first_error: Option<Error>,
 }
 
 impl ListScan {
@@ -397,7 +400,7 @@ impl ListScan {
                 Ok(entry) => entry,
                 Err(err) => {
                     walked.errors += 1;
-                    walked.first_error.get_or_insert_with(|| err.to_string());
+                    walked.first_error.get_or_insert(err);
                     continue;
                 }
             };

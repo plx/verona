@@ -33,7 +33,6 @@ mod streaming_parser;
 mod text_file;
 
 use parser::Hunk;
-use verona_types::error::ErrorChain;
 
 /// The largest patch text, and the largest file a patch reads or writes, in
 /// bytes.
@@ -275,11 +274,11 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         let path = self
             .env
             .resolve(given)
-            .map_err(|e| ErrorChain::new(&e).to_string())?;
+            .map_err(|e| e.describe(self.env.roots()))?;
         self.refuse_hidden(given, &path).await?;
         let physical = Physical::of(self.env, &path)
             .await
-            .map_err(|e| ErrorChain::new(&e).to_string())?;
+            .map_err(|e| e.describe(self.env.roots()))?;
         if !(self.allows)(given, &physical) {
             return Err(format!("Permission denied for {}", given.display()));
         }
@@ -301,7 +300,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                     .env
                     .read_prefix(&path, MAX_BYTES + 1)
                     .await
-                    .map_err(|e| ErrorChain::new(&e).to_string())?;
+                    .map_err(|e| e.describe(self.env.roots()))?;
                 if bytes.len() > MAX_BYTES {
                     return Err(format!(
                         "{} exceeds {}",
@@ -313,11 +312,15 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                 Some((bytes, snapshot))
             }
             Err(e) if e.is_not_found() => None,
-            Err(e) => return Err(ErrorChain::new(&e).to_string()),
+            Err(e) => return Err(e.describe(self.env.roots())),
         };
         let check = self
             .files
-            .check_write(&path, current.as_ref().map(|(_, s)| s))
+            .check_write(
+                &path,
+                &self.env.roots().display(&path),
+                current.as_ref().map(|(_, s)| s),
+            )
             .map_err(|e| e.to_string())?;
         let seen = match check {
             WriteCheck::NewFile => ReadRange::Full,
@@ -369,7 +372,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         self.env
             .write_atomic(current.physical.as_path(), bytes)
             .await
-            .map_err(|e| ErrorChain::new(&e).to_string())?;
+            .map_err(|e| e.describe(self.env.roots()))?;
         let modified = self
             .env
             .metadata(current.physical.as_path())
@@ -391,7 +394,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         self.env
             .remove_file(&target.path)
             .await
-            .map_err(|e| ErrorChain::new(&e).to_string())?;
+            .map_err(|e| e.describe(self.env.roots()))?;
         self.files.forget(&target.path);
         self.completed.push(Change::Removed(target.path.clone()));
         Ok(())
@@ -412,7 +415,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         {
             let physical_parent = Physical::of(self.env, parent)
                 .await
-                .map_err(|e| ErrorChain::new(&e).to_string())?;
+                .map_err(|e| e.describe(self.env.roots()))?;
             let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
             let projected = Physical(physical_parent.0.join(suffix));
             self.refuse_hidden(given, path).await?;
@@ -421,7 +424,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                 return Err(format!("Permission denied for {}", given.display()));
             }
             self.files
-                .check_write(path, None)
+                .check_write(path, &self.env.roots().display(path), None)
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
@@ -441,7 +444,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         let mut checked_paths = BTreeSet::new();
         for planned in patch
             .plan_paths(self.env)
-            .map_err(|e| ErrorChain::new(&e).to_string())?
+            .map_err(|e| e.describe(self.env.roots()))?
         {
             if checked_paths.insert(planned.given) {
                 self.preflight(&planned).await?;

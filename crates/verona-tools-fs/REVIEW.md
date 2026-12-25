@@ -69,7 +69,11 @@ to `verona-tools-fs`.
   `ByteSize`'s exact `Display`, formatted from the value it enforces; only
   a measured size, such as a file's length in `FileTooLarge`, uses
   `ByteSize::approximate`. Every tool shows a workspace path with
-  `Roots::display`.
+  `Roots::display`, an `EnvError` with `EnvError::describe` and a walk's
+  error with `walk_error` (`src/glob.rs`), never with their own `Display`,
+  which has the absolute path. A message about the `path` argument itself may
+  repeat it as the model wrote it, as `shown` in `src/read.rs` does. The
+  structured `path` of `read` and `view_image` stays absolute.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines),
   [GLOSSARY.md](../../GLOSSARY.md#paths))
 - Walks, searches and image and PDF work run in `spawn_blocking`, and each walk
