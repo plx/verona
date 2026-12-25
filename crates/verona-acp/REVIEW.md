@@ -14,8 +14,8 @@ Agent Client Protocol adapter between an editor and a served project.
 - `McpServers::parse` (`src/mcp.rs`) accepts only stdio servers with an
   absolute command, no NUL bytes, and unique names and variables. Its errors
   never quote a declaration, because serde messages can contain the values, and
-  its `Debug` prints names only. Today variable names are checked by hand
-  (#769).
+  its `Debug` prints names only. `EnvVarName` checks a variable's name
+  (`each_invalid_variable_gets_one_reply_without_its_name_or_value`).
 - A permission request fails closed. The editor gets two options, allow
   once and deny. Any reply but outcome `selected` with option `allow`,
   including an error, a malformed reply or a closed connection, submits a

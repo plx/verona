@@ -13,6 +13,7 @@ use std::{
 use verona_credentials::environment::SecretEnvironment;
 use verona_mcp::{Endpoint, Lifecycle, McpSource, config::validate_command_line};
 use verona_tools::{registry::validate_namespace, source::ToolSource};
+use verona_types::EnvVarName;
 
 #[derive(Deserialize)]
 struct Declaration {
@@ -32,7 +33,7 @@ struct Variable {
 struct Stdio {
     command: PathBuf,
     args: Vec<String>,
-    env: BTreeMap<String, String>,
+    env: BTreeMap<EnvVarName, String>,
 }
 
 /// Validated ACP stdio servers for one session. Command lines and environment
@@ -74,11 +75,12 @@ impl McpServers {
             }
             let mut env = BTreeMap::new();
             for var in decl.env.unwrap_or_default() {
-                if var.name.is_empty()
-                    || var.name.contains(['=', '\0'])
-                    || var.value.contains('\0')
-                    || env.insert(var.name, var.value).is_some()
-                {
+                // One reply covers every rule, so it drops which one the name
+                // breaks.
+                let valid = EnvVarName::new(var.name).is_ok_and(|name| {
+                    !var.value.contains('\0') && env.insert(name, var.value).is_none()
+                });
+                if !valid {
                     return Err(invalid("invalid or duplicate MCP environment variable"));
                 }
             }
@@ -157,6 +159,27 @@ mod tests {
                 json!({"code":-32602,"message":"MCP servers require an absolute executable path and valid arguments"})
             );
         }
+    }
+
+    #[test]
+    fn each_invalid_variable_gets_one_reply_without_its_name_or_value() {
+        let good = json!({"name":"SENTINEL","value":"SENTINEL"});
+        for variables in [
+            json!([{"name":"","value":"SENTINEL"}]),
+            json!([{"name":"SENTINEL=x","value":"SENTINEL"}]),
+            json!([{"name":"SENTINEL\0","value":"SENTINEL"}]),
+            json!([{"name":"SENTINEL","value":"SENTINEL\0"}]),
+            json!([good, good]),
+        ] {
+            let value = json!({"name":"server","command":"/bin/fixture","env":variables});
+            let err = McpServers::parse(vec![value]).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(err).unwrap(),
+                json!({"code":-32602,"message":"invalid or duplicate MCP environment variable"})
+            );
+        }
+        let value = json!({"name":"server","command":"/bin/fixture","env":[good]});
+        assert!(McpServers::parse(vec![value]).is_ok());
     }
 
     #[test]

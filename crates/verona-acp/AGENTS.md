@@ -27,7 +27,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   runs inline to claim the prompt slot in receive order, so it reads no
   journal. `finish_prompt` reads the start position in the `JoinSet`.
 - `McpServers::parse` errors and `Debug` never show a declared value.
-  Today variable names are checked by hand (#769).
+  `EnvVarName` checks a variable's name. Check its value for NUL here.
 - Comment each wildcard arm over a protocol enum in
   `crates/verona-acp/src/events.rs` with what a new variant does there.
 - Send a resource link's path as a literal path

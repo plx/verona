@@ -29,12 +29,13 @@ to `verona-mcp`.
   refresh use `verona-credentials` instead, which logs nothing.
   `the_log_of_an_oauth_server_leaves_out_its_path_and_query`
   (`tests/oauth_log.rs`) reads the log of all of them.
-- Check that [declaration parsing](src/config.rs) validates each `env`
-  key as an environment variable name before launching a process.
+- [Declaration parsing](src/config.rs) takes each `env` key as an
+  `EnvVarName` and refuses a value with a NUL byte, before launching a process
+  (`an_invalid_variable_rejects_the_declaration_without_quoting_it`).
 - A stdio server runs without a shell, and `SecretEnvironment::scrub` runs
   after the declaration's `env` is applied, so a declaration cannot put back a
-  scrubbed name. Today `env` keys are not validated, so a key such as
-  `ANTHROPIC_API_KEY=x` gets past the scrub (#769). Dropping or shutting down
+  scrubbed name. The scrub goes by exact name, so a key such as
+  `ANTHROPIC_API_KEY=x` must never reach it. Dropping or shutting down
   a stdio source kills the server's process group, so a background job the
   server started stops with it
   (`dropping_a_stdio_source_kills_the_servers_process_tree` and

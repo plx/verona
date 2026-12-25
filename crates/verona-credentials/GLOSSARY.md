@@ -53,5 +53,5 @@ are in the [root glossary](../../GLOSSARY.md).
   for the same resource share it. `ClientMetadata` is the host's client ID
   metadata document.
 - **Secret environment**: `SecretEnvironment`, the credential variable
-  names removed from child processes; see the
+  names (`EnvVarName`) removed from child processes; see the
   [verona-exec glossary](../verona-exec/GLOSSARY.md).

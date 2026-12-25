@@ -187,7 +187,7 @@ impl MountedEnvironment {
     }
 
     fn is_secret(&self, key: &OsStr) -> bool {
-        self.secrets.names().any(|name| key == name)
+        self.secrets.contains(key)
     }
 }
 
