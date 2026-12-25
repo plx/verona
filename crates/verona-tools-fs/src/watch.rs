@@ -423,11 +423,15 @@ mod tests {
         fs::write(&f.path, b"before").unwrap();
         let original = FileSnapshot::new(b"before", None);
         assert!(matches!(
-            f.tracker.check_write(&f.path, Some(&original)),
+            f.tracker.check_write(&f.path, "file", Some(&original)),
             Err(StaleFile::Modified { .. })
         ));
         f.enroll(b"before", true).await;
-        assert!(f.tracker.check_write(&f.path, Some(&original)).is_ok());
+        assert!(
+            f.tracker
+                .check_write(&f.path, "file", Some(&original))
+                .is_ok()
+        );
         f.enroll(b"own write", false).await;
         assert_eq!(f.changes().await, []);
         fs::remove_file(&f.path).unwrap();
@@ -519,7 +523,11 @@ mod tests {
         assert!(other.is_empty());
         other.observe(&f.path, true);
         assert_eq!(f.changes().await, [FileChange::Modified]);
-        assert!(f.tracker.check_write(&f.path, Some(&latest)).is_ok());
+        assert!(
+            f.tracker
+                .check_write(&f.path, "file", Some(&latest))
+                .is_ok()
+        );
         assert_eq!(other.changes(&f.env, |p| Some(physical(p))).await, []);
     }
 

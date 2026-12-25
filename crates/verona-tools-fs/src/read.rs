@@ -39,12 +39,12 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, Roots};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, LineNumber, ZeroLineNumber, error::ErrorChain};
+use verona_types::{ByteSize, LineNumber, ZeroLineNumber};
 
 use crate::detect::{BinaryCategory, FileLimits};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
@@ -510,17 +510,19 @@ impl ReadTool {
         let refuse = |result| Ok(Load::Response(result));
         let path = match env.resolve(Path::new(shown)) {
             Ok(path) => path,
-            Err(error) => return refuse(env_error_result(env, shown, &error)),
+            Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
         };
         self.visibility
             .refuse(env, &path, false, shown, AgentAccess::Read)
             .await?;
+        // For the client, which did not see how the model wrote the path.
+        let display = env.roots().display(&path);
         let metadata = match env.metadata(&path).await {
             Ok(metadata) => metadata,
             Err(EnvError::NotFound { .. }) => {
                 return refuse(not_found(env, &self.visibility, shown, &path).await);
             }
-            Err(error) => return refuse(env_error_result(env, shown, &error)),
+            Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
         };
         match metadata.kind {
             FileKind::File | FileKind::Symlink => {}
@@ -549,7 +551,7 @@ impl ReadTool {
         if image_only || image::image_extension(&path) || image::recognized(&prefix) {
             let bytes = image::read_bytes(env, &path, metadata.len).await?;
             return Ok(Load::Response(
-                image::render(ctx, path, bytes, metadata.modified, &self.tracker).await?,
+                image::render(ctx, path, &display, bytes, metadata.modified, &self.tracker).await?,
             ));
         }
         if let Some(kind) = documents::Kind::identify(&path, &prefix) {
@@ -557,6 +559,7 @@ impl ReadTool {
             return Ok(Load::Document(documents::Input {
                 kind,
                 path,
+                shown: display,
                 bytes,
                 modified: metadata.modified,
             }));
@@ -574,7 +577,7 @@ impl ReadTool {
             Err(EnvError::NotFound { .. }) => {
                 return refuse(not_found(env, &self.visibility, shown, &path).await);
             }
-            Err(error) => return refuse(env_error_result(env, shown, &error)),
+            Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
         };
         ctx.check_cancelled()?;
 
@@ -582,13 +585,14 @@ impl ReadTool {
             return Ok(Load::Document(documents::Input {
                 kind,
                 path,
+                shown: display,
                 bytes,
                 modified: metadata.modified,
             }));
         }
         if image::recognized(&bytes) {
             return Ok(Load::Response(
-                image::render(ctx, path, bytes, metadata.modified, &self.tracker).await?,
+                image::render(ctx, path, &display, bytes, metadata.modified, &self.tracker).await?,
             ));
         }
         Ok(decode_text(shown, path, bytes, metadata.modified))
@@ -873,18 +877,19 @@ async fn similar_siblings(env: &dyn Environment, path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The result for an environment error, written for the model.
-fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> ToolResult {
+/// The result for an environment error, written for the model. `shown` is the
+/// path as the model wrote it. A path in `error` is shown as `roots` display it.
+fn env_error_result(roots: &Roots, shown: &str, error: EnvError) -> ToolResult {
     match error {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
-            let roots: Vec<String> = env
-                .roots()
+            let within: Vec<String> = roots
                 .iter()
                 .map(|root| root.display().to_string())
                 .collect();
             ToolResult::error(format!(
-                "{shown} cannot be read: {error}. Only files under {} can be read.",
-                roots.join(", ")
+                "{shown} cannot be read: {}. Only files under {} can be read.",
+                error.describe(roots),
+                within.join(", ")
             ))
         }
         EnvError::IsADirectory { .. } => is_a_directory(shown),
@@ -899,7 +904,7 @@ fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> Too
         | EnvError::Backend(_)
         | EnvError::Process(_) => ToolResult::error(format!(
             "{shown} cannot be read: {}.",
-            ErrorChain::new(error)
+            error.describe(roots)
         )),
     }
 }
@@ -1757,10 +1762,84 @@ mod tests {
                 .and_then(|file| file.set_len(len as u64))
                 .expect("creates the file");
             let result = fx.read(json!({"path": name})).await;
-            assert!(
-                result.is_error && result.joined_text().ends_with(expected),
-                "{name}: {}",
-                result.joined_text()
+            assert!(result.is_error, "{name}");
+            assert_eq!(result.joined_text(), expected);
+        }
+        let view = image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
+        let error = view
+            .call(&fx.ctx, json!({"path": "./big.png"}))
+            .await
+            .expect_err("too large");
+        assert_eq!(
+            error.to_string(),
+            "big.png exceeds the 64 MiB image input limit"
+        );
+    }
+
+    /// An image or a document can go away between the look at it and the read.
+    #[tokio::test]
+    async fn a_failed_read_of_an_image_or_document_names_its_display_path() {
+        let fx = Fixture::new();
+        for name in ["src/gone.png", "src/gone.pdf"] {
+            let path = fx.resolved(name);
+            let env = fx.env.as_ref();
+            let read = if name.ends_with("png") {
+                image::read_bytes(env, &path, 1).await
+            } else {
+                documents::read_bytes(env, &path, 1).await
+            };
+            assert_eq!(
+                read.expect_err("nothing there").to_string(),
+                format!("`{name}` does not exist")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_environment_error_names_the_file_by_its_display_path() {
+        let fx = Fixture::new();
+        fx.write("a.txt", "a\n");
+        let result = fx.read(json!({"path": "./a.txt/b.txt"})).await;
+        assert_eq!(
+            result.joined_text(),
+            "./a.txt/b.txt cannot be read: `a.txt/b.txt` is not a directory."
+        );
+    }
+
+    /// The structured result keeps the absolute path.
+    #[tokio::test]
+    async fn the_client_text_of_images_and_documents_has_the_display_path() {
+        let fx = Fixture::new();
+        let mut png = std::io::Cursor::new(Vec::new());
+        ::image::DynamicImage::new_rgb8(2, 1)
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .expect("encodes the image");
+        fx.write("docs/dot.png", png.into_inner());
+        fx.write(
+            "docs/three.pdf",
+            include_bytes!("../tests/fixtures/three-pages.pdf"),
+        );
+        let notebook = json!({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5});
+        fx.write("docs/empty.ipynb", notebook.to_string());
+        for (name, text) in [
+            ("docs/dot.png", "docs/dot.png (2×1, shown at 2×1)"),
+            (
+                "docs/three.pdf",
+                "docs/three.pdf (3 pages of 3, starting at 1)",
+            ),
+            (
+                "docs/empty.ipynb",
+                "docs/empty.ipynb (0 cells of 0, starting at 1)",
+            ),
+        ] {
+            let result = fx.read(json!({"path": format!("./{name}")})).await;
+            let expected = ClientRendering::Text {
+                text: text.to_owned(),
+            };
+            assert_eq!(result.rendering, Some(expected), "{}", result.joined_text());
+            assert_eq!(
+                result.structured.expect("structured")["path"],
+                json!(fx.resolved(name))
             );
         }
     }

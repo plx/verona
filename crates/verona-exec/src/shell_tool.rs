@@ -52,7 +52,6 @@ use verona_types::{ByteSize, Millis};
 use crate::env::{EnvError, Environment, Roots};
 use crate::output::{CaptureMode, CapturedOutput, CapturedStreams, OutputLimit};
 use crate::process::{CommandSpec, Outcome, ProcessExit, ProcessOutput};
-use verona_types::error::ErrorChain;
 
 /// The name the model calls the tool by.
 pub const SHELL_TOOL_NAME: &str = "shell";
@@ -473,31 +472,31 @@ fn lower_env_error(error: EnvError, roots: &Roots) -> ToolError {
     match error {
         EnvError::OutsideRoots { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is outside the workspace. Use a directory inside {}.",
-            path.display(),
+            roots.display(&path),
             describe_roots(roots)
         )),
         EnvError::EscapesRoots { path, target } => ToolError::invalid_arguments(format!(
             "the working directory `{}` leads to `{}`, outside the workspace. Use a directory \
              inside {}.",
-            path.display(),
-            target.display(),
+            roots.display(&path),
+            roots.display(&target),
             describe_roots(roots)
         )),
         EnvError::InvalidPath { path, reason } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is not a valid path: {reason}",
-            path.display()
+            roots.display(&path)
         )),
         EnvError::NotFound { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` does not exist",
-            path.display()
+            roots.display(&path)
         )),
         EnvError::NotADirectory { path } => ToolError::invalid_arguments(format!(
             "the working directory `{}` is not a directory",
-            path.display()
+            roots.display(&path)
         )),
         other => ToolError::failed(format!(
             "The command could not run: {}",
-            ErrorChain::new(&other)
+            other.describe(roots)
         )),
     }
 }
@@ -1075,14 +1074,17 @@ mod tests {
         let tool = ShellTool::new();
         std::fs::write(ws.root.join("file"), "x").unwrap();
         for (cwd, expected) in [
-            ("missing", "does not exist"),
-            ("file", "is not a directory"),
+            ("missing", "`missing` does not exist"),
+            ("sub/../file", "`file` is not a directory"),
         ] {
             let error = tool
                 .call(&ws.ctx, json!({"command": "true", "cwd": cwd}))
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains(expected), "{cwd}: {error}");
+            assert_eq!(
+                error.to_string(),
+                format!("Invalid arguments: the working directory {expected}")
+            );
         }
     }
 

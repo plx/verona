@@ -16,6 +16,12 @@ to `verona-tools-patch`.
   keeps the changes made before it, as in Codex, and the result lists them
   (`Failure.completed`).
   ([verona-tools-fs glossary](../verona-tools-fs/GLOSSARY.md))
+- A message names a workspace path by its display path, as the file tools do:
+  a `StaleFile` and a changed file with `Roots::display`, and an `EnvError`
+  with `EnvError::describe`, never its own `Display`, which has the absolute
+  path (`tests/display_paths.rs`). A message about one path of the patch may
+  instead repeat it as the patch spells it (`given` in `src/lib.rs`).
+  ([GLOSSARY.md](../../GLOSSARY.md#paths))
 - The files adapted from Codex (`parser.rs`, `streaming_parser.rs`,
   `seek_sequence.rs`, `file_update.rs`, `text_file.rs`) keep their
   Apache-2.0 header (`Copyright 2025 OpenAI. Licensed under Apache-2.0.`

@@ -118,29 +118,30 @@ pub enum WriteCheck {
 }
 
 /// Why a write was refused: the agent's view of the file is missing or out
-/// of date. The messages are written for the model.
+/// of date. The messages are written for the model, and this is their one home.
+/// `shown` is the file's display path
+/// ([`Roots::display`](verona_exec::env::Roots::display)).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StaleFile {
     /// The file exists but was never read.
-    #[error("{} has not been read yet. Read it before changing it.", path.display())]
+    #[error("{shown} has not been read yet. Read it before changing it.")]
     NotRead {
-        /// The file.
-        path: PathBuf,
+        /// The file, as the model sees it.
+        shown: String,
     },
     /// The file's contents changed after it was last read.
     #[error(
-        "{} has changed since it was last read, by the user or another process. Read it again before changing it.",
-        path.display()
+        "{shown} has changed since it was last read, by the user or another process. Read it again before changing it."
     )]
     Modified {
-        /// The file.
-        path: PathBuf,
+        /// The file, as the model sees it.
+        shown: String,
     },
     /// The file was deleted after it was last read.
-    #[error("{} was deleted after it was last read.", path.display())]
+    #[error("{shown} was deleted after it was last read.")]
     Deleted {
-        /// The file.
-        path: PathBuf,
+        /// The file, as the model sees it.
+        shown: String,
     },
 }
 
@@ -257,7 +258,8 @@ impl FileStateTracker {
 
     /// Checks that the agent may write the file at `path`, given what the
     /// file is now: `current` is a snapshot of its present contents, or
-    /// `None` when it does not exist.
+    /// `None` when it does not exist. An error names the file as `shown`, its
+    /// display path.
     ///
     /// The check compares contents, not modification times, so a file that
     /// was touched but not changed still passes.
@@ -270,20 +272,21 @@ impl FileStateTracker {
     pub fn check_write(
         &self,
         path: &Path,
+        shown: &str,
         current: Option<&FileSnapshot>,
     ) -> Result<WriteCheck, StaleFile> {
         let record = self.get(path);
-        let path = path.to_path_buf();
+        let shown = shown.to_owned();
         match (record, current) {
             (None, None) => Ok(WriteCheck::NewFile),
-            (None, Some(_)) => Err(StaleFile::NotRead { path }),
-            (Some(_), None) => Err(StaleFile::Deleted { path }),
+            (None, Some(_)) => Err(StaleFile::NotRead { shown }),
+            (Some(_), None) => Err(StaleFile::Deleted { shown }),
             (Some(record), Some(current))
                 if !record.stale && record.snapshot.same_contents(current) =>
             {
                 Ok(WriteCheck::Unchanged(record))
             }
-            (Some(_), Some(_)) => Err(StaleFile::Modified { path }),
+            (Some(_), Some(_)) => Err(StaleFile::Modified { shown }),
         }
     }
 
@@ -342,9 +345,9 @@ mod tests {
         let path = Path::new("/work/src/lib.rs");
         let current = FileSnapshot::new(b"fn main() {}\n", at(10));
         assert_eq!(
-            tracker.check_write(path, Some(&current)),
+            tracker.check_write(path, "a.rs", Some(&current)),
             Err(StaleFile::NotRead {
-                path: path.to_path_buf()
+                shown: "a.rs".to_owned()
             })
         );
     }
@@ -353,7 +356,7 @@ mod tests {
     fn new_file_can_be_written() {
         let tracker = FileStateTracker::new();
         assert_eq!(
-            tracker.check_write(Path::new("/work/new.rs"), None),
+            tracker.check_write(Path::new("/work/new.rs"), "new.rs", None),
             Ok(WriteCheck::NewFile)
         );
     }
@@ -364,7 +367,8 @@ mod tests {
         let path = Path::new("/work/src/lib.rs");
         let snapshot = FileSnapshot::new(b"one\ntwo\n", at(10));
         tracker.record_read(path, snapshot.clone(), ReadRange::Full);
-        let Ok(WriteCheck::Unchanged(record)) = tracker.check_write(path, Some(&snapshot)) else {
+        let Ok(WriteCheck::Unchanged(record)) = tracker.check_write(path, "a.rs", Some(&snapshot))
+        else {
             panic!("an unchanged file should pass");
         };
         assert_eq!(record.range, ReadRange::Full);
@@ -384,9 +388,9 @@ mod tests {
         // Someone else changes the file: same size, new contents.
         let current = FileSnapshot::new(b"one\nTWO\n", at(20));
         assert_eq!(
-            tracker.check_write(path, Some(&current)),
+            tracker.check_write(path, "a.rs", Some(&current)),
             Err(StaleFile::Modified {
-                path: path.to_path_buf()
+                shown: "a.rs".to_owned()
             })
         );
         assert_eq!(
@@ -396,7 +400,7 @@ mod tests {
 
         // Even with the old modification time, the digest gives it away.
         let sneaky = FileSnapshot::new(b"one\nTWO\n", at(10));
-        assert!(tracker.check_write(path, Some(&sneaky)).is_err());
+        assert!(tracker.check_write(path, "a.rs", Some(&sneaky)).is_err());
     }
 
     #[test]
@@ -406,7 +410,7 @@ mod tests {
         tracker.record_read(path, FileSnapshot::new(b"same", at(10)), ReadRange::Full);
         let touched = FileSnapshot::new(b"same", at(99));
         assert!(matches!(
-            tracker.check_write(path, Some(&touched)),
+            tracker.check_write(path, "a.rs", Some(&touched)),
             Ok(WriteCheck::Unchanged(_))
         ));
     }
@@ -417,9 +421,9 @@ mod tests {
         let path = Path::new("/work/a.txt");
         tracker.record_read(path, FileSnapshot::new(b"x", at(10)), ReadRange::Full);
         assert_eq!(
-            tracker.check_write(path, None),
+            tracker.check_write(path, "a.rs", None),
             Err(StaleFile::Deleted {
-                path: path.to_path_buf()
+                shown: "a.rs".to_owned()
             })
         );
     }
@@ -438,7 +442,8 @@ mod tests {
         );
         let written = FileSnapshot::new(b"new", at(11));
         tracker.record_write(path, written.clone());
-        let Ok(WriteCheck::Unchanged(record)) = tracker.check_write(path, Some(&written)) else {
+        let Ok(WriteCheck::Unchanged(record)) = tracker.check_write(path, "a.rs", Some(&written))
+        else {
             panic!("the agent's own write should be fresh");
         };
         assert_eq!(record.origin, RecordOrigin::Write);
