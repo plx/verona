@@ -35,6 +35,10 @@ impl Setup {
     }
 
     fn doctor(&self) -> Command {
+        self.doctor_in(&self.root.join("project"))
+    }
+
+    fn doctor_in(&self, dir: &std::path::Path) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
         command
             .env_clear()
@@ -43,7 +47,7 @@ impl Setup {
             .env("VERONA_HOME", self.root.join("store"))
             .arg("doctor")
             .arg("-C")
-            .arg(self.root.join("project"));
+            .arg(dir);
         command
     }
 
@@ -929,6 +933,27 @@ fn unreadable_git_metadata_fails_the_project_storage_check() {
         checks.iter().all(|c| c["name"] != "storage.sessions"),
         "no project paths without a project: {checks:?}"
     );
+}
+
+/// The settings are not at fault when Verona cannot tell which directory they
+/// come from, so the check must not ask to correct them (#1482).
+#[cfg(unix)]
+#[test]
+fn a_failed_look_for_git_is_not_reported_as_an_invalid_configuration() {
+    let setup = Setup::new();
+    let deep = verona_testkit::checkout::dir_without_git_lookup(&setup.root.join("project"));
+    let checks = report(&mut setup.doctor_in(&deep), 1);
+    let config = check(&checks, "config");
+    assert_eq!(config["status"], "failed");
+    let expected = format!(
+        "cannot tell whether {} is the root of a Git repository: ",
+        deep.display()
+    );
+    let message = config["message"].as_str().expect("message");
+    assert!(message.starts_with(&expected), "{message}");
+    let fix = "Check that the project and its Git metadata are readable.";
+    assert_eq!(config["fix"], fix);
+    assert_eq!(check(&checks, "storage.project")["fix"], fix);
 }
 
 #[test]

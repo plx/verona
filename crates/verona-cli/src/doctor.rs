@@ -26,6 +26,7 @@ use verona_config::{
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
+use verona_instructions::DiscoverError;
 use verona_model::id::{EventId, IdGen, SystemIdGen};
 use verona_roles::{
     config::{RolesConfig, load_roles},
@@ -33,6 +34,9 @@ use verona_roles::{
 };
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
 use verona_types::{AbsolutePath, ByteSize, ProviderId, error::ErrorChain, escape::Escaped};
+
+/// The advice when the search for the project fails.
+const READABLE_PROJECT: &str = "Check that the project and its Git metadata are readable.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -194,11 +198,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
             let catalog = catalog_file(dir);
             report.storage("catalog", &catalog, probe_catalog(&catalog));
         }
-        Err(err) => report.failed(
-            "storage.project",
-            ErrorChain::new(&err),
-            "Check that the project and its Git metadata are readable.",
-        ),
+        Err(err) => report.failed("storage.project", ErrorChain::new(&err), READABLE_PROJECT),
     }
     match settings::load(&cwd, &layout, &args.config) {
         Ok((config, host)) => {
@@ -209,6 +209,10 @@ fn diagnose(args: &DoctorArgs) -> Report {
                 cwd: &cwd,
             };
             check_settings(&mut report, &views);
+        }
+        // Verona does not know whose settings to load, so none is at fault.
+        Err(err) if err.is::<DiscoverError>() => {
+            report.failed("config", format!("{err:#}"), READABLE_PROJECT);
         }
         Err(err) => {
             // A parser's diagnostic can include the literal input. Retain its
