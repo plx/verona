@@ -150,6 +150,20 @@ pub enum PathsError {
     },
 }
 
+impl PathsError {
+    /// The message for a reader outside of the host, such as a client of a
+    /// server, without a path. As in the whole message, the cause is only in
+    /// [`std::error::Error::source`].
+    #[must_use]
+    pub fn without_paths(&self) -> String {
+        match self {
+            Self::NoHomeDir => self.to_string(),
+            Self::RelativeHome(_) => format!("{HOME_ENV} must be an absolute path"),
+            Self::Io { action, .. } => format!("cannot {action}"),
+        }
+    }
+}
+
 /// Where Verona keeps config, data, state, cache and logs.
 ///
 /// Build one with [`StorageLayout::from_env`] in the binary, or with

@@ -37,6 +37,7 @@ fn every_error_and_source_escapes_the_text_it_quotes() {
     let errors: [Case<ConfigError>; 4] = [
         (
             |text| ConfigError::Io {
+                layer: Layer::User,
                 path: text.into(),
                 source: io::ErrorKind::PermissionDenied.into(),
             },
@@ -44,6 +45,7 @@ fn every_error_and_source_escapes_the_text_it_quotes() {
         ),
         (
             |text| ConfigError::Parse {
+                layer: Layer::User,
                 path: text.into(),
                 location: Location { line: 2, column: 1 },
                 message: "expected a value".into(),
@@ -99,6 +101,7 @@ fn every_error_and_source_escapes_the_text_it_quotes() {
                     key: KeyPath::new(["a", text]),
                     at: Some(source(origin(text))),
                     message: "expected a table".into(),
+                    quotes_value: false,
                 };
                 error.to_string()
             },
@@ -109,6 +112,7 @@ fn every_error_and_source_escapes_the_text_it_quotes() {
     let message = || "one\n\ttwo\u{9b}".to_owned();
     for error in [
         ConfigError::Parse {
+            layer: Layer::User,
             path: "a".into(),
             location: Location { line: 2, column: 1 },
             message: message(),
@@ -124,7 +128,8 @@ fn every_error_and_source_escapes_the_text_it_quotes() {
         ConfigError::Invalid {
             key: KeyPath::new(["a"]),
             at: None,
-            message: message(),
+            message: message().into(),
+            quotes_value: false,
         },
     ] {
         let error = error.to_string();
@@ -299,4 +304,152 @@ fn a_variable_and_an_argument_are_escaped_too() {
         error.to_string(),
         r"invalid override `\u009Bé`: expected `key=value`"
     );
+}
+
+/// A path and a wrong value that no reader outside of the host may get.
+const SECRET: &str = "/home/ada/fixture-secret";
+
+#[test]
+fn a_reader_outside_of_the_host_gets_the_kind_of_a_file_and_no_path() {
+    let location = Location { line: 2, column: 5 };
+    let file = |location| Origin::File {
+        path: SECRET.into(),
+        location,
+    };
+    for (layer, origin, expected) in [
+        (
+            Layer::User,
+            file(Some(location)),
+            "the user configuration file, line 2, column 5",
+        ),
+        (Layer::Project, file(None), "the project configuration file"),
+        (
+            Layer::Personal,
+            file(None),
+            "the personal configuration file",
+        ),
+        (
+            Layer::Local,
+            file(None),
+            "the checkout-local configuration file",
+        ),
+        (
+            Layer::Env,
+            Origin::Env {
+                var: "VERONA_A".into(),
+            },
+            "environment variable VERONA_A (env layer)",
+        ),
+        (
+            Layer::Flags,
+            Origin::Flag {
+                text: format!("a={SECRET}"),
+            },
+            "command-line overrides (flags layer)",
+        ),
+    ] {
+        let source = Source { layer, origin };
+        assert_eq!(source.without_path(), expected);
+    }
+}
+
+#[test]
+fn a_reader_outside_of_the_host_gets_an_error_without_a_path_or_a_value() {
+    let location = Location { line: 2, column: 5 };
+    let file = Origin::File {
+        path: SECRET.into(),
+        location: Some(location),
+    };
+    let invalid = |message: &str, quotes_value| ConfigError::Invalid {
+        key: KeyPath::new(["a", "b"]),
+        at: Some(source(file.clone())),
+        message: message.into(),
+        quotes_value,
+    };
+    let quoted = format!("invalid type: string \"{SECRET}\", expected a boolean");
+    let place = "the project configuration file, line 2, column 5: key `a.b`";
+    for (error, expected) in [
+        (
+            ConfigError::Io {
+                layer: Layer::User,
+                path: SECRET.into(),
+                source: io::ErrorKind::PermissionDenied.into(),
+            },
+            "could not read the user configuration file".to_owned(),
+        ),
+        (
+            ConfigError::Parse {
+                layer: Layer::Personal,
+                path: SECRET.into(),
+                location,
+                message: "unclosed table".into(),
+            },
+            "the personal configuration file, line 2, column 5: unclosed table".into(),
+        ),
+        (
+            ConfigError::InvalidOverride {
+                text: SECRET.into(),
+                message: SECRET.into(),
+            },
+            "invalid command-line override".into(),
+        ),
+        (
+            ConfigError::InvalidKey {
+                text: SECRET.into(),
+                message: SECRET.into(),
+            },
+            "invalid configuration key".into(),
+        ),
+        (
+            invalid(&quoted, true),
+            format!("{place}: invalid value, expected a boolean"),
+        ),
+        (
+            invalid(&format!("cannot use {SECRET}"), true),
+            format!("{place}: invalid value"),
+        ),
+        (
+            invalid(&format!("cannot use {SECRET}"), false).quoting_value(),
+            format!("{place}: invalid value"),
+        ),
+        (
+            invalid("missing field `c`", true),
+            format!("{place}: missing field `c`"),
+        ),
+        // The words of a reader that quotes no value stay.
+        (
+            invalid("expected `5m` or `1h`", false),
+            format!("{place}: expected `5m` or `1h`"),
+        ),
+        (
+            invalid(&quoted, true).redact_value("check the type"),
+            format!("{place}: check the type"),
+        ),
+    ] {
+        assert!(format!("{error} {error:?}").contains(SECRET));
+        assert_eq!(error.without_paths(), expected);
+    }
+}
+
+#[test]
+fn an_error_of_the_storage_paths_has_a_text_without_them() {
+    use verona_config::paths::PathsError;
+    let path = || SECRET.into();
+    for (error, expected) in [
+        (
+            PathsError::Io {
+                action: "read Git metadata",
+                path: path(),
+                source: io::ErrorKind::PermissionDenied.into(),
+            },
+            "cannot read Git metadata",
+        ),
+        (
+            PathsError::RelativeHome(path()),
+            "VERONA_HOME must be an absolute path",
+        ),
+    ] {
+        assert!(error.to_string().contains(SECRET));
+        assert_eq!(error.without_paths(), expected);
+    }
 }

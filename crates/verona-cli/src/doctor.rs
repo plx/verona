@@ -224,7 +224,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
                     let at = at.clone().map(Source::without_override_value);
                     invalid::name(key, at.as_ref())
                 }
-                Some(ConfigError::Io { path, source }) => {
+                Some(ConfigError::Io { path, source, .. }) => {
                     format!("Cannot read {}: {source}", path.display())
                 }
                 _ => "Cannot load project configuration or overrides.".into(),

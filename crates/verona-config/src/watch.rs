@@ -170,7 +170,10 @@ impl ConfigWatcher {
 type Snapshot = Result<Vec<Option<String>>, ConfigError>;
 
 fn read(files: &[(Layer, PathBuf)]) -> Snapshot {
-    files.iter().map(|(_, path)| read_text(path)).collect()
+    files
+        .iter()
+        .map(|(layer, path)| read_text(*layer, path))
+        .collect()
 }
 
 fn load(

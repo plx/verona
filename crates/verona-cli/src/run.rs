@@ -24,10 +24,11 @@ use crate::{
     output::{Output, tell, write_json},
     runtime::Interrupt,
 };
+mod client_error;
 pub(crate) mod profiles;
 mod setup;
 #[cfg(unix)]
-pub(crate) use setup::socket_logging;
+pub(crate) use setup::server_logging;
 pub(crate) use setup::{ServerEngine, ServerError};
 
 /// Automatic discovery diagnostics share only these causes (#1071, #1234, #1372).

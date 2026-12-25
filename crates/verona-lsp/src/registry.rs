@@ -128,6 +128,7 @@ impl Registry {
         let mut registry = Self::new(definitions).map_err(|error| match error {
             RegistryError::Invalid(_) => execution
                 .invalid(LSP.key(["servers"]), error.to_string())
+                .quoting_value()
                 .into(),
             error => error,
         })?;
