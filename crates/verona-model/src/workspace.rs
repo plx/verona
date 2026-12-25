@@ -181,6 +181,10 @@ impl WorkspaceCheckpoint {
                 "checkpoint does not match this cut",
             ));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the notice is a string and a list of strings, which serde_json always writes, so there is no cause to keep"
+        )]
         let notice = self.notice(current, workspace).map_err(|_| {
             rewind::malformed(
                 TransitionOperation::Rewind,

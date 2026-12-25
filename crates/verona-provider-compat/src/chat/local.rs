@@ -9,7 +9,9 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
-use verona_provider::http::{BodyError, HttpClient, HttpConfig, ProxyConfig};
+use verona_provider::http::{
+    BodyError, HttpClient, HttpConfig, HttpError, ProxyConfig, is_refused,
+};
 use verona_types::{
     ByteSize, HttpEndpoint, InvalidEndpoint,
     endpoint::{ApiRoot, IntoEndpoint, LocalApiRoot},
@@ -38,6 +40,10 @@ impl FromStr for LocalServer {
     type Err = DiscoveryError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "Profile lists the profiles, as serde's error does"
+        )]
         serde_json::from_value(Value::String(value.into())).map_err(|_| DiscoveryError::Profile)
     }
 }
@@ -71,9 +77,13 @@ pub enum DiscoveryError {
     /// The URL must identify a local OpenAI-compatible API root.
     #[error("supply a loopback HTTP(S) API root ending in /v1")]
     Endpoint(#[from] InvalidEndpoint),
-    /// The server could not be reached or rejected the metadata request.
-    #[error("local model discovery failed while requesting metadata")]
-    Request,
+    /// The HTTP client could not be built.
+    #[error("cannot initialize the HTTP client for local model discovery")]
+    Http(#[source] HttpError),
+    /// The server could not be reached or rejected the metadata request. This
+    /// holds why, without the URL or the text of the server.
+    #[error("local model discovery failed while requesting metadata: {0}")]
+    Request(String),
     /// A response exceeded the one MiB metadata limit.
     #[error(
         "local model metadata exceeds {}",
@@ -89,12 +99,34 @@ fn root(base: impl IntoEndpoint<LocalApiRoot>) -> Result<HttpEndpoint<ApiRoot>, 
     base.into_endpoint()?.try_into()
 }
 
-fn transport() -> Result<HttpClient, ClientError> {
+/// Why a metadata request failed. The texts of [`HttpError`] and its cause can
+/// quote the URL and the server's answer.
+fn failed(error: &HttpError) -> DiscoveryError {
+    const TOO_LATE: &str = "the server did not answer in time";
+    let why = match error {
+        HttpError::Status(response) => {
+            return DiscoveryError::Request(format!("HTTP {}", response.status));
+        }
+        HttpError::FirstByteTimeout { .. } | HttpError::IdleTimeout { .. } => TOO_LATE,
+        HttpError::Connect(cause) | HttpError::Transport { source: cause, .. }
+            if cause.is_timeout() =>
+        {
+            TOO_LATE
+        }
+        HttpError::Connect(cause) if is_refused(cause) => "connection refused",
+        HttpError::Connect(_) => "could not connect",
+        HttpError::Transport { .. } => "the connection failed",
+        HttpError::Request(_) | HttpError::Config(_) => "the request could not be built",
+        HttpError::Admission(_) => "a local quota refused the request",
+    };
+    DiscoveryError::Request(why.to_owned())
+}
+
+fn transport() -> Result<HttpClient, HttpError> {
     HttpClient::single_request(HttpConfig {
         proxy: ProxyConfig::Disabled,
         ..HttpConfig::default()
     })
-    .map_err(ClientError::Http)
 }
 
 async fn read(
@@ -107,17 +139,21 @@ async fn read(
         .request(Method::GET, endpoint)
         .timeout(Duration::from_secs(5))
         .build()
-        .map_err(|_| DiscoveryError::Request)?;
+        .map_err(|error| failed(&HttpError::Request(error)))?;
     let bytes = http
         .execute(request)
         .await
-        .map_err(|_| DiscoveryError::Request)?
+        .map_err(|error| failed(&error))?
         .bytes_limited(MAX_METADATA_BYTES)
         .await
         .map_err(|error| match error {
             BodyError::TooLarge { .. } => DiscoveryError::TooLarge,
-            BodyError::Read(_) => DiscoveryError::Request,
+            BodyError::Read(error) => failed(&error),
         })?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the server's answer"
+    )]
     serde_json::from_slice(&bytes).map_err(|_| DiscoveryError::Invalid)
 }
 
@@ -132,7 +168,11 @@ impl LocalServer {
         provider: impl Into<verona_types::AdapterId>,
         base_url: impl IntoEndpoint<LocalApiRoot>,
     ) -> Result<ChatClient, ClientError> {
-        let mut client = ChatClient::with_http(provider, root(base_url)?, transport()?)?;
+        let mut client = ChatClient::with_http(
+            provider,
+            root(base_url)?,
+            transport().map_err(ClientError::Http)?,
+        )?;
         client.local = Some(self);
         Ok(client)
     }
@@ -157,7 +197,7 @@ impl LocalServer {
         base_url: impl IntoEndpoint<LocalApiRoot>,
     ) -> Result<Vec<LocalModel>, DiscoveryError> {
         let url = root(base_url)?;
-        let http = transport().map_err(|_| DiscoveryError::Request)?;
+        let http = transport().map_err(DiscoveryError::Http)?;
         let (path, key) = match self {
             Self::Ollama => ("/api/ps", "models"),
             Self::LmStudio => ("/api/v1/models", "models"),

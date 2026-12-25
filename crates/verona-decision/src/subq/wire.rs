@@ -54,6 +54,10 @@ enum Answer {
 
 impl Answer {
     fn normalize(&self, question: &DecisionQuestion) -> Result<DecisionAnswer, SubqFailure> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an attempt records only a SubqFailure, which has no text of the provider, and the answer's error can quote an option or a number"
+        )]
         match (self, question.kind()) {
             (Self::Noul { noul }, QuestionKind::YesNo) => {
                 DecisionAnswer::yes_no(*noul).map_err(|_| INVALID)
@@ -80,6 +84,10 @@ pub(super) fn decode(
     evidence: &mut SubqObservation,
     secret: &str,
 ) -> Result<DecisionResponse, SubqFailure> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "an attempt records only a SubqFailure, which has no text of the provider, and serde's error can quote the answer"
+    )]
     let response: Response = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     evidence.usage = Some(response.usage);
     if response.model != MODEL {
@@ -110,7 +118,12 @@ pub(super) fn decode(
                 .normalize(question)
         })
         .collect::<Result<_, _>>()?;
-    evidence.wire = Some(serde_json::to_value(&response).map_err(|_| INVALID)?);
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "an attempt records only a SubqFailure, and an answer that was read from JSON can be written as JSON"
+    )]
+    let wire = serde_json::to_value(&response).map_err(|_| INVALID)?;
+    evidence.wire = Some(wire);
     Ok(DecisionResponse {
         answers,
         usage: DecisionUsage::default(),

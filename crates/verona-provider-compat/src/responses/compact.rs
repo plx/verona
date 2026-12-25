@@ -212,6 +212,10 @@ async fn read(response: HttpResponse) -> Result<Compaction, ProviderError> {
             BodyError::Read(error) => map_http_error(error),
         })?;
     let invalid = || fail("invalid compaction response".into());
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the compacted conversation"
+    )]
     let resource: Resource = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if resource.object != "response.compaction"
         || resource.id.is_empty()

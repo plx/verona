@@ -571,9 +571,13 @@ fn host_only_config_preserves_rules_and_local_backends() {
             .is_none()
     );
     let config = Config::from_layers(Schema::builtin(), vec![user, project]).unwrap();
+    let missing = SubqBackend::from_config(&config, &resolver).unwrap_err();
+    assert!(matches!(missing, SubqError::Credential(_)), "{missing:?}");
+    let cause = std::error::Error::source(&missing).expect("the cause of the missing key");
+    assert!(cause.to_string().contains("`subq`"), "{cause}");
     assert!(matches!(
-        SubqBackend::from_config(&config, &resolver),
-        Err(SubqError::Credential)
+        SubqBackend::new(SubqConfig::default(), " ".into()),
+        Err(SubqError::BlankCredential)
     ));
     let resolver = resolver.with_override("subq", "fixture".into());
     let backend = SubqBackend::from_config(&config, &resolver)

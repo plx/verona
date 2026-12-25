@@ -26,6 +26,10 @@
 //! A changed process ID disables inherited tags, but a restored image can
 //! retain both the key and the original ID. No isolation is guaranteed there.
 
+#![warn(
+    clippy::map_err_ignore,
+    reason = "on in one crate after another until #791 turns it on for the workspace"
+)]
 #![doc = include_str!("../README.md")]
 
 // The derive resolves to the same absolute path in this crate and its doctests.

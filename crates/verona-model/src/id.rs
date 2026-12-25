@@ -178,6 +178,10 @@ fn parse_prefixed_uuid(s: &str, prefix_sep: &'static str) -> Result<Uuid, ParseI
     if !is_lower_hex(hex, 32) {
         return Err(malformed("expected 32 lowercase hex digits"));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "32 hex digits are always a UUID, so there is no cause to keep"
+    )]
     Uuid::try_parse(hex).map_err(|_| malformed("not a UUID"))
 }
 
@@ -639,6 +643,10 @@ impl FromStr for PolicyId {
                 "version must be a decimal number without leading zeros",
             ));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the text is a decimal number here, so the parser's error can only say that it is too large, as the reason does"
+        )]
         let version = version
             .parse()
             .map_err(|_| malformed("version does not fit in 32 bits"))?;
@@ -751,8 +759,10 @@ impl FromStr for ObjectRef {
                 found: s.to_owned(),
             });
         };
-        // The digest's error repeats only the text and the form expected,
-        // both of which `Malformed` carries.
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the digest's error repeats only the text and the form expected, and Malformed has both"
+        )]
         Blake3Digest::from_hex(hex)
             .map(Self)
             .map_err(|_| ParseIdError::Malformed {

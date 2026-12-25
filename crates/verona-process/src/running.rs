@@ -244,7 +244,10 @@ mod tests {
             _core: &CommandWrap,
         ) -> io::Result<Box<dyn ChildWrapper>> {
             self.spawned.send(()).map_err(io::Error::other)?;
-            let release = self.release.get_mut().map_err(|_| io::ErrorKind::Other)?;
+            let release = self
+                .release
+                .get_mut()
+                .map_err(|error| io::Error::other(error.to_string()))?;
             release.recv_timeout(DEADLINE).map_err(io::Error::other)?;
             Ok(child)
         }

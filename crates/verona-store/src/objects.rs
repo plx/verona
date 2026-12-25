@@ -414,11 +414,19 @@ impl FsObjectStore {
             if line.pop() != Some(b'\n') {
                 return Err(malformed("unterminated header line"));
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the UTF-8 error adds only the position of the damaged byte, and it holds the whole line"
+            )]
             String::from_utf8(line).map_err(|_| malformed("header is not UTF-8"))
         };
         if read_line(&mut reader)? != FILE_MAGIC {
             return Err(malformed("unknown header"));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "InvalidMediaType quotes the text that the damaged file has in place of a media type"
+        )]
         let media_type =
             MediaType::new(read_line(&mut reader)?).map_err(|_| malformed("invalid media type"))?;
         let meta = ObjectMeta {

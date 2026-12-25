@@ -111,6 +111,10 @@ impl StoredEvent {
     /// not a valid ID. No stored event can hold such an ID, so the row is
     /// corrupt.
     pub fn columns(&self) -> Result<EventColumns, StoredFormError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the id's error repeats the text and the form of an id, and ColumnMismatch has both"
+        )]
         let id: EventId = self
             .id
             .parse()
@@ -546,6 +550,10 @@ where
             seq: seq_from_sql(seq, STORED_SEQ)?,
             id,
             kind,
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the conversion error says only that the number does not fit, which the caller's error says with what it is"
+            )]
             schema_version: u32::try_from(schema_version)
                 .map_err(|_| out_of_range("stored schema version"))?,
             recorded_at: Timestamp::from_millis(recorded_at),
@@ -688,11 +696,19 @@ pub(crate) struct NegativeSeq {
 /// [`UnstorableSeq`] and [`NegativeSeq`], so each caller keeps its own error
 /// variant and message.
 pub(crate) fn seq_to_sql(seq: Seq) -> Result<i64, UnstorableSeq> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the number does not fit, as UnstorableSeq does"
+    )]
     i64::try_from(seq.get()).map_err(|_| UnstorableSeq)
 }
 
 /// The [`Seq`] a stored integer holds. `what` names the number in the error.
 pub(crate) fn seq_from_sql(value: i64, what: &'static str) -> Result<Seq, NegativeSeq> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the number does not fit, which NegativeSeq says with the number and its name"
+    )]
     u64::try_from(value)
         .map(Seq::new)
         .map_err(|_| NegativeSeq { what, value })

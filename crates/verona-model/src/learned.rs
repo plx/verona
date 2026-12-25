@@ -320,6 +320,10 @@ pub fn load(
         return Err(LearnedRuleError::Trigger);
     }
     let fact = note(state, rule.candidate.fact).ok_or(LearnedRuleError::Provenance)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde_json writes every string, so there is no cause to keep"
+    )]
     let bytes = serde_json::to_vec(command.text).map_err(|_| LearnedRuleError::Text)?;
     if command.text.trim().is_empty() || ObjectRef::of(&bytes) != fact.text_ref {
         return Err(LearnedRuleError::Text);
@@ -332,6 +336,10 @@ pub fn load(
         description: "Confirmed guidance for this session.".into(),
         body: command.text.into(),
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the manual holds only strings, which serde_json always writes, so there is no cause to keep"
+    )]
     let reference =
         ObjectRef::of(&serde_json::to_vec(&manual).map_err(|_| LearnedRuleError::Text)?);
     if state

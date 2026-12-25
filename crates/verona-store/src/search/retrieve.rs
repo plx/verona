@@ -102,6 +102,10 @@ impl ProjectStore {
         if incomplete {
             return Err(SearchError::Incomplete);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the conversion error says only that the number does not fit, which SQLite's error says with the number"
+        )]
         let length = u64::try_from(length)
             .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, length))?;
         decode_page(offset, length, bytes).map(Some)
@@ -120,6 +124,10 @@ fn decode_page(offset: u64, length: u64, mut bytes: Vec<u8>) -> Result<ArchivePa
         bytes.truncate(error.valid_up_to());
     }
     let end = offset + bytes.len() as u64;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the bytes are UTF-8 here: the check above cut a scalar that the page limit split"
+    )]
     Ok(ArchivePage {
         text: String::from_utf8(bytes).map_err(|_| SearchError::InvalidOffset)?,
         next_offset: (end < length).then_some(end),
