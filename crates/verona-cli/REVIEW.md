@@ -69,6 +69,11 @@ settings, and what it runs and serves.
   `src` needs an exception. Only text that the command cannot do without, such
   as the question of `verona trust` or the report of `decision-import export`,
   ends it with an error ([tests](tests/exit_codes.rs)).
+- A command that cannot write its answer to standard output returns the
+  error, as `writeln!` with `?` does. `println!` would panic.
+  `clippy::print_stdout` rejects it, and nothing in `src` needs an exception.
+  By then `verona trust` has saved the decision, so its error says so
+  ([tests](tests/exit_codes.rs), #1489).
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes

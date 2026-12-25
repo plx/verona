@@ -409,7 +409,7 @@ A checkout starts untrusted. Its project and checkout-local files can restrict t
 
 Sections marked "Host and trusted checkout" in the [section table](#built-in-sections), such as `[hooks]` and `[checks]`, need this decision. The project and checkout-local files can set them, but those values take effect only once you trust the checkout.
 
-Run `verona trust -C <checkout>` to review the exact directory and answer the prompt. Use `--status` to inspect the decision, `--yes` to grant it explicitly, and `--revoke` to withdraw it. Interactive text runs prompt the first time a checkout requests executable settings or wider permissions. Piped input and machine-readable runs use the recorded decision without reading an answer from the prompt stream.
+Run `verona trust -C <checkout>` to review the exact directory and answer the prompt. Use `--status` to inspect the decision, `--yes` to grant it explicitly, and `--revoke` to withdraw it. Interactive text runs prompt the first time a checkout requests executable settings or wider permissions. Piped input and machine-readable runs use the recorded decision without reading an answer from the prompt stream. If `verona trust` saves a decision but cannot write the result to standard output, it exits with code 1, and the error says that the decision is saved.
 
 Verona stores trust under its host state directory. Each canonical checkout root has its own record, including linked Git worktrees. Reopening a session after a trust change re-evaluates executable settings and the configured permission mode. An active repair scope pauses its checkout-supplied check after revocation unless the host independently configures the same command. Explicit session controls remain recorded.
 

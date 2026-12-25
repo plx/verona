@@ -1,4 +1,4 @@
-//! Command exit status and output streams through the real binary (#643, #1479).
+//! Command exit status and output streams through the real binary (#643, #1479, #1489).
 
 #![cfg(test)]
 #![expect(
@@ -156,6 +156,7 @@ fn invalid_otel_traces_endpoint_exits_usage_without_echoing_it() {
 mod closed {
     use std::{
         fs,
+        io::Write,
         net::Shutdown,
         os::{fd::OwnedFd, unix::net::UnixStream},
         path::PathBuf,
@@ -278,6 +279,53 @@ mod closed {
                 .output()
                 .expect("run verona");
             assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+
+    #[test]
+    fn trust_says_whether_it_saved_a_decision_that_it_cannot_show() {
+        let fixture = Fixture::new();
+        let run = |args: &[&str], answer: &str, stdout: Stdio| {
+            let file = fixture.root.join("answer");
+            fs::write(&file, answer).expect("answer");
+            fixture
+                .command("project", args)
+                .stdin(fs::File::open(file).expect("answer"))
+                .stdout(stdout)
+                .output()
+                .expect("run verona")
+        };
+        let cause = {
+            let (mut writer, _reader) = UnixStream::pair().expect("socket pair");
+            writer.shutdown(Shutdown::Write).expect("stop writing");
+            writer.write_all(b"answer").expect_err("a closed output")
+        };
+        let saved = "saved the trust decision, but could not show it: ";
+        for (args, answer, message, status) in [
+            (
+                &["trust", "--status"][..],
+                "",
+                "",
+                "untrusted (no decision)",
+            ),
+            (&["trust", "--yes"], "", saved, "trusted"),
+            (&["trust", "--status"], "", "", "trusted"),
+            (&["trust", "--revoke"], "", saved, "declined"),
+            (&["trust"], "yes\n", saved, "trusted"),
+        ] {
+            let output = run(args, answer, closed());
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            // The question comes first, on the same line as the error.
+            let expected = format!("verona trust: {message}{cause}\n");
+            assert!(error.ends_with(&expected), "{args:?}: {error}");
+
+            let shown = run(&["trust", "--status"], "", Stdio::piped());
+            let shown = String::from_utf8(shown.stdout).unwrap();
+            assert!(
+                shown.ends_with(&format!("\" is {status}.\n")),
+                "{args:?}: {shown}"
+            );
         }
     }
 }
