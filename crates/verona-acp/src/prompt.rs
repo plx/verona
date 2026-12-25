@@ -307,7 +307,7 @@ fn line_fragment(fragment: &str) -> Result<Option<LineRange>> {
 
 async fn answer<S: WireSession>(peer: &Peer, session: &S, question: PendingApproval) -> Result<()> {
     let params = json!({"sessionId":session.id(),"toolCall":{
-        "toolCallId":question.approval,"title":question.summary,"name":question.tool,
+        "toolCallId":super::events::tool_call(&question.approval),"title":question.summary,"name":question.tool,
         "kind":super::events::tool_kind(&question.tool),
         "content":[{"type":"content","content":super::events::text_block(&question.explanation)}]},
         "options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},
@@ -347,7 +347,7 @@ mod tests {
         time::Duration,
     };
     use tokio::sync::{mpsc, oneshot, watch};
-    use verona_model::id::{IdGen, Seq, SequentialIdGen, SessionId};
+    use verona_model::id::{IdGen, OperationId, Seq, SequentialIdGen, SessionId};
     use verona_protocol::{
         command::ClientCommand,
         event::{ErrorInfo, Rejection},
@@ -658,6 +658,74 @@ mod tests {
         );
         turn.pending(&[]);
         assert_eq!(turn.end().await["stopReason"], "end_turn");
+        assert_eq!(turn.rest(), Vec::<Value>::new());
+    }
+
+    // The engine's two questions about one scope tool call (#1460).
+    fn scope_questions() -> [ApprovalId; 2] {
+        let operation: OperationId = SequentialIdGen::new().next_id();
+        [operation.into(), operation.scope_change_approval()]
+    }
+
+    #[tokio::test]
+    async fn the_editor_gets_the_second_question_of_a_call_without_a_snapshot_between_the_two() {
+        let mut turn = Harness::start();
+        let [permission, change] = scope_questions();
+        turn.pending(&[permission.as_str()]);
+        let first = turn.next().await;
+        turn.peer.answer(&reply(&first, "allow"));
+        assert_eq!(
+            turn.submitted().await,
+            Command::AnswerApproval {
+                session: turn.session,
+                approval: permission.clone(),
+                answer: ApprovalAnswer::AllowOnce,
+            }
+        );
+
+        turn.pending(&[change.as_str()]);
+        let second = turn.next().await;
+        assert_eq!(second["method"], "session/request_permission");
+        assert_eq!(approval(&second), approval(&first));
+        turn.peer.answer(&reply(&second, "deny"));
+        assert_eq!(
+            turn.submitted().await,
+            Command::AnswerApproval {
+                session: turn.session,
+                approval: change,
+                answer: ApprovalAnswer::Deny { message: None },
+            }
+        );
+        turn.pending(&[]);
+        assert_eq!(turn.end().await["stopReason"], "end_turn");
+        assert_eq!(turn.rest(), Vec::<Value>::new());
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_to_the_first_question_of_a_call_does_not_answer_the_second() {
+        let mut turn = Harness::start();
+        let [permission, change] = scope_questions();
+        turn.pending(&[permission.as_str()]);
+        let first = turn.next().await;
+
+        // Another client answered the first question, so its dialog is still
+        // open when the second question comes.
+        turn.pending(&[change.as_str()]);
+        assert_eq!(turn.next().await, cancellation(&first));
+        let second = turn.next().await;
+        assert_eq!(approval(&second), approval(&first));
+        turn.peer.answer(&reply(&first, "allow"));
+        turn.peer.answer(&reply(&second, "deny"));
+        assert_eq!(
+            turn.submitted().await,
+            Command::AnswerApproval {
+                session: turn.session,
+                approval: change,
+                answer: ApprovalAnswer::Deny { message: None },
+            }
+        );
+        assert_eq!(turn.end().await["stopReason"], "end_turn");
+        assert!(turn.submitted.try_recv().is_err());
         assert_eq!(turn.rest(), Vec::<Value>::new());
     }
 

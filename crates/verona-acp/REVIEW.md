@@ -37,12 +37,20 @@ Agent Client Protocol adapter between an editor and a served project.
   what a new variant does there, and a variant that carries text, input or a
   tool result for the editor gets its own arm. Protocol enums keep
   `#[non_exhaustive]`, so the arms stay.
-- A permission request's `toolCallId` is the approval id, and a started call's
-  is the operation id. They name one call only because verona-core makes every
-  approval id with `From<OperationId>`, and `Events.tools` uses the same
-  conversion. A new approval site does too
-  (`a_pending_approval_and_the_call_it_allows_are_one_tool_call`).
+- A permission request and the call that it is about have one `toolCallId`,
+  the operation id. `tool_call` (`src/events.rs`) reads it from the approval id
+  with `OperationId::of_approval`, which knows each approval id that verona-core
+  makes from an operation. A new approval site uses one of those ids or adds
+  one there (`a_pending_approval_and_the_call_it_allows_are_one_tool_call`,
+  `both_questions_about_one_operation_belong_to_its_tool_call`).
   ([GLOSSARY.md](GLOSSARY.md))
+- Each question that a call asks reaches the editor, and a reply settles only
+  the question that its request showed. The approvals are a watch, so a
+  snapshot can list the second question of a call without an empty one before
+  it. `finish_prompt` tells questions apart by the approval id alone, so the
+  engine gives each question its own
+  (`the_editor_gets_the_second_question_of_a_call_without_a_snapshot_between_the_two`,
+  `a_late_reply_to_the_first_question_of_a_call_does_not_answer_the_second`).
 - A tool call's ACP `kind` comes from metadata the tool declares. Today
   [`tool_kind`](src/events.rs) still looks up built-in names (#766).
 - `just acp-conformance` passes for a change to ACP behavior. It runs in
