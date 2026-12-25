@@ -63,7 +63,12 @@ conversions to the client protocol.
   runs. Both see the path that `tool_info` declares and every path in a patch.
   Each follows the links and finds the disk's own spelling of a name by itself.
   The filter does not see a shell's `cwd`, since its command can go anywhere.
-  ([#873](https://github.com/plx/verona/issues/873))
+  A scope tool can ask twice. Before each question, `ScopeCall::refused`
+  (`src/scope_tools/lifecycle.rs`) goes through the call as if the person had
+  allowed it, and `ScopeCall::propose` makes the same checks again after the
+  answer. A new check goes into the path that both share.
+  ([#873](https://github.com/plx/verona/issues/873),
+  [#1453](https://github.com/plx/verona/issues/1453))
 - Each approval request has an id of its own. `Approvals::answer`
   (`src/api/approvals.rs`) settles a request by its id alone, so with a shared
   id a late answer to one request settles another, which the person may not

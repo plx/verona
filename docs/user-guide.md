@@ -357,7 +357,7 @@ separate selection for its repair scope and headline projection. These
 records describe how Verona ran. They grant no permissions. Reopening a
 session preserves its recorded choices and leaves older history intact.
 
-Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.
+Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request. Verona does not ask about a call that it would refuse anyway, such as one with invalid arguments, an unknown attempt handle or a cut that does not exist.
 
 When the advertised `scope_enter` schema includes `skill`, a single call
 can open a scope and load a skill for just that task. For example, send

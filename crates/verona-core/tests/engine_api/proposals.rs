@@ -51,7 +51,6 @@ fn check_history(reader: &SessionReader, end: Seq) {
         let decided_at = position(verdict.defined_by);
         assert!(proposed_at < decided_at);
         assert_eq!(verdict.mode, ApprovalMode::Manual);
-        assert_eq!(verdict.decided_by, ActorRef::User);
         assert_eq!(verdict.policy_id.name(), "scope.approval");
         let decided = reader.state_at(decided_at).expect("verdict position");
         let reviewed = decided
@@ -64,8 +63,10 @@ fn check_history(reader: &SessionReader, end: Seq) {
             assert!(decided_at < position(at));
             assert_eq!(state.context.proposal_committed_at(at), Some(proposal));
             assert_eq!(verdict.decision, Decision::Accept);
+            assert_eq!(verdict.decided_by, ActorRef::User);
         } else {
             assert_eq!(verdict.decision, Decision::Reject);
+            assert_eq!(verdict.decided_by, ActorRef::Harness);
             let reason = reader
                 .object(verdict.reason_ref.expect("refusal reason"))
                 .expect("read reason");
@@ -144,7 +145,7 @@ async fn a_rejected_finish_is_still_discoverable_after_success_and_cold_replay()
             "scope_enter",
             "scope_enter",
             "scope_raise",
-            "scope_finish",
+            // Nobody is asked about the finish without a structured outcome.
             "scope_finish",
         ],
     )
