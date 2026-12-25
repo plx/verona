@@ -172,32 +172,42 @@ impl IgnorePatterns {
             let add_git = |lines: &mut GitignoreBuilder, line: &GitLine| {
                 line.patterns.iter().try_for_each(|line| add(lines, line))
             };
-            // What the crate cannot use, it takes as Git reads it.
-            let add_crate = |lines: &mut GitignoreBuilder, line: &str| {
-                add(lines, line).or_else(|error| match read(line) {
-                    line if line.is_malformed => Err(error),
-                    line => add_git(lines, &line),
-                })
-            };
             let invalid = |source| IgnorePatternsError::InvalidPattern {
                 line: number,
                 source,
             };
             let git = read(line);
-            // One that is wrong as written stays wrong.
-            add_crate(&mut by_crate.written, line).map_err(invalid)?;
+            // The line as written decides whether the crate can use it. If not,
+            // it counts as Git reads it.
+            let is_for_crate = match add(&mut by_crate.written, line) {
+                Ok(()) => true,
+                Err(error) if git.is_malformed => return Err(invalid(error)),
+                Err(_) => {
+                    add_git(&mut by_crate.written, &git).map_err(invalid)?;
+                    false
+                }
+            };
             add_git(&mut by_git.written, &git).map_err(invalid)?;
             if let (Some(by_crate), Some(by_git)) = (&mut by_crate.folded, &mut by_git.folded) {
                 let folded = fold(line);
                 // Folding can turn a range in a class around: `[À-ſ]` ends in
                 // `s` then. Such a line counts as written, and its error says
-                // nothing about the file.
-                add_crate(by_crate, &folded)
-                    .or_else(|_| add_crate(by_crate, line))
-                    .map_err(invalid)?;
-                let folded = read(&folded);
-                let folded = if folded.is_malformed { &git } else { &folded };
-                add_git(by_git, folded).map_err(invalid)?;
+                // nothing about the file. The range can be there for the crate
+                // alone, as in `[[:punct:]-ſ]`, so each reading decides this by
+                // itself.
+                let git_folded = read(&folded);
+                let git = if git_folded.is_malformed {
+                    &git
+                } else {
+                    &git_folded
+                };
+                if is_for_crate {
+                    add(by_crate, &folded).or_else(|_| add(by_crate, line))
+                } else {
+                    add_git(by_crate, git)
+                }
+                .map_err(invalid)?;
+                add_git(by_git, git).map_err(invalid)?;
             }
         }
         Ok(Self {
@@ -457,6 +467,8 @@ mod tests {
             // Folding turns this range around, and the line counts as written.
             ("{[\u{c0}-\u{17f}]*,B}", "\u{17f}", [YES, None]),
             ("{[\u{c0}-\u{17f}]*,B}", "{\u{17f},b}", [None, YES]),
+            // This one is a range only for the crate, and `s` is before `{`.
+            ("x[[:punct:]-\u{17f}]*", "XE\u{301}", [YES, None]),
         ] {
             assert_eq!(answers(text, true, name), expected, "{text} and {name}");
         }

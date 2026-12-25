@@ -220,9 +220,11 @@ reading. With `*.md` and `!{a,b}.md`, `a.md` stays excluded, as in Git. Write
 
 A few rarer patterns have two readings as well, because Verona used to read them
 in another way than Git: a class with a backslash, such as `[\]]`, a class with a
-name and a range, such as `[[:digit:]-a]`, and `**` next to other text or a third
-`*`, such as `logs**/old` or `***/old`. There, too, a file is excluded when either
-reading excludes it.
+name and a range, such as `[[:digit:]-a]`, a class without its end, such as `[a`,
+and `**` next to other text or a third `*`, such as `logs**/old` or `***/old`.
+Where letter case is ignored, so has a capital letter alone in a class or after a
+backslash: Git matches nothing with `[B]` or `\B`. With all of these, too, a file
+is excluded when either reading excludes it.
 
 On macOS and Windows, the patterns in the files that either list names ignore
 letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.

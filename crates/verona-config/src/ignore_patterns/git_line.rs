@@ -11,8 +11,10 @@
 //! | `[\]]` | `]` | `\]` |
 //! | `[[:digit:]-a]` | a digit, `-` or `a` | `0` to `a`, without `-` |
 //! | `***/a` | `a` in any directory | `a` in a directory at the top |
+//! | `**\/a` | `a` in any directory but the top one | `a` in a directory at the top |
 //! | `a**/b` | `ab`, and `b` anywhere below `a` and `ax` | `b` in `a` and `ax` |
 //! | `[a` | nothing | `[a` |
+//! | `[B]` and `\B`, where case is ignored | nothing | `B` and `b` |
 //!
 //! Git compares the text before the first wildcard on its own and matches what
 //! comes after it as a pattern of its own. So a `**` that is the first wildcard
@@ -114,9 +116,12 @@ impl Glob {
                 '*' => {
                     let after = rest.as_str().trim_start_matches('*');
                     let is_double = after.len() < rest.as_str().len();
-                    // An escaped slash is one, too.
+                    // An escaped slash is one, too, but with a directory before
+                    // it: `**\/a` does not match `a`.
                     let slash = after.strip_prefix('\\');
-                    let after = slash.filter(|text| text.starts_with('/')).unwrap_or(after);
+                    let slash = slash.filter(|text| text.starts_with('/'));
+                    let stars = if slash.is_some() { "*/**" } else { "**" };
+                    let after = slash.unwrap_or(after);
                     let is_whole = after.is_empty() || after.starts_with('/');
                     let crosses = is_path && is_double && is_whole;
                     if crosses && is_plain && previous != '/' {
@@ -124,7 +129,7 @@ impl Glob {
                         previous = '/';
                     }
                     let crosses = crosses && previous == '/';
-                    glob.text.push_str(if crosses { "**" } else { "*" });
+                    glob.text.push_str(if crosses { stars } else { "*" });
                     rest = after.chars();
                 }
                 '?' => glob.text.push('?'),
@@ -135,7 +140,13 @@ impl Glob {
                 }
                 '\\' => {
                     previous = rest.next()?;
-                    write_literal(previous, &mut glob.text);
+                    if ignores_case && previous.is_ascii_uppercase() {
+                        // Git compares it with a name in lower case, so nothing
+                        // matches. No class matches a `/`.
+                        glob.text.push_str("[/]");
+                    } else {
+                        write_literal(previous, &mut glob.text);
+                    }
                     is_plain = false;
                     continue;
                 }
@@ -161,7 +172,9 @@ impl Glob {
                 ]
             }
         };
-        patterns.into_iter().flatten()
+        // No name ends in a `/`, and the crate takes `**/` for any name.
+        let can_match = |pattern: &String| !pattern.ends_with('/');
+        patterns.into_iter().flatten().filter(can_match)
     }
 }
 
@@ -288,6 +301,7 @@ mod tests {
     use std::path::Path;
 
     use super::super::{IgnorePatterns, Reading};
+    use super::GitLine;
 
     /// Whether Git excludes the file `name` with only `line` in the ignore file.
     fn excludes(line: &str, name: &str, ignores_case: bool) -> bool {
@@ -342,7 +356,9 @@ mod tests {
             ("***/a", &["a", "x/a", "x/y/a"], &["xa"]),
             ("a/**", &["a/x", "a/x/y"], &["a", "ab"]),
             ("a/**/b", &["a/b", "a/x/y/b"], &["ab", "a/xb"]),
-            (r"a/**\/b", &["a/x/b", "a/x/y/b"], &["ab", "a/xb"]),
+            (r"**\/a", &["x/a", "x/y/a"], &["a", "xa"]),
+            (r"a/**\/b", &["a/x/b", "a/x/y/b"], &["ab", "a/b", "a/xb"]),
+            (r"a**\/b", &["a/b", "ax/b", "a/x/b"], &["b", "ab", "a/xb"]),
             (r"a\/**/b", &["a/b", "a/x/y/b"], &["ab", "a/xb"]),
             (
                 "a**/b",
@@ -371,7 +387,17 @@ mod tests {
         }
     }
 
-    /// Git takes a name in lower case then, and a letter in a class as it is.
+    /// The crate takes `**//` for every directory, and `!**//` would bring one
+    /// back.
+    #[test]
+    fn a_line_with_two_slashes_at_its_end_matches_nothing() {
+        for line in ["a//", "**//", "!***//", "/**/**//", "a/**//"] {
+            assert_eq!(GitLine::read(line, false), GitLine::default(), "{line}");
+        }
+    }
+
+    /// Git takes a name in lower case then, and a letter in a class or after a
+    /// `\` as it is.
     #[test]
     fn a_line_matches_what_it_matches_in_git_when_that_ignores_case() {
         for (line, name, expected) in [
@@ -382,6 +408,10 @@ mod tests {
             ("[!b]", "B", false),
             ("[B]", "B", false),
             ("[!B]", "B", true),
+            ("B", "b", true),
+            (r"\B", "B", false),
+            (r"\b", "B", true),
+            (r"[!\B]", "B", true),
         ] {
             assert_eq!(excludes(line, name, true), expected, "{line} and {name}");
         }
