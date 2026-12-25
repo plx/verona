@@ -139,6 +139,10 @@ impl TryFrom<Config> for Policy {
                 .ok()
                 .filter(|v| v.to_string() == s)
                 .ok_or(EvalError::Invalid("noncanonical threshold"))?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the threshold's error adds only the number, and this error says which part of the evaluation data is wrong"
+            )]
             Threshold::new(value).map_err(|_| EvalError::Invalid("policy threshold"))
         };
         Ok(policy.with_thresholds(Cutoffs {

@@ -24,6 +24,8 @@ mod interrupted_answer;
 mod mcp_provenance;
 #[path = "missing_instructions.rs"]
 mod missing_instructions;
+#[path = "model_overrides.rs"]
+mod model_overrides;
 #[path = "plan_handoff.rs"]
 mod plan_handoff;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

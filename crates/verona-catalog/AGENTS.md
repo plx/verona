@@ -15,7 +15,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   there, in one arm with every value, never as a `match` in an adapter.
 - Read a model's data retention through `Catalog::data_retention`. Take the
   value from the provider's documentation and leave it out where that says
-  nothing about the model. It is never part of a frozen catalog.
+  nothing about the model. It is never part of a frozen catalog, and an
+  override cannot set it.
 
 ## Rules
 
@@ -30,6 +31,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `SNAPSHOT_CHANGED`, and `SNAPSHOT_DATE` if it comes from a new fetch.
   `CatalogCache::load` passes over a catalog that was saved before
   `SNAPSHOT_CHANGED`.
+- Read or write a models.dev entry only through `RawModel`
+  (`crates/verona-catalog/src/snapshot.rs`). `Overrides::apply` turns each
+  model into one and back, so a new field of `Model` needs both directions.
 - `CatalogCache::refresh` publishes only a validated document, atomically
   under `refresh.lock`, and measures the cache's age by its `Clock`
   (`CatalogCache::with_clock`). Pass `MAX_BYTES` to

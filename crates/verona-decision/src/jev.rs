@@ -9,14 +9,17 @@ use async_trait::async_trait;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
 use verona_config::load::{Config, ConfigError};
-use verona_credentials::resolve::{CredentialResolver, EnvSource};
+use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
 use verona_provider::{
     adapter::Credentials,
     http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::{QuotaScope, TokenBudget},
 };
-use verona_types::secret::{ExposeSecret, Secret};
-use verona_types::{Millis, Usd};
+use verona_types::{
+    Millis, Usd,
+    error::ErrorChain,
+    secret::{ExposeSecret, Secret},
+};
 
 use crate::{
     answer::DecisionAnswer,
@@ -69,12 +72,16 @@ pub enum JevError {
     /// Invalid settings.
     #[error(transparent)]
     Config(#[from] ConfigError),
-    /// The host supplied no usable OpenRouter key.
+    /// The host supplied a blank OpenRouter key.
+    #[error("the OpenRouter credential is blank")]
+    BlankCredential,
+    /// The OpenRouter key could not be resolved. The cause can name the path
+    /// of a key file or a helper, which a client must not get.
     #[error("OpenRouter credential unavailable")]
-    Credential,
+    Credential(#[source] CredentialError),
     /// The shared HTTP transport could not be built.
     #[error("could not build the Jev HTTP client")]
-    Http,
+    Http(#[source] HttpError),
 }
 
 /// A Jev client pinned to the OpenRouter Decisions endpoint.
@@ -97,13 +104,13 @@ impl JevBackend {
     /// Rejects a blank key or a transport setup failure.
     pub fn new(config: JevConfig, key: Secret) -> Result<Self, JevError> {
         if key.is_blank() {
-            return Err(JevError::Credential);
+            return Err(JevError::BlankCredential);
         }
         let http = HttpClient::single_request(HttpConfig {
             max_error_body_bytes: 0,
             ..HttpConfig::default()
         })
-        .map_err(|_| JevError::Http)?;
+        .map_err(JevError::Http)?;
         Ok(Self {
             http,
             endpoint: ENDPOINT.into(),
@@ -121,7 +128,7 @@ impl JevBackend {
     pub fn for_replay(port: u16) -> Result<Self, JevError> {
         let mut client = Self::new(JevConfig::default(), Secret::new("replay-only"))?;
         (client.http, client.endpoint) =
-            system_one::replay(ENDPOINT, port).map_err(|_| JevError::Http)?;
+            system_one::replay(ENDPOINT, port).map_err(JevError::Http)?;
         Ok(client)
     }
 
@@ -140,7 +147,7 @@ impl JevBackend {
         };
         let key = credentials
             .resolve(&"openrouter".into())
-            .map_err(|_| JevError::Credential)?
+            .map_err(JevError::Credential)?
             .key;
         Self::new(settings, key).map(Some)
     }
@@ -155,8 +162,13 @@ impl JevBackend {
             .header("content-type", "application/json")
             .body(body)
             .build()
-            .map_err(|_| DecisionError::Unavailable {
-                message: "could not build Jev request".into(),
+            .map_err(|error| DecisionError::Unavailable {
+                // A key that cannot be a header ends up here. The cause says
+                // so and never quotes it.
+                message: format!(
+                    "could not build Jev request: {}",
+                    ErrorChain::new(&error.without_url())
+                ),
             })?;
         let started = Instant::now();
         let transport = |error: HttpError| match error {
@@ -232,6 +244,10 @@ impl DecisionBackend for JevBackend {
         if Instant::now() >= deadline {
             return Err(timeout());
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         let bytes = timeout_at(deadline, self.send(body))
             .await
             .map_err(|_| timeout())??;

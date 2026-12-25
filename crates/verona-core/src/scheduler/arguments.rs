@@ -223,9 +223,10 @@ impl AgentLoop {
         };
         for index in 0..calls.len() {
             let call = &calls[index];
-            // Scope tools check their own arguments when they propose a
-            // change. A name with no presented function is refused or run
-            // by the provider elsewhere.
+            // Scope tools check their own arguments, before a person is asked
+            // (`refuse_unasked`) and when they propose a change.
+            // A name with no presented function is refused or run by the
+            // provider elsewhere.
             if refusals.contains_key(&index)
                 || scope_tools::command(&self.setup, &call.name).is_some()
             {

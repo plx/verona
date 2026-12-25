@@ -253,6 +253,14 @@ impl ModelCatalog for Registrations {
         self.language.model_info(provider, model)
     }
 
+    fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
+        let key = (provider.clone(), model.clone());
+        if self.decisions.contains_key(&key) {
+            return Some(key.1);
+        }
+        self.language.model_id(provider, model)
+    }
+
     fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
         self.language.data_retention(provider, model)
     }

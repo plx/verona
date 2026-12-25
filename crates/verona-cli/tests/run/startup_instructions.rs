@@ -209,7 +209,7 @@ const CASES: [Case; 8] = [
     (
         "a file that an ignore file that cannot be used may hide",
         |c| {
-            c.write("project/docs/.veronaignore", "{one,two\n");
+            c.write("project/docs/.veronaignore", "[z-a]\n");
             c.write("project/docs/rules.md", PRIVATE);
             c.link("docs/rules.md", "project/AGENTS.md");
         },
@@ -277,7 +277,7 @@ async fn doctor_says_which_ignore_file_hides_an_instruction_file() {
     let checkout = Checkout::new();
     checkout.write("project/docs/.veronaignore", "hidden.md\n");
     checkout.write("project/docs/hidden.md", PRIVATE);
-    checkout.write("project/bad/.veronaignore", "{one,two\n");
+    checkout.write("project/bad/.veronaignore", "[z-a]\n");
     checkout.write("project/bad/rules.md", PRIVATE);
     checkout.write("project/CLAUDE.md", "@docs/hidden.md @bad/rules.md");
     let project = checkout.fixture.root.display();

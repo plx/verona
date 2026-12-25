@@ -2,10 +2,12 @@
 //! another one has the same name (#1276, #1328, #1370, #1372).
 
 use super::{Report, Status};
-use crate::run::profiles;
+use crate::{
+    run::profiles,
+    settings::{catalog, providers::chat::Clients},
+};
 use std::collections::BTreeSet;
-use verona_catalog::refresh::CatalogCache;
-use verona_config::paths::StorageLayout;
+use verona_config::{load::Config, paths::StorageLayout};
 use verona_instructions::DiscoverError;
 use verona_types::{AbsolutePath, error::ErrorChain};
 
@@ -20,15 +22,19 @@ pub(super) fn check(
     report: &mut Report,
     cwd: &AbsolutePath,
     layout: &StorageLayout,
+    host: &Config,
     claude: bool,
 ) -> Result<(), DiscoverError> {
     let sources = if claude {
-        match CatalogCache::new(layout.cache_dir()).load() {
+        // Only Anthropic's models have a short name, so the host's deployments
+        // do not matter here. Invalid ones have a check of their own.
+        let chat = Clients::load(host).unwrap_or_default();
+        match catalog::load(layout, &chat) {
             // The host's tools only decide what an agent may use, not whether
             // its file loads.
-            Ok(loaded) => Some(profiles::sources(
+            Ok(current) => Some(profiles::sources(
                 BTreeSet::new(),
-                profiles::aliases(&loaded.catalog),
+                profiles::aliases(&current.catalog),
             )),
             Err(error) => {
                 let message = format!(

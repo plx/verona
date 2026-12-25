@@ -2,7 +2,7 @@
 
 use crate::{
     args::{ConfigOverride, OverrideParser},
-    output::{lines, write_json, write_json_pretty},
+    output::{lines, tell, write_json, write_json_pretty},
     settings,
 };
 use anyhow::Result;
@@ -55,15 +55,11 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
         .sources
         .claude;
     let (registry, diagnostics) = discover(&layout, &cwd, claude)?;
-    #[expect(
-        clippy::print_stderr,
-        reason = "the commands subcommand presents discovery details separately from its answer"
-    )]
     for diagnostic in diagnostics {
         // A parser's excerpt has lines of its own. Indent them, so that a line
         // break from the file can't start a line that looks like Verona's own.
         let text = Escaped::block(diagnostic).to_string();
-        eprintln!("verona commands: {}", text.replace('\n', "\n  "));
+        tell("commands", text.replace('\n', "\n  "));
     }
     match &args.action {
         Action::List => write_list(out, registry.list(), args.json)?,

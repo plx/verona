@@ -258,6 +258,8 @@ impl AgentLoop {
                 let resolution = Resolution {
                     refusal: refusals.get(&index),
                     arguments: arguments.get(&index),
+                    // A script cannot call a scope tool.
+                    scope: None,
                 };
                 let op = auth
                     .prepare(self, call, invocation, parent.at, resolution, spiller)

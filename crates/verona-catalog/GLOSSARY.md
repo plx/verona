@@ -8,7 +8,8 @@ Types table are in the [root glossary](../../GLOSSARY.md).
 - **Model entry**: `Model` (`crates/verona-catalog/src/model.rs`), one model
   of one provider, looked up by `Catalog::get(provider, model)`.
   `Catalog::get` matches the id or one of the model's `aliases`, and
-  prefers an id match over an alias.
+  prefers an id match over an alias. A provider knows only the id, so role
+  resolution replaces an alias with it.
 - **Newest Claude model**: the model of a
   [model line](../../GLOSSARY.md#model-id-and-model-family) that has the latest
   release date and is not deprecated, from `Catalog::newest_claude_models`
@@ -38,8 +39,12 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-catalog/src/snapshot.rs`). The loader also reads four Verona
   fields: `aliases`, `kind`, `caching` and `deprecation_date`.
 - **Overrides**: `Overrides` (`crates/verona-catalog/src/overrides.rs`), a
-  JSON file in the models.dev shape applied as a JSON merge patch (RFC 7386)
-  before loading. `null` removes a key, so it can drop a model.
+  JSON file in the models.dev shape that `Overrides::apply` puts on a loaded
+  catalog as a JSON merge patch (RFC 7386). `null` removes a key, so it can
+  drop a model. `Overridden` has the result, each `ModelChange` and the entries
+  without effect. The CLI reads the user's file,
+  `StorageLayout::model_overrides_file` (`models.json`). Not a `-c` override
+  or a session override.
 - **Catalog cache**: `CatalogCache` (`crates/verona-catalog/src/refresh.rs`),
   the last validated models.dev download under the host's cache root.
   `CatalogCache::load` falls back to the snapshot, also when the download is

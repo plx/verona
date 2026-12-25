@@ -30,10 +30,11 @@ impl GitCheckpoints {
         excluded.extend(target.skipped.iter().cloned());
         let current = self.select(Some(&files))?;
         // Earlier versions captured files that are excluded now. Before #1339
-        // it was a file whose case differs from its pattern, and before #1373
-        // one that a `!` line names in an excluded directory. Leave such a file
-        // alone, whatever became of it, so that the checkpoint still restores
-        // the others. If every version excludes the file, the rules changed
+        // it was a file whose case differs from its pattern, before #1373 one
+        // that a `!` line names in an excluded directory, and before #1475 one
+        // that only Git's reading of a line excludes. Leave such a file alone,
+        // whatever became of it, so that the checkpoint still restores the
+        // others. If every version excludes the file, the rules changed
         // since the capture, and the file stops the restore below.
         let with_case = self.exclusions_with_case()?;
         files.retain(|path, _| {

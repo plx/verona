@@ -17,7 +17,6 @@ use std::{
     io::{self, Write},
     path::Path,
 };
-use verona_catalog::refresh::{CatalogCache, Loaded};
 use verona_config::{
     layer::{KeyPath, Source},
     load::{Config, ConfigError, WarningKind},
@@ -416,32 +415,37 @@ fn check_roles(
             None,
         );
     }
-    let loaded = CatalogCache::new(layout.cache_dir())
-        .load()
-        .map_err(anyhow::Error::from);
-    if let Ok(loaded) = &loaded {
-        let (status, fix) = match loaded.passed_over {
-            Some(_) => (
-                Status::Warning,
-                Some("Run `verona models refresh` to replace the saved catalog."),
-            ),
-            None => (Status::Ok, None),
-        };
-        let in_use = settings::catalog::in_use(loaded);
-        report.add("catalog", status, format!("Using {in_use}."), fix);
-    }
-    let refreshable = loaded.as_ref().is_ok_and(Loaded::has_saved);
-    let catalog = match loaded.and_then(|loaded| chat.catalog(loaded.catalog)) {
-        Ok(loaded) => RoleProviders::new(loaded),
-        Err(err) => {
-            report.failed(
-                "catalog",
-                format!("{err:#}"),
-                "Reinstall Verona with a valid bundled catalog.",
-            );
-            return;
-        }
+    // `invalid::check` reports an error.
+    let Ok(current) = settings::catalog::load(layout, chat) else {
+        return;
     };
+    let (status, fix) = if current.passed_over() {
+        (
+            Status::Warning,
+            Some("Run `verona models refresh` to replace the saved catalog."),
+        )
+    } else {
+        (Status::Ok, None)
+    };
+    report.add(
+        "catalog",
+        status,
+        format!("Using {}.", current.in_use()),
+        fix,
+    );
+    if let Some(changes) = current.changes() {
+        report.add("catalog.overrides", Status::Ok, changes, None);
+    }
+    if let Some(unused) = current.unused() {
+        report.add(
+            "catalog.overrides",
+            Status::Warning,
+            unused,
+            Some("Check the spelling of each key, or run `verona models refresh`."),
+        );
+    }
+    let missing = current.missing;
+    let catalog = RoleProviders::new(current.catalog);
     let resolver = Resolver::new(&roles.input, available, &catalog);
     for role in roles.input.roles.keys() {
         let name = format!("role.{role}");
@@ -461,8 +465,9 @@ fn check_roles(
             Err(err) => {
                 let mut fix = "Check the provider credentials, model preferences, data policies and role requirements."
                     .to_owned();
-                let reasons = err.trace().skipped().map(|(_, _, reason)| reason);
-                if let Some(advice) = settings::catalog::refresh_advice(refreshable, reasons) {
+                let skipped = err.trace().skipped();
+                let reasons = skipped.map(|(_, provider, reason)| (provider, reason));
+                if let Some(advice) = missing.advice(reasons) {
                     fix = format!("{fix} {advice}.");
                 }
                 report.failed(name, err, &fix);

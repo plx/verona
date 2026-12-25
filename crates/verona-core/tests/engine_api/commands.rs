@@ -149,7 +149,8 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
     let handle = engine.open(start()).await.unwrap();
     let cmd = invoke(&handle, "review/1", "review", &["change"]);
     handle.submit(cmd.clone()).await.unwrap();
-    approve_lifecycle(&handle, &["scope_finish", "scope_finish"]).await;
+    // Only the good finish. The bad one is refused without a question (#1453).
+    approve_lifecycle(&handle, &["scope_finish"]).await;
     handle.wait_idle().await.unwrap();
     reviewer.assert_finished();
     outer.assert_finished();

@@ -207,6 +207,25 @@ pattern brings none of it back. With `secrets/` and `!*.md`, `secrets/notes.md`
 stays excluded. To bring some files back, exclude what is in the directory and
 not the directory: `secrets/*` and `!secrets/*.md`.
 
+Braces have two readings, and each one excludes files. `{a,b}.env` excludes
+`a.env` and `b.env`. It also excludes a file with the name `{a,b}.env`, which is
+the only one that the pattern names in Git. To exclude that file alone, put a
+backslash before each brace: `\{a,b\}.env`. A brace without a partner, as in
+`key{`, stands for itself.
+
+A `!` pattern brings a file back only when the file is not excluded in either
+reading. With `*.md` and `!{a,b}.md`, `a.md` stays excluded, as in Git. Write
+`!a.md` and `!b.md` instead. With `*.{pem,key}` and `!public.{pem,key}`,
+`public.pem` comes back.
+
+A few rarer patterns have two readings as well, because Verona used to read them
+in another way than Git: a class with a backslash, such as `[\]]`, a class with a
+name and a range, such as `[[:digit:]-a]`, a class without its end, such as `[a`,
+and `**` next to other text or a third `*`, such as `logs**/old` or `***/old`.
+Where letter case is ignored, so has a capital letter alone in a class or after a
+backslash: Git matches nothing with `[B]` or `\B`. With all of these, too, a file
+is excluded when either reading excludes it.
+
 On macOS and Windows, the patterns in the files that either list names ignore
 letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 `secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
@@ -217,8 +236,8 @@ For the paths that the model names, the name on the disk counts too, in case
 the disk takes yet another spelling for it.
 
 A file checkpoint from an earlier version can hold files that are excluded now.
-For those versions, case always counted, or a `!` pattern could bring back a
-file in an excluded directory. A restore
+For those versions, case always counted, a `!` pattern could bring back a file in
+an excluded directory, or Git's reading of a pattern did not count. A restore
 [leaves such files alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
@@ -935,6 +954,62 @@ A session that an older version recorded has no `cause`. The message, the log an
 
 Verona does not run the login shell again for the same session, so fix the problem and start a new one. `verona config validate` checks the settings. Neither that command nor `verona doctor` can tell whether the capture works, because they would have to run your startup files.
 
+## Your changes to the model catalog
+
+Verona takes each model's limits and prices from a [model catalog](roles.md#which-catalog-is-in-use). To correct a value, give a model another name, or add or remove a model, write a file named `models.json` in your configuration directory, beside your `config.toml`. `verona doctor` prints that directory in its `storage.config` check. With `VERONA_HOME`, the file is `$VERONA_HOME/config/models.json`. You need no file if the catalog is right.
+
+```json
+{
+  "anthropic": {
+    "models": {
+      "claude-opus-5-5": {
+        "aliases": ["big"],
+        "limit": { "output": 64000 },
+        "cost": { "input": 3.5 }
+      },
+      "claude-opus-4-5": null
+    }
+  },
+  "lab": {
+    "models": {
+      "demo": {
+        "limit": { "context": 32768, "output": 4096 },
+        "tool_call": true
+      }
+    }
+  }
+}
+```
+
+The file has the format of [models.dev](https://models.dev/api.json). It has an object for each provider, and in its `models` an entry for each model, by the ID that `verona models list` prints after the `/`. Write each provider and each model once, because JSON keeps only the last of two equal names.
+
+- An entry for a model in the catalog names only what it changes. An object, such as `limit`, changes the fields that it names. Any other value, such as a list, replaces the one in the catalog.
+- An entry for a model that the catalog lacks adds it if it gives both `limit.context` and `limit.output`. Without them the entry has no effect until a refresh or an upgrade brings the model. Verona also needs a transport for the provider, such as a [`chat_completions` deployment](roles.md#chat-completions-providers).
+- `null` removes a value or a model. A removed model is like any other that the catalog lacks: a role with requirements, such as `main`, uses the next provider that can serve it, and a role without requirements still uses the model. To keep a role off a model, [change the role](roles.md#overriding-the-defaults) instead.
+
+| Field | What it sets |
+| --- | --- |
+| `aliases` | Other names for the model, in a list. Use them with `--model`, as the `model` of a role, and for an Anthropic model in a [Claude Code agent file](user-guide.md#the-model-of-a-claude-code-agent). The provider gets the model's ID. |
+| `limit.context`, `limit.input`, `limit.output` | Token limits: the context window, the input if the provider limits it further, and one response. |
+| `cost.input`, `cost.output`, `cost.cache_read`, `cost.cache_write` | US dollars per million tokens. |
+| `tool_call`, `reasoning`, `structured_output`, `caching` | What the model supports, `true` or `false`. |
+| `modalities.input`, `modalities.output` | Lists of `text`, `image`, `pdf`, `audio` and `video`. |
+| `name`, `kind`, `knowledge`, `release_date`, `deprecation_date`, `status` | The display name, `llm` or `decision`, the dates and the release status. |
+
+**What sees the changes.** Verona applies the file to the catalog that it would use without it: the bundled or the saved one, with the models of your `chat_completions` deployments. Every new session, `verona models`, `verona doctor` and `verona config validate` use the result. `verona usage` uses it for a session that recorded no catalog. `verona models refresh` replaces only the saved catalog, so your changes stay. A resumed session keeps the catalog that it recorded, and its new child sessions use the current one. `verona serve` reads the file when it loads the other settings, so restart it after a change.
+
+**See what comes from your file.** `verona doctor` lists each changed model with the fields that differ, and warns about entries without effect, such as a misspelled field. `verona config validate` gives the same warning. With `--json`, `verona models list`, `roles` and `resolve` have the file, its `changes` and its `unused` entries in `catalog.overrides`, which is `null` without a file.
+
+**A mistake stops the session.** If Verona cannot read the file, or if it gives a wrong type, a negative price, limits that no session can use or a name that another model has, every command that needs the catalog fails and names the file:
+
+```text
+verona run: reading /home/me/.config/verona/models.json: cannot use the model catalog overrides in the user's models.json: alias big of anthropic/claude-opus-5-5 is already taken
+```
+
+A client of `verona serve` gets the same reason without the path. `verona models refresh` works without a valid file. The file can be a link, as `config.toml` can, but a link that leads nowhere is an error.
+
+**What the file cannot do.** No setting names the file, and Verona looks for it nowhere else, so a checkout cannot change the catalog. The file cannot change how long a provider keeps your data. Verona's own [records](roles.md#data-retention) say that for each model ID, whatever name you use for the model, and an entry cannot change an ID. A [budget](user-guide.md#set-spending-and-time-limits) for cost does use your prices.
+
 ## Environment and storage
 
 A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.
@@ -1231,7 +1306,7 @@ calibration_temperature = 1.0
 chat_template_kwargs = { enable_thinking = false }
 ```
 
-Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
+Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. If the template does not parse, or uses any other name, the error gives the kind of fault and the line. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
 
 ## Jev decisions through OpenRouter
 

@@ -523,6 +523,10 @@ impl Spiller {
     /// UTF-8 text.
     pub fn resolve(&self, handle: &verona_types::SpillHandle) -> Result<String, SpillError> {
         let object = self.store.get(&handle.digest())?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the UTF-8 error holds the whole output, and adds only the position of the first bad byte"
+        )]
         String::from_utf8(object.bytes).map_err(|_| SpillError::NotText(*handle))
     }
 

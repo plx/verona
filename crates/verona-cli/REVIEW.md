@@ -20,6 +20,13 @@ settings, and what it runs and serves.
   one accepted and one rejected setting through `config validate --json` and
   the same offline reader used at startup, or explain exactly what needs a
   running session. Keep private values out of the diagnostic.
+- A command that needs the catalog of a new session gets it from
+  `settings::catalog::load` (`src/settings/catalog.rs`), which puts the host's
+  `chat_completions` models and the user's `models.json` on the saved or the
+  bundled one. No other code calls `CatalogCache::load`, or the commands
+  disagree. No setting names that file. `LoadError` has no path in its message,
+  because a client of `verona serve` can get it. A command adds the path with
+  `LoadError::with_file`. ([tests](tests/run/model_overrides.rs), #1391)
 - One `SecretList`, shared by `process_logging` (`src/run/setup.rs`),
   scrubs the log sinks and tool output (`SchedulerConfig::secrets`). A new
   credential source the CLI resolves, such as a helper, a variable or a
@@ -54,9 +61,14 @@ settings, and what it runs and serves.
   with `tests/fixtures/hostile.rs`, as text and as JSON.
 - In the text and JSON formats, `render_event` (`src/run.rs`) prints each
   notice, live or recorded, on standard error and never on standard output.
-  It must not panic if nobody reads standard error. A run that ends with the
-  text of a notice that it printed does not print it again
-  ([tests](tests/run/notices.rs)).
+  A run that ends with the text of a notice that it printed does not print it
+  again ([tests](tests/run/notices.rs)).
+- A command keeps its exit code and its output if nobody reads standard error.
+  `tell` (`src/output.rs`) writes a message there and ignores a failure.
+  `eprintln!` would panic. `clippy::print_stderr` rejects it, and nothing in
+  `src` needs an exception. Only text that the command cannot do without, such
+  as the question of `verona trust` or the report of `decision-import export`,
+  ends it with an error ([tests](tests/exit_codes.rs)).
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes

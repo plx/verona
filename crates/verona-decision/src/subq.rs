@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 use verona_config::load::{Config, ConfigError};
-use verona_credentials::resolve::{CredentialResolver, EnvSource};
+use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
 use verona_provider::{
     adapter::Credentials,
     http::{BodyError, HttpClient, HttpConfig, HttpError},
@@ -80,12 +80,16 @@ pub enum SubqError {
     /// An attempt limit outside 1–3.
     #[error("expected 1–3 SubQ attempts")]
     Limits,
-    /// No usable credential was resolved.
+    /// The host supplied a blank key.
+    #[error("the SubQ credential is blank")]
+    BlankCredential,
+    /// The key could not be resolved. The cause can name the path of a key
+    /// file or a helper, which a client must not get.
     #[error("SubQ credential unavailable")]
-    Credential,
+    Credential(#[source] CredentialError),
     /// The HTTP client could not be initialized.
     #[error("could not build the SubQ HTTP client")]
-    Http,
+    Http(#[source] HttpError),
 }
 
 /// A terminal outcome or a failed attempt. Provider error text is never copied.
@@ -224,13 +228,13 @@ impl SubqBackend {
             return Err(SubqError::Limits);
         }
         if key.is_blank() {
-            return Err(SubqError::Credential);
+            return Err(SubqError::BlankCredential);
         }
         let http = HttpClient::single_request(HttpConfig {
             max_error_body_bytes: 0,
             ..HttpConfig::default()
         })
-        .map_err(|_| SubqError::Http)?;
+        .map_err(SubqError::Http)?;
         Ok(Self {
             http,
             endpoint: ENDPOINT.into(),
@@ -248,7 +252,7 @@ impl SubqBackend {
     pub fn for_replay(port: u16) -> Result<Self, SubqError> {
         let mut client = Self::new(SubqConfig::default(), Secret::new("replay-only"))?;
         (client.http, client.endpoint) =
-            crate::system_one::replay(ENDPOINT, port).map_err(|_| SubqError::Http)?;
+            crate::system_one::replay(ENDPOINT, port).map_err(SubqError::Http)?;
         Ok(client)
     }
 
@@ -266,7 +270,7 @@ impl SubqBackend {
         };
         let key = credentials
             .resolve(&"subq".into())
-            .map_err(|_| SubqError::Credential)?
+            .map_err(SubqError::Credential)?
             .key;
         Self::new(settings, key).map(Some)
     }

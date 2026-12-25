@@ -1445,6 +1445,91 @@ fn an_earlier_checkpoint_restores_all_but_the_files_in_a_directory_that_is_exclu
     }
 }
 
+/// The `ignore` crate and Git read some lines differently. A checkpoint leaves
+/// out what either one excludes (#1475), as the file tools hide it.
+#[test]
+fn a_pattern_excludes_what_either_reading_of_it_does() {
+    for ignores_case in [false, true] {
+        let p = Project::new();
+        let store = p.store().case_insensitive(ignores_case);
+        let empty = store.snapshot().unwrap();
+        p.write(
+            ".veronaignore",
+            "secret{1}.txt\n*.{pem,key}\n*.md\n!{a,b}.md\nsingle{\n",
+        );
+        for name in [
+            "a.md",
+            "secret1.txt",
+            "secret{1}.txt",
+            "server.key",
+            "server.{pem,key}",
+            "single",
+            "single{",
+            "sub/secret{1}.txt/file",
+            "{a,b}.md",
+        ] {
+            p.write(name, "x");
+        }
+        assert_eq!(captured(&store, &empty), ["single"], "{ignores_case}");
+    }
+}
+
+/// Earlier versions took a file that only Git's reading excludes. The rest of
+/// such a checkpoint is restored.
+#[test]
+fn an_earlier_checkpoint_restores_all_but_the_files_that_only_git_excludes() {
+    for ignores_case in [false, true] {
+        let p = Project::new();
+        p.write(".veronaignore", "secret{1}*\n*.md\n!{a,b}.md\n");
+        let hidden = ["secret{1}", "a.md"];
+        for name in hidden.into_iter().chain(["secret{1}-gone", "file"]) {
+            p.write(name, "before");
+        }
+        // Without ignore files, this takes what an earlier version did.
+        let earlier = p.store().with_ignore_files(Vec::new());
+        let saved = earlier.snapshot().unwrap();
+        for name in hidden.into_iter().chain(["file", "added", "secret{1}-new"]) {
+            p.write(name, "after");
+        }
+        fs::remove_file(p.root.join("secret{1}-gone")).unwrap();
+        let store = p.store().case_insensitive(ignores_case);
+        store.restore(&saved).unwrap();
+        assert_eq!(p.read("file"), b"before");
+        assert!(!p.root.join("added").exists());
+        for name in hidden.into_iter().chain(["secret{1}-new"]) {
+            assert_eq!(p.read(name), b"after", "{name}");
+        }
+        assert!(!p.root.join("secret{1}-gone").exists());
+
+        // Every version excludes this one, so the rules changed after the
+        // capture, and the restore stops.
+        p.write("secret1", "before");
+        let saved = earlier.snapshot().unwrap();
+        p.write("file", "after");
+        let error = store.restore(&saved).unwrap_err();
+        assert!(
+            matches!(&error, CheckpointError::Obstructed { path } if path == Path::new("secret1")),
+            "{error:?}"
+        );
+        assert_eq!(p.read("file"), b"after");
+    }
+}
+
+/// `.worktreeinclude` keeps nothing away, so braces mean there what they always
+/// have. A line that only Git can use counts all the same.
+#[test]
+fn braces_in_the_list_of_included_files_are_alternatives() {
+    let p = Project::new();
+    let store = p.store();
+    let empty = store.snapshot().unwrap();
+    p.write(".gitignore", "*.log\n");
+    p.write(".worktreeinclude", "{a,b}.log\nc{.log\n\\{d,e\\}.log\n");
+    for name in ["a.log", "{a,b}.log", "c{.log", "d.log", "{d,e}.log"] {
+        p.write(name, "x");
+    }
+    assert_eq!(captured(&store, &empty), ["a.log", "c{.log", "{d,e}.log"]);
+}
+
 /// With `*/`, an earlier version left out the files at the root and recorded
 /// that. Its checkpoint restores none of them, and a file added since is a
 /// covered addition now.

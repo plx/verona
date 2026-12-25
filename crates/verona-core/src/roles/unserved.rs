@@ -30,9 +30,10 @@ impl Unserved {
         self.skipped.is_empty()
     }
 
-    /// The reasons, in the order that the providers were tried.
-    pub fn reasons(&self) -> impl Iterator<Item = &SkipReason> {
-        self.skipped.iter().map(|(_, _, reason)| reason)
+    /// Each provider with the reason, in the order that they were tried.
+    pub fn reasons(&self) -> impl Iterator<Item = (&ProviderId, &SkipReason)> {
+        let skipped = self.skipped.iter();
+        skipped.map(|(_, provider, reason)| (provider, reason))
     }
 }
 

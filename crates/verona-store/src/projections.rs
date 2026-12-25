@@ -1447,6 +1447,10 @@ fn parse_id<T: std::str::FromStr>(
 ) -> Result<Option<T>, ProjectionError> {
     value
         .map(|value| {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the id's error repeats the stored text, which the detail has"
+            )]
             value.parse().map_err(|_| ProjectionError::Corrupt {
                 table: table.name(),
                 key: key.to_owned(),

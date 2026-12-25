@@ -3,7 +3,7 @@
 use crate::{
     args::{self, LoggingArgs, RunArgs},
     runtime::blocking,
-    settings,
+    settings::{self, catalog::LoadError},
 };
 use anyhow::{Context, Result};
 use std::{
@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
-use verona_catalog::{model::Catalog, refresh::CatalogCache};
+use verona_catalog::model::Catalog;
 use verona_checkpoint::git::InspectError;
 use verona_commands::agent::ModelPin;
 use verona_config::{
@@ -74,7 +74,7 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 use verona_tools_patch::selection::EditPolicy;
-use verona_types::{AbsolutePath, ProviderId, RoleId, time::Timestamp};
+use verona_types::{AbsolutePath, RoleId, time::Timestamp};
 
 #[derive(Clone, Copy)]
 enum Launch {
@@ -314,12 +314,14 @@ impl Checkout {
         // resumed session, because they start with the current configuration
         // (#1266). The engine gives the resumed session itself the catalog
         // that it recorded.
-        let loaded = CatalogCache::new(self.layout.cache_dir()).load()?;
-        let refreshable = loaded.has_saved();
-        let catalog = chat.catalog(loaded.catalog)?;
-        let aliases = super::profiles::aliases(&catalog);
-        let providers =
-            settings::providers::HeadlessProviders::load(&self.host, catalog, refreshable, &chat)?;
+        let current = settings::catalog::load(&self.layout, &chat);
+        let current = match self.launch {
+            Launch::Headless => current.map_err(LoadError::with_file)?,
+            // A client gets this error, so it has no path.
+            Launch::Server => current?,
+        };
+        let aliases = super::profiles::aliases(&current.catalog);
+        let providers = settings::providers::HeadlessProviders::load(&self.host, current, &chat)?;
         Ok(Loaded {
             checkout: self,
             paths,
@@ -586,7 +588,7 @@ fn assemble(
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
     let assignment = assignment(&paths, cwd.as_path())?;
-    let (opening, structured) = opening(recorded, &args, &selection.provider, paths.dir());
+    let (opening, structured) = opening(recorded, &args, &selection, paths.dir());
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
         let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude)?;
@@ -684,7 +686,7 @@ fn register_search(
 fn opening(
     recorded: Option<Recorded>,
     args: &RunArgs,
-    provider: &ProviderId,
+    selection: &Resolution,
     project: &Path,
 ) -> (super::Opening, bool) {
     if let Some(recorded) = recorded {
@@ -696,7 +698,7 @@ fn opening(
     } else {
         (
             super::Opening::New {
-                controls: controls(args, provider),
+                controls: controls(args, selection),
                 project: project.to_owned(),
             },
             args.output_schema.is_some(),
@@ -1366,17 +1368,20 @@ fn git_state(cwd: &Path) -> GitFacts {
     })
 }
 
-fn controls(args: &RunArgs, provider: &ProviderId) -> Vec<Control> {
+fn controls(args: &RunArgs, selection: &Resolution) -> Vec<Control> {
     let mut controls = Vec::new();
     let role = args.role.clone().unwrap_or_else(|| RoleId::new("main"));
     if args.role.is_some() {
         controls.push(Control::Role { role: role.clone() });
     }
-    if let Some(model) = &args.model {
+    if args.model.is_some() {
+        // The model's ID, also if `--model` has an alias. A child that a later
+        // process starts inherits the pin and looks it up in the catalog of
+        // that time, where the alias can be another model's (#1391).
         controls.push(Control::ModelOverride {
             role,
-            provider: provider.clone(),
-            model: model.clone(),
+            provider: selection.provider.clone(),
+            model: selection.model.clone(),
             effort: None,
         });
     }
