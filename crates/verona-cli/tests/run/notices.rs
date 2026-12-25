@@ -10,6 +10,14 @@ pub(super) fn told(stderr: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// Runs `command` with a standard error that nobody reads.
+pub(super) async fn without_a_reader(command: &mut Command) -> Output {
+    let (reader, stderr) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let child = command.stderr(stderr).spawn().expect("launch CLI");
+    child.wait_with_output().await.expect("wait for CLI")
+}
+
 /// Each answer costs 10 tokens of the 12 that a session has.
 async fn provider() -> MockServer {
     let server = MockServer::start().await;
@@ -87,10 +95,7 @@ async fn a_recorded_notice_does_not_end_the_run_if_nobody_reads_standard_error()
     let server = provider().await;
     let fixture = limited();
     let finish = async |command: &mut Command| {
-        let (reader, stderr) = std::io::pipe().expect("pipe");
-        drop(reader);
-        let child = command.stderr(stderr).spawn().expect("launch CLI");
-        let output = child.wait_with_output().await.expect("wait for CLI");
+        let output = without_a_reader(command).await;
         let result: Value = serde_json::from_slice(&output.stdout).expect("one JSON result");
         (output.status.code(), result)
     };

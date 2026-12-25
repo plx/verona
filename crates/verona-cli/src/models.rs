@@ -4,7 +4,7 @@ use crate::settings::providers::HeadlessProviders;
 use crate::{
     Exit,
     args::{ConfigOverride, EndpointParser, OverrideParser},
-    output::write_json_pretty,
+    output::{tell, write_json_pretty},
     settings,
 };
 use anyhow::Result;
@@ -215,13 +215,13 @@ impl InUse {
     }
 
     /// Says it beside a text answer. Call it once the settings have loaded: if
-    /// they do not load, the error stands alone on standard error.
-    #[expect(
-        clippy::print_stderr,
-        reason = "stdout holds only the answer, which scripts read"
-    )]
+    /// they do not load, the error stands alone on standard error. Standard
+    /// output holds only the answer, which scripts read.
     fn print(&self) {
-        eprintln!("verona models: using {}", Escaped::line(&self.text));
+        tell(
+            "models",
+            format_args!("using {}", Escaped::line(&self.text)),
+        );
     }
 }
 
