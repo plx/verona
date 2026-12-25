@@ -313,8 +313,8 @@ async fn a_refusal_does_not_say_whether_a_hidden_or_protected_file_exists() {
                 "link below a file",
                 "link to itself",
             ] {
-                // The filter cannot follow a loop, so it calls any path that
-                // leads into one a loop. A protected name needs no filter.
+                // The scheduler calls any path that leads into a loop one, and
+                // does not ask the filter. A protected name needs no filter.
                 if what == "link to itself" && ["vault/x", "door"].contains(&asked) {
                     continue;
                 }
@@ -371,7 +371,7 @@ async fn a_patch_with_a_hidden_link_reads_as_one_without() {
                 "link below a file",
                 "link to itself",
             ] {
-                // The filter cannot follow a loop. See the test above.
+                // The filter is not asked about a loop. See the test above.
                 if what == "link to itself" && other != ".env" {
                     continue;
                 }

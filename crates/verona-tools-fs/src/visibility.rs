@@ -63,6 +63,10 @@
 //! - A refusal or a notice names the unreadable file, never what is in it,
 //!   since a pattern can spell out a hidden name. It names one only in a
 //!   directory that the model may see.
+//! - A path with more than [`MAX_LINK_HOPS`] links on the way, such as a loop,
+//!   is always refused, since not every name can be checked. The names up to
+//!   the limit still decide the words: when one of them is hidden, the refusal
+//!   is the one for a hidden path and does not mention the links (#1515).
 //! - A refusal is the same whether or not the file exists. A listing says how
 //!   many entries it left out and names none of them. That number depends
 //!   only on the directories the walk looked into, never on what the call
@@ -198,8 +202,9 @@ impl PathVisibility {
     /// way the model wrote it.
     ///
     /// A path with more than [`MAX_LINK_HOPS`] links on the way, such as a
-    /// loop, is refused too, since its hops cannot all be checked. So is one
-    /// that an unreadable ignore file might hide. An environment without
+    /// loop, is refused too, since its hops cannot all be checked. If a name
+    /// up to there is hidden, the refusal says only that. A path that an
+    /// unreadable ignore file might hide is refused as well. An environment without
     /// [host files](Environment::has_host_files) has no ignore files to read,
     /// so nothing is refused there.
     ///
@@ -248,11 +253,15 @@ impl PathVisibility {
         if self.hides_nothing_in(env) {
             return Ok(Vec::new());
         }
-        let Ok(hops) = link_hops(env, path).await else {
-            return Err(AgentExclusion::TooManyLinks);
-        };
+        let (hops, followed) = link_hops(env, path).await;
         let names = names_of(&hops, is_dir, is_entered);
-        self.judge(env.roots(), names).await
+        // A hidden name comes before a loop, which would show that a link is
+        // there.
+        let rules = self.judge(env.roots(), names, followed.is_err()).await?;
+        match followed {
+            Ok(()) => Ok(rules),
+            Err(TooManyLinks) => Err(AgentExclusion::TooManyLinks),
+        }
     }
 
     /// Why a call may not name `path`, in the words that [`refuse`](Self::refuse)
@@ -307,7 +316,7 @@ impl PathVisibility {
         names: impl IntoIterator<Item = &'a Path>,
     ) -> Option<AgentExclusion> {
         let names = names_on_disk(names);
-        let hidden = self.judge_blocking(roots, &names).err()?;
+        let hidden = self.judge_blocking(roots, &names, false).err()?;
         Some(hidden.exclusion(roots))
     }
 
@@ -327,7 +336,7 @@ impl PathVisibility {
         shown: &str,
     ) -> Option<String> {
         let names = names_on_disk(names);
-        let (what, file) = match self.judge_blocking(roots, &names).err()? {
+        let (what, file) = match self.judge_blocking(roots, &names, false).err()? {
             Hidden::Excluded { spot, by } => {
                 let file = by.display().to_string();
                 let what = match spot {
@@ -360,10 +369,15 @@ impl PathVisibility {
     }
 
     /// Runs [`judge_blocking`](Self::judge_blocking) off the async runtime.
-    async fn judge(&self, roots: &Roots, names: Vec<Name>) -> Result<Vec<Rules>, AgentExclusion> {
+    async fn judge(
+        &self,
+        roots: &Roots,
+        names: Vec<Name>,
+        is_cut: bool,
+    ) -> Result<Vec<Rules>, AgentExclusion> {
         let (filter, roots) = (self.clone(), roots.clone());
         let judge = move || {
-            let judged = filter.judge_blocking(&roots, &names);
+            let judged = filter.judge_blocking(&roots, &names, is_cut);
             judged.map_err(|hidden| hidden.exclusion(&roots))
         };
         tokio::task::spawn_blocking(judge)
@@ -377,7 +391,16 @@ impl PathVisibility {
     /// and the last where it leads, also as the file system spells it. Returns
     /// the rules for the names of the file itself, or how the path is hidden.
     /// This reads ignore files.
-    fn judge_blocking(&self, roots: &Roots, names: &[Name]) -> Result<Vec<Rules>, Hidden> {
+    ///
+    /// `is_cut` says that the names stop at the limit on links. The last one is
+    /// then not where the path leads, and which one it is depends on the length
+    /// of a loop.
+    fn judge_blocking(
+        &self,
+        roots: &Roots,
+        names: &[Name],
+        is_cut: bool,
+    ) -> Result<Vec<Rules>, Hidden> {
         let (mut judged, mut hidden) = (Vec::new(), Vec::new());
         let mut unreadable = None;
         for (at, name) in names.iter().enumerate() {
@@ -410,6 +433,14 @@ impl PathVisibility {
         // about a file in a hidden directory.
         let (spot, by) = if let Some(by) = hides(names.first()) {
             (Spot::Given, by)
+        } else if let Some((name, by)) = hidden.first().filter(|_| is_cut) {
+            // As if the path ended at the first hidden name, with nothing there.
+            let spot = if name.is_end {
+                Spot::End
+            } else {
+                Spot::Between
+            };
+            (spot, by.clone())
         } else if let Some(by) = hides(names.last()) {
             (Spot::End, by)
         } else if let Some((_, by)) = hidden.first() {
@@ -918,6 +949,9 @@ fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<IgnorePa
             return Err("it is a symbolic link that leads to no file".to_owned());
         }
         Err(error) if is_absence(&error) => true,
+        // No file can be in such a directory, and no path through it is ever
+        // allowed.
+        Err(_) if has_too_many_links(dir) => true,
         Err(error) => return Err(error.to_string()),
     };
     let text = if is_missing {
@@ -945,6 +979,20 @@ fn is_absence(error: &io::Error) -> bool {
             | ErrorKind::InvalidFilename
             | ErrorKind::InvalidInput
     )
+}
+
+/// Whether `dir`, a path on the local disk, goes through more than
+/// [`MAX_LINK_HOPS`] links, so that it leads to no directory.
+fn has_too_many_links(dir: &Path) -> bool {
+    let mut walk = LinkWalk::new(dir, None);
+    while let Some(entry) = walk.entry() {
+        // An entry that is missing or cannot be read is no link to follow.
+        let target = fs::read_link(entry).ok();
+        if let Err(TooManyLinks) = walk.found(target) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The filter for the entries of one walk, from [`PathVisibility::walk`].
@@ -1176,20 +1224,22 @@ impl VisibleWalk {
 /// An entry that is missing, lies below a file or cannot be read ends the
 /// walk, and the rest of the path is appended as spelled.
 ///
-/// # Errors
-///
-/// Returns [`TooManyLinks`] after [`MAX_LINK_HOPS`] links, for a loop of
-/// links or a chain too long to follow. A policy should refuse such a path,
-/// since it cannot check every hop.
-pub async fn link_hops(env: &dyn Environment, path: &Path) -> Result<Vec<Hop>, TooManyLinks> {
+/// The result is [`TooManyLinks`] after [`MAX_LINK_HOPS`] links, for a loop of
+/// links or a chain too long to follow. A policy must refuse such a path, since
+/// the hops are only those up to there.
+pub async fn link_hops(env: &dyn Environment, path: &Path) -> (Vec<Hop>, Result<(), TooManyLinks>) {
+    let mut followed = Ok(());
     let mut walk = LinkWalk::new(path, env.roots().deepest(path));
     while let Some(entry) = walk.entry() {
         let Ok(target) = env.read_link(entry).await else {
             break;
         };
-        walk.found(target)?;
+        followed = walk.found(target);
+        if followed.is_err() {
+            break;
+        }
     }
-    Ok(walk.finish().hops)
+    (walk.finish().hops, followed)
 }
 
 /// What a tool wants to do with a path it was handed. It words the refusal of
@@ -1216,7 +1266,8 @@ pub enum AgentExclusion {
     /// inside an excluded directory, which leads back out, is one.
     Route,
     /// The path goes through more than [`MAX_LINK_HOPS`] symbolic links, as
-    /// a loop does, so its hops cannot all be checked.
+    /// a loop does, so its hops cannot all be checked. None of the names up to
+    /// there is hidden.
     TooManyLinks,
     /// An ignore file that might exclude the path is there and cannot be
     /// read.
@@ -1590,7 +1641,9 @@ pub(crate) mod tests {
             rest: rest.into(),
         };
         let walk = async |path: &str| {
-            link_hops(&env, &env.resolve(Path::new(path)).expect("resolves")).await
+            let (hops, followed) =
+                link_hops(&env, &env.resolve(Path::new(path)).expect("resolves")).await;
+            followed.map(|()| hops)
         };
 
         assert_eq!(
@@ -1697,6 +1750,121 @@ pub(crate) mod tests {
         );
     }
 
+    /// A hidden name gives the refusal it would give with nothing there, so a
+    /// loop of links does not show that something is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hidden_loop_reads_as_nothing_there() {
+        use std::os::unix::fs::symlink;
+
+        let answers = async |looped: bool| {
+            let repo = Workspace::new();
+            repo.write(".veronaignore", "/secrets/\n/odd-1\n/even-1\n*.key\n");
+            repo.mkdir("secrets");
+            repo.mkdir("shut");
+            fs::create_dir(repo.path().join("shut/.veronaignore")).expect("directory");
+            let link = |target: &str, name: &str| {
+                symlink(target, repo.path().join(name)).expect("link");
+            };
+            // Links that the model may see.
+            link("secrets/x", "door");
+            link("door", "door-to-door");
+            link("odd-1", "to-odd");
+            link("even-1", "to-even");
+            link("secrets/x/../../open", "climb");
+            if looped {
+                link("x", "secrets/x");
+                link("x", "shut/x");
+                link("plain", "plain");
+                // One name of the loop is hidden. These two differ in which
+                // name the walk gives up at.
+                link("odd-2", "odd-1");
+                link("odd-1", "odd-2");
+                link("even-2", "even-1");
+                link("even-3", "even-2");
+                link("even-1", "even-3");
+            }
+            let env = LocalEnvironment::new(repo.path()).expect("environment");
+            let filter = PathVisibility::default();
+            let mut answers = Vec::new();
+            for path in [
+                "secrets/x",
+                "secrets/x/below",
+                "door",
+                "door/below",
+                "door-to-door",
+                "to-odd",
+                "to-even",
+                "climb",
+                "odd-1",
+                // A loop that the model may see, with a hidden name below it.
+                "plain/a.key",
+                // An ignore file that cannot be read might hide this one.
+                "shut/x",
+            ] {
+                for access in [AgentAccess::Read, AgentAccess::Write] {
+                    let text = refusal(&filter, &env, path, false, access).await;
+                    let resolved = env.resolve(Path::new(path)).expect("resolves");
+                    let reason = filter.reason_to_refuse(&env, &resolved, path, access).await;
+                    let reason = reason.map(|reason| format!("Permission denied: {reason}"));
+                    assert_eq!(text, reason, "{path}");
+                    answers.push((path, text));
+                }
+                let start = env.resolve(Path::new(path)).expect("resolves");
+                let walk = filter.walk(&env, &start, path).await;
+                answers.push((path, walk.err().map(|error| error.to_string())));
+            }
+            answers
+        };
+        let (with_loops, with_nothing) = (answers(true).await, answers(false).await);
+        for ((path, looped), (_, nothing)) in with_loops.iter().zip(&with_nothing) {
+            // Nothing hidden is on the way to `climb` until a link is there.
+            // It is refused, as with any other link there.
+            if *path == "climb" {
+                let looped = looped.as_deref().expect("refused");
+                assert!(looped.contains("`climb` follows symbolic links through a path"));
+                continue;
+            }
+            assert_eq!(looped, nothing, "{path}");
+            assert!(looped.is_some(), "{path}");
+        }
+        let door = with_loops.iter().find(|(path, _)| *path == "door");
+        let door = door.and_then(|(_, text)| text.as_deref()).expect("refused");
+        assert!(door.contains("`door` leads, through a symbolic link, to a path"));
+    }
+
+    /// A loop that touches no hidden name is still refused as one, however the
+    /// path goes on and whatever the tool does with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_visible_loop_is_refused_as_a_loop() {
+        use std::os::unix::fs::symlink;
+
+        let repo = sample_repo();
+        for (target, name) in [("b", "src/a"), ("a", "src/b"), ("src/a", "door")] {
+            symlink(target, repo.path().join(name)).expect("link");
+        }
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let filter = PathVisibility::default();
+        for path in ["src/a", "src/a/below/x.txt", "door", "door/x.txt"] {
+            for (is_dir, verb) in [(false, "read it"), (true, "look inside it")] {
+                let expected = format!(
+                    "Permission denied: `{path}` goes through more than 40 symbolic links, so it \
+                     cannot be checked against .veronaignore and the agent may not {verb}. The \
+                     links on the way may form a loop."
+                );
+                let text = refusal(&filter, &env, path, is_dir, AgentAccess::Read).await;
+                assert_eq!(text.as_deref(), Some(expected.as_str()));
+                if is_dir {
+                    let start = env.resolve(Path::new(path)).expect("resolves");
+                    let walk = filter.walk(&env, &start, path).await;
+                    let error = walk.err().map(|error| error.to_string());
+                    assert_eq!(error, Some(expected));
+                }
+            }
+        }
+    }
+
     /// A rule on a path that goes through a link hides the file under every
     /// name that the links give it, and only under those.
     #[cfg(unix)]
@@ -1741,7 +1909,8 @@ pub(crate) mod tests {
             );
             // The same answer for a caller that follows the links itself.
             let resolved = env.resolve(Path::new(path)).expect("resolves");
-            let hops = link_hops(&env, &resolved).await.expect("few links");
+            let (hops, followed) = link_hops(&env, &resolved).await;
+            assert_eq!(followed, Ok(()), "{path}");
             let names: Vec<PathBuf> = hops.iter().flat_map(Hop::names).collect();
             let names = names.iter().map(PathBuf::as_path);
             assert_eq!(filter.exclusion_of(env.roots(), names), expected, "{path}");
