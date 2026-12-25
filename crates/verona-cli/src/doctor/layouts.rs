@@ -8,9 +8,7 @@ use verona_instructions::{
     InstructionScope, InstructionSnapshot, config_root,
     layouts::{Harness, LayoutKind, LayoutPath, LayoutReport},
 };
-use verona_mcp::config::{
-    Inspection, MAX_MANIFEST_BYTES, ManifestError, ServerError, ServerSource, Servers,
-};
+use verona_mcp::config::{Inspection, MAX_MANIFEST_BYTES, Servers};
 use verona_skills::discover;
 use verona_types::{AbsolutePath, ByteSize, layout::PROJECT_MCP_MANIFEST};
 
@@ -37,19 +35,18 @@ pub(super) fn check(
     let loader = settings::instruction_loader(cwd.as_path(), layout, settings, homes.clone());
     let plan = loader.plan()?;
     let root = config_root(cwd)?;
-    let inspection = Servers::inspect(
-        config,
-        &root,
-        layout.config_dir(),
-        claude,
-        homes.claude_state.as_deref().filter(|_| claude),
-    )?;
+    let state = homes.claude_state.as_deref().filter(|_| claude);
+    let inspection = Servers::inspect(config, &root, layout.config_dir(), claude, state)?;
     super::check_servers(report, &inspection);
+    if let (Some(path), Err(error)) = (state, &inspection.claude_state) {
+        super::check_claude_state(report, path, error);
+    }
     if claude {
         super::check_manifest(
             report,
             &root.as_path().join(PROJECT_MCP_MANIFEST),
             &inspection.project,
+            config.workspace_trusted(),
         );
     }
     let mut paths = loader.harness_layouts()?;
@@ -179,6 +176,11 @@ fn usage(
         {
             Ok("Checked by the project MCP diagnostic".into())
         }
+        LayoutKind::McpConfig
+            if item.source == Harness::Claude && inspection.claude_state.is_err() =>
+        {
+            Ok("Checked by the servers.claude diagnostic".into())
+        }
         LayoutKind::McpConfig => {
             let names = mcp_names(item, inspection)?;
             Ok(if names.is_empty() {
@@ -199,35 +201,11 @@ fn mcp_names(item: &LayoutPath, inspection: &Inspection) -> Result<BTreeSet<Stri
     if item.source == Harness::Codex {
         return codex_mcp_names(&item.path);
     }
-    let servers = match &inspection.claude_state {
-        Ok(Some(servers)) => servers,
-        Ok(None)
-        | Err(
-            ManifestError::Inaccessible(_)
-            | ManifestError::NotAFile
-            | ManifestError::Read(_)
-            | ManifestError::NotUtf8,
-        ) => {
-            return Err("cannot read configuration as UTF-8");
-        }
-        Err(ManifestError::TooLarge) => return Err(&DISCOVERY_TOO_LARGE),
-        Err(ManifestError::InvalidJson) => return Err("invalid Claude configuration JSON"),
-        Err(ManifestError::MissingServers | ManifestError::InvalidServers) => {
-            return Err("mcpServers must be an object");
-        }
-        Err(ManifestError::InvalidDeclaration) => {
-            return Err("an MCP server declaration is not an object");
-        }
-    };
-    if inspection.servers.values().any(|s| {
-        matches!(
-            s.enabled,
-            Err((ServerSource::ClaudeState, ServerError::Enablement))
-        )
-    }) {
-        return Err("an MCP server's enabled or disabled flag is not a boolean");
+    match &inspection.claude_state {
+        Ok(Some(servers)) => Ok(servers.iter().cloned().collect()),
+        // An error has a failed check of its own.
+        Ok(None) | Err(_) => Err("cannot read configuration"),
     }
-    Ok(servers.iter().cloned().collect())
 }
 
 // Verona does not load Codex MCP servers, so only their names are listed.

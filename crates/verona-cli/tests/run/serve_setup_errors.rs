@@ -119,6 +119,25 @@ pub(crate) fn faults(fixture: &Fixture) -> Vec<Fault> {
              Completions header",
         ),
         Fault::new(
+            layout.user_file(),
+            Some("[mcp.servers.lab]\nurl = 'https://a:private-value@example.invalid'\n"),
+            "the user configuration file, line 2, column 1: invalid MCP server \
+             setting mcp.servers.lab.url: endpoint must not include a user name \
+             or password",
+        ),
+        Fault::new(
+            fixture.root.join("user/.claude.json"),
+            Some(r#"{"mcpServers":{"lab":{"command":"a","enabled":"private-value"}}}"#),
+            ".claude.json: invalid MCP server setting mcpServers.lab.enabled: \
+             enablement must be a boolean",
+        ),
+        Fault::new(
+            fixture.root.join("user/.claude/settings.json"),
+            Some(r#"{"hooks":{"Stop":"private-value"}}"#),
+            "cannot import user Claude hooks from settings.json: `hooks.Stop`: \
+             expected an array of groups",
+        ),
+        Fault::new(
             fixture.root.join(".git/config"),
             None,
             "cannot read Git metadata: Is a directory (os error 21)",
@@ -185,7 +204,8 @@ async fn a_client_hears_what_is_wrong_with_the_setup_and_the_commands_name_the_f
     // kind of the file is not, and doctor names the file.
     check_public(&fixture, &log);
     let layers = [
-        "user", "user", "project", "personal", "local", "user", "user", "user", "none",
+        "user", "user", "project", "personal", "local", "user", "user", "user", "user", "none",
+        "none", "none",
     ];
     assert_eq!(setup_warnings(&log), layers.map(could_not_open), "{log}");
 }

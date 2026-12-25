@@ -175,6 +175,68 @@ fn a_manifest_that_cannot_be_read_is_named_without_its_directory() {
     );
 }
 
+#[test]
+fn an_invalid_mcp_server_is_located_without_the_path_of_the_file() {
+    let dir = tempfile::tempdir().expect("directory");
+    let cwd = root(&dir);
+    let discover = |config: &Config, state: Option<&Path>| {
+        let checkout = verona_instructions::config_root(&cwd)?;
+        let secrets = verona_credentials::environment::SecretEnvironment::default();
+        let servers = verona_mcp::config::Servers::discover(
+            config,
+            &checkout,
+            dir.path(),
+            false,
+            state,
+            &secrets,
+        );
+        Ok(servers?)
+    };
+    let url = "https://a:fixture-secret@example.invalid";
+    let rule = "endpoint must not include a user name or password";
+    check_setting(
+        &format!("\nmcp.servers.lab.url = '{url}'"),
+        |config| discover(config, None),
+        &format!(
+            "the user configuration file, line 2, column 17: invalid MCP server \
+             setting mcp.servers.lab.url: {rule}"
+        ),
+    );
+    check_setting(
+        "mcp.servers = 'fixture-secret'",
+        |config| discover(config, None),
+        "the user configuration file, line 1, column 5: key `mcp.servers`: \
+         expected a table of servers",
+    );
+    let state = dir.path().join(PRIVATE).join(".claude.json");
+    fs::create_dir(dir.path().join(PRIVATE)).expect("directory");
+    let declared = serde_json::json!({"mcpServers": {"lab": {"url": url}}});
+    fs::write(&state, declared.to_string()).expect("state file");
+    check(
+        discover(&user(""), Some(&state)).expect_err("a wrong URL"),
+        &format!(".claude.json: invalid MCP server setting mcpServers.lab.url: {rule}"),
+        Some(state),
+    );
+}
+
+#[test]
+fn a_claude_settings_file_is_named_without_its_directory() {
+    let dir = tempfile::tempdir().expect("directory");
+    let cwd = root(&dir);
+    let home = dir.path().join(PRIVATE);
+    fs::create_dir(&home).expect("directory");
+    let file = home.join("settings.json");
+    fs::write(&file, r#"{"hooks":{"Stop":"fixture-secret"}}"#).expect("settings");
+    let checkout = verona_instructions::config_root(&cwd).expect("the config root");
+    let hooks = verona_hooks::config::load(&user(""), cwd.as_path(), &checkout, true, Some(&home));
+    check(
+        hooks.map(drop).expect_err("not valid"),
+        "cannot import user Claude hooks from settings.json: `hooks.Stop`: \
+         expected an array of groups",
+        Some(file),
+    );
+}
+
 #[tokio::test]
 async fn an_mcp_server_that_cannot_be_reached_is_named_without_its_address() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");

@@ -21,7 +21,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Server inspection** through `Servers::inspect` returns an `Inspection` with
   one `InspectedServer` per name and the manifest diagnostics. Each record
   identifies the transport's `ServerSource`, checkout approval and effective
-  enablement or error. `verona doctor` uses this view without connecting.
+  enablement or `InvalidServer`, the error that discovery returns. That names
+  the invalid key and where it is written, a `DeclaredAt`. `verona doctor` uses this view without connecting.
 - **Tool filter**: `enabled_tools` and `disabled_tools` in a declaration,
   matched against the server's own tool names.
 - **Endpoint**: `Endpoint` (`crates/verona-mcp/src/lib.rs`): `Stdio`, a

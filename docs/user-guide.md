@@ -161,11 +161,11 @@ Doctor also reads each setting that a session reads when it starts. A setting th
   Run verona config validate for the reason, then correct the setting.
 ```
 
-One report covers all sections. A check stops at the first invalid value that it finds, so correct that one and run doctor again. `[roles]` and `[providers]` share one check. The check for an MCP server names the server, not the key or the file. With an invalid `[instructions]` setting, doctor cannot check the instruction files, the agent files and the MCP servers, so correct that one first.
+One report covers all sections. A check stops at the first invalid value that it finds, so correct that one and run doctor again. `[roles]` and `[providers]` share one check. An invalid MCP server fails the check `server.<name>`, which names the key and where it is set. For a server in `.mcp.json` or `~/.claude.json`, it names the file without the line. With an invalid `[instructions]` setting, doctor cannot check the instruction files, the agent files and the MCP servers, so correct that one first.
 
 `verona config validate` stops at the first invalid setting. It gives the reason, which can quote the value. It also checks `checkpoints.ignore_files` and the parts of `[decision]` that a session does not need when it starts. Doctor does not report those.
 
-The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning. Session startup connects enabled servers.
+The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning, also if its declaration is invalid, because no session uses it yet. The same holds for a `.mcp.json` that Verona cannot read. A `~/.claude.json` that stops a session fails the check `servers.claude`. Session startup connects enabled servers.
 
 ## Run a prompt
 

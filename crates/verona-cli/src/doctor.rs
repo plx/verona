@@ -26,6 +26,7 @@ use verona_config::{
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
 use verona_instructions::DiscoverError;
+use verona_mcp::config::{Inspection, MAX_MANIFEST_BYTES, ManifestError, ServerError};
 use verona_model::id::{EventId, IdGen, SystemIdGen};
 use verona_provider::http::ProxyConfig;
 use verona_roles::{
@@ -583,52 +584,70 @@ fn check_credentials(
     available
 }
 
-fn check_servers(report: &mut Report, inspection: &verona_mcp::config::Inspection) {
-    use verona_mcp::config::{ServerError, ServerSource};
-    if inspection.configuration.is_err() {
-        report.failed(
-            "servers.config",
-            "The mcp section has no servers table.",
-            "Use a table under mcp.servers for each configured server.",
-        );
+fn check_servers(report: &mut Report, inspection: &Inspection) {
+    const FIX: &str = "Use a table under mcp.servers for each configured server.";
+    // A session ignores what only an unapproved checkout declares.
+    if let Err(error) = &inspection.configuration {
+        report.failed("servers.config", ErrorChain::new(error), FIX);
+    } else if let Err(error) = &inspection.pending_configuration {
+        unapproved(report, "servers.config", ErrorChain::new(error), FIX);
     }
     for (name, entry) in &inspection.servers {
-        match &entry.enabled {
-            Ok(enabled) => server(report, name, !enabled, entry.approved),
-            Err((source, error)) => {
-                let (message, fix) = match error {
-                    ServerError::Enablement => (
-                        "The enabled or disabled flag is not a boolean.".to_owned(),
-                        "Set enabled or disabled to true or false.",
-                    ),
-                    ServerError::Endpoint(rule) => (
-                        ErrorChain::new(rule).to_string(),
-                        "Set url to an HTTP or HTTPS address without embedded credentials.",
-                    ),
-                    ServerError::Namespace(_)
-                    | ServerError::Filter(_)
-                    | ServerError::Declaration(_)
-                    | ServerError::InvalidOverride(_) => {
-                        (error.to_string(), "Check the MCP server declaration.")
-                    }
-                };
-                let status = if *source == ServerSource::ClaudeState {
-                    Status::Warning
-                } else {
-                    Status::Failed
-                };
-                report.add(format!("server.{name}"), status, message, Some(fix));
+        let error = match &entry.enabled {
+            Ok(enabled) => {
+                server(report, name, !enabled, entry.approved);
+                continue;
             }
+            Err(error) => error,
+        };
+        let fix = match error.source {
+            ServerError::Enablement(_) => "Set enabled or disabled to true or false.",
+            ServerError::Endpoint(_) => {
+                "Set url to an HTTP or HTTPS address without embedded credentials."
+            }
+            ServerError::Namespace(_)
+            | ServerError::Filter(_)
+            | ServerError::Declaration { .. }
+            | ServerError::InvalidOverride { .. } => "Check the MCP server declaration.",
+        };
+        // The error names the key and where it is, and never a value.
+        let (name, error) = (format!("server.{name}"), ErrorChain::new(error));
+        if entry.approved {
+            report.failed(name, error, fix);
+        } else {
+            unapproved(report, name, error, fix);
         }
     }
+}
+
+/// A warning about a declaration that no session reads until the checkout is
+/// approved.
+fn unapproved(report: &mut Report, name: impl Into<String>, problem: impl Display, fix: &str) {
+    report.add(
+        name,
+        Status::Warning,
+        format!("Awaits checkout approval. After that, no session can start: {problem}"),
+        Some(&format!(
+            "{fix} Do this before you approve the checkout with verona trust."
+        )),
+    );
+}
+
+/// The check for the user's Claude state file, if a session cannot read it.
+fn check_claude_state(report: &mut Report, path: &Path, error: &ManifestError) {
+    report.failed(
+        "servers.claude",
+        format!("Cannot use {}: {}", path.display(), ErrorChain::new(error)),
+        "Correct the file, or set instructions.sources.claude to false in the user configuration.",
+    );
 }
 
 fn check_manifest(
     report: &mut Report,
     path: &Path,
-    project: &Result<Option<usize>, verona_mcp::config::ManifestError>,
+    project: &Result<Option<usize>, ManifestError>,
+    approved: bool,
 ) {
-    use verona_mcp::config::{MAX_MANIFEST_BYTES, ManifestError};
     match project {
         Ok(Some(0)) => report.add(
             "servers.project",
@@ -675,7 +694,11 @@ fn check_manifest(
                     "Use a JSON object for each server under mcpServers.",
                 ),
             };
-            report.failed("servers.project", message, fix);
+            if approved {
+                report.failed("servers.project", message, fix);
+            } else {
+                unapproved(report, "servers.project", message, fix);
+            }
         }
     }
 }

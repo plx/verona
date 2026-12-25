@@ -426,6 +426,12 @@ const MORE_REJECTED: &[(&str, &str)] = &[
         "{revision='',sample='challenge',max_requests=1,concurrency=1,timeout_ms=1,\
          min_probability=0.5,min_confidence=0.5}",
     ),
+    ("mcp.servers", "3"),
+    (
+        "mcp.servers",
+        "{lab={command='private-sentinel',headers={a='private-sentinel'}}}",
+    ),
+    ("mcp.servers", "{lab='private-sentinel'}"),
     ("lsp.servers", "3"),
     (
         "lsp.servers",
@@ -509,7 +515,7 @@ async fn each_command_rejects_a_value_that_no_session_can_start_with() {
             if !starts {
                 let error = report["error"].as_str().unwrap();
                 assert!(stderr.contains(error), "[{name}] {stderr} has no {error}");
-                assert!(error.contains(place) || name == MCP.name, "{error}");
+                assert!(error.contains(place), "{error}");
             }
         }
 
@@ -517,7 +523,7 @@ async fn each_command_rejects_a_value_that_no_session_can_start_with() {
         assert_eq!(failed.len(), usize::from(!starts), "{sample}: {failed:?}");
         for (check, message) in failed {
             assert!(
-                message.contains(name) && message.contains(place) || check == "server.lab",
+                message.contains(name) && message.contains(place),
                 "[{name}] {check}: {message}"
             );
         }
@@ -545,10 +551,6 @@ fn checkout_examples_apply_only_at_their_declared_authority() {
                 Host => true,
             };
             validate(&project, spec.name, accepted);
-            // Doctor also checks the servers that await the checkout's approval.
-            if spec.name == MCP.name {
-                continue;
-            }
             let failed = failed_checks(&project, spec.name, "http://127.0.0.1:1");
             assert_eq!(
                 failed.len(),
@@ -566,6 +568,70 @@ fn checkout_examples_apply_only_at_their_declared_authority() {
                 assert!(!shown.contains("work/.verona"), "{shown}");
             }
             project.write("home/config/config.toml", "");
+        }
+    }
+}
+
+/// `run`, `config validate` and `doctor` agree about a file of Claude, and each
+/// names it (#1472). A session does not read the file of a checkout that is not
+/// trusted, so doctor only warns about it.
+#[test]
+fn each_command_rejects_a_claude_file_that_no_session_can_start_with() {
+    const STATE: &str = ".claude.json";
+    const MANIFEST: &str = "work/.mcp.json";
+    const HOOKS: &str = ".claude/settings.json";
+    let server = |server: &str| format!("{{\"mcpServers\":{{\"lab\":{server}}}}}");
+    let url = r#"{"url":"https://user:private-sentinel@example.invalid/mcp"}"#;
+    let flag = r#"{"command":"private-sentinel","disabled":"private-sentinel"}"#;
+    for (file, text, name) in [
+        (STATE, "private-sentinel".to_owned(), "servers.claude"),
+        (STATE, server("\"private-sentinel\""), "servers.claude"),
+        (STATE, server(url), "server.lab"),
+        (STATE, server(flag), "server.lab"),
+        (MANIFEST, "private-sentinel".to_owned(), "servers.project"),
+        (MANIFEST, server("\"private-sentinel\""), "servers.project"),
+        (MANIFEST, server(url), "server.lab"),
+        (MANIFEST, server(flag), "server.lab"),
+        (HOOKS, "private-sentinel".to_owned(), "hooks"),
+        (HOOKS, "{\"hooks\":{\"Stop\":3}}".to_owned(), "hooks"),
+    ] {
+        let project = Project::new();
+        std::fs::create_dir(project.root.join(".claude")).unwrap();
+        project.write(file, &text);
+        for trusted in [false, true] {
+            if trusted {
+                project.trust();
+            }
+            let case = format!("{file} {text} trusted: {trusted}");
+            let accepted = file == MANIFEST && !trusted;
+            let report = json(&mut project.run(&["validate"]), &case, accepted);
+
+            let mut run = with_models(project.command("run"), "http://127.0.0.1:1");
+            let output = run.arg("Go").stdin(std::process::Stdio::null()).output();
+            let stderr = String::from_utf8(output.unwrap().stderr).unwrap();
+            assert!(!stderr.contains("private-sentinel"), "{case}: {stderr}");
+            // Nothing listens there, so a session that starts ends at its request.
+            assert_eq!(stderr.contains("network error"), accepted, "{stderr}");
+
+            let mut doctor = with_models(project.command("doctor"), "http://127.0.0.1:1");
+            let checks = json(&mut doctor, &case, accepted)["checks"].take();
+            let failed = |check: &&Value| check["status"] == "failed";
+            let checks = checks.as_array().unwrap();
+            assert_eq!(checks.iter().filter(failed).count(), usize::from(!accepted));
+            let check = checks.iter().find(|check| check["name"] == name).unwrap();
+            let message = check["message"].as_str().unwrap();
+            assert!(message.contains(file), "{case}: {message}");
+            if accepted {
+                assert_eq!(check["status"], "warning", "{case}");
+                assert!(
+                    message.starts_with("Awaits checkout approval."),
+                    "{message}"
+                );
+            } else {
+                let error = report["error"].as_str().unwrap();
+                assert!(stderr.contains(error), "{case}: {stderr} has no {error}");
+                assert!(error.contains(file), "{case}: {error}");
+            }
         }
     }
 }
