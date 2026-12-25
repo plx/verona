@@ -204,9 +204,9 @@ impl PathVisibility {
     /// A path with more than [`MAX_LINK_HOPS`] links on the way, such as a
     /// loop, is refused too, since its hops cannot all be checked. If a name
     /// up to there is hidden, the refusal says only that. A path that an
-    /// unreadable ignore file might hide is refused as well. An environment without
-    /// [host files](Environment::has_host_files) has no ignore files to read,
-    /// so nothing is refused there.
+    /// unreadable ignore file might hide is refused as well. An environment
+    /// without [host files](Environment::has_host_files) has no ignore files to
+    /// read, so nothing is refused there.
     ///
     /// # Errors
     ///
@@ -394,7 +394,7 @@ impl PathVisibility {
     ///
     /// `is_cut` says that the names stop at the limit on links. The last one is
     /// then not where the path leads, and which one it is depends on the length
-    /// of a loop.
+    /// of a loop. The caller refuses such a path also when this returns rules.
     fn judge_blocking(
         &self,
         roots: &Roots,
@@ -410,7 +410,7 @@ impl PathVisibility {
             }
             let stored = spelling::stored(&name.path);
             for path in iter::once(&name.path).chain(&stored) {
-                let Some(mut rules) = self.rules_for(roots, path) else {
+                let Some(mut rules) = self.rules_for(roots, path, is_cut) else {
                     continue;
                 };
                 let mut found = rules.hide(Path::new(""), name.is_dir);
@@ -452,13 +452,14 @@ impl PathVisibility {
     }
 
     /// The rules for `path`, an absolute path, and what is below it, or
-    /// `None` when no root holds it.
-    fn rules_for(&self, roots: &Roots, path: &Path) -> Option<Rules> {
+    /// `None` when no root holds it. `is_cut` is as for
+    /// [`judge_blocking`](Self::judge_blocking).
+    fn rules_for(&self, roots: &Roots, path: &Path, is_cut: bool) -> Option<Rules> {
         let root = roots.deepest(path)?;
         let by_file = self
             .ignore_files
             .iter()
-            .map(|file| Matcher::new(root, file, self.ignores_case));
+            .map(|file| Matcher::new(root, file, self.ignores_case, is_cut));
         Some(Rules {
             path: path.strip_prefix(root).ok()?.to_path_buf(),
             by_file: by_file.collect(),
@@ -740,6 +741,11 @@ struct Matcher {
     real_root: PathBuf,
     /// Whether every pattern ignores case.
     ignores_case: bool,
+    /// Whether the path is refused anyway, because the walk over its links gave
+    /// up. Only then does a directory that is a loop count as one without an
+    /// ignore file. Another path can have a name through a loop that the file
+    /// system never enters, since a name takes `..` as it is spelled.
+    is_cut: bool,
     /// What is known about each directory, relative to the root. A directory
     /// is here only when all those above it are and none of them is hidden.
     dirs: HashMap<PathBuf, DirRules>,
@@ -783,13 +789,14 @@ struct Layer {
 }
 
 impl Matcher {
-    fn new(root: &Path, file: &IgnoreFileName, ignores_case: bool) -> Self {
+    fn new(root: &Path, file: &IgnoreFileName, ignores_case: bool, is_cut: bool) -> Self {
         Self {
             file: file.clone(),
             root: root.to_path_buf(),
             // A root that is not there has no ignore files in it either.
             real_root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
             ignores_case,
+            is_cut,
             dirs: HashMap::new(),
         }
     }
@@ -851,6 +858,8 @@ impl Matcher {
                 is_above_root,
                 above,
             })))),
+            // No file can be in such a directory.
+            Err(_) if self.is_cut && has_too_many_links(dir) => Ok(above),
             Err(problem) => Err(Closed::Unreadable(UnreadableFile { path, problem })),
         }
     }
@@ -949,9 +958,6 @@ fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<IgnorePa
             return Err("it is a symbolic link that leads to no file".to_owned());
         }
         Err(error) if is_absence(&error) => true,
-        // No file can be in such a directory, and no path through it is ever
-        // allowed.
-        Err(_) if has_too_many_links(dir) => true,
         Err(error) => return Err(error.to_string()),
     };
     let text = if is_missing {
@@ -1863,6 +1869,34 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// A name takes `..` as it is spelled, so it can go through a loop that the
+    /// file system never enters. Whether an ignore file hides that name is then
+    /// unknown, and the path is refused, although it leads to a file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_through_a_loop_refuses_a_path_that_leads_elsewhere() {
+        use std::os::unix::fs::symlink;
+
+        let repo = Workspace::new();
+        repo.write("far/docs/notes.txt", "notes\n");
+        repo.mkdir("far/deep");
+        for (target, name) in [
+            ("far/deep", "near"),
+            ("docs", "docs"),
+            // The file system reads `near/..` as `far`, not as the root.
+            ("near/../docs/notes.txt", "door"),
+        ] {
+            symlink(target, repo.path().join(name)).expect("link");
+        }
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        assert!(fs::read(repo.path().join("door")).is_ok());
+
+        let filter = PathVisibility::default();
+        let text = refusal(&filter, &env, "door", false, AgentAccess::Read).await;
+        let text = text.expect("refused");
+        assert!(text.contains("the ignore file `docs/.veronaignore` cannot be read"));
     }
 
     /// A rule on a path that goes through a link hides the file under every
