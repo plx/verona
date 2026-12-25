@@ -17,13 +17,13 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) struct Http(BlockingHttpClient);
 
 impl Http {
+    /// Fails at once if the client would refuse every request because it
+    /// cannot read a proxy variable, so nobody signs in for nothing.
     pub(super) fn new() -> Result<Self, OAuthError> {
-        let client = BlockingHttpClient::new(
-            HttpConfig::default(),
-            reqwest::redirect::Policy::none(),
-            TIMEOUT,
-        )
-        .map_err(|_| OAuthError::Transport)?;
+        let config = HttpConfig::default();
+        config.proxy.check()?;
+        let client = BlockingHttpClient::new(config, reqwest::redirect::Policy::none(), TIMEOUT)
+            .map_err(|_| OAuthError::Transport)?;
         Ok(Self(client))
     }
 }

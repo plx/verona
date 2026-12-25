@@ -26,7 +26,7 @@ use verona_log::{
     Loggable, RenderResult, Visible,
     policy::{Public, Rules},
 };
-use verona_provider::http::is_refused;
+use verona_provider::http::{is_refused, proxy::ProxyVariableError};
 
 /// The shortest time between two warnings from one exporter.
 const WARNING_INTERVAL: Duration = Duration::from_mins(10);
@@ -41,6 +41,9 @@ enum ExportFailure {
     /// No connection for another reason, such as an unknown host or a
     /// certificate that is not trusted.
     Connect,
+    /// The client did not connect, because it cannot read a proxy variable.
+    /// `verona doctor` and a model call name the variable.
+    Proxy,
     /// The collector did not answer in time.
     Timeout,
     /// The collector answered with this status, which is not a success.
@@ -59,6 +62,7 @@ impl ExportFailure {
             read.get_ref()?.downcast_ref()
         });
         match error {
+            Some(error) if ProxyVariableError::find(error).is_some() => Self::Proxy,
             Some(error) if error.is_timeout() => Self::Timeout,
             Some(error) if is_refused(error) => Self::Refused,
             Some(error) if error.is_connect() => Self::Connect,
@@ -76,6 +80,7 @@ impl Loggable for ExportFailure {
         match self {
             Self::Refused => out.text("connection refused"),
             Self::Connect => out.text("could not connect"),
+            Self::Proxy => out.text("unreadable proxy variable"),
             Self::Timeout => out.text("timed out"),
             Self::Status(status) => out.text(&format!("HTTP status {status}")),
             Self::Rejected(_) => out.text("spans rejected"),
@@ -201,6 +206,7 @@ impl Health {
             }
             ExportFailure::Refused
             | ExportFailure::Connect
+            | ExportFailure::Proxy
             | ExportFailure::Timeout
             | ExportFailure::Status(_)
             | ExportFailure::Other => self.failed = self.failed.saturating_add(1),

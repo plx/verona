@@ -152,7 +152,7 @@ verona doctor
 verona doctor -C ./example --json
 ```
 
-Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The `catalog.overrides` check lists what [your `models.json`](configuration.md#your-changes-to-the-model-catalog) changes. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`. The same holds when Verona cannot find out whether the working directory, or one above it, has a `.git` entry, for example because you may not search that directory. Verona does not go on to a repository further up, because its settings, hooks and trust could be the wrong ones.
+Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. A `proxy` check appears if Verona cannot read the address in a [proxy variable](configuration.md#proxies). Until you correct or unset it, every client that uses a proxy refuses to connect. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The `catalog.overrides` check lists what [your `models.json`](configuration.md#your-changes-to-the-model-catalog) changes. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`. The same holds when Verona cannot find out whether the working directory, or one above it, has a `.git` entry, for example because you may not search that directory. Verona does not go on to a repository further up, because its settings, hooks and trust could be the wrong ones.
 
 Doctor also reads each setting that a session reads when it starts. A setting that stops a session fails a check, which names the key and where it is set, and leaves out the value:
 
@@ -1567,13 +1567,14 @@ logs the warning `traces are not reaching the OpenTelemetry collector`. Its
 | `failure` | Meaning |
 | --- | --- |
 | `connection refused` | Nothing listens at the address. |
+| `unreadable proxy variable` | Verona did not connect, because it [cannot read a proxy variable](configuration.md#proxies). `verona doctor` names it. |
 | `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
 | `timed out` | The collector did not answer within two seconds. |
 | `HTTP status 401`, or another number | The collector answered with this status. A 401 or 403 often means a wrong key, and a 3xx is a redirect. |
 | `spans rejected` | The collector took the export but rejected some of its spans. The collector's own log may say why. |
 | `request failed` | Any other failure, such as a connection that closed early. |
 
-If `HTTP_PROXY`, `HTTPS_PROXY` or another proxy setting applies to the
+If `HTTP_PROXY`, `HTTPS_PROXY` or another [proxy setting](configuration.md#proxies) applies to the
 collector, the failure can be the proxy's. For example, `connection refused`
 can mean that the proxy is down, and `HTTP status 502` that the proxy cannot
 reach the collector.

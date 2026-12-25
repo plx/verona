@@ -138,6 +138,42 @@ fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_for
 }
 
 #[test]
+fn a_proxy_address_that_cannot_be_read_is_a_failed_check_without_the_value() {
+    let setup = Setup::new();
+    let doctor = |proxy: &str| {
+        let mut command = setup.doctor();
+        command
+            .env("ANTHROPIC_API_KEY", "fixture-only-key")
+            .env("HTTPS_PROXY", proxy);
+        command
+    };
+    // An address that can be read adds no check.
+    for proxy in ["", "http://user:synthetic-password@127.0.0.1:1"] {
+        let checks = report(&mut doctor(proxy), 0);
+        assert!(checks.iter().all(|check| check["name"] != "proxy"));
+    }
+
+    let bad = "socks9://user:synthetic-password@127.0.0.1:1";
+    let checks = report(&mut doctor(bad), 1);
+    let failed: Vec<_> = checks.iter().filter(|c| c["status"] == "failed").collect();
+    assert_eq!(
+        failed,
+        [&serde_json::json!({
+            "name": "proxy",
+            "status": "failed",
+            "message": "Verona sends no request through a client that uses a proxy: cannot read \
+                a proxy address in `HTTPS_PROXY`; correct the value or unset the variable.",
+            "fix": "Use an address such as http://proxy.example:3128, or unset the variable to \
+                connect directly.",
+        })]
+    );
+    let output = doctor(bad).output().expect("run text doctor");
+    for bytes in [output.stdout, output.stderr] {
+        assert!(!String::from_utf8_lossy(&bytes).contains("synthetic"));
+    }
+}
+
+#[test]
 fn a_role_says_which_model_the_data_policy_rules_out_and_why() {
     const REASON: &str = "claude-opus-5-6 needs 30-day data retention, which \
         providers.anthropic.data_policy.retention = \"zero\" rules out unless \

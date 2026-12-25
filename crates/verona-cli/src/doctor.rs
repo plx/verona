@@ -27,6 +27,7 @@ use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
 use verona_instructions::DiscoverError;
 use verona_model::id::{EventId, IdGen, SystemIdGen};
+use verona_provider::http::ProxyConfig;
 use verona_roles::{
     config::{RolesConfig, load_roles},
     resolve::Resolver,
@@ -155,6 +156,13 @@ fn diagnose(args: &DoctorArgs) -> Report {
             "No absolute home directory. Permission rules anchored at ~ are rejected, and ~ in key file paths and instruction imports is not expanded.",
             Some("Set HOME to an absolute path."),
         ),
+    }
+    if let Err(error) = ProxyConfig::Environment.check() {
+        report.failed(
+            "proxy",
+            format!("Verona sends no request through a client that uses a proxy: {error}."),
+            "Use an address such as http://proxy.example:3128, or unset the variable to connect directly.",
+        );
     }
     let layout = match StorageLayout::from_env() {
         Ok(layout) => layout,

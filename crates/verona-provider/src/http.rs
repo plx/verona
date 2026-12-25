@@ -39,6 +39,8 @@
 //! system directly. It measures a `retry-after` date and a rate-limit reset
 //! time against that clock, so a test can fix the times it sees.
 
+pub mod proxy;
+
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -51,6 +53,7 @@ use futures::stream::BoxStream;
 use http::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderValue, LOCATION, RETRY_AFTER};
 use http::{Method, StatusCode};
 
+use self::proxy::ProxyVariableError;
 use crate::adapter::Credentials;
 use crate::ratelimit::{
     QuotaScope, RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget,
@@ -127,7 +130,8 @@ pub const RETRY_AFTER_MS_HEADER: &str = "retry-after-ms";
 pub enum ProxyConfig {
     /// Use `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` from the
     /// environment (and the system proxy settings where the platform has
-    /// them).
+    /// them). A client connects to nothing while one of the first three holds
+    /// an address that cannot be read ([`Self::check`]).
     #[default]
     Environment,
     /// Connect directly, ignoring the environment.
@@ -227,6 +231,10 @@ pub enum HttpError {
     /// The request could not be built, for example because of a bad URL.
     #[error("invalid HTTP request")]
     Request(#[source] reqwest::Error),
+    /// The client uses the proxy variables of the environment and cannot read
+    /// one, so it did not connect. Nothing was sent.
+    #[error(transparent)]
+    Proxy(#[from] ProxyVariableError),
     /// The connection could not be established.
     #[error("could not connect")]
     Connect(#[source] reqwest::Error),
@@ -272,6 +280,7 @@ impl HttpError {
             Self::Admission(_)
             | Self::Config(_)
             | Self::Request(_)
+            | Self::Proxy(_)
             | Self::Connect(_)
             | Self::FirstByteTimeout { .. } => None,
         }
@@ -287,7 +296,9 @@ impl HttpError {
     }
 
     fn from_send(error: reqwest::Error) -> Self {
-        if error.is_builder() {
+        if let Some(refused) = ProxyVariableError::find(&error) {
+            Self::Proxy(refused.clone())
+        } else if error.is_builder() {
             Self::Request(error)
         } else if error.is_connect() {
             Self::Connect(error)
@@ -350,7 +361,7 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
 impl Retryable for HttpError {
     fn is_retryable(&self) -> bool {
         match self {
-            Self::Admission(_) | Self::Config(_) | Self::Request(_) => false,
+            Self::Admission(_) | Self::Config(_) | Self::Request(_) | Self::Proxy(_) => false,
             Self::Connect(_)
             | Self::FirstByteTimeout { .. }
             | Self::IdleTimeout { .. }
@@ -376,7 +387,9 @@ impl Retryable for HttpError {
 /// rustls, the connect timeout, the user agent and the proxy choice from an
 /// [`HttpConfig`]. It runs after the caller's own settings, so they cannot
 /// drop or override it. Evaluates to the builder, or returns
-/// [`HttpError::Config`] from the enclosing function for a bad proxy URL.
+/// [`HttpError::Config`] from the enclosing function for a bad proxy URL. An
+/// unreadable proxy variable is no error yet. The client then refuses each
+/// connection with a [`ProxyVariableError`].
 macro_rules! client_policy {
     ($builder:expr, $config:expr) => {{
         let config: &HttpConfig = $config;
@@ -385,7 +398,10 @@ macro_rules! client_policy {
             .connect_timeout(config.connect_timeout)
             .user_agent(config.user_agent.as_str());
         match &config.proxy {
-            ProxyConfig::Environment => builder,
+            ProxyConfig::Environment => match config.proxy.check() {
+                Ok(()) => builder,
+                Err(error) => builder.connector_layer(proxy::refuse(error)),
+            },
             ProxyConfig::Disabled => builder.no_proxy(),
             ProxyConfig::Url(url) => {
                 builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(HttpError::Config)?)
@@ -576,6 +592,7 @@ impl HttpClient {
     ///
     /// # Errors
     ///
+    /// [`HttpError::Proxy`] if the client cannot read a proxy variable,
     /// [`HttpError::Connect`] if no connection could be made,
     /// [`HttpError::FirstByteTimeout`] if the headers did not arrive in time,
     /// [`HttpError::Status`] for a non-success status, and

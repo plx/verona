@@ -30,7 +30,7 @@ const KEY: &str = "synthetic-collector-key";
     clippy::disallowed_methods,
     reason = "the test reruns itself with the collector's header in the child's environment"
 )]
-fn passed_in_a_fresh_process() -> bool {
+fn passed_in_a_fresh_process_with(variables: &[(&str, &str)]) -> bool {
     const CHILD: &str = "VERONA_TEST_OTLP_CHILD";
     if env::var_os(CHILD).is_some() {
         return false;
@@ -40,11 +40,16 @@ fn passed_in_a_fresh_process() -> bool {
         .env_clear()
         .env(CHILD, "1")
         .env("OTEL_EXPORTER_OTLP_HEADERS", format!("x-api-key={KEY}"))
+        .envs(variables.iter().copied())
         .output()
         .unwrap();
     assert!(child.status.success(), "{child:?}");
     assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
     true
+}
+
+fn passed_in_a_fresh_process() -> bool {
+    passed_in_a_fresh_process_with(&[])
 }
 
 /// The process's log. It holds every level.
@@ -226,6 +231,19 @@ async fn a_failed_export_gives_one_warning_with_the_kind_of_failure_and_no_secre
         warnings.push(warning(failure));
     }
     assert_eq!(log.reports(), warnings);
+}
+
+#[tokio::test]
+async fn an_export_does_not_go_past_a_proxy_whose_address_cannot_be_read() {
+    let address = format!("socks9://user:{KEY}@127.0.0.1:1");
+    if passed_in_a_fresh_process_with(&[("HTTPS_PROXY", &address)]) {
+        return;
+    }
+    let log = Log::install();
+    let collector = MockServer::start().await;
+    export(collector.uri()).await.unwrap_err();
+    assert!(collector.received_requests().await.unwrap().is_empty());
+    assert_eq!(log.reports(), [warning("unreadable proxy variable")]);
 }
 
 /// The body of an OTLP partial success. It is spelled out in bytes, so that it

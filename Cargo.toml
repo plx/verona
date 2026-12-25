@@ -348,6 +348,9 @@ backon = "1.7.0"
 # Local HTTP server for the provider cassette recorder and replayer (#91).
 hyper = { version = "1.13", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
+# A connector layer that refuses a connection past an unreadable proxy
+# variable (#1497). reqwest's connector takes tower layers.
+tower = { version = "0.5.3", default-features = false, features = ["filter"] }
 http-body-util = "0.1.5"
 
 # Credentials (#16).

@@ -488,7 +488,8 @@ fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError
         OAuthError::Expired | OAuthError::Refresh | OAuthError::Denied => ProviderError::Auth(
             ErrorDetail::new("OAuth authorization expired or was rejected; sign in again"),
         ),
-        OAuthError::Storage(_)
+        OAuthError::Proxy(_)
+        | OAuthError::Storage(_)
         | OAuthError::Record
         | OAuthError::Endpoint(_)
         | OAuthError::Configuration

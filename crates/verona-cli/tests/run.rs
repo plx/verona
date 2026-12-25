@@ -53,6 +53,8 @@ mod notices;
 mod plan;
 #[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]
 mod prompt_regressions;
+#[path = "run/proxy_variables.rs"]
+mod proxy_variables;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "run/sandbox.rs"]
 mod sandbox;
