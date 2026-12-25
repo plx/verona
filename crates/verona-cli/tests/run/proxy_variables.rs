@@ -70,7 +70,7 @@ fn local_model(request: &wiremock::Request, page: &str) -> ResponseTemplate {
             assert!(text.contains(&expected), "{text}");
             chat::frame(&json!({"content":"Offline."}), Some("stop"))
         }
-        _ => unreachable!("two tool calls"),
+        _ => panic!("two tool calls"),
     };
     ResponseTemplate::new(200).set_body_raw(frame + "data: [DONE]\n\n", "text/event-stream")
 }

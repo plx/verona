@@ -437,7 +437,7 @@ async fn full_queue_delayed_results_cancellation_and_timeouts_never_block_the_to
             Status::Cancelled => agent.cancel_approval_shadow(),
             Status::Timeout => tokio::time::advance(Duration::from_secs(61)).await,
             Status::Uncertain => agent.set_scheduler(SchedulerConfig::default()),
-            _ => unreachable!(),
+            _ => panic!("the cases have no other status"),
         }
         assert_eq!(agent.finish_approval_shadow().await, 0);
         let after = cold(&agent);

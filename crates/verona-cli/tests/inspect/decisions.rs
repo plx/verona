@@ -93,7 +93,7 @@ fn an_escalation_and_its_later_verdict_need_no_object_contents_or_live_writer() 
         mut verdict,
     } = accepted(&s, ProposalKind::Finish, Some(attempt), at)
     else {
-        unreachable!()
+        panic!("the decision is embedded")
     };
     let private = "Private name\n\u{1b}[31m";
     // Give the later proposal the smaller ID so journal order cannot pass.

@@ -74,6 +74,10 @@ pub async fn refused<T: Debug, E: Error>(
         let sent = received(first.received_requests().await);
         assert_eq!(sent, 1, "{status}: the first server got {sent} requests");
         let error = match result {
+            #[expect(
+                clippy::panic,
+                reason = "a call that succeeds must fail the test, as the documentation says"
+            )]
             Ok(value) => panic!("{status}: the call succeeded with {value:?}"),
             Err(error) => error,
         };
@@ -96,7 +100,7 @@ pub async fn refused<T: Debug, E: Error>(
     reason = "the caller passes a request that its adapter can lower"
 )]
 pub async fn refused_by_adapter<A: ProviderAdapter>(
-    build: impl Fn(&str) -> A,
+    build: impl Fn(&str) -> A + Send + Sync,
     request: &CanonicalRequest,
     credentials: &Credentials,
 ) {
@@ -114,6 +118,10 @@ pub async fn refused_by_adapter<A: ProviderAdapter>(
     })
     .await;
     for (status, error) in errors {
+        #[expect(
+            clippy::panic,
+            reason = "another error must fail the test, as the documentation says"
+        )]
         let ProviderError::InvalidRequest(detail) = &error else {
             panic!("{status}: {error:?}");
         };

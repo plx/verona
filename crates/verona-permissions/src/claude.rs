@@ -69,6 +69,10 @@ impl fmt::Display for ImportError {
             if n > 0 {
                 f.write_str("; ")?;
             }
+            #[expect(
+                clippy::use_debug,
+                reason = "the input is the text of a settings file, and `Debug` quotes and escapes it"
+            )]
             write!(
                 f,
                 "permissions.{}[{}] {:?}: {}",

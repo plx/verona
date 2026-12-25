@@ -4,6 +4,7 @@
 mod cache;
 mod decisions;
 mod diff;
+mod labels;
 mod settings;
 mod transitions;
 
@@ -164,6 +165,10 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut Output<impl Write>) -> 
         .context("this project has no recorded sessions")?;
     let objects = project.join(OBJECTS_DIR);
     match args.view {
+        #[expect(
+            clippy::unreachable,
+            reason = "`run`, the only caller, returns for `Git` before it looks for a session"
+        )]
         View::Git => unreachable!("live Git inspection runs before opening a session"),
         View::ApprovalShadow => {
             use verona_core::{decisions::shadow, session::Session};
@@ -455,8 +460,9 @@ fn show_invocation(
     }
     writeln!(
         out,
-        "Invocation {} ({:?})",
-        record.input.invocation_id, record.status
+        "Invocation {} ({})",
+        record.input.invocation_id,
+        labels::dispatch(record.status)
     )?;
     writeln!(
         out,
@@ -782,7 +788,7 @@ fn show_scopes(
             let indent = "  ".repeat(depth);
             writeln!(out, "{indent}{} / {}  {goal}", scope.id(), attempt.id)?;
             if let Some(closure) = closure {
-                writeln!(out, "{indent}  {:?}", closure.disposition)?;
+                writeln!(out, "{indent}  {}", labels::closure(closure.disposition))?;
             } else {
                 writeln!(out, "{indent}  Open")?;
             }

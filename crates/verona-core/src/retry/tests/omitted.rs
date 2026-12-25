@@ -430,7 +430,7 @@ async fn a_scope_cut_does_not_bill_again_what_was_never_sent() {
         costs.push(rebilled(&agent));
     }
     let [searched, plain] = &costs[..] else {
-        unreachable!("two sessions")
+        panic!("two sessions")
     };
     assert_eq!(searched, plain);
     // The cut rebills the answer that the search belongs to.

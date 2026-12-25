@@ -80,13 +80,13 @@ impl Editor {
             .expect("send ACP frame");
     }
 
-    async fn until(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+    async fn until(&mut self, test: impl Fn(&Value) -> bool + Send + Sync) -> Value {
         let frame = self.until_or_error(test).await;
         assert!(frame.get("error").is_none(), "{frame}");
         frame
     }
 
-    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool + Send + Sync) -> Value {
         timeout(Duration::from_secs(20), async {
             loop {
                 let line = self

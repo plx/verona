@@ -1,9 +1,10 @@
 //! A scripted engine is a separate OS process, speaking Verona on its pipes (#286).
 
 // This target runs without the libtest harness, so cfg(test) is off and
-// clippy's allow-expect-in-tests does not reach it.
+// clippy's allow-expect-in-tests and allow-panic-in-tests do not reach it.
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "a failed setup step or protocol read fails this test process"
 )]
 #![expect(

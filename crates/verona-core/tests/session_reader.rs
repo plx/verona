@@ -131,7 +131,7 @@ fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
         ]
     );
     let ClientEvent::Durable(received) = &durable[1] else {
-        unreachable!()
+        panic!("the event is durable")
     };
     assert_eq!(received.command, Some(command));
     assert!(matches!(&durable[5], ClientEvent::Durable(row)

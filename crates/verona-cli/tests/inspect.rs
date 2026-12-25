@@ -195,7 +195,7 @@ struct NoProtocolGroups;
 
 impl ProtocolRules for NoProtocolGroups {
     fn group_complete(&self, _: ProtocolGroupId, _: &[&ContextEntry]) -> bool {
-        unreachable!("the scripted turn calls no tools")
+        panic!("the scripted turn calls no tools")
     }
 }
 

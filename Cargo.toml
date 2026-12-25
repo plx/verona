@@ -193,6 +193,28 @@ unwrap_in_result = "warn"
 renamed_function_params = "warn"
 str_to_string = "warn"
 error_impl_error = "warn"
+# Ratchet batch 6, first part (#855). It lands before the last part of batch 5
+# (#791). Measured with clippy 0.1.100 (toolchain 1.100.1) on 2026-12-25 as
+# hits in all targets / in library and binary targets, with
+# allow-panic-in-tests in clippy.toml:
+# panic 17 / 8, unreachable 46 / 17 (and one more in a test with
+# verona-provider-cloud's optional transports), use_debug 10 / 10,
+# future_not_send 28 / 14, collection_is_never_read 3 / 2.
+# - allow-panic-in-tests covers the same code as allow-expect-in-tests, so an
+#   integration-test crate whose helpers panic starts with #![cfg(test)] too.
+#   No such setting exists for unreachable. A test says panic!("...") instead.
+# - unreachable: prefer a match that the compiler checks, or an error. One
+#   that stays says in its #[expect] what makes it unreachable.
+# - use_debug sees {:?} in write! and print!, not in format! or in the format
+#   string of a thiserror message. Text for a person takes its words from a
+#   match. {:?} stays where it quotes and escapes foreign text.
+# - future_not_send: give a closure or future parameter the Send and Sync
+#   bounds that the future needs.
+panic = "warn"
+unreachable = "warn"
+use_debug = "warn"
+future_not_send = "warn"
+collection_is_never_read = "warn"
 
 # Cargo's dependency lints. The scaffold (#49) turned them off while crates
 # declared dependencies ahead of the code that would use them. That reason has

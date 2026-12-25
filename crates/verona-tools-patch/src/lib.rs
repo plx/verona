@@ -200,7 +200,7 @@ impl Patch {
         &self,
         env: &dyn Environment,
         files: &FileStateTracker,
-        allows: impl Fn(&Path, &Physical) -> bool,
+        allows: impl Fn(&Path, &Physical) -> bool + Send + Sync,
     ) -> Result<Vec<Change>, Failure> {
         self.apply_with_visibility(env, files, &PathVisibility::default(), allows)
             .await
@@ -218,7 +218,7 @@ impl Patch {
         env: &dyn Environment,
         files: &FileStateTracker,
         visibility: &PathVisibility,
-        allows: impl Fn(&Path, &Physical) -> bool,
+        allows: impl Fn(&Path, &Physical) -> bool + Send + Sync,
     ) -> Result<Vec<Change>, Failure> {
         let mut apply = Applier {
             env,
@@ -254,7 +254,7 @@ struct Applier<'a, F> {
     completed: Vec<Change>,
 }
 
-impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
+impl<F: Fn(&Path, &Physical) -> bool + Send + Sync> Applier<'_, F> {
     /// Refuses `path`, the resolved spelling of `given`, when the model may
     /// not see it.
     async fn refuse_hidden(&self, given: &Path, path: &Path) -> Result<(), String> {

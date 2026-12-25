@@ -163,7 +163,10 @@ impl ApprovalRequest {
                 reason = Reason::McpDescriptionChanged;
                 summary.insert_str(0, "MCP description changed. Re-approval required. ");
             }
-            // Escape newlines and control characters in server-controlled text.
+            #[expect(
+                clippy::use_debug,
+                reason = "`Debug` escapes newlines and control characters in the server's text"
+            )]
             let _ = write!(summary, "\n{:?}", description.text);
         }
         ApprovalRequest {

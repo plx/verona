@@ -3,7 +3,12 @@
 #![cfg(test)]
 
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use tempfile::tempdir;
 use verona_exec::{env::Environment, local::LocalEnvironment};
 use verona_tools_fs::state::{FileSnapshot, FileStateTracker, ReadRange};
@@ -304,15 +309,12 @@ async fn move_rechecks_source_after_destination_inspection() {
     for file in ["src", "dst"] {
         seed(&env, &tracker, file, b"original\n", ReadRange::Full).await;
     }
-    let inspections = std::cell::Cell::new(0);
+    let inspections = AtomicUsize::new(0);
     let change = patch("*** Update File: src\n*** Move to: dst\n@@\n-original\n+moved");
     let err = change
         .apply(&env, &tracker, |given, _| {
-            if given == Path::new("dst") {
-                inspections.set(inspections.get() + 1);
-                if inspections.get() == 2 {
-                    fs::write(dir.path().join("src"), "concurrent").unwrap();
-                }
+            if given == Path::new("dst") && inspections.fetch_add(1, Ordering::Relaxed) == 1 {
+                fs::write(dir.path().join("src"), "concurrent").unwrap();
             }
             true
         })

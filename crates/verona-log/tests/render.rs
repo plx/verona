@@ -1,5 +1,7 @@
 //! Public rendering, privacy and shared work limits (#1056).
 
+#![cfg(test)]
+
 use std::cell::Cell;
 use std::fmt;
 

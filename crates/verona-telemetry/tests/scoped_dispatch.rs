@@ -3,6 +3,8 @@
 //! This test needs a fresh process. Other tests can register callsites or
 //! create a second dispatcher, changing tracing's interest cache.
 
+#![cfg(test)]
+
 use tracing::dispatcher::with_default;
 use verona_model::id::{IdGen, SequentialIdGen};
 use verona_telemetry::{LogConfig, export::Writer};

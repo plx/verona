@@ -1,7 +1,7 @@
 //! Read cache evidence from completed Messages requests in the selected session (#244).
 
 use super::{
-    FrozenModelConfig, InvocationId, Path, Result, SessionId, Write, object, read_events,
+    FrozenModelConfig, InvocationId, Path, Result, SessionId, Write, labels, object, read_events,
     write_json,
 };
 use serde::Deserialize;
@@ -98,9 +98,9 @@ pub(super) fn show(
                 } else {
                     writeln!(
                         out,
-                        "{} {:?}   read {}   created {}",
+                        "{} {}   read {}   created {}",
                         step.invocation_id,
-                        report.status,
+                        labels::cache(report.status),
                         report
                             .read_tokens
                             .map_or_else(|| "unknown".into(), |n| n.to_string()),
