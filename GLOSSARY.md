@@ -563,8 +563,10 @@ converts with `as_digest` and `From`, never by copying bytes.
   and `SessionEnv::for_project` shares the store's. So do the leaf types
   that read the time, each defaulting to `SystemClock`: `HttpClient` for
   `retry-after` dates and rate-limit resets, `Bedrock` for `retry-after`
-  dates, `OAuthAccount` and the MCP `TokenStore` for token freshness, and
-  `CatalogCache` for the cached catalog's age.
+  dates, `OAuthAccount` and the MCP `TokenStore` for token freshness,
+  `OAuthAccount` also for a device code's lifetime, which the `oauth2` crate
+  measures in wall-clock time, and `CatalogCache` for the cached catalog's
+  age.
 - **Duration**: `std::time::Duration` in code.
 - **Configured duration**: a duration that configuration or a tool argument
   writes as a whole number, with the unit in the key: `Millis<MIN, MAX>`

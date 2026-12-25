@@ -294,8 +294,8 @@ impl OAuthAccount {
         }
     }
 
-    /// Decides freshness and stamps new grants by the time `clock` reads,
-    /// instead of the system's.
+    /// Decides freshness, stamps new grants and expires device codes by the
+    /// time `clock` reads, instead of the system's.
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;

@@ -83,6 +83,8 @@ fn can_pass(failure: &OAuthError) -> bool {
                 false
             }
         },
+        // `Http::call` returns no other error. If it did, or for a new
+        // variant, the sign-in ends with that error instead of waiting.
         _ => false,
     }
 }
@@ -91,6 +93,7 @@ fn is_same(last: &OAuthError, next: &OAuthError) -> bool {
     match (last, next) {
         (OAuthError::Transport(last), OAuthError::Transport(next)) => last == next,
         (OAuthError::Unavailable, OAuthError::Unavailable) => true,
+        // Any other pair, also with a new variant, is a change to report.
         _ => false,
     }
 }
