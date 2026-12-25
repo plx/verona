@@ -32,8 +32,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `Config::execution_settings`. Only the host calls `set_workspace_trusted`.
   Mark a section that holds only such settings `SectionScope::HostOnly`
   or `SectionScope::Trusted`.
-- `Loader::project_root` and `ProjectIdentity::resolve` take the config
-  root, never the working directory.
+- Find personal settings with `ProjectIdentity::for_config_root`, and a data
+  directory with `resolve` and the working directory.
 - `project_key`, `ProjectSource::project_id` and their hash contexts name
   every user's directories; `project_key_is_stable` pins them.
 - Keep a variable that a host layer names in `credentials.<provider>.env`
@@ -50,7 +50,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Use `KeyPath` for configuration keys. Parse `-c` once with
   `Override::parse` and pass the result to `Loader::overrides`.
-- Project id and key are `String` until #784. #770 adds `ConfigRoot`.
+- Project id and key are `String` until #784.
 
 ## Tests
 

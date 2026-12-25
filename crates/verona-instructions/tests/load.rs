@@ -81,6 +81,25 @@ fn reach(
 }
 
 #[test]
+fn the_config_root_is_the_closest_git_root_or_the_working_directory() {
+    let tmp = TempRoot::new();
+    let cwd = tmp.mkdir("repo/crates/app");
+    let root = || {
+        let cwd = cwd.clone().try_into().unwrap();
+        verona_instructions::config_root(&cwd).as_path().to_owned()
+    };
+    // The temporary directory is in no repository.
+    assert_eq!(root(), cwd);
+    tmp.mkdir("repo/.git");
+    assert_eq!(root(), tmp.path().join("repo"));
+    // A linked worktree or a submodule has a file.
+    tmp.write("repo/crates/.git", "gitdir: elsewhere");
+    assert_eq!(root(), tmp.path().join("repo/crates"));
+    tmp.mkdir("repo/crates/app/.git");
+    assert_eq!(root(), cwd);
+}
+
+#[test]
 fn loads_outermost_first_and_closest_last() {
     let tmp = TempRoot::new();
     tmp.write("outside/AGENTS.md", "outside the repo\n");

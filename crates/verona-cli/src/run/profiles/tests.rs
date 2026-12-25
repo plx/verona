@@ -27,6 +27,7 @@ fn the_closest_file_of_one_kind_wins_and_any_verona_file_beats_a_claude_one() {
         let text = format!("---\n{name}description: 'fixture: {place}'\n---\nReview.");
         fs::write(agents.join("review.md"), text).unwrap();
         let tools = ToolRegistry::new();
+        let cwd = cwd.clone().try_into().unwrap();
         load(&layout, &cwd, true, &tools, BTreeMap::new())
             .unwrap()
             .into_iter()

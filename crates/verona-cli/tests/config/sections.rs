@@ -14,10 +14,15 @@ use verona_config::{
     },
 };
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
+use verona_types::ConfigRoot;
 
 use super::Project;
 use Activation::{Host, Merged, Trusted};
 use Peer::{Decoder, Models};
+
+fn config_root(dir: &Path) -> ConfigRoot {
+    ConfigRoot::new(dir.to_owned().try_into().unwrap())
+}
 
 // Describes the sample key. A section may have keys with different authority.
 #[derive(Clone, Copy)]
@@ -107,7 +112,9 @@ const CASES: &[(SectionSpec, Decision)] = &[
         Trusted,
         "hooks.handlers=[{name='audit',point='user_message',type='command',command='private-sentinel',timeout_secs=1}]",
         "hooks.handlers=[{name='audit',point='user_message',type='command',command='private-sentinel',timeout_secs=0}]",
-        Decoder(|c, root| verona_hooks::config::load(c, root, root, false, None).is_ok()),
+        Decoder(|c, root| {
+            verona_hooks::config::load(c, root, &config_root(root), false, None).is_ok()
+        }),
     ),
     example(
         DECISION,
@@ -196,7 +203,7 @@ const CASES: &[(SectionSpec, Decision)] = &[
         Decoder(|c, root| {
             verona_mcp::config::Servers::discover(
                 c,
-                root,
+                &config_root(root),
                 root,
                 false,
                 None,

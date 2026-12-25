@@ -3,7 +3,7 @@
 use super::{Imported, Sources, agent, command};
 use crate::discover::{Cause, Kind, LocatedAgent, LocatedCommand, Origin, Problem, Search};
 use std::path::{Path, PathBuf};
-use verona_types::layout::CLAUDE_DIR;
+use verona_types::{ConfigRoot, layout::CLAUDE_DIR};
 
 /// Imported files and path-specific diagnostics. Ordering is project first,
 /// in the order of the searched directories, then personal. Within each of these
@@ -33,13 +33,13 @@ pub struct Warning {
 /// `personal` is the Claude configuration directory, ordinarily `~/.claude`.
 #[must_use]
 pub fn discover_commands(
-    project: &Path,
+    project: &ConfigRoot,
     personal: Option<&Path>,
     sources: &Sources,
 ) -> Report<LocatedCommand> {
     collect(
         project,
-        &[project.to_owned()],
+        &[project.as_path().to_owned()],
         personal,
         "commands",
         Kind::ClaudeCommand,
@@ -69,7 +69,7 @@ pub fn discover_commands(
 /// <https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope>
 #[must_use]
 pub fn discover_agents(
-    project: &Path,
+    project: &ConfigRoot,
     directories: &[PathBuf],
     personal: Option<&Path>,
     sources: &Sources,
@@ -95,7 +95,7 @@ pub fn discover_agents(
 }
 
 fn collect<T>(
-    project: &Path,
+    project: &ConfigRoot,
     directories: &[PathBuf],
     personal: Option<&Path>,
     subdir: &str,
@@ -107,7 +107,7 @@ fn collect<T>(
     let mut search = Search::new(kind);
     let local = directories.iter().map(|directory| {
         let directory = directory.join(CLAUDE_DIR).join(subdir);
-        (Origin::Project, project, directory)
+        (Origin::Project, project.as_path(), directory)
     });
     for (origin, boundary, base) in
         local.chain(personal.map(|dir| (Origin::User, dir, dir.join(subdir))))

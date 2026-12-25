@@ -49,7 +49,7 @@ disabled_tools = ["verona_read_resource"]
     let config = Loader::new().user_file(user).load().unwrap();
     let servers = Servers::discover(
         &config,
-        dir.path(),
+        &config_root(dir.path()),
         dir.path(),
         false,
         None,

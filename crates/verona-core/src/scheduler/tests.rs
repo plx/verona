@@ -42,7 +42,7 @@ use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolError;
 use verona_tools::tool::Tool;
 use verona_types::secret::Secret;
-use verona_types::{BaselineTokens, Blake3Digest, ByteSize, SpillHandle};
+use verona_types::{BaselineTokens, Blake3Digest, ByteSize, ConfigRoot, SpillHandle};
 
 use super::*;
 use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
@@ -616,7 +616,7 @@ async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_c
         let config = Loader::new()
             .user_file(home.user_file())
             .personal_file(home.personal_file(&project))
-            .project_root(&root)
+            .project_root(&ConfigRoot::new(root.try_into().unwrap()))
             .load()
             .unwrap();
         let saved: Vec<Rule> = config

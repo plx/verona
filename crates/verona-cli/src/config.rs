@@ -22,7 +22,7 @@ use crate::{
         offline::{SETTINGS, Views},
     },
 };
-use verona_types::{error::ErrorChain, escape::Escaped};
+use verona_types::{AbsolutePath, error::ErrorChain, escape::Escaped};
 
 /// Options shared by configuration inspection commands.
 #[derive(Debug, Args)]
@@ -193,7 +193,7 @@ fn origin(source: &Source) -> Value {
 }
 
 // JSON has no native date, NaN or infinity. Preserve their TOML spelling.
-fn watch(args: &ConfigArgs, cwd: &std::path::Path, out: &mut impl Write) -> Result<()> {
+fn watch(args: &ConfigArgs, cwd: &AbsolutePath, out: &mut impl Write) -> Result<()> {
     let loader = settings::loader(cwd, &StorageLayout::from_env()?, &args.overrides)?;
     let mut watcher = verona_config::watch::ConfigWatcher::new(loader)?;
     if args.json {

@@ -18,10 +18,11 @@ Shared terms and the Types table are in the
   down). It is not a scope in the spec's sense; see
   [Scope](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
 - **Project root**: the explicit root when it contains the working
-  directory, else the nearest ancestor with a `.git` entry
-  (`find_git_root`), else the working directory alone (`SearchPlan`,
-  `crates/verona-instructions/src/discover.rs`). The CLI gives no explicit
-  root, so this is the [config root](../../GLOSSARY.md#paths).
+  directory, else the nearest ancestor with a `.git` entry, else the working
+  directory alone (`SearchPlan`,
+  `crates/verona-instructions/src/discover.rs`). The CLI gives no other
+  explicit root than the [config root](../../GLOSSARY.md#paths), so this is
+  the config root. `config_root` in the same file finds that one.
 - **Load order and precedence**: user files first, then project
   directories from the outermost in; later text is read as more specific.
   Within one directory, `Precedence`

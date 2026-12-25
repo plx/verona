@@ -20,8 +20,13 @@ use verona_config::schema::{
     CREDENTIALS, DECISION, HOOKS, LSP, MCP, PERMISSIONS, PROVIDERS, ROLES, SANDBOX, Section,
     SectionSpec,
 };
+use verona_types::ConfigRoot;
 
 use fixture::{scratch, write};
+
+fn config_root(dir: &Path) -> ConfigRoot {
+    ConfigRoot::new(dir.to_owned().try_into().unwrap())
+}
 
 #[test]
 fn scratch_projects_are_isolated_and_removed_on_drop() {
@@ -110,7 +115,7 @@ flags = "local"
     Loader::new()
         .defaults(defaults)
         .user_file(user)
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .personal_file(personal)
         .env([
             ("VERONA_ROLES__MAIN__ENV", "env"),
@@ -160,7 +165,7 @@ fn missing_files_are_absent_layers() {
     let dir = tmp.path();
     let config = Loader::new()
         .user_file(dir.join("nope.toml"))
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .personal_file(dir.join("personal/nope.toml"))
         .load()
         .expect("loads");
@@ -221,7 +226,7 @@ fn unknown_keys_warn_and_do_not_fail() {
     let dir = tmp.path();
     write(&project_file(dir), "[roles]\n\n[mystery]\nanswer = 42\n");
     let config = Loader::new()
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .env([("VERONA_SURPRISE", "1")])
         .load()
         .expect("unknown keys do not fail");
@@ -263,7 +268,7 @@ fn a_provider_key_variable_stays_out_of_the_configuration() {
     ];
     let list = "env = ['VERONA_LAB_KEY', 'VERONA_LAB____KEY', 'VERONA_SANDBOX']";
     let declared = format!("[credentials.lab]\n{list}\n");
-    let base = Loader::new().project_root(dir);
+    let base = Loader::new().project_root(&config_root(dir));
     let user = |text: &str| {
         write(&file, text);
         base.clone().user_file(&file)
@@ -396,7 +401,7 @@ fn a_repository_cannot_switch_off_a_variable_by_naming_it_as_a_provider_key() {
             "[credentials.lab]\nenv = ['VERONA_SANDBOX__ENABLED']\n",
         );
         let config = Loader::new()
-            .project_root(tmp.path())
+            .project_root(&config_root(tmp.path()))
             .env([("VERONA_SANDBOX__ENABLED", "true")])
             .load()
             .expect("loads");
@@ -488,7 +493,7 @@ fn a_host_only_section_warns_in_the_project_file_and_not_in_the_user_file() {
     );
     let config = Loader::new()
         .user_file(&user)
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .profile("team")
         .load()
         .expect("a host-only section only warns");
@@ -549,7 +554,7 @@ fn an_unknown_key_in_a_section_read_key_by_key_warns_from_every_layer() {
     );
     let config = Loader::new()
         .user_file(&user)
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .profile("lab")
         .env([("VERONA_DECISION__JEV__RETRIES", "1")])
         .flag("prompt_cache={anthropic_ttl='1h', key='private-sentinel'}")
@@ -591,7 +596,7 @@ fn a_host_only_section_warns_in_the_checkout_local_file_and_not_in_the_personal_
          [budgets.session]\ntokens = 99\n",
     );
     let config = Loader::new()
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .personal_file(&personal)
         .load()
         .expect("host-only sections only warn");
@@ -642,7 +647,7 @@ fn sections_are_typed_by_name() {
         "[permissions]\ndefault_mode = \"ask\"\nmax_turns = 3\n",
     );
     let config = Loader::new()
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .flag("permissions.max_turns=5")
         .load()
         .expect("loads");
@@ -675,7 +680,10 @@ fn section_errors_name_the_file_line_and_key() {
         &project_file(dir),
         "[permissions]\ndefault_mode = \"ask\"\nmax_turns = \"many\"\n",
     );
-    let config = Loader::new().project_root(dir).load().expect("loads");
+    let config = Loader::new()
+        .project_root(&config_root(dir))
+        .load()
+        .expect("loads");
 
     let err = config
         .get_section::<Permissions>()
@@ -960,7 +968,7 @@ fn parse_errors_name_the_file_and_line() {
     let dir = tmp.path();
     write(&local_file(dir), "[roles]\nmain = \n");
     let err = Loader::new()
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .load()
         .expect_err("invalid TOML");
     let ConfigError::Parse { path, location, .. } = &err else {

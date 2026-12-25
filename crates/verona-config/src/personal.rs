@@ -59,7 +59,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use verona_types::layout::GIT_MARKER;
+use verona_types::{ConfigRoot, layout::GIT_MARKER};
 
 use crate::paths::{
     PROJECTS_DIR, PathsError, READ_GIT, StorageLayout, create_dir, if_exists, project_key,
@@ -129,6 +129,20 @@ impl ProjectIdentity {
             key,
             linked,
         })
+    }
+
+    /// The identity of the project whose settings are read from `root`, for
+    /// its personal file and its remembered approvals.
+    ///
+    /// The root is canonicalized first, as [`ProjectIdentity::resolve`] does.
+    /// Pass the working directory to that function instead when you look for
+    /// the project's data directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] as [`ProjectIdentity::resolve`] does.
+    pub fn for_config_root(root: &ConfigRoot) -> Result<Self, PathsError> {
+        Self::resolve(root.as_path())
     }
 
     /// The canonical root this identity was resolved from.
@@ -407,6 +421,26 @@ mod tests {
         assert_eq!(from_worktree.key(), from_main.key());
         assert!(from_worktree.is_linked_worktree());
         assert!(!from_main.is_linked_worktree());
+    }
+
+    #[test]
+    fn a_config_root_has_the_identity_of_its_canonical_path() {
+        let tmp = TempRoot::new();
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("repo-feature");
+        git_worktree(&main, &worktree, "repo-feature");
+        let identity = |path: PathBuf| {
+            ProjectIdentity::for_config_root(&ConfigRoot::new(path.try_into().unwrap()))
+        };
+
+        let expected = ProjectIdentity::resolve(&worktree).expect("worktree");
+        assert!(expected.is_linked_worktree());
+        // Another spelling of the root is not another project.
+        for path in [worktree.clone(), main.join("../repo-feature")] {
+            assert_eq!(identity(path).expect("resolves"), expected);
+        }
+        let missing = identity(tmp.path().join("missing"));
+        assert!(matches!(missing, Err(PathsError::Io { .. })), "{missing:?}");
     }
 
     #[test]

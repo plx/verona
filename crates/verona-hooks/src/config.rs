@@ -14,7 +14,7 @@ use serde::{
 };
 use verona_config::{layer::Source, load::Config, schema::HOOKS};
 use verona_exec::process::CommandSpec;
-use verona_types::{HttpEndpoint, Secs, endpoint::HookUrl};
+use verona_types::{ConfigRoot, HttpEndpoint, Secs, endpoint::HookUrl};
 
 use crate::{
     FailurePolicy, HandlerName, Point, Registry, VerifyUntilGreen, command::CommandHook,
@@ -185,7 +185,7 @@ fn spec(
 pub fn load(
     config: &Config,
     cwd: &Path,
-    root: &Path,
+    root: &ConfigRoot,
     claude: bool,
     claude_home: Option<&Path>,
 ) -> Result<Registry, HookSettingsError> {

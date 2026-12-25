@@ -16,7 +16,7 @@ use std::{
 use thiserror::Error;
 use verona_config::paths::StorageLayout;
 use verona_tools::result::ToolError;
-use verona_types::error::ErrorChain;
+use verona_types::{ConfigRoot, error::ErrorChain};
 
 /// Provenance of the command shown in a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,7 +360,7 @@ fn valid_part(s: &str) -> bool {
 #[must_use]
 pub fn discover_local(
     layout: &StorageLayout,
-    project: &Path,
+    project: &ConfigRoot,
     claude: Option<(Option<&Path>, &claude::Sources)>,
 ) -> (Registry, Vec<String>) {
     let native = discover::discover(layout, project);

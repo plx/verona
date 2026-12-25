@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use toml::de::ValueDeserializer;
 use toml::{Table, Value};
-use verona_types::escape::Escaped;
+use verona_types::{ConfigRoot, escape::Escaped};
 
 use crate::layer::{
     ENV_PREFIX, KeyPath, Layer, LayerData, Origin, Override, Source, env_pair, key_at_offset,
@@ -367,7 +367,7 @@ pub struct Loader {
     defaults: Table,
     profile: Option<String>,
     user_file: Option<PathBuf>,
-    project_root: Option<PathBuf>,
+    project_root: Option<ConfigRoot>,
     personal_file: Option<PathBuf>,
     env: Vec<(String, String)>,
     flags: Vec<Flag>,
@@ -458,8 +458,8 @@ impl Loader {
     /// Reads the project and local layers from `<root>/.verona/`, if the
     /// files exist.
     #[must_use]
-    pub fn project_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.project_root = Some(root.into());
+    pub fn project_root(mut self, root: &ConfigRoot) -> Self {
+        self.project_root = Some(root.clone());
         self
     }
 
@@ -564,12 +564,12 @@ impl Loader {
         [
             self.user_file.clone().map(|p| (Layer::User, p)),
             self.project_root
-                .as_deref()
-                .map(|root| (Layer::Project, project_file(root))),
+                .as_ref()
+                .map(|root| (Layer::Project, project_file(root.as_path()))),
             self.personal_file.clone().map(|p| (Layer::Personal, p)),
             self.project_root
-                .as_deref()
-                .map(|root| (Layer::Local, local_file(root))),
+                .as_ref()
+                .map(|root| (Layer::Local, local_file(root.as_path()))),
         ]
         .into_iter()
         .flatten()

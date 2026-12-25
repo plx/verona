@@ -21,7 +21,7 @@ use verona_config::{
 };
 use verona_core::scheduler::SchedulerConfig;
 use verona_exec::env::Roots;
-use verona_instructions::{InstructionLoad, find_git_root, layouts::HarnessHomes};
+use verona_instructions::{InstructionLoad, config_root, layouts::HarnessHomes};
 use verona_permissions::approval::ApprovalConfig;
 use verona_permissions::claude::{SettingsSource, import_rules};
 use verona_permissions::matcher::{Matcher, PathBases};
@@ -30,7 +30,7 @@ use verona_permissions::section::{check_keys, default_mode};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_sandbox::Sandbox;
 use verona_tools_fs::visibility::PathVisibility;
-use verona_types::escape::Escaped;
+use verona_types::{AbsolutePath, escape::Escaped};
 
 /// The host's shell choice before any worker or shell runs (#1013).
 pub(crate) enum ShellSettings {
@@ -154,7 +154,8 @@ pub(crate) fn start_instructions(
     Ok(reads.load_instructions(loader, &Roots::new(cwd)?)?)
 }
 
-pub(crate) fn working_directory(dir: Option<&Path>) -> Result<PathBuf> {
+/// The canonical path of `dir`, or of the process's working directory.
+pub(crate) fn working_directory(dir: Option<&Path>) -> Result<AbsolutePath> {
     let cwd = dir
         .unwrap_or(Path::new("."))
         .canonicalize()
@@ -162,11 +163,11 @@ pub(crate) fn working_directory(dir: Option<&Path>) -> Result<PathBuf> {
     if !cwd.is_dir() {
         bail!("working directory must be a directory");
     }
-    Ok(cwd)
+    Ok(cwd.try_into()?)
 }
 
 pub(crate) fn load(
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<(Config, Config)> {
@@ -178,16 +179,19 @@ pub(crate) fn load(
     Ok((config, host))
 }
 
-pub(crate) fn workspace_trust(cwd: &Path, layout: &StorageLayout) -> Result<WorkspaceTrust> {
+pub(crate) fn workspace_trust(
+    cwd: &AbsolutePath,
+    layout: &StorageLayout,
+) -> Result<WorkspaceTrust> {
     Ok(WorkspaceTrust::new(layout, &config_root(cwd))?)
 }
 
 pub(crate) fn approval_files(
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     config: &Config,
 ) -> Result<verona_permissions::remember::ApprovalFiles> {
-    let project = ProjectIdentity::resolve(config_root(cwd))?;
+    let project = ProjectIdentity::for_config_root(&config_root(cwd))?;
     Ok(
         verona_permissions::remember::ApprovalFiles::new(layout, project)
             .with_profile(config.selected_profile())
@@ -195,13 +199,12 @@ pub(crate) fn approval_files(
     )
 }
 
-pub(crate) fn config_root(cwd: &Path) -> PathBuf {
-    find_git_root(cwd).unwrap_or_else(|| cwd.to_owned())
-}
-
 /// The skill allowances of a session in `cwd`. Startup, doctor and config
 /// validate share this (#1429).
-pub(crate) fn skill_grants(config: &Config, cwd: &Path) -> Result<verona_skills::grants::Policy> {
+pub(crate) fn skill_grants(
+    config: &Config,
+    cwd: &AbsolutePath,
+) -> Result<verona_skills::grants::Policy> {
     Ok(verona_skills::grants::Policy::from_config(
         config,
         &config_root(cwd),
@@ -225,7 +228,7 @@ pub(crate) fn mcp_servers(
     config: &Config,
     host: &Config,
     layout: &StorageLayout,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     secrets: &verona_credentials::environment::SecretEnvironment,
 ) -> Result<verona_mcp::config::Servers> {
     let claude = claude_execution(config, host)?;
@@ -241,11 +244,15 @@ pub(crate) fn mcp_servers(
     )?)
 }
 
-pub(crate) fn hooks(config: &Config, host: &Config, cwd: &Path) -> Result<verona_hooks::Registry> {
+pub(crate) fn hooks(
+    config: &Config,
+    host: &Config,
+    cwd: &AbsolutePath,
+) -> Result<verona_hooks::Registry> {
     let homes = harness_homes();
     Ok(verona_hooks::config::load(
         config,
-        cwd,
+        cwd.as_path(),
         &config_root(cwd),
         claude_execution(config, host)?,
         homes.claude.as_deref(),
@@ -253,7 +260,7 @@ pub(crate) fn hooks(config: &Config, host: &Config, cwd: &Path) -> Result<verona
 }
 
 pub(crate) fn loader(
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<Loader> {
@@ -262,7 +269,7 @@ pub(crate) fn loader(
         .defaults(verona_roles::defaults::builtin_table()?)
         .user_file(layout.user_file())
         .project_root(&root)
-        .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
+        .personal_file(layout.personal_file(&ProjectIdentity::for_config_root(&root)?))
         .process_env()
         .overrides(overrides.iter().cloned()))
 }

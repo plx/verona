@@ -26,13 +26,17 @@ use verona_tools::{
     result::ToolError,
     source::{SourceError, SourceTrust, ToolSource},
 };
-use verona_types::{error::ErrorChain, escape::Escaped};
+use verona_types::{ConfigRoot, error::ErrorChain, escape::Escaped};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{header, method, path},
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
+
+fn config_root(dir: &Path) -> ConfigRoot {
+    ConfigRoot::new(dir.to_owned().try_into().unwrap())
+}
 
 #[tokio::test]
 async fn metadata_uses_remote_hints_only_for_host_trusted_sources() {
@@ -397,8 +401,15 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
         .unwrap();
         let config = Loader::new().user_file(&user).load().unwrap();
         let secrets = SecretEnvironment::default();
-        let servers =
-            Servers::discover(&config, dir.path(), dir.path(), false, None, &secrets).unwrap();
+        let servers = Servers::discover(
+            &config,
+            &config_root(dir.path()),
+            dir.path(),
+            false,
+            None,
+            &secrets,
+        )
+        .unwrap();
         let mut tools = ToolRegistry::new();
         let error = servers.attach(&mut tools, limit).await.unwrap_err();
         assert_eq!(tools.definitions().len(), 0);

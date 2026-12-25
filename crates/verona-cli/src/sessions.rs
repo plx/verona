@@ -101,7 +101,13 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
             prompt,
             ..
         }) => {
-            return crate::run::resume(*id, cwd, prompt.clone(), args.json, logging);
+            return crate::run::resume(
+                *id,
+                cwd.into_path_buf(),
+                prompt.clone(),
+                args.json,
+                logging,
+            );
         }
         _ => {}
     }
@@ -112,7 +118,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
             .find(|r| r.status == Some(SessionStatus::Active))
             .context("this project has no active sessions")?
             .session_id;
-        return crate::run::resume(id, cwd, prompt.clone(), args.json, logging);
+        return crate::run::resume(id, cwd.into_path_buf(), prompt.clone(), args.json, logging);
     }
     if let Some(Action::List {
         status,

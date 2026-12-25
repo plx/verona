@@ -9,6 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use verona_config::paths::{StorageLayout, project_key};
+use verona_types::ConfigRoot;
 
 /// A recorded answer, or a checkout for which the person has never answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,8 +44,8 @@ impl WorkspaceTrust {
     /// # Errors
     ///
     /// Fails if the supplied directory cannot be resolved.
-    pub fn new(layout: &StorageLayout, checkout: &Path) -> io::Result<Self> {
-        let root = checkout.canonicalize()?;
+    pub fn new(layout: &StorageLayout, checkout: &ConfigRoot) -> io::Result<Self> {
+        let root = checkout.as_path().canonicalize()?;
         if !root.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -129,6 +130,11 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    fn trust(layout: &StorageLayout, checkout: &Path) -> WorkspaceTrust {
+        let root = ConfigRoot::new(checkout.to_owned().try_into().unwrap());
+        WorkspaceTrust::new(layout, &root).unwrap()
+    }
+
     #[test]
     fn records_are_host_owned_per_checkout_and_validated_on_read() {
         let tmp = tempfile::tempdir().unwrap();
@@ -136,7 +142,7 @@ mod tests {
         let make = |name| {
             let root = tmp.path().join(name);
             fs::create_dir(&root).unwrap();
-            WorkspaceTrust::new(&layout, &root).unwrap()
+            trust(&layout, &root)
         };
         let one = make("project.one");
         let two = make("project.two");
@@ -151,10 +157,7 @@ mod tests {
         assert_eq!(one.status().unwrap(), TrustStatus::Unknown);
         one.decide(true).unwrap();
         assert_eq!(
-            WorkspaceTrust::new(&layout, &one.root.join("."))
-                .unwrap()
-                .status()
-                .unwrap(),
+            trust(&layout, &one.root.join(".")).status().unwrap(),
             TrustStatus::Trusted
         );
         assert_eq!(two.status().unwrap(), TrustStatus::Unknown);
@@ -196,15 +199,9 @@ mod tests {
             layout.personal_file(&checkout),
             layout.personal_file(&worktree)
         );
-        WorkspaceTrust::new(&layout, &main)
-            .unwrap()
-            .decide(true)
-            .unwrap();
+        trust(&layout, &main).decide(true).unwrap();
         assert_eq!(
-            WorkspaceTrust::new(&layout, &linked)
-                .unwrap()
-                .status()
-                .unwrap(),
+            trust(&layout, &linked).status().unwrap(),
             TrustStatus::Unknown
         );
     }
@@ -216,10 +213,10 @@ mod tests {
             let layout = StorageLayout::under_home(tmp.path().join("home"));
             let mut expected = TrustStatus::Unknown;
             for answer in answers {
-                WorkspaceTrust::new(&layout, tmp.path()).unwrap().decide(answer).unwrap();
+                trust(&layout, tmp.path()).decide(answer).unwrap();
                 expected = if answer { TrustStatus::Trusted } else { TrustStatus::Declined };
             }
-            prop_assert_eq!(WorkspaceTrust::new(&layout, tmp.path()).unwrap().status().unwrap(), expected);
+            prop_assert_eq!(trust(&layout, tmp.path()).status().unwrap(), expected);
         }
     }
 }

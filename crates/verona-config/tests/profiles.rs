@@ -6,13 +6,19 @@
 mod fixture;
 
 use std::fs;
+use std::path::Path;
 
 use proptest::prelude::*;
 use verona_config::layer::{KeyPath, Layer, Origin};
 use verona_config::load::{Config, Loader, local_file, project_file};
 use verona_config::watch::ConfigWatcher;
+use verona_types::ConfigRoot;
 
 use fixture::{scratch, write};
+
+fn config_root(dir: &Path) -> ConfigRoot {
+    ConfigRoot::new(dir.to_owned().try_into().unwrap())
+}
 
 fn key(path: &str) -> KeyPath {
     KeyPath::parse(path).expect("valid fixture key")
@@ -31,7 +37,9 @@ fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges(
         &project_file(base),
         "[permissions]\nmode='project'\n[profiles.'fast.v1'.permissions]\nmode='project-fast'\n",
     );
-    let loader = Loader::new().project_root(base).user_file(&user);
+    let loader = Loader::new()
+        .project_root(&config_root(base))
+        .user_file(&user);
     let selected = loader
         .clone()
         .env([("VERONA_PROFILE", "fast.v1")])
@@ -148,7 +156,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     let dir = tmp.path();
     let path = project_file(dir);
     let loader = Loader::new()
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .defaults(toml::toml! {[sample] masked=0})
         .flag("sample.masked=9");
     let mut watch = ConfigWatcher::new(loader).unwrap();
@@ -217,7 +225,7 @@ fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
     let mut watch = ConfigWatcher::new(
         Loader::new()
             .defaults(toml::toml! {[sample]})
-            .project_root(dir),
+            .project_root(&config_root(dir)),
     )
     .unwrap();
     fs::remove_file(path).unwrap();
@@ -244,7 +252,7 @@ fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provena
     )
     .unwrap();
     let config = Loader::new()
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .user_file(user)
         .personal_file(&personal)
         .profile("safe")
@@ -278,7 +286,7 @@ fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provena
 
     let mut watcher = ConfigWatcher::new(
         Loader::new()
-            .project_root(dir)
+            .project_root(&config_root(dir))
             .personal_file(&personal)
             .profile("safe"),
     )

@@ -50,6 +50,8 @@
 //!   `runtime::Builder`, in test code too, except at reviewed sites.
 //! - R12 ([`rules::r12`], #911): a crate's code names every dependency in the
 //!   crate's manifest, and production code names those in `[dependencies]`.
+//! - R13 ([`rules::r13`], #770): only `verona_instructions::config_root`
+//!   makes a `ConfigRoot`.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code. Every backticked `crates/...` path in
@@ -248,6 +250,15 @@ const ALLOWED: &[Exception] = &[
         count: 1,
         reason: "Codex chooses its own user configuration filename",
     },
+    Exception {
+        identity: (
+            "R13.config_root",
+            "crates/verona-instructions/src/discover.rs",
+            "fn config_root",
+        ),
+        count: 1,
+        reason: "this function finds the config root for everyone else (#770)",
+    },
 ];
 
 fn allowed() -> Vec<Exception> {
@@ -414,6 +425,11 @@ fn only_the_cli_builds_a_tokio_runtime() {
 #[test]
 fn every_dependency_is_named_by_the_code_it_serves() {
     check("R12");
+}
+
+#[test]
+fn only_one_function_makes_a_config_root() {
+    check("R13");
 }
 
 #[test]

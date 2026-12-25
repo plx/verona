@@ -14,7 +14,7 @@ use verona_config::{
     load::PROJECT_DIR,
     paths::StorageLayout,
 };
-use verona_types::escape::Escaped;
+use verona_types::{ConfigRoot, escape::Escaped};
 
 /// How far below its directory a search goes. A file directly in the directory
 /// is at level 0.
@@ -172,9 +172,9 @@ fn yaml_without_values(error: &serde_saphyr::Error) -> String {
 /// config's `commands` directory. Both definitions retain their source when
 /// names coincide. Missing optional directories are skipped.
 #[must_use]
-pub fn discover(layout: &StorageLayout, project: &Path) -> Discovery {
+pub fn discover(layout: &StorageLayout, project: &ConfigRoot) -> Discovery {
     let mut commands = Vec::new();
-    let directories = [project.to_owned()];
+    let directories = [project.as_path().to_owned()];
     let problems = files(
         layout,
         project,
@@ -222,7 +222,7 @@ pub struct AgentDiscovery {
 #[must_use]
 pub fn discover_agents(
     layout: &StorageLayout,
-    project: &Path,
+    project: &ConfigRoot,
     directories: &[PathBuf],
 ) -> AgentDiscovery {
     let mut agents = Vec::new();
@@ -245,7 +245,7 @@ pub fn discover_agents(
 
 fn files(
     layout: &StorageLayout,
-    project: &Path,
+    project: &ConfigRoot,
     directories: &[PathBuf],
     subdir: &str,
     mut load: impl FnMut(Origin, &Path, &str) -> Result<(), Cause>,
@@ -253,7 +253,7 @@ fn files(
     let mut search = Search::new(Kind::Native);
     let local = directories.iter().map(|directory| {
         let directory = directory.join(PROJECT_DIR).join(subdir);
-        (Origin::Project, project, directory)
+        (Origin::Project, project.as_path(), directory)
     });
     let user = layout.config_dir();
     for (origin, boundary, directory) in

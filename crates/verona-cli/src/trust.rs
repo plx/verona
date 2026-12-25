@@ -2,7 +2,7 @@
 
 use std::{
     io::{self, BufRead, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use anyhow::{Context, Result, bail};
@@ -14,7 +14,7 @@ use verona_config::{
     schema::{BUILTIN_SECTIONS, PERMISSIONS, SectionScope},
 };
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
-use verona_types::layout::PROJECT_MCP_MANIFEST;
+use verona_types::{AbsolutePath, layout::PROJECT_MCP_MANIFEST};
 
 use crate::{
     args::{OutputFormat, RunArgs},
@@ -71,7 +71,7 @@ pub(crate) fn run(args: &TrustArgs) -> Result<()> {
 }
 
 pub(crate) fn before_run(
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     config: &mut Config,
     host: &Config,
@@ -186,7 +186,7 @@ fn the_trust_prompt_checks_only_for_a_manifest_at_the_checkout_root() {
     std::fs::create_dir_all(root.join(".git")).unwrap();
     std::fs::create_dir(&nested).unwrap();
     std::fs::write(nested.join(".mcp.json"), "{}").unwrap();
-    let workspace = settings::workspace_trust(&nested, &layout).unwrap();
+    let workspace = settings::workspace_trust(&nested.try_into().unwrap(), &layout).unwrap();
     assert!(!has_project_manifest(&workspace));
     std::fs::write(root.join(".mcp.json"), "unparsed until trusted").unwrap();
     assert!(has_project_manifest(&workspace));
@@ -219,7 +219,8 @@ fn a_checkout_asks_for_trust_when_it_sets_a_section_that_needs_it() {
 fn the_trust_prompt_names_what_trust_turns_on() {
     let dir = tempfile::tempdir().unwrap();
     let layout = StorageLayout::under_home(dir.path().join("host"));
-    let workspace = settings::workspace_trust(dir.path(), &layout).unwrap();
+    let cwd = dir.path().to_owned().try_into().unwrap();
+    let workspace = settings::workspace_trust(&cwd, &layout).unwrap();
     let mut prompt = Vec::new();
     assert_eq!(
         ask(&workspace, &mut &b"y\n"[..], &mut prompt).unwrap(),

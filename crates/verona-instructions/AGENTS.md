@@ -6,6 +6,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns finding, reading and capping `AGENTS.md` and `CLAUDE.md` files,
   their `@` imports, and other harnesses' file layouts (`HarnessHomes`).
+- Owns finding the config root (`config_root`). Nothing else but a test makes
+  a `verona_types::ConfigRoot`.
 - Depends on nothing in the workspace but `verona-types`, and reads no
   process environment:
   the caller passes the home and harness directories

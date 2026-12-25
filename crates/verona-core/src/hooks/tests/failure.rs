@@ -242,7 +242,8 @@ async fn a_failed_pre_tool_hook_warns_with_its_exit_status_and_the_model_does_no
         verona_config::load::Config::from_layers(verona_config::schema::Schema::builtin(), vec![])
             .unwrap();
     let root = dir.path();
-    let hooks = verona_hooks::config::load(&config, root, root, true, Some(root)).unwrap();
+    let checkout = verona_types::ConfigRoot::new(root.to_owned().try_into().unwrap());
+    let hooks = verona_hooks::config::load(&config, root, &checkout, true, Some(root)).unwrap();
     let name = "claude.user.PreToolUse.0.0";
     let refusal = format!("probe was not run: Hook {name} failed before dispatch.");
     let script = Script::new().turn(call()).turn(
