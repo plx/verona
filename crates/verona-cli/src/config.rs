@@ -132,6 +132,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             let hooks = settings::hooks(&config, &host, &cwd)?;
             let chat = settings::providers::chat::Clients::load(&host)?;
             let catalog = settings::catalog::load(&layout, &chat).map_err(LoadError::with_file)?;
+            let (_, servers) = settings::inspect_mcp_servers(&config, &host, &layout, &cwd)?;
             let mut warnings: Vec<_> = config.warnings().iter().map(ToString::to_string).collect();
             warnings.extend(
                 roles
@@ -141,6 +142,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             );
             warnings.extend(catalog.unused());
             warnings.extend(unreachable_end_hooks(&hooks));
+            warnings.extend(servers.unmatched.values().map(ToString::to_string));
             if args.json {
                 write_json_pretty(out, &json!({"valid":true, "warnings":warnings}))
             } else {

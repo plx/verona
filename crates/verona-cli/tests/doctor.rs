@@ -727,7 +727,9 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
     .expect("project MCP manifest");
     let checks = report(&mut setup.doctor(), 1);
     assert_eq!(check(&checks, "credentials.anthropic")["status"], "failed");
-    assert_eq!(check(&checks, "server.beta")["status"], "ok");
+    let beta = &check(&checks, "server.beta")["message"];
+    let unmatched = "has no command or url, and no MCP server in use has this name.";
+    assert!(beta.as_str().unwrap().ends_with(unmatched), "{beta}");
     assert_eq!(check(&checks, "server.alpha")["status"], "warning");
     assert!(!setup.root.join("did-run").exists());
     fs::write(setup.root.join("project/.mcp.json"), "bad JSON").expect("invalid MCP manifest");

@@ -11,6 +11,12 @@ to `verona-mcp`.
   error) live only here. `Servers::inspect` uses the same import precedence,
   native overrides and validation as discovery. A candidate awaiting checkout
   approval can appear in diagnostics but cannot hide an approved declaration.
+- Settings with only flags or filters never start a server and never stop a
+  session because their server is missing (#1512). Their values are still
+  checked. Code that adds servers from another source applies the user's
+  entry of that name or refuses the server, as `client_mcp_environment`
+  (`crates/verona-cli/src/serve/acp.rs`) does, because the filter can be what
+  keeps a tool away from the model.
 - An error about a declaration is an `InvalidServer`, which `discover` and
   `inspect` share. It names the key and the file, and the line of a native
   setting, never a value: `manifest` and `server` replace serde's message,

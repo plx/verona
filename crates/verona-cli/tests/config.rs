@@ -123,8 +123,11 @@ fn validate_mcp_checks_active_native_declarations_without_running_helpers() {
     };
     config("command='private-sentinel'\nenabled='no'");
     project.validate_mcp(Some("notes"));
-    config("enabled=true");
+    config("enabled=true\nargs=['private-sentinel']");
     project.validate_mcp(Some("notes"));
+    // Without a part of a transport, it can belong to a server of another project.
+    config("enabled=true");
+    project.validate_mcp(None);
     config("url='https://example.org'\ncommand='private-sentinel'");
     project.validate_mcp(Some("notes"));
     config(&format!("command='touch'\nargs=['{}']", marker.display()));

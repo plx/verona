@@ -8,7 +8,7 @@ use verona_instructions::{
     InstructionScope, InstructionSnapshot, config_root,
     layouts::{Harness, LayoutKind, LayoutPath, LayoutReport},
 };
-use verona_mcp::config::{Inspection, MAX_MANIFEST_BYTES, Servers};
+use verona_mcp::config::{Inspection, MAX_MANIFEST_BYTES};
 use verona_skills::discover;
 use verona_types::{AbsolutePath, ByteSize, layout::PROJECT_MCP_MANIFEST};
 
@@ -30,21 +30,16 @@ pub(super) fn check(
 ) -> anyhow::Result<()> {
     let settings = settings::instruction_settings(config, host)?;
     super::agents::check(report, cwd, layout, host, settings.sources.claude)?;
-    let claude = settings::claude_execution(config, host)?;
-    // No session reads the `.mcp.json` of a checkout whose settings turn it off.
-    // Before the approval the file does not count, and after it the switch does.
-    let manifest = claude && settings.sources.claude;
     let homes = settings::harness_homes();
     let loader = settings::instruction_loader(cwd.as_path(), layout, settings, homes.clone());
     let plan = loader.plan()?;
     let root = config_root(cwd)?;
-    let state = homes.claude_state.as_deref().filter(|_| claude);
-    let inspection = Servers::inspect(config, &root, layout.config_dir(), manifest, state)?;
+    let (claude, inspection) = settings::inspect_mcp_servers(config, host, layout, cwd)?;
     super::check_servers(report, &inspection);
-    if let (Some(path), Err(error)) = (state, &inspection.claude_state) {
+    if let (Some(path), Err(error)) = (&claude.state, &inspection.claude_state) {
         super::check_claude_state(report, path, error);
     }
-    if manifest {
+    if claude.manifest {
         super::check_manifest(
             report,
             &root.as_path().join(PROJECT_MCP_MANIFEST),
@@ -57,8 +52,8 @@ pub(super) fn check(
     for item in &mut paths.paths {
         if item.source == Harness::Claude && item.kind == LayoutKind::McpConfig {
             item.enabled = match item.scope {
-                InstructionScope::Project => manifest,
-                InstructionScope::User => claude,
+                InstructionScope::Project => claude.manifest,
+                InstructionScope::User => claude.state.is_some(),
             };
         }
     }

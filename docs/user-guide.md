@@ -165,7 +165,7 @@ One report covers all sections. A check stops at the first invalid value that it
 
 `verona config validate` stops at the first invalid setting. It gives the reason, which can quote the value. It also checks `checkpoints.ignore_files` and the parts of `[decision]` that a session does not need when it starts. Doctor does not report those.
 
-The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning, also if its declaration is invalid, because no session uses it yet. The same holds for a `.mcp.json` that Verona cannot read. A `~/.claude.json` that stops a session fails the check `servers.claude`. Session startup connects enabled servers.
+The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. So is an [entry under `mcp.servers`](configuration.md#mcp-servers) that has only flags or filters and belongs to no server. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning, also if its declaration is invalid, because no session uses it yet. The same holds for a `.mcp.json` that Verona cannot read. A `~/.claude.json` that stops a session fails the check `servers.claude`. Session startup connects enabled servers.
 
 ## Run a prompt
 
@@ -1249,7 +1249,7 @@ For example, an editor can send this `mcpServers` value to make a notes server's
 [{"name":"notes","command":"/path/to/notes-server","args":["--stdio"],"env":[]}]
 ```
 
-Use an absolute executable path, separate arguments and an array of environment entries with `name` and `value` fields. Verona strips host provider credential variables, including configured aliases. Server names must be unique and must not conflict with configured servers. The normal tool permission rules apply. HTTP and SSE transports are unavailable over ACP.
+Use an absolute executable path, separate arguments and an array of environment entries with `name` and `value` fields. Verona strips host provider credential variables, including configured aliases. Server names must be unique and must not conflict with configured servers. An entry under `mcp.servers` that has only flags or filters counts as one, because the editor's server would run without them. The normal tool permission rules apply. HTTP and SSE transports are unavailable over ACP.
 
 The server runs only for the session that requested it. Verona saves the tool definitions in the session's fixed preamble and keeps launch arguments and environment values out of the journal. On a fresh connection, supply the servers again with the same tool definitions to resume the session. Start a new session to change the tool set.
 

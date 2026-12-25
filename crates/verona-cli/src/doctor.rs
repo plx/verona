@@ -618,6 +618,17 @@ fn check_servers(report: &mut Report, inspection: &Inspection) {
             unapproved(report, name, error, fix);
         }
     }
+    for (name, entry) in &inspection.unmatched {
+        report.add(
+            format!("server.{name}"),
+            Status::Warning,
+            format!("{entry}."),
+            Some(
+                "If this is a server of your own, add its command or url. If another project \
+                 declares the server, you can keep the entry for that project.",
+            ),
+        );
+    }
 }
 
 /// A warning about a declaration that no session reads until the checkout is

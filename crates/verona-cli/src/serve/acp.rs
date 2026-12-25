@@ -35,6 +35,8 @@ impl Host {
             .values()
             .get(MCP.name)
             .and_then(|mcp| mcp.get("servers"));
+        // An entry with only filters counts too. The editor's server would run
+        // without them, and they can keep a tool away from the model.
         anyhow::ensure!(
             !servers
                 .names()
