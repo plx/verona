@@ -33,6 +33,10 @@ Agent Client Protocol adapter between an editor and a served project.
   suffix no preview showed, a `PreviewGap` stops previews until committed
   output fills in, and an invocation that `SessionHost::internal_output`
   marks internal shows no text.
+- A live notice reaches the editor in the form of a recorded one, also after
+  a `PreviewGap`. No replay has it, so `finish_prompt` reads the feed up to the
+  last committed event before it answers
+  (`a_live_notice_behind_the_end_of_the_turn_still_reaches_the_editor`).
 - A wildcard arm over a protocol enum in `src/events.rs` has a comment saying
   what a new variant does there, and a variant that carries text, input or a
   tool result for the editor gets its own arm. Protocol enums keep

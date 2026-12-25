@@ -7,6 +7,9 @@ mod compaction;
 mod errors;
 #[path = "acp_mcp.rs"]
 mod mcp;
+#[cfg(unix)]
+#[path = "acp_notices.rs"]
+mod notices;
 #[path = "acp_second_approval.rs"]
 mod second_approval;
 use super::{
@@ -54,12 +57,11 @@ impl Editor {
     }
 
     fn start_with(fixture: &Fixture, url: &str, args: &[&str]) -> Self {
-        let mut child = fixture
-            .subcommand(url, "serve")
-            .arg("--acp")
-            .args(args)
-            .spawn()
-            .expect("launch ACP agent");
+        Self::launch(fixture.subcommand(url, "serve").arg("--acp").args(args))
+    }
+
+    fn launch(command: &mut tokio::process::Command) -> Self {
+        let mut child = command.spawn().expect("launch ACP agent");
         Self {
             stdin: child.stdin.take().expect("piped input"),
             lines: BufReader::new(child.stdout.take().expect("piped output")).lines(),

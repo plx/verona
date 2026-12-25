@@ -913,7 +913,7 @@ The login snapshot and the private file name use the same 64 lowercase hex digit
 verona run: Commands in this session do not get the toolchain paths from your login shell: the login shell exited with status 127. Start a new session to try again.
 ```
 
-With `--output-format stream-json`, the text is in an event of type `notice` instead. The log, which also goes to standard error unless you pass `--log-file`, gets a warning with the kind of failure. That is where to look when you use `verona serve` with a client that does not show such notices.
+With `--output-format stream-json`, the text is in an event of type `notice` instead. In an [ACP editor](user-guide.md#use-verona-from-an-acp-editor), it is a message in the conversation, which is not there any more when you load the session again. The log, which also goes to standard error unless you pass `--log-file`, gets a warning with the kind of failure. That is where to look when you use `verona serve` with another client that does not show such notices.
 
 The session records the kind of failure too, so a host that reads its journal, or [an export of it](user-guide.md#manage-and-transfer-sessions-from-rust), still has it later. It is in the snapshot of the last `snapshot.recorded` event whose source is `shell:login`. The `status` is `timed_out` if the probe took longer than `timeout_ms`. If it is `failed` or `unavailable`, the `cause` is one of these:
 
