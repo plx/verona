@@ -17,6 +17,7 @@ use verona_lsp::diagnostics::Mode;
 use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
 use verona_permissions::paths::PathViolation;
+use verona_testkit::checkout::config_root;
 
 /// A temporary workspace, removed on drop. Its root is resolved, so it
 /// matches the resolved paths the manager records.
@@ -361,7 +362,7 @@ fn host_config_selects_server_definitions_and_project_commands_cannot_replace_th
     .unwrap();
     let config = Loader::new()
         .user_file(&host)
-        .project_root(&space.root)
+        .project_root(&config_root(&space.root))
         .load()
         .unwrap();
     let registry = Registry::from_config(&config).unwrap();
@@ -502,7 +503,7 @@ fn a_host_setting_that_a_trusted_checkout_replaces_is_still_reported_without_its
     .unwrap();
     let mut config = Loader::new()
         .user_file(&host)
-        .project_root(&space.root)
+        .project_root(&config_root(&space.root))
         .load()
         .unwrap();
     config.set_workspace_trusted(true);
@@ -557,7 +558,10 @@ async fn only_a_trusted_checkout_can_start_its_language_server() {
         "[lsp]\ntools=true\n[lsp.servers.peer]\ncommand='python3'\nargs=['{}']\nlanguages={{plaintext=['fixture']}}\n",
         script.display(),
     )).unwrap();
-    let mut config = Loader::new().project_root(&space.root).load().unwrap();
+    let mut config = Loader::new()
+        .project_root(&config_root(&space.root))
+        .load()
+        .unwrap();
     let path = space.root.join("example.fixture");
     fs::write(&path, "sample").unwrap();
     let untrusted = Registry::from_config(&config).unwrap();
@@ -588,7 +592,7 @@ fn diagnostics_settings_come_from_a_checkout_only_once_it_is_trusted() {
     .unwrap();
     let mut config = Loader::new()
         .user_file(&host)
-        .project_root(&space.root)
+        .project_root(&config_root(&space.root))
         .load()
         .unwrap();
     let untrusted = Registry::from_config(&config).unwrap().diagnostics();

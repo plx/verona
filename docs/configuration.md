@@ -322,7 +322,7 @@ its own results and error messages, so avoid a token in the URL:
   [OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth). Verona
   then keeps the grant in the system keychain.
 
-Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. A NUL byte in the `command` or `args` of an enabled server rejects the declaration, with an error that names the server and the field and leaves out the value. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. A NUL byte in the `command` or `args` of an enabled server rejects the declaration, with an error that names the server and the field and leaves out the value. A variable name in `env` must be non-empty and contain no `=` and no NUL byte, and a value must contain no NUL byte. A variable that breaks these rules rejects the declaration too. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
 
 ```toml
 [mcp.servers.notes]
@@ -913,7 +913,7 @@ The login snapshot and the private file name use the same 64 lowercase hex digit
 verona run: Commands in this session do not get the toolchain paths from your login shell: the login shell exited with status 127. Start a new session to try again.
 ```
 
-With `--output-format stream-json`, the text is in an event of type `notice` instead. The log, which also goes to standard error unless you pass `--log-file`, gets a warning with the kind of failure. That is where to look when you use `verona serve` with a client that does not show such notices.
+With `--output-format stream-json`, the text is in an event of type `notice` instead. In an [ACP editor](user-guide.md#use-verona-from-an-acp-editor), it is a message in the conversation, which is not there any more when you load the session again. The log, which also goes to standard error unless you pass `--log-file`, gets a warning with the kind of failure. That is where to look when you use `verona serve` with another client that does not show such notices.
 
 The session records the kind of failure too, so a host that reads its journal, or [an export of it](user-guide.md#manage-and-transfer-sessions-from-rust), still has it later. It is in the snapshot of the last `snapshot.recorded` event whose source is `shell:login`. The `status` is `timed_out` if the probe took longer than `timeout_ms`. If it is `failed` or `unavailable`, the `cause` is one of these:
 

@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, PathBuf};
 use thiserror::Error;
 use verona_config::{
     layer::Source,
@@ -27,7 +27,7 @@ use verona_permissions::{
     claude::{ImportError, skill_allowances},
     rule::{Layer, Rule, RuleSet},
 };
-use verona_types::AbsolutePath;
+use verona_types::{AbsolutePath, ConfigRoot};
 
 #[derive(Deserialize, Default)]
 struct Permissions {
@@ -88,13 +88,14 @@ pub struct Permit {
 }
 
 impl Policy {
-    /// Load host settings for the canonical workspace root. A checkout can
-    /// never supply its own ceiling, even after workspace trust is granted.
+    /// Load host settings for the workspace, whose config root must be
+    /// canonical. A checkout can never supply its own ceiling, even after
+    /// workspace trust is granted.
     ///
     /// # Errors
     /// Rejects malformed rules and relative or duplicate manifest paths. The
     /// error names the key and where the host sets it.
-    pub fn from_config(config: &Config, workspace: &Path) -> Result<Self, SkillGrantsError> {
+    pub fn from_config(config: &Config, workspace: &ConfigRoot) -> Result<Self, SkillGrantsError> {
         let host = config.host_settings()?;
         let permissions: Permissions = host.section(&PERMISSIONS)?.unwrap_or_default();
         let key = PERMISSIONS.key(["skill_grants"]);
@@ -115,7 +116,8 @@ impl Policy {
         }
         Ok(Self {
             ceilings,
-            untrusted_workspace: (!config.workspace_trusted()).then(|| workspace.to_owned()),
+            untrusted_workspace: (!config.workspace_trusted())
+                .then(|| workspace.as_path().to_owned()),
         })
     }
 

@@ -13,7 +13,7 @@ use std::{
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
-use verona_types::ByteSize;
+use verona_types::{ByteSize, ConfigRoot};
 
 use super::{ClaudeSettingsError, HookEntryError, HookSettingsError};
 use crate::{
@@ -56,7 +56,7 @@ pub(super) fn import(
     registry: &mut Registry,
     cwd: &Path,
     home: Option<&Path>,
-    trusted: Option<&Path>,
+    trusted: Option<&ConfigRoot>,
 ) -> Result<(), HookSettingsError> {
     let mut enabled = true;
     let mut sources = Vec::new();
@@ -64,11 +64,11 @@ pub(super) fn import(
         ("user", home.map(|dir| dir.join("settings.json"))),
         (
             "project",
-            trusted.map(|dir| dir.join(".claude/settings.json")),
+            trusted.map(|root| root.as_path().join(".claude/settings.json")),
         ),
         (
             "local",
-            trusted.map(|dir| dir.join(".claude/settings.local.json")),
+            trusted.map(|root| root.as_path().join(".claude/settings.local.json")),
         ),
     ] {
         if let Some(path) = file

@@ -12,6 +12,7 @@ pub(crate) mod r1;
 pub(crate) mod r10;
 pub(crate) mod r11;
 pub(crate) mod r12;
+pub(crate) mod r13;
 pub(crate) mod r2;
 pub(crate) mod r5;
 pub(crate) mod r6;
@@ -112,6 +113,7 @@ pub(crate) fn check(
     r10::check(facts, &mut out);
     r11::check(facts, &mut out);
     r12::check(facts, &mut out);
+    r13::check(facts, &mut out);
     if let Some(rows) = table {
         glossary::check(rows, facts, &mut out);
     }

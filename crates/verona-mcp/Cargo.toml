@@ -33,6 +33,7 @@ verona-tools-session = { workspace = true }
 verona-types = { workspace = true }
 
 [dev-dependencies]
+verona-testkit = { workspace = true }
 verona-credentials = { workspace = true, features = ["test-support"] }
 verona-config = { workspace = true }
 verona-model = { workspace = true }

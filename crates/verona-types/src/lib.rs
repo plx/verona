@@ -65,7 +65,8 @@
 //!
 //! [`validated_string!`] defines one from a validation function. A type
 //! whose construction does more than accept or reject the text, such as
-//! one that normalizes it, writes the same shape by hand.
+//! one that normalizes it, writes the same shape by hand. So does a type
+//! that a constant holds, such as [`EnvVarName`].
 //!
 //! ## Both kinds
 //!
@@ -102,6 +103,9 @@ pub use effort::ReasoningEffort;
 
 pub mod endpoint;
 pub use endpoint::{HttpEndpoint, InvalidEndpoint};
+
+mod env_var;
+pub use env_var::{EnvVarName, InvalidEnvVarName};
 
 pub mod error;
 
@@ -143,7 +147,7 @@ pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 mod newtype;
 
 mod path;
-pub use path::{AbsolutePath, NormalizedPath, NotAbsolute};
+pub use path::{AbsolutePath, ConfigRoot, NormalizedPath, NotAbsolute};
 
 mod permission;
 pub use permission::{ParsePermissionModeError, PermissionMode};

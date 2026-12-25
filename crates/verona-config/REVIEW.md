@@ -70,10 +70,11 @@ to `verona-config`.
   one of them holds reads the values, not its `Debug` output. `EnvSnapshot`
   derives `Debug`, because it holds only paths and checked endpoints, which
   reject a user name, password or query.
-- The root passed to `Loader::project_root` or `ProjectIdentity::resolve` is
-  the config root, not the working directory; PR #487 fixed a lookup that used
-  the working directory. #770 adds `ConfigRoot` so the compiler checks it.
-  ([GLOSSARY.md](../../GLOSSARY.md#paths))
+- A lookup of project settings takes a `ConfigRoot`, as `Loader::project_root`
+  and `ProjectIdentity::for_config_root` do; PR #487 fixed a lookup that used
+  the working directory. `ProjectIdentity::resolve` takes any path, so check
+  that a caller wants the project's data directory and passes the working
+  directory. ([GLOSSARY.md](../../GLOSSARY.md#paths))
 - `PathBoundary` (`src/boundary.rs`) decides which commands and skills
   Verona loads. It judges only where a path ends, so it does not replace the
   permission policy for a path that a tool names. A caller opens a file by

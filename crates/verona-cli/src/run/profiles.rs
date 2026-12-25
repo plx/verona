@@ -15,8 +15,9 @@ use verona_commands::{
 };
 use verona_config::paths::StorageLayout;
 use verona_core::api::Engine;
-use verona_instructions::{DiscoverError, SearchPlan};
+use verona_instructions::{DiscoverError, SearchPlan, config_root};
 use verona_tools::registry::ToolRegistry;
+use verona_types::AbsolutePath;
 
 #[cfg(test)]
 mod tests;
@@ -247,13 +248,14 @@ impl Found {
 /// <https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope>
 pub(crate) fn discover(
     layout: &StorageLayout,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     sources: Option<&Sources>,
 ) -> Result<Found, DiscoverError> {
-    let plan = SearchPlan::new(cwd, Some(&crate::settings::config_root(cwd)), None)?;
+    let root = config_root(cwd);
+    let plan = SearchPlan::new(cwd.as_path(), Some(root.as_path()), None)?;
     let mut directories = plan.project_dirs();
     directories.reverse();
-    let native = discover::discover_agents(layout, &plan.root, &directories);
+    let native = discover::discover_agents(layout, &root, &directories);
     let mut found = Found {
         agents: native.agents,
         native: native.problems,
@@ -263,7 +265,7 @@ pub(crate) fn discover(
     if let Some(sources) = sources {
         let homes = crate::settings::harness_homes();
         let personal = homes.claude.as_deref();
-        let imported = claude::discover_agents(&plan.root, &directories, personal, sources);
+        let imported = claude::discover_agents(&root, &directories, personal, sources);
         found.agents.extend(imported.definitions);
         // Stable sort retains Verona before Claude within each scope, and the
         // closest directory first within each of them.
@@ -276,7 +278,7 @@ pub(crate) fn discover(
 
 pub(super) fn load(
     layout: &StorageLayout,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     claude: bool,
     tools: &ToolRegistry,
     models: BTreeMap<String, ModelPin>,

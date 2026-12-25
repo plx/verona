@@ -56,7 +56,8 @@ fn preapproved(f: &Fixture, skills: &Discovery) -> verona_skills::grants::Policy
         .load()
         .unwrap();
     config.set_workspace_trusted(true);
-    verona_skills::grants::Policy::from_config(&config, &f.root).unwrap()
+    let root = verona_testkit::checkout::config_root(&f.root);
+    verona_skills::grants::Policy::from_config(&config, &root).unwrap()
 }
 
 fn enter(name: &str) -> Turn {

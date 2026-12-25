@@ -16,7 +16,7 @@ use verona_model::{
     state::SessionState,
 };
 use verona_provider::event::StopReason as ProviderStop;
-use verona_types::{RoleId, error::ErrorChain};
+use verona_types::{AbsolutePath, RoleId, error::ErrorChain};
 
 impl Host {
     fn client_mcp_environment(
@@ -25,7 +25,8 @@ impl Host {
         servers: &McpServers,
     ) -> anyhow::Result<SecretEnvironment> {
         let layout = super::StorageLayout::from_env()?;
-        let (config, host) = crate::settings::load(cwd, &layout, &self.args.config)?;
+        let cwd = AbsolutePath::try_from(cwd.to_owned())?;
+        let (config, host) = crate::settings::load(&cwd, &layout, &self.args.config)?;
         anyhow::ensure!(
             config.workspace_trusted(),
             "client MCP servers require checkout approval with verona trust"

@@ -60,7 +60,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
     let host = Arc::new(Host {
         project: project.dir().to_owned(),
         args: RunArgs {
-            cwd: Some(cwd.clone()),
+            cwd: Some(cwd.clone().into_path_buf()),
             config: args.config.clone(),
             ..RunArgs::default()
         },
@@ -73,7 +73,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
             listen(&host, path, stop).await
         } else if args.acp {
             tokio::select! {
-                result = verona_acp::serve_stdio(host.clone(), &cwd) =>
+                result = verona_acp::serve_stdio(host.clone(), cwd.as_path()) =>
                     result.map(|()| Exit::Success),
                 result = stop => result,
             }

@@ -19,7 +19,7 @@ pub mod snapshot;
 
 pub use discover::{
     AGENTS_MD, CLAUDE_MD, Candidate, DiscoverError, INSTRUCTION_FILE_NAMES, InstructionScope,
-    SearchPlan, SkippedFile, find_git_root,
+    SearchPlan, SkippedFile, config_root,
 };
 pub use snapshot::{
     DEFAULT_CAP_BYTES, FileGate, InstructionFile, InstructionLoad, InstructionLoader,

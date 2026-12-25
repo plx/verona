@@ -14,8 +14,8 @@ Agent Client Protocol adapter between an editor and a served project.
 - `McpServers::parse` (`src/mcp.rs`) accepts only stdio servers with an
   absolute command, no NUL bytes, and unique names and variables. Its errors
   never quote a declaration, because serde messages can contain the values, and
-  its `Debug` prints names only. Today variable names are checked by hand
-  (#769).
+  its `Debug` prints names only. `EnvVarName` checks a variable's name
+  (`each_invalid_variable_gets_one_reply_without_its_name_or_value`).
 - A permission request fails closed. The editor gets two options, allow
   once and deny. Any reply but outcome `selected` with option `allow`,
   including an error, a malformed reply or a closed connection, submits a
@@ -33,6 +33,10 @@ Agent Client Protocol adapter between an editor and a served project.
   suffix no preview showed, a `PreviewGap` stops previews until committed
   output fills in, and an invocation that `SessionHost::internal_output`
   marks internal shows no text.
+- A live notice reaches the editor in the form of a recorded one, also after
+  a `PreviewGap`. No replay has it, so `finish_prompt` reads the feed up to the
+  last committed event before it answers
+  (`a_live_notice_behind_the_end_of_the_turn_still_reaches_the_editor`).
 - A wildcard arm over a protocol enum in `src/events.rs` has a comment saying
   what a new variant does there, and a variant that carries text, input or a
   tool result for the editor gets its own arm. Protocol enums keep

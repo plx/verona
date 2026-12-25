@@ -1,4 +1,5 @@
 //! Parse, discover and render public command definitions (#180, #1276).
+
 use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 use proptest::prelude::*;
@@ -11,6 +12,7 @@ use verona_commands::{
 };
 use verona_config::paths::StorageLayout;
 use verona_prompt::template::TemplateDigest;
+use verona_testkit::checkout::config_root;
 use verona_types::error::ErrorChain;
 
 const SOURCE: &str = "---\ndescription: Review changes.\nargument_hint: BRANCH\ncapabilities: [repo-guide]\ntool_grants: [read, grep]\nrole: reviewer\nresult_contract: {type: object, required: [summary]}\n---\nReview {{ args[0] }} and report a summary.\n";
@@ -124,13 +126,17 @@ fn discovery_retains_both_origins_and_reports_individual_bad_files() {
     let p = project.join(".verona/commands");
     let u = layout.config_dir().join("commands");
     fs::create_dir_all(&p).unwrap();
-    assert!(discover(&layout, &project).commands.is_empty());
+    assert!(
+        discover(&layout, &config_root(&project))
+            .commands
+            .is_empty()
+    );
     fs::create_dir_all(&u).unwrap();
     fs::write(p.join("bad.md"), "broken").unwrap();
     fs::write(p.join("review.md"), SOURCE).unwrap();
     fs::write(p.join("unrelated.txt"), "ignore").unwrap();
     fs::write(u.join("review.md"), SOURCE).unwrap();
-    let found = discover(&layout, &project);
+    let found = discover(&layout, &config_root(&project));
     assert_eq!(
         found
             .commands
@@ -158,7 +164,7 @@ fn a_problem_names_its_file_and_returns_its_cause() {
         fs::write(file, "---\ndescription: [\n---\nbody").unwrap();
     }
 
-    let found = discover(&layout, &project);
+    let found = discover(&layout, &config_root(&project));
     let [problem] = &found.problems[..] else {
         panic!("{found:?}");
     };
@@ -168,7 +174,7 @@ fn a_problem_names_its_file_and_returns_its_cause() {
 
     // The registry's lines name the file and then every cause.
     let sources = claude::Sources::default();
-    let (_, issues) = discover_local(&layout, &project, Some((None, &sources)));
+    let (_, issues) = discover_local(&layout, &config_root(&project), Some((None, &sources)));
     let [first, second] = &issues[..] else {
         panic!("{issues:?}");
     };
@@ -209,7 +215,7 @@ fn discovery_keeps_both_directory_and_file_links_within_their_origin() {
     symlink(outside.join("external.md"), commands.join("file.md")).unwrap();
     fs::create_dir_all(layout.config_dir()).unwrap();
     symlink(&outside, layout.config_dir().join("commands")).unwrap();
-    let found = discover(&layout, &project);
+    let found = discover(&layout, &config_root(&project));
     assert!(found.commands.is_empty());
     assert_eq!(found.problems.len(), 2);
     assert!(
@@ -225,7 +231,7 @@ fn a_command_directory_that_does_not_exist_is_no_problem() {
     let root = tempdir().unwrap();
     let layout = StorageLayout::under_home(root.path().join("home"));
     // A boundary that is missing too does not matter when nothing is in it.
-    let found = discover(&layout, &root.path().join("project"));
+    let found = discover(&layout, &config_root(&root.path().join("project")));
     assert!(found.commands.is_empty());
     assert!(found.problems.is_empty(), "{:?}", found.problems);
 }
@@ -242,7 +248,7 @@ fn a_dangling_link_reads_as_no_directory_but_as_a_broken_file() {
     fs::create_dir_all(layout.config_dir()).unwrap();
     symlink("nowhere", layout.config_dir().join("commands")).unwrap();
     symlink("nowhere.md", commands.join("broken.md")).unwrap();
-    let found = discover(&layout, &project);
+    let found = discover(&layout, &config_root(&project));
     let [problem] = found.problems.as_slice() else {
         panic!("{:?}", found.problems)
     };
@@ -306,7 +312,7 @@ fn a_command_directory_outside_its_origin_is_refused_as_a_whole() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("external.md"), SOURCE).unwrap();
     std::os::unix::fs::symlink(&outside, &commands).unwrap();
-    let found = discover(&layout, &root.path().join("project"));
+    let found = discover(&layout, &config_root(&root.path().join("project")));
     assert!(found.commands.is_empty());
     let [problem] = found.problems.as_slice() else {
         panic!("{:?}", found.problems)

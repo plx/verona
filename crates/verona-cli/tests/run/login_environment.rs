@@ -1,7 +1,8 @@
 //! Isolated login shells and tool managers through the real CLI (#176).
 
 use super::{
-    Fixture, Mock, MockServer, ResponseTemplate, SessionId, method, response, response_with,
+    Fixture, Mock, MockServer, ResponseTemplate, SessionId, method, notices::told, response,
+    response_with,
 };
 use serde_json::{Value, json};
 use std::{
@@ -27,7 +28,7 @@ pub(super) fn executable(path: &Path, source: &str) {
     write_executable(path, &format!("#!/bin/sh\nset -eu\n{source}\n")).expect("write script");
 }
 
-fn fixture(profile: &str, config: &str) -> Fixture {
+pub(super) fn fixture(profile: &str, config: &str) -> Fixture {
     let f = Fixture::new();
     fs::create_dir_all(f.root.join("user")).expect("fixture home");
     fs::create_dir_all(f.root.join("home/config")).expect("host config directory");
@@ -49,7 +50,7 @@ exec /bin/sh "$@"
     f
 }
 
-fn command(f: &Fixture, url: &str, name: &str) -> Command {
+pub(super) fn command(f: &Fixture, url: &str, name: &str) -> Command {
     let mut cmd = f.subcommand(url, name);
     cmd.env_clear()
         .env("HOME", f.root.join("user"))
@@ -62,7 +63,7 @@ fn command(f: &Fixture, url: &str, name: &str) -> Command {
     cmd
 }
 
-async fn execute(cmd: &mut Command) -> (Vec<u8>, String) {
+pub(super) async fn execute(cmd: &mut Command) -> (Vec<u8>, String) {
     let output = cmd.output().await.expect("launch CLI");
     let stderr = String::from_utf8(output.stderr).expect("UTF-8 on standard error");
     assert!(output.status.success(), "{stderr}");
@@ -84,18 +85,10 @@ async fn run_and_tell(f: &Fixture, url: &str) -> (SessionId, Vec<String>) {
         .expect("session field")
         .parse()
         .expect("session ID");
-    (id, told(&stderr))
+    (id, told(stderr.as_bytes()))
 }
 
-/// The lines of standard error that are not from the log.
-fn told(stderr: &str) -> Vec<String> {
-    let lines = stderr
-        .lines()
-        .filter_map(|l| l.strip_prefix("verona run: "));
-    lines.map(str::to_owned).collect()
-}
-
-fn no_paths(reason: &str) -> Vec<String> {
+pub(super) fn no_paths(reason: &str) -> Vec<String> {
     vec![format!(
         "Commands in this session do not get the toolchain paths from your login shell: \
          {reason}. Start a new session to try again."
@@ -111,7 +104,7 @@ async fn resume(f: &Fixture, url: &str, id: SessionId) -> Vec<String> {
         "--json",
     ]))
     .await;
-    told(&stderr)
+    told(stderr.as_bytes())
 }
 
 fn store(f: &Fixture) -> ProjectStore {
@@ -143,7 +136,7 @@ fn snapshots(f: &Fixture, id: SessionId) -> Vec<LoginSnapshot> {
         .collect()
 }
 
-async fn model() -> MockServer {
+pub(super) async fn model() -> MockServer {
     let model = MockServer::start().await;
     let step = AtomicUsize::new(0);
     Mock::given(method("POST")).respond_with(move |_: &wiremock::Request| {
@@ -175,8 +168,8 @@ async fn last_result(model: &MockServer) -> String {
         .to_string()
 }
 
-const ALLOW: &str = "[[permissions.rules]]\neffect='allow'\ntool={name='shell'}\n";
-const ENABLED: &str = "[login_environment]\nenabled=true\n";
+pub(super) const ALLOW: &str = "[[permissions.rules]]\neffect='allow'\ntool={name='shell'}\n";
+pub(super) const ENABLED: &str = "[login_environment]\nenabled=true\n";
 
 #[tokio::test]
 async fn toolchain_survives_restart_without_recording_values_or_reexecuting_login() {
@@ -226,7 +219,7 @@ echo managed-version
     assert!(result.contains("managed-version"), "{result}");
     let first = snapshots(&f, id);
     assert!(
-        matches!(first.as_slice(), [LoginSnapshot::Started, LoginSnapshot::Captured{names, ..}] if names.contains(&"PATH".to_owned()) && names.contains(&"VIRTUAL_ENV".to_owned())),
+        matches!(first.as_slice(), [LoginSnapshot::Started, LoginSnapshot::Captured{names, ..}] if ["PATH", "VIRTUAL_ENV"].iter().all(|name| names.iter().any(|n| n.as_str() == *name))),
         "{first:?}"
     );
     fs::write(f.root.join("user/profile"), "exit 1").expect("replace profile");
@@ -386,7 +379,7 @@ async fn stream_json_has_the_reason_as_an_event_and_not_on_standard_error() {
     execute(command(&f, url, "trust").arg("--yes")).await;
     let args = ["--output-format", "stream-json", "Try it."];
     let (stdout, stderr) = execute(command(&f, url, "run").args(args)).await;
-    assert_eq!(told(&stderr), [""; 0]);
+    assert_eq!(told(stderr.as_bytes()), [""; 0]);
     let notices: Vec<Value> = String::from_utf8(stdout)
         .expect("UTF-8 on standard output")
         .lines()

@@ -367,6 +367,9 @@ name an environment variable in the host settings.
 env = ["LAB_API_KEY"]
 ```
 
+A variable name must be non-empty and contain no `=` and no NUL byte. One
+invalid name in the list rejects the configuration.
+
 Only host settings can register an endpoint, set the authentication mode,
 declare deployment headers or describe a model's limits. Project files can
 express role preferences. Reserve `headers` for public metadata. Configuration

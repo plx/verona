@@ -1,4 +1,5 @@
-//! [`AbsolutePath`], a path that does not depend on a working directory, and
+//! [`AbsolutePath`], a path that does not depend on a working directory,
+//! [`ConfigRoot`], the directory that a project's settings are read from, and
 //! [`NormalizedPath`], a path with its `.` and `..` components removed.
 //!
 //! Owned by #757: Fold small duplicated helpers into one home, and #770: Path
@@ -7,6 +8,9 @@
 //! A setting that must hold an absolute path is an [`AbsolutePath`], so a
 //! relative one is refused where it is read and not where it is used.
 //!
+//! A function that needs the config root takes a [`ConfigRoot`], so it does
+//! not compile with the working directory in its place (#487).
+//!
 //! Two crates compare paths as they are spelled, before anything touches the
 //! file system: `verona-exec` confines a file operation to its roots, and the
 //! matcher in `verona-permissions` holds a path against its rules. Both must
@@ -14,7 +18,7 @@
 //!
 //! # Rules
 //!
-//! - Never touch the file system here. Neither type says anything about what
+//! - Never touch the file system here. No type here says anything about what
 //!   exists or where a symbolic link leads. A policy that must know drives
 //!   [`LinkWalk`](crate::links::LinkWalk).
 //! - An [`AbsolutePath`] serializes as the path that it was read from.
@@ -62,6 +66,14 @@ impl AbsolutePath {
         &self.0
     }
 
+    /// This path and the directories above it, the closest first. Like
+    /// [`Path::ancestors`], it reads only the spelling.
+    pub fn ancestors(&self) -> impl Iterator<Item = Self> {
+        // What is left of an absolute path without its last components is
+        // still absolute.
+        self.0.ancestors().map(|path| Self(path.to_path_buf()))
+    }
+
     /// The path as a `PathBuf`, which no longer says that it is absolute.
     #[must_use]
     pub fn into_path_buf(self) -> PathBuf {
@@ -98,6 +110,32 @@ impl AsRef<Path> for AbsolutePath {
 impl Borrow<Path> for AbsolutePath {
     fn borrow(&self) -> &Path {
         self.as_path()
+    }
+}
+
+/// The directory that a project's configuration, commands, hooks and workspace
+/// trust are read from.
+///
+/// It is the root of the repository that contains the working directory, or
+/// the working directory itself outside a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigRoot(AbsolutePath);
+
+impl ConfigRoot {
+    /// Takes `root` for the config root without looking at it.
+    ///
+    /// Get one from `verona_instructions::config_root`, which finds the root
+    /// for a working directory. Only that function and tests call this. The
+    /// conventions test checks that (R13).
+    #[must_use]
+    pub fn new(root: AbsolutePath) -> Self {
+        Self(root)
+    }
+
+    /// The path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        self.0.as_path()
     }
 }
 
@@ -204,6 +242,25 @@ mod tests {
             let json = serde_json::to_string(path).unwrap();
             let read = serde_json::from_str::<AbsolutePath>(&json);
             assert_eq!(read.unwrap_err().to_string(), refused.to_string());
+        }
+    }
+
+    #[test]
+    fn the_ancestors_of_an_absolute_path_are_absolute_and_start_with_it() {
+        let path = AbsolutePath::try_from(PathBuf::from("/work/repo/src")).unwrap();
+        let ancestors: Vec<_> = path.ancestors().collect();
+        assert_eq!(
+            ancestors
+                .iter()
+                .map(AbsolutePath::as_path)
+                .collect::<Vec<_>>(),
+            ["/work/repo/src", "/work/repo", "/work", "/"].map(Path::new)
+        );
+        for ancestor in ancestors {
+            assert_eq!(
+                AbsolutePath::try_from(ancestor.clone().into_path_buf()),
+                Ok(ancestor)
+            );
         }
     }
 

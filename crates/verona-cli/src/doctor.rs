@@ -31,7 +31,7 @@ use verona_roles::{
     resolve::Resolver,
 };
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
-use verona_types::{ByteSize, ProviderId, error::ErrorChain, escape::Escaped};
+use verona_types::{AbsolutePath, ByteSize, ProviderId, error::ErrorChain, escape::Escaped};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -242,7 +242,7 @@ fn check_settings(report: &mut Report, views: &Views<'_>) {
         layout,
         cwd,
     } = views;
-    check_sandbox(report, host, cwd);
+    check_sandbox(report, host, cwd.as_path());
     let trust = if config.workspace_trusted() {
         "Trusted checkout."
     } else {
@@ -334,7 +334,7 @@ fn probe_catalog(path: &Path) -> io::Result<()> {
     }
 }
 
-fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
+fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &AbsolutePath) {
     // `invalid::check` reports an error.
     let Ok(hooks) = settings::hooks(config, host, cwd) else {
         return;

@@ -6,10 +6,10 @@ use crate::{
     run::profiles,
     settings::{catalog, providers::chat::Clients},
 };
-use std::{collections::BTreeSet, path::Path};
+use std::collections::BTreeSet;
 use verona_config::{load::Config, paths::StorageLayout};
 use verona_instructions::DiscoverError;
-use verona_types::error::ErrorChain;
+use verona_types::{AbsolutePath, error::ErrorChain};
 
 const NAME: &str = "layouts.agent";
 
@@ -20,7 +20,7 @@ const NAME: &str = "layouts.agent";
 /// point here for them. A field's value stays out of the report too.
 pub(super) fn check(
     report: &mut Report,
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     host: &Config,
     claude: bool,

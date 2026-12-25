@@ -1,4 +1,4 @@
-//! Headless prompt execution and streaming output (#118, #1071).
+//! Headless prompt execution and streaming output (#118, #1071, #1455).
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
@@ -14,7 +14,7 @@ use verona_model::id::{
 };
 use verona_protocol::{
     command::{ClientCommand, Command, Control, InputPart},
-    event::{ClientEvent, Durable, Ephemeral, ErrorInfo, ErrorKind, OutputPart, Rejection},
+    event::{ClientEvent, Durable, Ephemeral, ErrorInfo, ErrorKind, Notice, OutputPart, Rejection},
 };
 use verona_types::escape::Escaped;
 
@@ -233,7 +233,7 @@ async fn drive(
     if interrupt.until(submit).await?.is_none() {
         return Ok(Exit::Interrupted);
     }
-    let mut reply = None;
+    let mut shown = Shown::default();
     let done = async {
         let turn = async {
             tokio::select! {
@@ -255,7 +255,7 @@ async fn drive(
                 result = &mut turn => return result,
                 event = stream.next() => {
                     let event = event.context("session stream closed before turn completion")??;
-                    render_event(&event,format,out,&mut reply)?;
+                    render_event(&event,format,out,&mut shown)?;
                 }
             }
         }
@@ -278,13 +278,13 @@ async fn drive(
     };
     drop(handle);
     while let Some(event) = stream.next().await {
-        render_event(&event?, format, out, &mut reply)?;
+        render_event(&event?, format, out, &mut shown)?;
     }
-    let final_text = match reply {
+    let final_text = match shown.reply {
         Some(reply) => reader.offload(move |r| reply.visible_text(r)).await?,
         None => String::new(),
     };
-    render_result(
+    let (exit, error) = render_result(
         session,
         done,
         format,
@@ -292,7 +292,26 @@ async fn drive(
         command_result,
         final_text,
         out,
-    )
+    )?;
+    // The journal keeps a notice with the reason why a budget stopped the
+    // turn, and the turn ends with the same text.
+    if let Some(message) = error
+        && !shown.notices.contains(&message)
+    {
+        show_error(&message);
+    }
+    Ok(exit)
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the result goes to stdout and the run's error to stderr"
+)]
+fn show_error(message: &str) {
+    // A provider or a file can supply part of the message, and nothing here
+    // tells its line breaks from those of Verona, as in the list of an
+    // output schema's violations. So all of them show as `\n` (#1404).
+    eprintln!("verona run: {}", Escaped::line(message));
 }
 
 enum CommandResult {
@@ -331,10 +350,8 @@ fn command_result(reader: &SessionReader) -> Result<CommandResult> {
     Ok(CommandResult::Incomplete)
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "the result goes to stdout and the run's error to stderr"
-)]
+/// Writes the result to standard output. Returns the exit code and the error
+/// of the run, which belongs on standard error.
 fn render_result(
     session: SessionId,
     done: Result<Option<RunOutcome>, ErrorInfo>,
@@ -343,7 +360,7 @@ fn render_result(
     command_result: CommandResult,
     mut final_text: String,
     out: &mut Output<impl Write>,
-) -> Result<Exit> {
+) -> Result<(Exit, Option<String>)> {
     let mut structured_output = None;
     let (exit, status, error) = match done {
         Ok(Some(outcome)) => match outcome.stop {
@@ -404,13 +421,16 @@ fn render_result(
         OutputFormat::Text | OutputFormat::StreamJson => {}
     }
     out.flush()?;
-    if let Some(message) = error {
-        // A provider or a file can supply part of the message, and nothing here
-        // tells its line breaks from those of Verona, as in the list of an
-        // output schema's violations. So all of them show as `\n` (#1404).
-        eprintln!("verona run: {}", Escaped::line(message));
-    }
-    Ok(exit)
+    Ok((exit, error))
+}
+
+/// What the text and JSON formats keep from the events they have seen.
+#[derive(Default)]
+struct Shown {
+    /// The candidate for the final reply.
+    reply: Option<Reply>,
+    /// The notices on standard error.
+    notices: Vec<String>,
 }
 
 /// The only candidate for final output is the latest invocation's reply.
@@ -459,40 +479,51 @@ fn reply_text(output: &[OutputPart]) -> Option<String> {
 }
 
 /// Writes the event as a line of stream JSON. In the other formats it keeps
-/// the candidate for the final reply and shows a live notice to the person.
+/// the candidate for the final reply and shows a notice to the person, whether
+/// it is live or the journal keeps it.
 fn render_event(
     event: &ClientEvent,
     format: OutputFormat,
     out: &mut impl Write,
-    reply: &mut Option<Reply>,
+    shown: &mut Shown,
 ) -> Result<()> {
     if format == OutputFormat::StreamJson {
         write_json(out, event)?;
         out.flush()?;
-    } else if let ClientEvent::Durable(event) = event {
-        match &event.event {
-            Durable::InvocationStarted { .. } => *reply = None,
+        return Ok(());
+    }
+    match event {
+        ClientEvent::Durable(event) => match &event.event {
+            Durable::InvocationStarted { .. } => shown.reply = None,
             Durable::InvocationFinished {
                 invocation, output, ..
             } => {
-                *reply = reply_text(output).map(|text| Reply {
+                shown.reply = reply_text(output).map(|text| Reply {
                     seq: event.seq,
                     id: event.id,
                     invocation: *invocation,
                     text,
                 });
             }
+            Durable::Notice(notice) => show_notice(notice, shown),
             _ => {}
+        },
+        ClientEvent::Ephemeral(event) => {
+            if let Ephemeral::Notice(notice) = &event.event {
+                show_notice(notice, shown);
+            }
         }
-    } else if let ClientEvent::Ephemeral(event) = event
-        && let Ephemeral::Notice(notice) = &event.event
-    {
-        // `eprintln!` would panic in the middle of the turn if nobody reads
-        // standard error any more. The turn does not need the notice.
-        let text = Escaped::line(&notice.text);
-        let _ = writeln!(std::io::stderr(), "verona run: {text}");
+        ClientEvent::Rejected(_) => {}
     }
     Ok(())
+}
+
+fn show_notice(notice: &Notice, shown: &mut Shown) {
+    // `eprintln!` would panic in the middle of the turn if nobody reads
+    // standard error any more. The turn does not need the notice.
+    let text = Escaped::line(&notice.text);
+    let _ = writeln!(std::io::stderr(), "verona run: {text}");
+    shown.notices.push(notice.text.clone());
 }
 
 #[cfg(test)]

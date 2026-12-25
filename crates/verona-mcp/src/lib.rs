@@ -53,7 +53,7 @@ use verona_tools::{
     source::{SourceListing, ToolSource},
     tool::ToolDefinition,
 };
-use verona_types::{HttpEndpoint, MediaType, endpoint::McpServerUrl};
+use verona_types::{EnvVarName, HttpEndpoint, MediaType, endpoint::McpServerUrl};
 
 /// A host-approved MCP endpoint. Program arguments pass directly to the child.
 #[derive(Clone)]
@@ -124,7 +124,7 @@ struct State {
 /// One restartable connection behind Verona's tool-source interface.
 pub struct McpSource {
     endpoint: Endpoint,
-    child_env: BTreeMap<String, String>,
+    child_env: BTreeMap<EnvVarName, String>,
     mode: Lifecycle,
     timeout: Duration,
     legacy: Arc<legacy::LegacyOptions>,
@@ -166,7 +166,7 @@ impl McpSource {
         endpoint: Endpoint,
         mode: Lifecycle,
         timeout: Duration,
-        child_env: BTreeMap<String, String>,
+        child_env: BTreeMap<EnvVarName, String>,
     ) -> Result<Self, ToolError> {
         Self::open(
             endpoint,
@@ -203,7 +203,7 @@ impl McpSource {
         endpoint: Endpoint,
         mode: Lifecycle,
         timeout: Duration,
-        child_env: BTreeMap<String, String>,
+        child_env: BTreeMap<EnvVarName, String>,
         options: legacy::LegacyOptions,
     ) -> Result<Self, ToolError> {
         let (sender, changes) = watch::channel(());

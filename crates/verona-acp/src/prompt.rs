@@ -1,4 +1,4 @@
-//! Prompt turns, streaming notifications, cancellation and permission answers (#287).
+//! Prompt turns, streaming notifications, cancellation and permission answers (#287, #1455).
 use super::wire::Result;
 use super::{Peer, Project, SessionHost, command, engine_error, events::Events, invalid};
 use futures::{Stream, StreamExt};
@@ -172,6 +172,8 @@ impl<H: SessionHost> Project<H> {
         {
             return Ok(json!({"stopReason":super::StopReason::Cancelled}));
         }
+        // How far the feed itself has come. A replay can take `events` ahead.
+        let mut heard = start.after;
         let mut interrupted = false;
         let outcome = self.host.wait_turn(&handle);
         tokio::pin!(outcome);
@@ -194,7 +196,10 @@ impl<H: SessionHost> Project<H> {
                     // Native clients negotiate structured forms. ACP uses the configured fallback.
                     Some(FeedItem::Questions(_)) => {}
                     Some(FeedItem::PreviewGap) => events.pause_previews(),
-                    Some(FeedItem::Event(event)) => self.publish(peer, &handle, &mut events, &event, false).await?,
+                    Some(FeedItem::Event(event)) => {
+                        heard = event.seq().unwrap_or(heard);
+                        self.publish(peer, &handle, &mut events, &event, false).await?;
+                    }
                     Some(FeedItem::Approvals(snapshot)) => {
                         // The engine settled these without the editor, for
                         // example when the approval timed out.
@@ -226,6 +231,25 @@ impl<H: SessionHost> Project<H> {
         // Cancel outstanding dialogs before publishing committed terminal updates.
         drop(answers);
         self.replay(peer, &handle, &mut events, false).await?;
+        // The turn can end before the feed gets to a live notice, and the
+        // replay has none. Follow the feed to the last committed event that a
+        // client sees. Nothing marks the end of what comes after that one, so
+        // a notice there shows only if the loop above got to it.
+        let through = events.after;
+        while heard < through
+            && let Some(item) = feed.next().await
+        {
+            match item.map_err(engine_error)? {
+                FeedItem::Event(event) => {
+                    heard = event.seq().unwrap_or(heard);
+                    self.publish(peer, &handle, &mut events, &event, false)
+                        .await?;
+                }
+                FeedItem::PreviewGap => events.pause_previews(),
+                // The turn asks nothing any more.
+                FeedItem::Approvals(_) | FeedItem::Questions(_) => {}
+            }
+        }
         let finished = self.host.position(&handle).await.map_err(engine_error)?;
         if finished.revision != start.revision {
             super::send_revision(peer, id, finished.revision).await?;
@@ -347,10 +371,16 @@ mod tests {
         time::Duration,
     };
     use tokio::sync::{mpsc, oneshot, watch};
-    use verona_model::id::{IdGen, OperationId, Seq, SequentialIdGen, SessionId};
+    use verona_model::{
+        id::{IdGen, OperationId, Seq, SequentialIdGen, SessionId},
+        refs::Timestamp,
+    };
     use verona_protocol::{
         command::ClientCommand,
-        event::{ErrorInfo, Rejection},
+        event::{
+            ClientEvent, Durable, DurableEvent, Ephemeral, EphemeralEvent, ErrorInfo, Notice,
+            Rejection,
+        },
         wire::{Approvals, Subscription, WireEngine},
     };
 
@@ -380,6 +410,7 @@ mod tests {
     struct Host {
         feed: Mutex<Option<Feed>>,
         end: tokio::sync::Mutex<Option<oneshot::Receiver<()>>>,
+        history: Arc<Mutex<Vec<ClientEvent>>>,
     }
 
     #[async_trait]
@@ -423,7 +454,9 @@ mod tests {
         ) -> std::result::Result<Subscription<Session>, ErrorInfo> {
             Ok(Subscription {
                 active: None,
-                feed: futures::stream::empty().boxed(),
+                feed: futures::stream::iter(self.history.lock().unwrap().clone())
+                    .map(|event| Ok(FeedItem::Event(Box::new(event))))
+                    .boxed(),
             })
         }
 
@@ -448,7 +481,8 @@ mod tests {
         session: SessionId,
         peer: Peer,
         lines: mpsc::UnboundedReceiver<Line>,
-        approvals: mpsc::UnboundedSender<std::result::Result<FeedItem, ErrorInfo>>,
+        feed: mpsc::UnboundedSender<std::result::Result<FeedItem, ErrorInfo>>,
+        history: Arc<Mutex<Vec<ClientEvent>>>,
         submitted: mpsc::UnboundedReceiver<Command>,
         end: Option<oneshot::Sender<()>>,
         turn: tokio::task::JoinHandle<std::result::Result<Value, Value>>,
@@ -461,7 +495,8 @@ mod tests {
         )]
         fn start() -> Self {
             let session = SequentialIdGen::new().next_id::<SessionId>();
-            let (approvals, feed) = mpsc::unbounded_channel();
+            let (sender, feed) = mpsc::unbounded_channel();
+            let history = Arc::default();
             let (end, ended) = oneshot::channel();
             let (submitted, commands) = mpsc::unbounded_channel();
             let handle = Session {
@@ -477,6 +512,7 @@ mod tests {
                         .boxed(),
                     )),
                     end: tokio::sync::Mutex::new(Some(ended)),
+                    history: Arc::clone(&history),
                 }),
                 cwd: PathBuf::new(),
                 initialized: AtomicBool::new(true),
@@ -509,7 +545,8 @@ mod tests {
                 session,
                 peer,
                 lines,
-                approvals,
+                feed: sender,
+                history,
                 submitted: commands,
                 end: Some(end),
                 turn,
@@ -527,7 +564,7 @@ mod tests {
                     suggested_rule: None,
                 })
                 .collect();
-            self.approvals
+            self.feed
                 .send(Ok(FeedItem::Approvals(Approvals {
                     session: self.session,
                     pending,
@@ -628,6 +665,46 @@ mod tests {
         turn.pending(&[]);
         assert_eq!(turn.end().await["stopReason"], "end_turn");
         assert_eq!(turn.rest(), Vec::<Value>::new());
+    }
+
+    #[tokio::test]
+    async fn a_live_notice_behind_the_end_of_the_turn_still_reaches_the_editor() {
+        let mut turn = Harness::start();
+        let ids = SequentialIdGen::new();
+        let live = |text: &str| {
+            let event = Ephemeral::Notice(Notice::warning(text));
+            ClientEvent::from(EphemeralEvent::new(turn.session, event))
+        };
+        let committed = ClientEvent::from(DurableEvent::new(
+            turn.session,
+            Seq::new(3),
+            ids.next_id(),
+            Timestamp::UNIX_EPOCH,
+            Durable::Notice(Notice::warning("Recorded.")),
+        ));
+        let late = [live("Live."), committed.clone(), live("Of the next turn.")];
+        turn.history.lock().unwrap().push(committed);
+        turn.end.take().unwrap().send(()).unwrap();
+        // The recorded notice comes from the journal, so the turn has ended.
+        let mut shown = vec![];
+        while shown.len() < 2 {
+            let update = tokio::time::timeout(Duration::from_secs(5), turn.lines.recv());
+            let frame = update.await.expect("an update").expect("output").frame();
+            shown.push(frame["params"]["update"]["content"]["text"].clone());
+            if shown.len() == 1 {
+                for event in late.clone() {
+                    turn.feed
+                        .send(Ok(FeedItem::Event(Box::new(event))))
+                        .unwrap();
+                }
+            }
+        }
+        assert_eq!(shown, ["Recorded.\n", "Live.\n"]);
+        assert_eq!(
+            (&mut turn.turn).await.unwrap().unwrap()["stopReason"],
+            "end_turn"
+        );
+        assert!(turn.lines.try_recv().is_err());
     }
 
     #[tokio::test]

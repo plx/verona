@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod cassette;
+pub mod checkout;
 pub mod env;
 #[cfg(unix)]
 pub mod executable;

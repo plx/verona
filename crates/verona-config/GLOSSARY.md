@@ -74,4 +74,4 @@ Shared terms and the Types table are in the
   it. `Located` says where a path leads: inside, outside or nowhere.
 - **Project root**: the directory whose `.verona/` holds the project and
   local files (`Loader::project_root`, `crates/verona-config/src/load.rs`).
-  The CLI passes the [config root](../../GLOSSARY.md#paths).
+  It is a `ConfigRoot`, the [config root](../../GLOSSARY.md#paths).

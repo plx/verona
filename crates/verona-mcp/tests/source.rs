@@ -20,6 +20,7 @@ use std::{
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use verona_mcp::{Endpoint, Health, Lifecycle, McpSource};
+use verona_testkit::checkout::config_root;
 use verona_tools::{
     context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
@@ -397,8 +398,15 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
         .unwrap();
         let config = Loader::new().user_file(&user).load().unwrap();
         let secrets = SecretEnvironment::default();
-        let servers =
-            Servers::discover(&config, dir.path(), dir.path(), false, None, &secrets).unwrap();
+        let servers = Servers::discover(
+            &config,
+            &config_root(dir.path()),
+            dir.path(),
+            false,
+            None,
+            &secrets,
+        )
+        .unwrap();
         let mut tools = ToolRegistry::new();
         let error = servers.attach(&mut tools, limit).await.unwrap_err();
         assert_eq!(tools.definitions().len(), 0);

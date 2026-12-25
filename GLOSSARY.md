@@ -434,13 +434,14 @@ Given and resolved paths are `PathBuf` or `&Path`.
   that a file checkpoint stores: plain names only, and no `.git` component in
   any letter case. A stored snapshot is checked the same way when it is read.
 - **Config root and working directory**: the config root is the enclosing git
-  root, or the working directory when there is none (`config_root(cwd)`,
-  `crates/verona-cli/src/settings.rs`). Project configuration and commands are
-  found from the config root, not the working directory; PR #487 fixed a
-  lookup that used the working directory. Agent files and skills are found in
-  each directory from the working directory up to the config root
-  (`SearchPlan`, `crates/verona-instructions/src/discover.rs`). #770 adds
-  `ConfigRoot`.
+  root, or the working directory when there is none. It is a `ConfigRoot`
+  (`crates/verona-types/src/path.rs`), and only
+  `verona_instructions::config_root` makes one. Project configuration,
+  commands, hooks and workspace trust are read from the config root, not the
+  working directory; PR #487 fixed a lookup that used the working directory.
+  Agent files and skills are found in each directory from the working
+  directory up to the config root (`SearchPlan`,
+  `crates/verona-instructions/src/discover.rs`).
 
 ### Front matter
 
@@ -1100,6 +1101,7 @@ by line, so every row keeps this format:
 | Walk over the symbolic links in a path | `LinkWalk` | `crates/verona-types/src/links.rs` |  |  |  |
 | One path that resolving a path passes through | `Hop` | `crates/verona-types/src/links.rs` |  |  |  |
 | Absolute path, as it was written | `AbsolutePath` | `crates/verona-types/src/path.rs` |  | the path itself |  |
+| Config root, the directory that project settings are read from | `ConfigRoot` | `crates/verona-types/src/path.rs` |  | in memory only |  |
 | Lexically normalized path | `NormalizedPath` | `crates/verona-types/src/path.rs` |  |  |  |
 | Markdown file split into YAML front matter and body | `FrontMatter` | `crates/verona-types/src/front_matter.rs` |  |  |  |
 | BLAKE3 digest of a stored object, cached input, file state or complete attachment source | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits, optionally prefixed with `blake3:` by name |  |
@@ -1122,6 +1124,7 @@ by line, so every row keeps this format:
 | Host key for Monty snapshots | `SnapshotKey` | `crates/verona-script/src/monty/snapshot.rs` |  | no `Display` or `Serialize` |  |
 | Secret matching in text and bytes | `Scrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
 | Secret matching across byte chunks | `StreamScrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
+| Name of an environment variable | `EnvVarName` | `crates/verona-types/src/env_var.rs` |  | not empty, with no `=` and no NUL, such as `PATH` |  |
 | Credential header scheme | `CredentialHeader` | `crates/verona-provider/src/http.rs` |  |  |  |
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
 | Hook handler name | `HandlerName` | `crates/verona-hooks/src/handler.rs` |  | any nonblank string, preserved exactly and unique per hook point |  |

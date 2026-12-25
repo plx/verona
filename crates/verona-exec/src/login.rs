@@ -18,7 +18,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verona_credentials::environment::SecretEnvironment;
 use verona_model::id::SessionId;
-use verona_types::{Blake3Digest, Millis};
+use verona_types::{Blake3Digest, EnvVarName, Millis};
 
 pub use failure::{LoginCause, LoginError};
 
@@ -100,7 +100,7 @@ pub enum LoginSnapshot {
         /// BLAKE3 of the capture bound to this session and working directory.
         digest: LoginCaptureDigest,
         /// Toolchain variable names present in the capture.
-        names: Vec<String>,
+        names: Vec<EnvVarName>,
     },
     /// The probe exceeded the host's time limit.
     TimedOut,
@@ -233,48 +233,52 @@ fn bind_capture(
     bytes: &[u8],
     secrets: &SecretEnvironment,
 ) -> Result<(LoginSnapshot, Variables), LoginError> {
-    let variables = decode(bytes, secrets).ok_or(LoginError::OtherVariables)?;
-    let names = variables
+    let captured = decode(bytes, secrets).ok_or(LoginError::OtherVariables)?;
+    let names = captured
         .iter()
         .filter(|(_, value)| value.is_some())
-        .map(|(key, _)| key.to_string_lossy().into_owned())
+        .map(|&(name, _)| name.clone())
+        .collect();
+    let variables = captured
+        .into_iter()
+        .map(|(name, value)| (name.as_str().into(), value))
         .collect();
     Ok((LoginSnapshot::Captured { digest, names }, variables))
 }
 
 const LIMIT: usize = 128 * 1024;
 const MARKER: &[u8] = b"\0verona-login-v1\0";
-const PATHS: &[&str] = &[
-    "PATH",
-    "CARGO_HOME",
-    "RUSTUP_HOME",
-    "GOPATH",
-    "GOROOT",
-    "JAVA_HOME",
-    "VIRTUAL_ENV",
-    "CONDA_PREFIX",
-    "PYENV_ROOT",
-    "NVM_BIN",
-    "NVM_DIR",
-    "PNPM_HOME",
-    "GEM_HOME",
-    "GEM_PATH",
-    "SDKMAN_DIR",
-    "MISE_DATA_DIR",
+const PATHS: &[EnvVarName] = &[
+    EnvVarName::from_static("PATH"),
+    EnvVarName::from_static("CARGO_HOME"),
+    EnvVarName::from_static("RUSTUP_HOME"),
+    EnvVarName::from_static("GOPATH"),
+    EnvVarName::from_static("GOROOT"),
+    EnvVarName::from_static("JAVA_HOME"),
+    EnvVarName::from_static("VIRTUAL_ENV"),
+    EnvVarName::from_static("CONDA_PREFIX"),
+    EnvVarName::from_static("PYENV_ROOT"),
+    EnvVarName::from_static("NVM_BIN"),
+    EnvVarName::from_static("NVM_DIR"),
+    EnvVarName::from_static("PNPM_HOME"),
+    EnvVarName::from_static("GEM_HOME"),
+    EnvVarName::from_static("GEM_PATH"),
+    EnvVarName::from_static("SDKMAN_DIR"),
+    EnvVarName::from_static("MISE_DATA_DIR"),
 ];
-const STARTUP: &[&str] = &[
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "LANG",
-    "LC_ALL",
-    "TERM",
-    "TMPDIR",
-    "ZDOTDIR",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_DATA_HOME",
+const STARTUP: &[EnvVarName] = &[
+    EnvVarName::from_static("HOME"),
+    EnvVarName::from_static("USER"),
+    EnvVarName::from_static("LOGNAME"),
+    EnvVarName::from_static("SHELL"),
+    EnvVarName::from_static("LANG"),
+    EnvVarName::from_static("LC_ALL"),
+    EnvVarName::from_static("TERM"),
+    EnvVarName::from_static("TMPDIR"),
+    EnvVarName::from_static("ZDOTDIR"),
+    EnvVarName::from_static("XDG_CONFIG_HOME"),
+    EnvVarName::from_static("XDG_CACHE_HOME"),
+    EnvVarName::from_static("XDG_DATA_HOME"),
 ];
 
 #[expect(
@@ -294,7 +298,7 @@ async fn probe(
 ",
     );
     for name in PATHS {
-        if !secrets.names().any(|secret| secret == *name) {
+        if !secrets.contains(name) {
             let _ = writeln!(
                 inner,
                 r#"printf '%s\000' '{name}' "${{{name}+x}}" "${{{name}-}}""#
@@ -320,11 +324,11 @@ async fn probe(
     // Copies these parent variables into the probe's cleared environment as
     // they are. Verona does not interpret them, so they do not come from the
     // host's environment snapshot.
-    for &name in STARTUP.iter().chain(PATHS) {
-        if !secrets.names().any(|secret| secret == name)
+    for name in STARTUP.iter().chain(PATHS) {
+        if !secrets.contains(name)
             && let Some(value) = std::env::var_os(name)
         {
-            spec = spec.env(name, value);
+            spec = spec.env(name.as_str(), value);
         }
     }
     if settings.mise {
@@ -358,14 +362,16 @@ async fn probe(
         .ok_or(LoginError::InvalidOutput)
 }
 
-fn decode(payload: &[u8], secrets: &SecretEnvironment) -> Option<Variables> {
+type Captured = Vec<(&'static EnvVarName, Option<OsString>)>;
+
+fn decode(payload: &[u8], secrets: &SecretEnvironment) -> Option<Captured> {
     let mut fields = payload.split(|byte| *byte == 0);
     let mut variables = Vec::new();
-    for &name in PATHS {
-        if secrets.names().any(|secret| secret == name) {
+    for name in PATHS {
+        if secrets.contains(name) {
             continue;
         }
-        if fields.next()? != name.as_bytes() {
+        if fields.next()? != name.as_str().as_bytes() {
             return None;
         }
         let present = fields.next()?;
@@ -375,11 +381,11 @@ fn decode(payload: &[u8], secrets: &SecretEnvironment) -> Option<Variables> {
             b"" if bytes.is_empty() => None,
             _ => return None,
         };
-        variables.push((OsString::from(name), value));
+        variables.push((name, value));
     }
-    let valid_path = variables
-        .iter()
-        .any(|(key, value)| key == "PATH" && value.as_ref().is_some_and(|p| !p.is_empty()));
+    let valid_path = variables.iter().any(|(name, value)| {
+        name.as_str() == "PATH" && value.as_ref().is_some_and(|p| !p.is_empty())
+    });
     (valid_path && fields.eq([b"end".as_slice(), b""])).then_some(variables)
 }
 

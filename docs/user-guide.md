@@ -197,7 +197,7 @@ An engine host can report a workspace change with `SessionHandle::notify(Notice:
 
 The default text output prints the final model reply. If standard output is a terminal, Verona shows [control characters](#text-that-could-control-your-terminal) in the reply as escapes. A file or a pipe gets the reply's original bytes. JSON output includes the session ID, status, final text and any turn error. If a turn stops during compaction or after a local tool call without a final answer, the text is empty. A refusal or partial reply to you can still appear when the turn fails. Check the exit code or JSON status.
 
-Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs go to standard error or the file selected by `--log-file`. Command errors still go to standard error. In the text and JSON formats, so does a notice about the run, such as [why login capture failed](configuration.md#find-out-why-login-capture-failed).
+Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs go to standard error or the file selected by `--log-file`. Command errors still go to standard error. In the text and JSON formats, so does each notice for you, in a line that starts with `verona run:`. Examples are [why login capture failed](configuration.md#find-out-why-login-capture-failed) and the warning that a [budget](#set-spending-and-time-limits) is nearly used up. Verona prints a notice once, when it comes. Resuming a session does not print the earlier ones again. In stream JSON a notice is an event of type `notice` on standard output instead.
 
 To require JSON, pass a self-contained JSON Schema file. Relative paths resolve from the run's working directory. For example, save this contract as `count.schema.json`.
 
@@ -339,7 +339,7 @@ Each detached child starts with the tighter of its session limits and the parent
 
 Tokens include input, output and cache usage. Cost uses each contributing session's frozen catalog prices and is measured in whole millionths of a US dollar. Each dispatched model invocation counts once, including a fallback that uses a different model. Elapsed time begins when the session is created or a scope is defined and includes idle time.
 
-The engine records a warning at 80% of each limit, rounded down. Time warnings arrive during a running request or tool. Token and cost checks use the provider's reported usage, so a single response can cross the limit in one step. If a required price or token count is unknown, the engine stops before spending more. A budget stop cancels pending tool calls, records the reason in the session transcript, and returns `budget_limit` in headless JSON with exit code 1.
+The engine records a warning at 80% of each limit, rounded down. `verona run` prints it on standard error, and in an ACP editor it is a message in the conversation. Time warnings arrive during a running request or tool. Token and cost checks use the provider's reported usage, so a single response can cross the limit in one step. If a required price or token count is unknown, the engine stops before spending more. A budget stop cancels pending tool calls, records the reason in the session transcript, and returns `budget_limit` in headless JSON with exit code 1.
 
 ## Activate an installed skill
 
@@ -1232,7 +1232,7 @@ A Zed custom agent entry for one checkout can look like this. Replace both examp
 }
 ```
 
-The adapter accepts ACP v1 text, images and resource links. An image whose `mimeType` is not a valid media type, such as `png`, is rejected as invalid parameters. A `file` resource link is attached by its literal path, so a file named `notes#L12` (which a link spells `notes%23L12`) is attached whole rather than read as a line selection. An `#L` fragment on the link selects lines instead, as editors such as Zed write a selection: `file:///w/src/main.rs#L10:20`, `#L10-20` and `#L10-L20` attach lines 10 through 20, and `#L10` attaches line 10 alone. Lines count from 1, and the selection is attached like `--attach 'src/main.rs#L10-L20'`. A fragment that starts with `L` and a digit but is not such a range, such as `#L0` or `#L20:10`, fails the prompt rather than attaching the whole file. Any other fragment is ignored and the whole file is attached. Other resource links, such as HTTP(S) URLs, are read like an `--attach` value. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
+The adapter accepts ACP v1 text, images and resource links. An image whose `mimeType` is not a valid media type, such as `png`, is rejected as invalid parameters. A `file` resource link is attached by its literal path, so a file named `notes#L12` (which a link spells `notes%23L12`) is attached whole rather than read as a line selection. An `#L` fragment on the link selects lines instead, as editors such as Zed write a selection: `file:///w/src/main.rs#L10:20`, `#L10-20` and `#L10-L20` attach lines 10 through 20, and `#L10` attaches line 10 alone. Lines count from 1, and the selection is attached like `--attach 'src/main.rs#L10-L20'`. A fragment that starts with `L` and a digit but is not such a range, such as `#L0` or `#L20:10`, fails the prompt rather than attaching the whole file. Any other fragment is ignored and the whole file is attached. Other resource links, such as HTTP(S) URLs, are read like an `--attach` value. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes, context revision IDs and notices, such as a budget warning or [why login capture failed](configuration.md#find-out-why-login-capture-failed), appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
 
 When context pressure triggers compaction, the handoff stays in the recorded invocation history. The editor shows the conversation without the internal summary, both during the turn and when you reopen the session.
 
@@ -1552,8 +1552,9 @@ because the next host could get the headers, which often hold a key, and
 the trace data. A URL that redirects, for example from `http://` to
 `https://`, fails every export.
 
-When an export fails, Verona logs the warning `traces are not reaching
-the OpenTelemetry collector`. Its `failure` field gives the reason:
+When an export fails, or the collector rejects some of its spans, Verona
+logs the warning `traces are not reaching the OpenTelemetry collector`. Its
+`failure` field gives the reason:
 
 | `failure` | Meaning |
 | --- | --- |
@@ -1561,6 +1562,7 @@ the OpenTelemetry collector`. Its `failure` field gives the reason:
 | `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
 | `timed out` | The collector did not answer within two seconds. |
 | `HTTP status 401`, or another number | The collector answered with this status. A 401 or 403 often means a wrong key, and a 3xx is a redirect. |
+| `spans rejected` | The collector took the export but rejected some of its spans. The collector's own log may say why. |
 | `request failed` | Any other failure, such as a connection that closed early. |
 
 If `HTTP_PROXY`, `HTTPS_PROXY` or another proxy setting applies to the
@@ -1570,16 +1572,21 @@ reach the collector.
 
 `failed_exports` counts the failed exports since Verona started exporting.
 The spans in a failed export are lost. An export that a retry saves is not
-a failed one. The warning leaves out the URL, the headers and the
-collector's answer.
+a failed one. `rejected_spans` counts the spans that the collector rejected
+in the exports that it took, also since Verona started exporting. The warning
+leaves out the URL, the headers and the text of the collector's answer.
 
-The warning comes back at most once every ten minutes while exports fail.
-If an export succeeds after a warning, Verona logs `traces are reaching the
-OpenTelemetry collector again` at the `info` level, which the CLI shows
-only with `-v` or `--log-level info`. The outage can return within those ten
-minutes without a new warning. These messages go only to the
-[local log](#read-local-session-traces), never to the collector.
+The warning comes back at most once every ten minutes while exports fail or
+spans are rejected. If all the spans of an export arrive after a warning,
+Verona logs `traces are reaching the OpenTelemetry collector again` at the
+`info` level, which the CLI shows only with `-v` or `--log-level info`. The
+outage can return within those ten minutes without a new warning. These
+messages go only to the [local log](#read-local-session-traces), never to
+the collector.
 A failed export does not fail the run or change its output on stdout.
+
+If spans end faster than they can be sent, the SDK's queue can fill up, and
+the SDK then drops new spans. Verona does not report this.
 
 The flag also applies to a session writer started by `sessions resume` or
 `serve`. Offline inspection never exports. Restarting a writer begins a

@@ -29,8 +29,11 @@
 use crate::rules::{Exception, Finding};
 use crate::scan::Facts;
 
-/// The constructors of `tokio::runtime::Builder`.
-pub(crate) const CONSTRUCTORS: &[&str] = &["new_current_thread", "new_multi_thread"];
+/// Whether a written path names a constructor of `tokio::runtime::Builder`.
+pub(crate) fn reserves(path: &str) -> bool {
+    let last = path.rsplit("::").next();
+    last.is_some_and(|last| ["new_current_thread", "new_multi_thread"].contains(&last))
+}
 
 pub(crate) fn check(facts: &Facts, out: &mut Vec<Finding>) {
     for builder in &facts.runtime_builders {

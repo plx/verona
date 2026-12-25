@@ -42,7 +42,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use verona_types::layout::GIT_MARKER;
+use verona_types::{AbsolutePath, ConfigRoot, layout::GIT_MARKER};
 
 use crate::imports::InstructionSettings;
 use crate::layouts::{CLAUDE_PROJECT_FILES, HarnessHomes};
@@ -291,13 +291,29 @@ impl SearchPlan {
     }
 }
 
-/// Finds the closest ancestor of `dir` (inclusive) that holds a `.git`
-/// entry, either a directory or a worktree's `.git` file.
+/// The config root for a session that works in `cwd`: the closest of `cwd` and
+/// the directories above it that holds a `.git` entry, or `cwd` itself when
+/// none does.
+///
+/// It reads `cwd` as it is spelled and resolves no link, so pass a canonical
+/// path.
 #[must_use]
-pub fn find_git_root(dir: &Path) -> Option<PathBuf> {
+pub fn config_root(cwd: &AbsolutePath) -> ConfigRoot {
+    let git = cwd.ancestors().find(|dir| is_git_root(dir.as_path()));
+    ConfigRoot::new(git.unwrap_or_else(|| cwd.clone()))
+}
+
+/// Finds the closest ancestor of `dir` (inclusive) that is a git root.
+fn find_git_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
-        .find(|dir| std::fs::symlink_metadata(dir.join(GIT_MARKER)).is_ok())
+        .find(|dir| is_git_root(dir))
         .map(Path::to_path_buf)
+}
+
+/// Whether `dir` holds a `.git` entry, either a directory or a worktree's
+/// `.git` file.
+fn is_git_root(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(GIT_MARKER)).is_ok()
 }
 
 /// Resolves a path that must exist.

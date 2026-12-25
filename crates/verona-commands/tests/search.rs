@@ -12,6 +12,7 @@ use verona_commands::{
     discover::{self, Cause, LocatedAgent, MAX_ENTRIES, MAX_LEVELS, Origin, Problem},
 };
 use verona_config::paths::StorageLayout;
+use verona_testkit::checkout::config_root;
 
 /// A temporary directory and its canonical path.
 fn root() -> (TempDir, PathBuf) {
@@ -36,7 +37,7 @@ fn write(path: PathBuf, text: &str) -> PathBuf {
 
 fn find(project: &Path, personal: Option<&Path>) -> Report<LocatedAgent> {
     discover_agents(
-        project,
+        &config_root(project),
         &[project.to_owned()],
         personal,
         &Sources::default(),
@@ -88,7 +89,11 @@ fn verona_agents_come_from_the_directory_itself() {
     let agents = project.join(".verona/agents");
     let top = write(agents.join("top.md"), text);
     write(agents.join("sub/below.md"), text);
-    let found = discover::discover_agents(&layout, &project, std::slice::from_ref(&project));
+    let found = discover::discover_agents(
+        &layout,
+        &config_root(&project),
+        std::slice::from_ref(&project),
+    );
     assert!(found.problems.is_empty(), "{:?}", found.problems);
     let found: Vec<_> = found.agents.into_iter().map(|a| a.path).collect();
     assert_eq!(found, [top]);
@@ -206,7 +211,7 @@ fn the_files_of_a_home_directory_that_is_the_project_are_found_once() {
     };
     assert_eq!(problem.path, bad);
 
-    let commands = discover_commands(&home, Some(&personal), &Sources::default());
+    let commands = discover_commands(&config_root(&home), Some(&personal), &Sources::default());
     let found: Vec<_> = commands.definitions.iter().map(|c| &c.path).collect();
     assert_eq!(found, [&command]);
 }
@@ -234,12 +239,17 @@ fn a_file_with_several_links_is_one_agent_unless_the_path_names_it() {
         }
     }
     let directories = [nested.clone(), project.clone()];
-    let report = discover_agents(&project, &directories, None, &Sources::default());
+    let report = discover_agents(
+        &config_root(&project),
+        &directories,
+        None,
+        &Sources::default(),
+    );
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     assert_eq!(paths(&report), [nested.join(".claude/agents/a.md")]);
     assert_eq!(report.warnings.len(), 1);
 
-    let found = discover::discover_agents(&layout, &project, &directories);
+    let found = discover::discover_agents(&layout, &config_root(&project), &directories);
     assert!(found.problems.is_empty(), "{:?}", found.problems);
     let found: Vec<_> = found.agents.into_iter().map(|a| a.path).collect();
     let expected = ["a.md", "b.md"].map(|name| nested.join(".verona/agents").join(name));

@@ -16,6 +16,7 @@ use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
 use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
 use verona_roles::prefs::ParamValue;
 use verona_roles::resolve::{ModelInfo, Resolver};
+use verona_testkit::checkout::config_root;
 use verona_types::{BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use fixture::{scratch, write};
@@ -66,7 +67,7 @@ fn loader(dir: &Path) -> Loader {
     Loader::new()
         .defaults(builtin())
         .user_file(dir.join("user.toml"))
-        .project_root(dir)
+        .project_root(&config_root(dir))
 }
 
 #[expect(
@@ -514,7 +515,7 @@ fn shipped_defaults_load_cleanly() {
     let dir = tmp.path();
     let config = Loader::new()
         .defaults(builtin_table().expect("built-in data parses"))
-        .project_root(dir)
+        .project_root(&config_root(dir))
         .load()
         .expect("config loads");
     let roles = load_roles(&config).expect("built-in roles load");

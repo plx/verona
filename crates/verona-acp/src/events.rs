@@ -1,4 +1,4 @@
-//! Converts client-visible Verona events to ACP v1 session updates (#287, #701).
+//! Converts client-visible Verona events to ACP v1 session updates (#287, #701, #1455).
 
 use serde_json::{Value, json};
 use std::{
@@ -10,7 +10,7 @@ use verona_model::id::{InvocationId, OperationId, Seq};
 use verona_protocol::{
     command::InputPart,
     event::{
-        ClientEvent, Durable, Ephemeral, ErrorInfo, OutputPart, Rendering, ToolCallStatus,
+        ClientEvent, Durable, Ephemeral, ErrorInfo, Notice, OutputPart, Rendering, ToolCallStatus,
         ToolContent, ToolOutput,
     },
 };
@@ -68,7 +68,10 @@ impl Events {
                 self.after = frame.seq;
                 self.durable(&frame.event, cwd, history)
             }
-            ClientEvent::Ephemeral(frame) if !self.previews_paused => match &frame.event {
+            ClientEvent::Ephemeral(frame) => match &frame.event {
+                // No committed output repeats a live notice, so it shows after
+                // a gap too.
+                Ephemeral::Notice(live) => vec![notice(live)],
                 Ephemeral::TextDelta {
                     invocation,
                     index,
@@ -78,22 +81,24 @@ impl Events {
                     invocation,
                     index,
                     part: OutputPart::Text { text },
-                } if !text.is_empty() && !self.silent.contains(invocation) => {
+                } if !self.previews_paused
+                    && !text.is_empty()
+                    && !self.silent.contains(invocation) =>
+                {
                     self.preview
                         .entry((*invocation, *index))
                         .or_default()
                         .push_str(text);
                     vec![assistant(text)]
                 }
-                // ACP previews only assistant text. Any other live update,
-                // including a new kind, shows nothing until it is committed.
+                // ACP previews only assistant text, and none after a gap. Any
+                // other live update, including a new kind, shows nothing until
+                // it is committed.
                 _ => vec![],
             },
-            // Frames already published, previews after a gap, and rejections,
-            // which ACP reads from the submit result, send nothing.
-            ClientEvent::Durable(_) | ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => {
-                vec![]
-            }
+            // Frames already published, and rejections, which ACP reads from
+            // the submit result, send nothing.
+            ClientEvent::Durable(_) | ClientEvent::Rejected(_) => vec![],
         })
     }
 
@@ -203,7 +208,7 @@ impl Events {
                     "Closed scope {scope} (attempt {attempt}, {disposition:?}){details}\n"
                 ))]
             }
-            Durable::Notice(notice) => vec![assistant(&format!("{}\n", notice.text))],
+            Durable::Notice(recorded) => vec![notice(recorded)],
             // Other committed events, including a new kind, send no update.
             _ => vec![],
         }
@@ -244,6 +249,11 @@ pub(super) fn assistant(text: &str) -> Value {
 /// names a call of its own.
 pub(super) fn tool_call(approval: &ApprovalId) -> ApprovalId {
     OperationId::of_approval(approval).map_or_else(|| approval.clone(), ApprovalId::from)
+}
+
+/// A notice for the person, in one form whether the journal keeps it or not.
+fn notice(notice: &Notice) -> Value {
+    assistant(&format!("{}\n", notice.text))
 }
 
 pub(super) fn tool_kind(name: &str) -> &'static str {
@@ -475,6 +485,36 @@ mod tests {
             assert_eq!(asked["toolCallId"], operation.to_string());
             assert_eq!(events.pending(second), None);
         }
+    }
+
+    #[test]
+    fn a_live_notice_looks_like_a_recorded_one_and_shows_after_a_gap() {
+        let ids = SequentialIdGen::new();
+        let session = ids.next_id();
+        let cwd = Path::new("/project");
+        let mut events = Events::default();
+        let mut show = |event: &ClientEvent| {
+            block_on(events.map(event, cwd, false, async |_, _, _| {
+                panic!("a notice belongs to no invocation")
+            }))
+            .unwrap()
+        };
+        let recorded = show(&ClientEvent::Durable(DurableEvent::new(
+            session,
+            Seq::new(1),
+            ids.next_id(),
+            Timestamp::UNIX_EPOCH,
+            Durable::Notice(Notice::warning("Look at this.")),
+        )));
+        let live = ClientEvent::Ephemeral(EphemeralEvent::new(
+            session,
+            Ephemeral::Notice(Notice::warning("Look at this.")),
+        ));
+        assert_eq!(show(&live), recorded);
+        assert_eq!(text(recorded.clone()), "Look at this.\n");
+        events.pause_previews();
+        let shown = block_on(events.map(&live, cwd, false, async |_, _, _| Ok(false)));
+        assert_eq!(shown, Ok(recorded));
     }
 
     #[test]
