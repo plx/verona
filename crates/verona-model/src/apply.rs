@@ -2000,7 +2000,7 @@ mod tests {
                 Payload::OperationCancelled(e)
                 | Payload::OperationFailed(e)
                 | Payload::OperationCompleted(e) => e.operation_id,
-                _ => unreachable!(),
+                _ => panic!("the cases have no other event"),
             };
             assert_eq!(
                 state.apply(&typed(next, refused)),

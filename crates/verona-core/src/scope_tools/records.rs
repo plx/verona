@@ -73,7 +73,13 @@ impl ScopeCall<'_> {
                 ));
                 ToolResult::text(message)
             }
-            _ => unreachable!("lifecycle changes have their own decision"),
+            #[expect(
+                clippy::unreachable,
+                reason = "the callers check `Command::changes_context` first, which is true for each of these"
+            )]
+            Command::Enter | Command::Finish | Command::Retry | Command::Raise => {
+                unreachable!("lifecycle changes have their own decision")
+            }
         };
         Ok(ScopeAction {
             result,

@@ -79,6 +79,10 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
     let layout = StorageLayout::from_env()?;
     let (config, host) = settings::load(&cwd, &layout, &args.overrides)?;
     match &args.view {
+        #[expect(
+            clippy::unreachable,
+            reason = "this function returns for `Watch` before it loads the settings"
+        )]
         View::Watch => unreachable!("watch runs against an ongoing loader"),
         View::Show => {
             if args.json {

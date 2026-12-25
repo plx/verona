@@ -473,10 +473,10 @@ impl Client {
             .map_err(ClientError::Diagnostics)
     }
 
-    async fn settle<T>(
+    async fn settle<T: Send>(
         &self,
         quiet: Duration,
-        ready: impl Fn(&Activity) -> Option<T>,
+        ready: impl Fn(&Activity) -> Option<T> + Send + Sync,
     ) -> Result<T, ClientError> {
         let mut events = self.activity.subscribe();
         #[expect(

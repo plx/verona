@@ -158,6 +158,10 @@ impl ScopeCall<'_> {
                 RetryPlacement::AtHead,
                 self.group.map(|g| (self.call.id.clone(), g)),
             ),
+            #[expect(
+                clippy::unreachable,
+                reason = "`decide` checks the arguments first, and the tool's schema allows only these three"
+            )]
             _ => unreachable!("schema checks retry placement"),
         };
         let id = s.next_id();

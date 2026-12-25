@@ -406,7 +406,7 @@ async fn service_failures_are_classified_once_without_leaking_signed_requests() 
             }
             400 => assert!(matches!(failure, ProviderError::ContextTooLong(_))),
             503 => assert!(matches!(failure, ProviderError::Overloaded { .. })),
-            _ => unreachable!(),
+            _ => panic!("the cases have no other HTTP status"),
         }
     }
 }

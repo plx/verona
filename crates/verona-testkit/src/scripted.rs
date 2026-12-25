@@ -1013,6 +1013,10 @@ impl ScriptedProvider {
     /// If a recorded body is not a canonical request, which happens only
     /// when the request was lowered by another adapter.
     #[must_use]
+    #[expect(
+        clippy::panic,
+        reason = "a test that mixes adapters must fail, as the documentation says"
+    )]
     pub fn canonical_requests(&self) -> Vec<CanonicalRequest> {
         self.lock()
             .requests
@@ -1267,6 +1271,10 @@ pub async fn collect(mut stream: ProviderStream) -> Result<DecodedResponse, Prov
     let mut accumulator = ResponseAccumulator::new();
     while let Some(event) = stream.next().await {
         let event = event?;
+        #[expect(
+            clippy::panic,
+            reason = "a stream that breaks the event contract must fail the test, as the documentation says"
+        )]
         if let Err(error) = accumulator.apply(&event) {
             panic!("the stream broke the event contract at {event:?}: {error}");
         }

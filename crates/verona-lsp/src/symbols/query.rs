@@ -99,6 +99,10 @@ pub(super) async fn run(
             Ok(json!({"edits":edits}))
         }
         Operation::CodeActions => actions(client, scope, &uri, range).await,
+        #[expect(
+            clippy::unreachable,
+            reason = "the first match of this function returns for each of these"
+        )]
         Operation::DocumentSymbols | Operation::WorkspaceSymbols | Operation::Formatting => {
             unreachable!("position-free request")
         }

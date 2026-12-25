@@ -99,6 +99,10 @@ fn accepted(
     super::cost::record(session, session.state(), &mut transition)?;
     let mut events = Vec::new();
     if mode == ApprovalMode::Manual {
+        #[expect(
+            clippy::unreachable,
+            reason = "`ScopeCall::decide`, the only caller, builds the transition with an embedded decision"
+        )]
         let Some(LifecycleDecision::Embedded { proposal, verdict }) = transition.decision.take()
         else {
             unreachable!("the validated scope command has an embedded decision");
@@ -208,6 +212,10 @@ impl ScopeCall<'_> {
             Command::Rewind => ProposalKind::Rewind,
             Command::Fold => ProposalKind::Fold,
             Command::Raise => ProposalKind::Raise,
+            #[expect(
+                clippy::unreachable,
+                reason = "no note or export passes `Command::changes_context`, which the callers check first"
+            )]
             Command::Note | Command::Export => unreachable!("records are handled directly"),
         };
         let proposal = Proposal {
@@ -380,7 +388,15 @@ impl ScopeCall<'_> {
                 }
                 self.open(s, at, author, Some(prior), decision)
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "no note or export passes `Command::changes_context`, which the callers check first"
+            )]
             Command::Note | Command::Export => unreachable!("records are handled directly"),
+            #[expect(
+                clippy::unreachable,
+                reason = "`decide` hands a raise to `ScopeCall::raise` before it calls this"
+            )]
             Command::Raise => unreachable!("raises use a signal resolution"),
             Command::Retry => self.retry(s, at, top, decision),
             Command::Rewind | Command::Fold => self.cut(s, at, author, decision),

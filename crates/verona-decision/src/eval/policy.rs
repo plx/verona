@@ -65,6 +65,10 @@ impl Cutoffs {
 const fn initial(value: f64) -> Threshold {
     match Threshold::new(value) {
         Ok(threshold) => threshold,
+        #[expect(
+            clippy::panic,
+            reason = "only a constant calls this, so this is a compile error"
+        )]
         Err(_) => panic!("an initial cutoff is between 0 and 1"),
     }
 }

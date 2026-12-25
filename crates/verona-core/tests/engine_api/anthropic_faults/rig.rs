@@ -1,10 +1,9 @@
 //! One session, the server that answers it, and the clocks. Owned by #537.
 
-use std::cell::Cell;
 use std::pin::pin;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, OnceLock};
 
 use tokio::{task::yield_now, time::Instant};
 use verona_core::r#loop::AgentLoop;
@@ -113,7 +112,7 @@ pub(super) const COOLDOWN: Duration = Duration::from_secs(120);
 /// the whole case, and also notices a case that is stuck.
 pub(super) struct Time {
     start: Instant,
-    moved: Cell<Duration>,
+    moved: Mutex<Duration>,
     stuck: Arc<AtomicBool>,
     /// Ends the blocking task on drop, also after a failed check.
     _open: mpsc::Sender<()>,
@@ -131,7 +130,7 @@ impl Time {
         });
         Self {
             start: Instant::now(),
-            moved: Cell::default(),
+            moved: Mutex::default(),
             stuck,
             _open: open,
         }
@@ -139,7 +138,7 @@ impl Time {
 
     /// Moves the clock, and lets everything that waited for it run.
     pub(super) async fn advance(&self, by: Duration) {
-        self.moved.set(self.moved.get() + by);
+        *self.moved.lock().expect("no task panicked") += by;
         tokio::time::advance(by).await;
         for _ in 0..16 {
             yield_now().await;
@@ -155,14 +154,18 @@ impl Time {
         yield_now().await;
     }
 
-    pub(super) async fn until(&self, what: &str, done: impl Fn() -> bool) {
+    pub(super) async fn until(&self, what: &str, done: impl Fn() -> bool + Send) {
         while !done() {
             self.step(what).await;
         }
     }
 
     /// Waits for `done`, while the other tasks run.
-    pub(super) async fn finish<T>(&self, what: &str, done: impl Future<Output = T>) -> T {
+    pub(super) async fn finish<T: Send>(
+        &self,
+        what: &str,
+        done: impl Future<Output = T> + Send,
+    ) -> T {
         let mut done = pin!(done);
         loop {
             tokio::select! {
@@ -176,7 +179,7 @@ impl Time {
     pub(super) fn assert_only_moved_here(&self) {
         assert_eq!(
             self.start.elapsed(),
-            self.moved.get(),
+            *self.moved.lock().expect("no task panicked"),
             "the clock moved by itself"
         );
     }

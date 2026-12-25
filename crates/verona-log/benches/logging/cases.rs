@@ -52,6 +52,10 @@ impl Visit for Fields {
         self.0 += 1;
     }
 
+    #[expect(
+        clippy::panic,
+        reason = "a field of another kind makes the measurement wrong, so it stops the benchmark"
+    )]
     fn record_debug(&mut self, field: &Field, _: &dyn fmt::Debug) {
         panic!("unexpected debug representation for {field}");
     }

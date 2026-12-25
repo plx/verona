@@ -744,7 +744,7 @@ mod tests {
             let name = format!("{failure:?}");
             let error = ProviderError::from_http(
                 failure,
-                |_| unreachable!("no response was rejected"),
+                |_| panic!("no response was rejected"),
                 |_| "the call failed",
             );
             assert_eq!(error.kind(), kind, "{name}");
@@ -758,8 +758,8 @@ mod tests {
         let refused = RateLimitError::WaitExpired(after);
         let error = ProviderError::from_http(
             HttpError::Admission(refused.clone()),
-            |_| unreachable!("nothing was sent"),
-            |_| -> String { unreachable!("local admission has its own message") },
+            |_| panic!("nothing was sent"),
+            |_| -> String { panic!("local admission has its own message") },
         );
         assert_eq!(error, ProviderError::Admission(refused));
     }
@@ -780,7 +780,7 @@ mod tests {
                 assert_eq!(response.body, "private");
                 ProviderError::ContextTooLong(ErrorDetail::new("refined"))
             },
-            |_| -> String { unreachable!("the status mapping writes the message") },
+            |_| -> String { panic!("the status mapping writes the message") },
         );
         assert_eq!(
             error,

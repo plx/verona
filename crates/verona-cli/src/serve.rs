@@ -177,7 +177,7 @@ struct Failure<E> {
     error: E,
 }
 
-impl<T: Clone + Send + 'static, E: Clone> BuildCell<T, E> {
+impl<T: Clone + Send + Sync + 'static, E: Clone + Send> BuildCell<T, E> {
     fn new() -> Self {
         Self {
             value: RwLock::new(None),
@@ -201,13 +201,13 @@ impl<T: Clone + Send + 'static, E: Clone> BuildCell<T, E> {
     /// cancelled, the next waiting caller runs `build` itself.
     async fn get_or_build<S, B>(
         &self,
-        suits: impl Fn(T) -> S,
-        applies: impl Fn(&E) -> bool,
-        build: impl FnOnce(Option<T>) -> B,
+        suits: impl Fn(T) -> S + Send + Sync,
+        applies: impl Fn(&E) -> bool + Send + Sync,
+        build: impl FnOnce(Option<T>) -> B + Send,
     ) -> Result<T, E>
     where
-        S: Future<Output = bool>,
-        B: Future<Output = Result<T, E>>,
+        S: Future<Output = bool> + Send,
+        B: Future<Output = Result<T, E>> + Send,
     {
         let seen = self.failures.load(Ordering::Acquire);
         if let Some(value) = self.get()
@@ -402,11 +402,11 @@ mod tests {
     };
     use tokio::sync::watch;
 
-    impl<T: Clone + Send + 'static, E: Clone> BuildCell<T, E> {
+    impl<T: Clone + Send + Sync + 'static, E: Clone + Send> BuildCell<T, E> {
         /// For callers that every value and every error suits.
-        async fn any<F: Future<Output = Result<T, E>>>(
+        async fn any<F: Future<Output = Result<T, E>> + Send>(
             &self,
-            build: impl FnOnce() -> F,
+            build: impl FnOnce() -> F + Send,
         ) -> Result<T, E> {
             self.get_or_build(|_| std::future::ready(true), |_| true, |_| build())
                 .await

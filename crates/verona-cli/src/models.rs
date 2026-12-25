@@ -275,6 +275,10 @@ fn discover(
         write_json_pretty(out, &json!({"profile":server,"models":models}))?;
     } else {
         for model in models {
+            #[expect(
+                clippy::use_debug,
+                reason = "the ID is a server's text, and `Debug` quotes and escapes it"
+            )]
             match (model.context_window, model.suggested_output_limit) {
                 (Some(window), Some(limit)) => writeln!(
                     out,

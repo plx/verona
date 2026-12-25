@@ -1,4 +1,5 @@
 allow-unwrap-in-tests = true
+allow-panic-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
 # Tests may print; print_stdout and print_stderr cover the rest.

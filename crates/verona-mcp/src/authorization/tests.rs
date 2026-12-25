@@ -404,7 +404,7 @@ async fn concurrent_challenges_reuse_only_a_grant_with_all_required_scopes() {
         let issuer = issuer("https://resource.example/mcp", expected_requests).await;
         let host = Host::new(&issuer.uri(), resource);
         let Endpoint::AuthorizedHttp(endpoint) = host.endpoint(browser(Arc::default())) else {
-            unreachable!("authorized endpoint fixture")
+            panic!("authorized endpoint fixture")
         };
         let both_in_flight = Barrier::new(2);
         let first_replayed = Notify::new();

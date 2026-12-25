@@ -640,6 +640,10 @@ impl LayerData {
             if !entry.is_table() {
                 *entry = Value::Table(Table::new());
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "the lines above replace an entry that is not a table"
+            )]
             let Value::Table(next) = entry else {
                 unreachable!("the entry was made a table above")
             };

@@ -536,11 +536,14 @@ impl<Id> Observation<Id> {
     /// Run any decision backend against explicit questions and retain only
     /// validated, typed evidence. The caller owns deadlines and correlation.
     pub async fn query(
-        id: &(impl ToOwned<Owned = Id> + ?Sized),
+        id: &(impl ToOwned<Owned = Id> + ?Sized + Sync),
         backend: &dyn DecisionBackend,
         state: &DecisionState,
         questions: &[DecisionQuestion],
-    ) -> Self {
+    ) -> Self
+    where
+        Id: Send,
+    {
         let start = Instant::now();
         let mut result = Self::empty(id.to_owned(), Status::Answered);
         match backend.answer(state, questions).await {

@@ -148,6 +148,20 @@ fn bedrock_requests_are_compared_per_model_and_beta_flags() {
             ],
         ]
     );
+    let text = fixture.output(&["cache"]);
+    let rows: Vec<_> = text.lines().filter(|line| !line.starts_with(' ')).collect();
+    assert_eq!(
+        rows,
+        [
+            format!("{first} NoKnownPrefix   read 0   created 5000"),
+            format!("{other} NoKnownPrefix   read 0   created 5000"),
+            format!("{missed} ExpectedMiss   read 0   created 0"),
+            format!("{beta} NoKnownPrefix   read 0   created 0"),
+        ]
+    );
+    let text = fixture.output(&["invocation", &first]);
+    let heading = format!("Invocation {first} (Responded)");
+    assert_eq!(text.lines().next(), Some(heading.as_str()));
 }
 
 #[test]

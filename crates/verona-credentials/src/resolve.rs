@@ -782,6 +782,10 @@ fn run_helper(
     };
 
     if !output.status.success() {
+        #[expect(
+            clippy::collection_is_never_read,
+            reason = "wipes the helper's output, which can hold the key"
+        )]
         let mut stdout = output.stdout;
         stdout.zeroize();
         return Err(CredentialError::HelperFailed {
@@ -792,6 +796,10 @@ fn run_helper(
     }
 
     String::from_utf8(output.stdout).map_err(|err| {
+        #[expect(
+            clippy::collection_is_never_read,
+            reason = "wipes the helper's output, which can hold the key"
+        )]
         let mut bytes = err.into_bytes();
         bytes.zeroize();
         CredentialError::HelperOutput {

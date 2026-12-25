@@ -1445,7 +1445,9 @@ mod tests {
                 ClientEvent::Durable(event) => {
                     event.with_command(ClientCommandId::new("cmd-1")).into()
                 }
-                ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => unreachable!(),
+                ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => {
+                    panic!("`durable` gives a durable event")
+                }
             },
             ids.durable(
                 2,

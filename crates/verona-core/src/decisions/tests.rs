@@ -372,7 +372,7 @@ async fn shadow_action_is_frozen_before_approval_and_never_used() {
     assert_eq!(request.subject, original);
     let completed = work.run(&CancellationToken::new()).await.unwrap();
     let Subject::Tool { call, .. } = &mut subject else {
-        unreachable!()
+        panic!("the subject is a tool call")
     };
     call.arguments["path"] = json!("changed.txt");
     let result = completed.commit(&mut s, &subject).unwrap();

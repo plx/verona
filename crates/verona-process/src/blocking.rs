@@ -72,6 +72,10 @@ impl fmt::Display for RunError {
             Self::Io(_) => f.write_str(
                 "failed to wait for the command, end its process tree or read its output",
             ),
+            #[expect(
+                clippy::use_debug,
+                reason = "`Debug` is the only text form of a `Duration`"
+            )]
             Self::TimedOut { timeout, .. } => write!(f, "the command timed out after {timeout:?}"),
         }
     }

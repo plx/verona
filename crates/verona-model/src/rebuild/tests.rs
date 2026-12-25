@@ -223,7 +223,7 @@ fn only_the_handled_message_may_leave_an_open_session_anchor() {
     let LifecycleDecision::Embedded { proposal, verdict } =
         s.accept(ProposalKind::Disposition, None)
     else {
-        unreachable!()
+        panic!("the decision is embedded")
     };
     let proposal_id = proposal.id;
     s.commit(Payload::ProposalRecorded(*proposal)).unwrap();
