@@ -31,7 +31,7 @@ pub(super) fn check(
     host: &Config,
 ) -> anyhow::Result<()> {
     let settings = settings::instruction_settings(config, host)?;
-    super::agents::check(report, cwd, layout, settings.sources.claude)?;
+    super::agents::check(report, cwd, layout, host, settings.sources.claude)?;
     let claude = settings::claude_execution(config, host)?;
     let homes = settings::harness_homes();
     let loader = settings::instruction_loader(cwd, layout, settings, homes.clone());

@@ -3,7 +3,7 @@
 use crate::{
     args::{self, LoggingArgs, RunArgs},
     runtime::blocking,
-    settings,
+    settings::{self, catalog::LoadError},
 };
 use anyhow::{Context, Result};
 use std::{
@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
-use verona_catalog::{model::Catalog, refresh::CatalogCache};
+use verona_catalog::model::Catalog;
 use verona_checkpoint::git::InspectError;
 use verona_commands::agent::ModelPin;
 use verona_config::{
@@ -310,12 +310,14 @@ impl Checkout {
         // resumed session, because they start with the current configuration
         // (#1266). The engine gives the resumed session itself the catalog
         // that it recorded.
-        let loaded = CatalogCache::new(self.layout.cache_dir()).load()?;
-        let refreshable = loaded.has_saved();
-        let catalog = chat.catalog(loaded.catalog)?;
-        let aliases = super::profiles::aliases(&catalog);
-        let providers =
-            settings::providers::HeadlessProviders::load(&self.host, catalog, refreshable, &chat)?;
+        let current = settings::catalog::load(&self.layout, &chat);
+        let current = match self.launch {
+            Launch::Headless => current.map_err(LoadError::with_file)?,
+            // A client gets this error, so it has no path.
+            Launch::Server => current?,
+        };
+        let aliases = super::profiles::aliases(&current.catalog);
+        let providers = settings::providers::HeadlessProviders::load(&self.host, current, &chat)?;
         Ok(Loaded {
             checkout: self,
             paths,

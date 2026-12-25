@@ -28,7 +28,15 @@ use verona_store::{
 use verona_telemetry::usage::UsageReport;
 use verona_types::escape::Escaped;
 
-use crate::{inspect::reading, output::write_json};
+use crate::{
+    inspect::reading,
+    output::write_json,
+    settings::{
+        self,
+        catalog::{self, LoadError},
+        providers::chat::Clients,
+    },
+};
 
 #[derive(Debug, Args)]
 pub(crate) struct UsageArgs {
@@ -51,7 +59,12 @@ pub(crate) struct UsageArgs {
 
 pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
     let layout = StorageLayout::from_env()?;
-    let catalog = verona_catalog::snapshot::bundled()?;
+    let cwd = args.cwd.as_deref().unwrap_or(Path::new("."));
+    let mut current = CurrentCatalog {
+        layout: &layout,
+        cwd,
+        loaded: None,
+    };
     let mut report = UsageReport::default();
     if args.all {
         let root = layout.project_data_root();
@@ -73,14 +86,14 @@ pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
         }
         projects.sort();
         for (id, path) in projects {
-            add_project(&mut report, &catalog, &id, &path, None)?;
+            add_project(&mut report, &mut current, &id, &path, None)?;
         }
     } else {
-        let identity = ProjectIdentity::resolve(args.cwd.as_deref().unwrap_or(Path::new(".")))?;
+        let identity = ProjectIdentity::resolve(cwd)?;
         let project = layout.project_data(&identity)?;
         add_project(
             &mut report,
-            &catalog,
+            &mut current,
             project.id(),
             project.dir(),
             args.session,
@@ -94,9 +107,34 @@ pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+/// The catalog that a new session uses, which prices a session from before
+/// sessions recorded theirs. It is loaded for the first such session, so that
+/// the report does not need valid settings otherwise.
+struct CurrentCatalog<'a> {
+    layout: &'a StorageLayout,
+    cwd: &'a Path,
+    loaded: Option<Catalog>,
+}
+
+impl CurrentCatalog<'_> {
+    fn get(&mut self) -> Result<&Catalog> {
+        let catalog = if let Some(catalog) = self.loaded.take() {
+            catalog
+        } else {
+            let cwd = settings::working_directory(Some(self.cwd))?;
+            let (_, host) = settings::load(&cwd, self.layout, &[])?;
+            let chat = Clients::load(&host)?;
+            catalog::load(self.layout, &chat)
+                .map_err(LoadError::with_file)?
+                .catalog
+        };
+        Ok(self.loaded.insert(catalog))
+    }
+}
+
 fn add_project(
     report: &mut UsageReport,
-    catalog: &Catalog,
+    current: &mut CurrentCatalog<'_>,
     project: &str,
     path: &Path,
     selected: Option<SessionId>,
@@ -140,7 +178,7 @@ fn add_project(
             };
             &last_catalog.insert(cached).1
         } else {
-            catalog
+            current.get()?
         };
         report.add_session(project, id, &usage, prices)?;
     }

@@ -12,10 +12,7 @@ use serde::{Deserialize, Serialize};
 use verona_config::lock::FileLock;
 use verona_model::id::{IdGen, ObjectRef, SessionId, SystemIdGen};
 use verona_provider::http::{BodyError, HttpClient, HttpError};
-use verona_types::{
-    BilledTokens,
-    time::{Clock, SystemClock, Timestamp},
-};
+use verona_types::time::{Clock, SystemClock, Timestamp};
 
 use crate::{
     model::{Catalog, CatalogError, Model},
@@ -413,13 +410,9 @@ fn validate(bytes: &[u8]) -> Result<Catalog, RefreshError> {
     // Some upstream chat placeholders advertise zero context or output
     // tokens. They cannot serve a role yet. Keep the usable models from
     // the same feed, and reject an entirely unusable replacement.
-    let usable = |m: &Model| {
-        m.context_window > BilledTokens::ZERO
-            && m.output_limit > BilledTokens::ZERO
-            && m.output_limit <= m.context_window
-    };
-    if catalog.models().any(|m| !usable(m)) {
-        let available = Catalog::new(None, catalog.models().filter(|m| usable(m)).cloned())?;
+    if catalog.models().any(|m| !m.has_usable_limits()) {
+        let usable = catalog.models().filter(|m| m.has_usable_limits());
+        let available = Catalog::new(None, usable.cloned())?;
         if available.is_empty() {
             return Err(CatalogError::Shape("no models with usable token limits".into()).into());
         }

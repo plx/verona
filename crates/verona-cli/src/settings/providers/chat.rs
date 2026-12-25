@@ -6,7 +6,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use verona_catalog::model::{Catalog, Features, Modalities, Model, ModelKind, ModelStatus};
+use verona_catalog::model::{
+    Catalog, CatalogError, Features, Modalities, Model, ModelKind, ModelStatus,
+};
 use verona_config::{layer::Source, load::Config, schema::CHAT_COMPLETIONS};
 use verona_provider_compat::chat::{
     ChatClient,
@@ -60,6 +62,8 @@ fn setting(host: &Config, name: &str, path: &[&str]) -> String {
     }
 }
 
+/// The default has no deployment.
+#[derive(Default)]
 pub(crate) struct Clients {
     entries: BTreeMap<String, (Arc<ChatClient>, Auth)>,
     models: Vec<Model>,
@@ -167,9 +171,10 @@ impl Clients {
         matches!(self.entries.get(name), Some((_, Auth::None)))
     }
 
-    // A host declaration wins for that provider and model only. This runs
-    // before a new session freezes its catalog, never on a saved snapshot.
-    pub(crate) fn catalog(&self, catalog: Catalog) -> Result<Catalog> {
+    // A host declaration wins for that provider and model only, and the user's
+    // overrides then change either. This runs before a new session freezes its
+    // catalog, never on a saved snapshot.
+    pub(in crate::settings) fn catalog(&self, catalog: Catalog) -> Result<Catalog, CatalogError> {
         if self.models.is_empty() {
             return Ok(catalog);
         }
@@ -179,9 +184,9 @@ impl Clients {
                 .iter()
                 .any(|over| over.provider == m.provider && over.id == m.id)
         });
-        Ok(Catalog::new(
+        Catalog::new(
             catalog.snapshot_date().map(str::to_owned),
             keep.chain(self.models.iter()).cloned(),
-        )?)
+        )
     }
 }

@@ -152,7 +152,7 @@ verona doctor
 verona doctor -C ./example --json
 ```
 
-Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
+Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The `catalog.overrides` check lists what [your `models.json`](configuration.md#your-changes-to-the-model-catalog) changes. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
 
 Doctor also reads each setting that a session reads when it starts. A setting that stops a session fails a check, which names the key and where it is set, and leaves out the value:
 
@@ -220,7 +220,7 @@ Choose another configured role with `--role`, override its model with `--model`,
 If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. If that provider's [data policy](roles.md#data-retention) rules out the model, the run stops with that reason and no other provider gets the request. In every other case the refusal says which of these applies:
 
 - You passed a provider and an id that the catalog has together. The error gives the id to pass alone.
-- The catalog does not know the model. `verona models refresh` may add it.
+- The catalog does not know the model. `verona models refresh` may add it, unless your [`models.json`](configuration.md#your-changes-to-the-model-catalog) removes it.
 - Providers outside the order have the model. The error names those that Verona has a transport for.
 - Verona has no transport for any provider that has the model. A refreshed catalog lists many such providers.
 
@@ -551,7 +551,7 @@ A Claude Code agent file can have a `model` field. Verona reads the [values that
 | `inherit` | The model of its parent. |
 | No `model` field | The model of the [`child` role](roles.md#built-in-roles). |
 
-**Short names.** Verona looks for the newest model in [the model catalog in use](roles.md#which-catalog-is-in-use) and compares the release dates. So a name can mean another model after `verona models refresh` or an upgrade. A family that the catalog gains gets a name in the same way. To stay on one version, write its full ID. Claude Code differs here: if the parent runs on an older model of the family, it uses that one for the child. Verona still uses the newest.
+**Short names.** Verona looks for the newest model in [the model catalog in use](roles.md#which-catalog-is-in-use) and compares the release dates. So a name can mean another model after `verona models refresh` or an upgrade. A family that the catalog gains gets a name in the same way. An [alias](configuration.md#your-changes-to-the-model-catalog) that you give an Anthropic model is a short name too, and wins over the family. To stay on one version, write its full ID. Claude Code differs here: if the parent runs on an older model of the family, it uses that one for the child. Verona still uses the newest.
 
 **`inherit` or no field.** With `inherit` the child runs on the provider and the model that asked for it, even if that is not a Claude model. If a child starts another child, the first child is the parent. The child takes only the model from its parent. Claude Code also gives it the effort level that you picked for the session, and Verona does not. Without the field, Claude Code also uses the parent's model, but Verona uses the `child` role. By default that role has a mid-sized model, so the child of a session on Claude Opus 5.6 runs on Claude Sonnet 5.6. Write `model: inherit` to keep the parent's model.
 
@@ -1637,7 +1637,7 @@ verona usage --all --json
 verona usage -C ./example --session ses_00000000000070008000000000000000
 ```
 
-The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses each session’s frozen catalog prices (the bundled snapshot for older sessions without a recorded version) and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.
+The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses each session’s frozen catalog prices (those of [the catalog in use](roles.md#which-catalog-is-in-use) for older sessions without a recorded version) and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.
 
 
 ## Session task list

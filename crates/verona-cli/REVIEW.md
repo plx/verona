@@ -20,6 +20,13 @@ settings, and what it runs and serves.
   one accepted and one rejected setting through `config validate --json` and
   the same offline reader used at startup, or explain exactly what needs a
   running session. Keep private values out of the diagnostic.
+- A command that needs the catalog of a new session gets it from
+  `settings::catalog::load` (`src/settings/catalog.rs`), which puts the host's
+  `chat_completions` models and the user's `models.json` on the saved or the
+  bundled one. No other code calls `CatalogCache::load`, or the commands
+  disagree. No setting names that file. `LoadError` has no path in its message,
+  because a client of `verona serve` can get it. A command adds the path with
+  `LoadError::with_file`. ([tests](tests/run/model_overrides.rs), #1391)
 - One `SecretList`, shared by `process_logging` (`src/run/setup.rs`),
   scrubs the log sinks and tool output (`SchedulerConfig::secrets`). A new
   credential source the CLI resolves, such as a helper, a variable or a

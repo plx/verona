@@ -548,7 +548,7 @@ fn each_view_says_which_catalog_it_uses_and_why_it_passed_over_a_saved_one() {
             let report: Value = serde_json::from_slice(&out.stdout).expect("single JSON result");
             assert_eq!(
                 report["catalog"],
-                serde_json::json!({"source": source, "passed_over": passed_over}),
+                serde_json::json!({"source": source, "passed_over": passed_over, "overrides": null}),
                 "{view:?}"
             );
         }

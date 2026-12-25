@@ -54,11 +54,11 @@ fn the_closest_file_of_one_kind_wins_and_any_verona_file_beats_a_claude_one() {
 
 #[test]
 fn a_short_name_gives_the_same_pin_as_a_full_id_and_an_override_file_can_choose_it() {
-    use verona_catalog::overrides::{Overrides, bundled_with_overrides};
+    use verona_catalog::{overrides::Overrides, snapshot::bundled};
     let pin = |overrides: &str, name: &str| {
         let overrides = Overrides::from_json(overrides).unwrap();
         let sources = Sources {
-            models: aliases(&bundled_with_overrides(&overrides).unwrap()),
+            models: aliases(&overrides.apply(&bundled().unwrap()).unwrap().catalog),
             ..Sources::default()
         };
         let text = format!("---\nname: a\ndescription: Test.\nmodel: {name}\n---\nWork.");

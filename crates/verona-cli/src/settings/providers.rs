@@ -32,7 +32,7 @@ use verona_types::{
     escape::Escaped,
 };
 
-use super::catalog::refresh_advice;
+use super::catalog::{Current, Missing};
 
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,9 +209,15 @@ pub(crate) enum SelectModelError {
     #[error("`--model` takes the id alone: pass `{id}` instead of `{model}`")]
     WithProvider { id: ModelId, model: ModelId },
     /// The catalog does not have the model under any provider.
-    #[error("the model catalog does not know `{model}`; `verona models refresh` may add it")]
+    #[error("the model catalog does not know `{model}`; {}", if *.removed {
+        "the user's models.json removes it"
+    } else {
+        "`verona models refresh` may add it"
+    })]
     UnknownModel {
         model: ModelId,
+        /// Whether the user's override file removes it.
+        removed: bool,
         /// Set when every provider is unavailable, whatever the model.
         #[source]
         unavailable: Option<Box<Refused>>,
@@ -256,7 +262,7 @@ pub(crate) enum SelectModelError {
     Unserved {
         /// Why each provider was skipped.
         reasons: Unserved,
-        /// From [`refresh_advice`].
+        /// From [`Missing::advice`].
         advice: Option<&'static str>,
     },
     /// The role definitions cannot be resolved for any provider, or a
@@ -283,21 +289,16 @@ pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     catalog: Arc<Catalog>,
-    /// Whether a refresh may add a model to `catalog`, for [`refresh_advice`].
-    pub(crate) refreshable: bool,
+    /// Why `catalog` can lack a model.
+    pub(crate) missing: Missing,
 }
 
 impl HeadlessProviders {
-    /// `catalog` is the one that new sessions use, and `refreshable` is its
-    /// [`Loaded::has_saved`].
-    ///
-    /// [`Loaded::has_saved`]: verona_catalog::refresh::Loaded::has_saved
-    pub(crate) fn load(
-        host: &Config,
-        catalog: Catalog,
-        refreshable: bool,
-        chat: &chat::Clients,
-    ) -> Result<Self> {
+    /// `current` has the catalog that new sessions use.
+    pub(crate) fn load(host: &Config, current: Current, chat: &chat::Clients) -> Result<Self> {
+        let Current {
+            catalog, missing, ..
+        } = current;
         let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
         let secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
@@ -349,7 +350,7 @@ impl HeadlessProviders {
             registry,
             secret_env,
             catalog: shared,
-            refreshable,
+            missing,
         })
     }
 
@@ -359,7 +360,7 @@ impl HeadlessProviders {
         let mut providers = self.clone();
         providers.registry.set_catalog(Arc::clone(&catalog));
         providers.catalog = catalog;
-        providers.refreshable = false;
+        providers.missing = Missing::default();
         providers
     }
 
@@ -419,7 +420,7 @@ impl HeadlessProviders {
             SelectModelError::NoPriority { role: role.clone() }
         } else {
             SelectModelError::Unserved {
-                advice: refresh_advice(self.refreshable, reasons.reasons()),
+                advice: self.missing.advice(reasons.reasons()),
                 reasons,
             }
         })
@@ -512,7 +513,11 @@ impl HeadlessProviders {
             // gateways whose own model ids have this form.
             SelectModelError::WithProvider { id, model }
         } else if holders.is_empty() {
-            SelectModelError::UnknownModel { model, unavailable }
+            SelectModelError::UnknownModel {
+                removed: self.missing.removed(&model),
+                model,
+                unavailable,
+            }
         } else {
             SelectModelError::NoTransport { model, unavailable }
         })
