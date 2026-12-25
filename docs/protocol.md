@@ -144,7 +144,7 @@ Editors can launch `verona serve --acp` for ACP v1 over stdio. The agent impleme
 
 Run `just acp-conformance` to exercise the production binary from the pinned official Rust SDK client. The client builds in its own Cargo workspace so its JSON serialization features cannot change Verona’s recorded provider requests or generated bindings.
 
-ACP resolves prompt attachments without blocking requests for other sessions. Cancelling while an attachment is still downloading discards the pending message. If a live subscriber falls behind, the editor fills the rest of the turn from committed output. A live notice that such a gap swallowed is lost, because no committed output has it.
+ACP resolves prompt attachments without blocking requests for other sessions. Cancelling while an attachment is still downloading discards the pending message. If a live subscriber falls behind, the editor fills the rest of the turn from committed output. A live notice that such a gap swallowed is lost, because no committed output has it. A turn that fails right after a live notice, before it commits anything else that the editor sees, can lose the notice too.
 
 ## Structured questions
 

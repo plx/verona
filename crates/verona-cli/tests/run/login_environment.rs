@@ -1,7 +1,8 @@
 //! Isolated login shells and tool managers through the real CLI (#176).
 
 use super::{
-    Fixture, Mock, MockServer, ResponseTemplate, SessionId, method, response, response_with,
+    Fixture, Mock, MockServer, ResponseTemplate, SessionId, method, notices::told, response,
+    response_with,
 };
 use serde_json::{Value, json};
 use std::{
@@ -84,15 +85,7 @@ async fn run_and_tell(f: &Fixture, url: &str) -> (SessionId, Vec<String>) {
         .expect("session field")
         .parse()
         .expect("session ID");
-    (id, told(&stderr))
-}
-
-/// The lines of standard error that are not from the log.
-pub(super) fn told(stderr: &str) -> Vec<String> {
-    let lines = stderr
-        .lines()
-        .filter_map(|l| l.strip_prefix("verona run: "));
-    lines.map(str::to_owned).collect()
+    (id, told(stderr.as_bytes()))
 }
 
 pub(super) fn no_paths(reason: &str) -> Vec<String> {
@@ -111,7 +104,7 @@ async fn resume(f: &Fixture, url: &str, id: SessionId) -> Vec<String> {
         "--json",
     ]))
     .await;
-    told(&stderr)
+    told(stderr.as_bytes())
 }
 
 fn store(f: &Fixture) -> ProjectStore {
@@ -386,7 +379,7 @@ async fn stream_json_has_the_reason_as_an_event_and_not_on_standard_error() {
     execute(command(&f, url, "trust").arg("--yes")).await;
     let args = ["--output-format", "stream-json", "Try it."];
     let (stdout, stderr) = execute(command(&f, url, "run").args(args)).await;
-    assert_eq!(told(&stderr), [""; 0]);
+    assert_eq!(told(stderr.as_bytes()), [""; 0]);
     let notices: Vec<Value> = String::from_utf8(stdout)
         .expect("UTF-8 on standard output")
         .lines()

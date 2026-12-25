@@ -1,9 +1,9 @@
 //! `verona run` shows the notices that the journal keeps (#1455).
 use super::*;
 
-/// What the command says on standard error, without the log.
-fn told(output: &Output) -> Vec<String> {
-    String::from_utf8_lossy(&output.stderr)
+/// The lines of standard error that are not from the log.
+pub(super) fn told(stderr: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stderr)
         .lines()
         .filter_map(|line| line.strip_prefix("verona run: "))
         .map(str::to_owned)
@@ -41,7 +41,7 @@ async fn a_recorded_notice_is_on_standard_error_once_and_not_again_after_a_resum
     let fixture = limited();
     let first = fixture.run(&server.uri(), "json").await;
     assert!(first.status.success(), "{first:?}");
-    assert_eq!(told(&first), [WARNING]);
+    assert_eq!(told(&first.stderr), [WARNING]);
     let result: Value = serde_json::from_slice(&first.stdout).expect("one JSON result");
     assert_eq!(result["text"], "Hello.");
     assert_eq!(result["error"], Value::Null);
@@ -54,7 +54,7 @@ async fn a_recorded_notice_is_on_standard_error_once_and_not_again_after_a_resum
         resume.args(["resume", session, "--prompt", "Again.", "--json"]);
         let resumed = resume.output().await.expect("resume the session");
         assert_eq!(resumed.status.code(), Some(1), "{resumed:?}");
-        assert_eq!(told(&resumed), [STOP]);
+        assert_eq!(told(&resumed.stderr), [STOP]);
         let result: Value = serde_json::from_slice(&resumed.stdout).expect("one JSON result");
         assert_eq!(result["error"], STOP);
         let sent = server.received_requests().await.expect("requests");
@@ -66,11 +66,11 @@ async fn a_recorded_notice_is_on_standard_error_once_and_not_again_after_a_resum
 async fn standard_output_has_a_recorded_notice_only_as_an_event_of_stream_json() {
     let server = provider().await;
     let text = limited().run(&server.uri(), "text").await;
-    assert_eq!(told(&text), [WARNING]);
+    assert_eq!(told(&text.stderr), [WARNING]);
     assert_eq!(String::from_utf8_lossy(&text.stdout).trim_end(), "Hello.");
 
     let stream = limited().run(&server.uri(), "stream-json").await;
-    assert_eq!(told(&stream), [""; 0]);
+    assert_eq!(told(&stream.stderr), [""; 0]);
     let notices: Vec<Value> = String::from_utf8(stream.stdout)
         .expect("UTF-8 on standard output")
         .lines()
@@ -80,4 +80,28 @@ async fn standard_output_has_a_recorded_notice_only_as_an_event_of_stream_json()
         .collect();
     let warning = json!({"type": "notice", "level": "warning", "text": WARNING});
     assert_eq!(notices, [warning]);
+}
+
+#[tokio::test]
+async fn a_recorded_notice_does_not_end_the_run_if_nobody_reads_standard_error() {
+    let server = provider().await;
+    let fixture = limited();
+    let finish = async |command: &mut Command| {
+        let (reader, stderr) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let child = command.stderr(stderr).spawn().expect("launch CLI");
+        let output = child.wait_with_output().await.expect("wait for CLI");
+        let result: Value = serde_json::from_slice(&output.stdout).expect("one JSON result");
+        (output.status.code(), result)
+    };
+    let mut run = fixture.subcommand(&server.uri(), "run");
+    let (code, first) = finish(run.args(["--output-format", "json", "Hello?"])).await;
+    assert_eq!((code, &first["status"]), (Some(0), &json!("completed")));
+
+    // The notice about the stop is the run's error too.
+    let session = first["session"].as_str().expect("session ID");
+    let mut resume = fixture.subcommand(&server.uri(), "sessions");
+    resume.args(["resume", session, "--prompt", "Again.", "--json"]);
+    let (code, resumed) = finish(&mut resume).await;
+    assert_eq!((code, &resumed["error"]), (Some(1), &json!(STOP)));
 }

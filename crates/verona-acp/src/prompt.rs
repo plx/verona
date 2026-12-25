@@ -232,7 +232,9 @@ impl<H: SessionHost> Project<H> {
         drop(answers);
         self.replay(peer, &handle, &mut events, false).await?;
         // The turn can end before the feed gets to a live notice, and the
-        // replay has none. Follow the feed to the last committed event.
+        // replay has none. Follow the feed to the last committed event that a
+        // client sees. Nothing marks the end of what comes after that one, so
+        // a notice there shows only if the loop above got to it.
         let through = events.after;
         while heard < through
             && let Some(item) = feed.next().await
