@@ -1,6 +1,6 @@
 //! A server resumes a session on what the session recorded, also while no
 //! provider can serve a new one (#1283, #1337). It also says why it cannot
-//! read one (#1347, #1400).
+//! read one (#1347, #1400), or anything else in the project (#1443).
 
 use super::{
     BufReader, Child, ChildStdin, ChildStdout, Client, DEADLINE, Fixture, Mock, MockServer,
@@ -15,7 +15,7 @@ use std::{
 };
 use verona_catalog::snapshot::{SNAPSHOT_CHANGED, SNAPSHOT_JSON};
 use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
-use verona_store::journal::Journal;
+use verona_store::{journal::Journal, layout::catalog_file};
 use wiremock::matchers::path;
 
 /// The model of `main`, which the current catalog lacks.
@@ -456,6 +456,52 @@ async fn a_turn_names_a_missing_key_file_without_its_path() {
     assert!(error.contains("/fixture-home/ada/openai-key"), "{error}");
 }
 
+/// The engine is not built if it cannot serve `main` or the session to resume.
+/// That error comes from the server and not from the engine (#1443).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_open_names_a_key_file_and_a_helper_without_their_paths() {
+    let project = Project::new().await;
+    let pinned = project.record(&["--model", GPT]).await;
+    let order = "providers.priority.global=['openai', 'google']";
+    let unpinned = project.record(&["-c", order]).await;
+    let keys = "credentials.openai.file = '/fixture-home/ada/openai-key'\n\
+                credentials.google.helper = ['/fixture-home/ada/google-key']\n";
+    project.configure("['google', 'openai']", keys);
+
+    let file = "openai: unavailable (cannot read the key file for provider `openai`: entity not \
+                found)";
+    let override_file = "on openai cannot serve it: unavailable (cannot read the key file for \
+                         provider `openai`: entity not found)";
+    let helper = "google: unavailable (cannot run helper `google-key` for provider `google`: \
+                  entity not found)";
+    let mut server = project.serve().await;
+    let started = server.start().await;
+    let resumed = server.resume(&unpinned).await;
+    let overridden = server.resume(&pinned).await;
+    for (reply, reasons) in [
+        (&started, &[file, helper][..]),
+        (&resumed, &[file, helper]),
+        (&overridden, &[override_file]),
+    ] {
+        let message = refused(reply, "internal");
+        for reason in reasons {
+            assert!(message.contains(reason), "{message}");
+        }
+        assert!(!message.contains("ada"), "{message}");
+    }
+    server.stop().await;
+
+    // The person at the command line reads which file it is.
+    let url = project.server.uri();
+    for session in [&pinned, &unpinned] {
+        let mut resume = project.fixture.subcommand(&url, "sessions");
+        resume.args(["resume", session, "--prompt", "Again."]);
+        let output = resume.output().await.expect("resume");
+        let error = String::from_utf8(output.stderr).expect("UTF-8");
+        assert!(error.contains("/fixture-home/ada/openai-key"), "{error}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_and_a_command_name_a_failed_credential_helper_without_its_output() {
     let project = Project::new().await;
@@ -556,6 +602,12 @@ async fn refuses_unreadable_sessions(
     }
 }
 
+fn mkfifo(path: &Path) -> std::io::Result<()> {
+    let made = std::process::Command::new("mkfifo").arg(path).status()?;
+    assert!(made.success(), "mkfifo failed");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_hears_why_a_session_cannot_be_read() {
     let project = Project::new().await;
@@ -581,14 +633,7 @@ async fn a_client_hears_why_a_session_cannot_be_read() {
             "unable to open database file",
         ),
         // SQLite would wait for a writer before it opens a named pipe.
-        (
-            place(&|path| {
-                let made = std::process::Command::new("mkfifo").arg(path).status()?;
-                assert!(made.success(), "mkfifo failed");
-                Ok(())
-            }),
-            "unable to open database file",
-        ),
+        (place(&mkfifo), "unable to open database file"),
         // The system cannot say what is behind a link to itself.
         (
             place(&|path| symlink(path, path)),
@@ -612,5 +657,49 @@ async fn a_client_hears_why_a_session_cannot_be_read() {
     let mut server = project.serve().await;
     refuses_unreadable_sessions(&mut server, &unfinished, &unreadable).await;
     assert_eq!(opened(&server.resume(&session).await), session);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_hears_why_the_project_cannot_be_opened() {
+    let project = Project::new().await;
+    let session = project.record(&[]).await;
+    let store = project_store(&project.fixture);
+    let [catalog, sessions] = [catalog_file(store.dir()), store.sessions_dir()];
+    drop(store);
+
+    // The system opens a named pipe for reading and writing, for root too, so
+    // the store has to refuse it.
+    std::fs::remove_file(&catalog).expect("remove the catalog");
+    mkfifo(&catalog).expect("make a pipe");
+    let reason = "SQLite error in the catalog: Error code 14: unable to open database file";
+    let mut server = project.serve().await;
+    let started = server.start().await;
+    assert_eq!(refused(&started, "internal"), reason);
+    let resumed = server.resume(&session).await;
+    assert_eq!(refused(&resumed, "internal"), reason);
+    // Without a model for `main`, the server reads the session before it
+    // builds an engine.
+    project.catalog(false);
+    project.configure("['anthropic', 'google']", "");
+    let resumed = server.resume(&session).await;
+    assert_eq!(refused(&resumed, "internal"), reason);
+    project.catalog(true);
+    std::fs::remove_file(&catalog).expect("remove the pipe");
+    assert_eq!(opened(&server.resume(&session).await), session);
+
+    // A start looks for its command in the other sessions. A file in the place
+    // of their directory stops root too.
+    let moved = sessions.with_extension("moved");
+    std::fs::rename(&sessions, &moved).expect("move the sessions");
+    std::fs::write(&sessions, "").expect("write a file in their place");
+    let started = server.start().await;
+    assert_eq!(
+        refused(&started, "storage"),
+        "cannot read the sessions directory: Not a directory (os error 20)"
+    );
+    std::fs::remove_file(&sessions).expect("remove the file");
+    std::fs::rename(&moved, &sessions).expect("move the sessions back");
+    opened(&server.start().await);
     server.stop().await;
 }

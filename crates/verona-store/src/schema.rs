@@ -139,7 +139,7 @@ pub fn open(path: &Path, options: &StoreOptions) -> Result<Connection, SchemaErr
 /// Anything but a regular file is refused with the code that SQLite has for a
 /// socket. SQLite would wait for a writer before it opens a named pipe, and
 /// the caller would hang.
-fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+pub(crate) fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
     // If the file cannot be checked, SQLite creates it or says what is wrong.
     if path.metadata().is_ok_and(|file| !file.is_file()) {
         let refused = ffi::Error::new(ffi::SQLITE_CANTOPEN);

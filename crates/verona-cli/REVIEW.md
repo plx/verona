@@ -124,3 +124,8 @@ settings, and what it runs and serves.
   model of another session. `ServerEngine::opens` (`src/run/setup.rs`) decides
   this for each open. `EngineBuilder::build_replacing` keeps the active sessions
   when a later open needs another engine. ([tests](tests/run/serve_resume.rs))
+- A client of `verona serve` gets the reason why its open is refused, and no
+  path. `Loaded::server_model` (`src/run/setup.rs`) resolves with
+  `HeadlessProviders::with_client_reasons`, and the errors of `verona-store`
+  leave the path out. Any other command names the file itself, as `open_store`
+  in the same file does. (#1443)

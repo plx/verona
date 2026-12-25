@@ -344,6 +344,18 @@ impl RoleProviders {
         self.unavailable.insert(id, why);
     }
 
+    /// A copy whose reasons for unavailable providers are the ones that a
+    /// client gets. Resolve a role with it if a client reads the error. The
+    /// engine needs the original, because a session records the whole reason.
+    #[must_use]
+    pub fn with_client_reasons(&self) -> Self {
+        let mut copy = self.clone();
+        for why in copy.unavailable.values_mut() {
+            why.reason.clone_from(&why.client);
+        }
+        copy
+    }
+
     /// The whole reason given to [`set_unavailable`](Self::set_unavailable) or
     /// [`set_no_key`](Self::set_no_key), unless the provider was registered
     /// since.

@@ -1,12 +1,14 @@
 //! A session's file that cannot be opened is an error, which gives the reason
 //! and leaves out the path (#1400). Only a file that does not exist means that
-//! the session was never created.
+//! the session was never created. The errors of the catalog and of the
+//! project's directories leave out the path too (#1443).
 
 #![cfg(test)]
 
 use std::path::Path;
 
 use verona_store::{
+    catalog::Catalog,
     journal::SqliteJournal,
     projections,
     schema::{self, StoreOptions},
@@ -29,7 +31,8 @@ fn an_opener_gives_the_reason_without_the_path() {
     let preparing = "SQLite error while preparing the store database";
     let journal = "SQLite error in the journal";
     let projections = "SQLite error in the projections";
-    let openers: [(&str, Opener); 6] = [
+    let catalog = "SQLite error in the catalog";
+    let openers: [(&str, Opener); 7] = [
         (preparing, |path, options| {
             shown(schema::open(path, options))
         }),
@@ -46,6 +49,7 @@ fn an_opener_gives_the_reason_without_the_path() {
         (projections, |path, options| {
             shown(projections::open_if_created(path, options))
         }),
+        (catalog, |path, options| shown(Catalog::open(path, options))),
     ];
     for (layer, open) in openers {
         assert_eq!(
@@ -148,4 +152,69 @@ fn only_a_missing_file_means_that_a_session_was_never_created() {
             .or_else(|_| fs::remove_dir(&path))
             .unwrap();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_that_cannot_be_opened_gives_the_reason_without_the_path() {
+    use std::{
+        fs::{self, File},
+        os::unix::{fs::symlink, net::UnixListener},
+        path::PathBuf,
+        sync::Arc,
+    };
+    use verona_store::{
+        catalog::ModelIndexer,
+        layout::{LayoutError, ProjectStore, catalog_file, objects_dir, sessions_dir},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let open = || ProjectStore::open(&project, Arc::new(ModelIndexer));
+    let refused = |opened: Result<ProjectStore, LayoutError>| {
+        let error = opened.expect_err("refused");
+        let shown = ErrorChain::new(&error).to_string();
+        assert!(!shown.contains(dir.path().to_str().unwrap()), "{shown}");
+        let path = match error {
+            LayoutError::Io { path, .. } => Some(path),
+            LayoutError::Journal(_) | LayoutError::Catalog(_) => None,
+        };
+        (shown, path)
+    };
+    drop(open().unwrap());
+
+    // The same places as in the test above, and for the same reasons.
+    let bound = dir.path().join("socket");
+    let _listener = UnixListener::bind(&bound).unwrap();
+    let pipe = dir.path().join("pipe");
+    mkfifo(&pipe);
+    let _writer = File::options().read(true).write(true).open(&pipe).unwrap();
+    let catalog = catalog_file(&project);
+    for target in [&bound, &pipe, &project] {
+        fs::remove_file(&catalog).unwrap();
+        symlink(target, &catalog).unwrap();
+        let reason = "SQLite error in the catalog: Error code 14: unable to open database file";
+        assert_eq!(refused(open()), (reason.to_owned(), None));
+    }
+    fs::remove_file(&catalog).unwrap();
+    drop(open().unwrap());
+
+    // A file in the place of a directory stops root too.
+    let blocked = |directory: PathBuf| {
+        fs::remove_dir_all(&directory).unwrap();
+        fs::write(&directory, "").unwrap();
+        let (shown, path) = refused(open());
+        let action = "cannot create a directory for the project's data: ";
+        assert!(shown.starts_with(action), "{shown}");
+        assert_eq!(path.as_ref(), Some(&directory));
+        directory
+    };
+    fs::remove_file(blocked(objects_dir(&project))).unwrap();
+    let sessions = blocked(sessions_dir(&project));
+    let error = ProjectStore::session_ids_in(&project).unwrap_err();
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        "cannot read the sessions directory: Not a directory (os error 20)"
+    );
+    assert!(matches!(error, LayoutError::Io { path, .. } if path == sessions));
 }

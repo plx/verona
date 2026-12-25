@@ -197,7 +197,7 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut Output<impl Write>) -> 
 }
 
 /// The step that an error in reading a session belongs to.
-fn reading(project: &Path, session: SessionId) -> String {
+pub(crate) fn reading(project: &Path, session: SessionId) -> String {
     let file = project.join(session_file(&session));
     format!("reading session {session} from {}", file.display())
 }

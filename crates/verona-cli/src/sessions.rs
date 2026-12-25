@@ -14,7 +14,7 @@ use verona_model::state::SessionStatus;
 use verona_store::{
     catalog::{Catalog, CatalogFact, CatalogIndexer, ModelIndexer, SessionRecord},
     journal::{Journal, SqliteJournal},
-    layout::{CATALOG_FILE, ProjectStore, SESSIONS_DIR, session_file},
+    layout::{CATALOG_FILE, ProjectStore, SESSIONS_DIR, session_file, sessions_dir},
     projections::open_if_created,
     schema::StoreOptions,
 };
@@ -204,7 +204,9 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
             .with_context(|| format!("reading the catalog in {}", project.display()))?;
         cached.extend(records.into_iter().flatten().map(|r| (r.session_id, r)));
     }
-    for id in ProjectStore::session_ids_in(project)? {
+    let ids = ProjectStore::session_ids_in(project)
+        .with_context(|| format!("reading {}", sessions_dir(project).display()))?;
+    for id in ids {
         match read_current(project, id, cached.remove(&id), &options) {
             Ok(row) => found.rows.extend(row),
             Err(error) => found.unreadable.push((id, error)),

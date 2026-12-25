@@ -14,7 +14,7 @@ use verona_model::id::{
 };
 use verona_protocol::{
     command::{ClientCommand, Command, Control, InputPart},
-    event::{ClientEvent, Durable, Ephemeral, ErrorInfo, OutputPart, Rejection},
+    event::{ClientEvent, Durable, Ephemeral, ErrorInfo, ErrorKind, OutputPart, Rejection},
 };
 use verona_types::escape::Escaped;
 
@@ -131,7 +131,11 @@ pub(crate) fn resume(
 }
 
 pub(super) enum Opening {
-    New(Vec<Control>),
+    New {
+        controls: Vec<Control>,
+        /// The project's data directory, for an error.
+        project: std::path::PathBuf,
+    },
     Resume(SessionId),
 }
 
@@ -169,6 +173,18 @@ fn rejection(error: &Rejection) -> anyhow::Error {
     anyhow!("{}: {}", error.command, error.error.message)
 }
 
+/// The error of a new session that the engine refused. The engine names no file,
+/// because a client can get the same error, so this names the project's data
+/// directory if the storage failed.
+fn refused_start(refused: &Rejection, project: &std::path::Path) -> anyhow::Error {
+    let error = rejection(refused);
+    if refused.error.kind == ErrorKind::Storage {
+        error.context(format!("starting a session in {}", project.display()))
+    } else {
+        error
+    }
+}
+
 async fn drive(
     engine: &Engine,
     opening: Opening,
@@ -180,14 +196,14 @@ async fn drive(
 ) -> Result<Exit> {
     let open = async {
         Ok(match opening {
-            Opening::New(controls) => (
+            Opening::New { controls, project } => (
                 engine
                     .open(command(Command::StartSession {
                         cwd: None,
                         controls,
                     }))
                     .await
-                    .map_err(|e| rejection(&e))?,
+                    .map_err(|e| refused_start(&e, &project))?,
                 Seq::ZERO,
             ),
             Opening::Resume(session) => {
@@ -226,7 +242,7 @@ async fn drive(
                     let receipt = handle.submit(command(Command::Interrupt {session})).await;
                     // A completed turn can race the signal. Its existing
                     // outcome decides the exit code in that case.
-                    if let Err(err) = receipt && err.error.kind != verona_protocol::event::ErrorKind::InvalidCommand {
+                    if let Err(err) = receipt && err.error.kind != ErrorKind::InvalidCommand {
                         return Err(rejection(&err));
                     }
                     Ok(handle.wait_idle().await)
@@ -243,7 +259,8 @@ async fn drive(
                 }
             }
         }
-    }.await;
+    }
+    .await;
     let done = match done {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -540,7 +557,10 @@ mod tests {
         let mut bytes = vec![];
         let exit = drive(
             &engine,
-            Opening::New(vec![]),
+            Opening::New {
+                controls: vec![],
+                project: root.path().to_owned(),
+            },
             RunInput::Message(vec![InputPart::text("scripted input")]),
             format,
             false,
