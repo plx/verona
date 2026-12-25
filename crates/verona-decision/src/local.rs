@@ -121,7 +121,7 @@ pub enum LocalError {
     /// Layered configuration was malformed.
     #[error(transparent)]
     Config(#[from] ConfigError),
-    /// An invalid model, template or temperature.
+    /// An empty model ID or an unusable calibration temperature.
     #[error("invalid local decision configuration: {0}")]
     Invalid(&'static str),
     /// The prompt template does not parse. This holds what is wrong with it

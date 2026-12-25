@@ -201,6 +201,31 @@ async fn a_failed_discovery_says_why_without_the_url_or_the_servers_text() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_discovery_that_gets_no_answer_says_so() {
+    // The kernel accepts the connection, and nothing answers on it.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/v1", silent.local_addr().expect("address"));
+    let error = Ollama.discover(&url).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "local model discovery failed while requesting metadata: the server did not answer in time"
+    );
+}
+
+#[tokio::test]
+async fn a_discovery_whose_connection_drops_says_so() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/v1", listener.local_addr().expect("address"));
+    let closing = tokio::task::spawn_blocking(move || drop(listener.accept().expect("accept")));
+    let error = Ollama.discover(&url).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "local model discovery failed while requesting metadata: the connection failed"
+    );
+    closing.await.expect("close the connection");
+}
+
 proptest! {
     #[test]
     fn output_reservation_preserves_input_space(window: u64) {
