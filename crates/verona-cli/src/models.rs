@@ -19,7 +19,7 @@ use verona_catalog::{model::Catalog, refresh::CatalogCache};
 use verona_config::{
     layer::KeyPath,
     load::Config,
-    paths::StorageLayout,
+    paths::{PathsError, StorageLayout},
     schema::{PROVIDERS, ROLES},
 };
 use verona_roles::{
@@ -99,12 +99,13 @@ pub(crate) fn run(args: &ModelsArgs, mut out: impl Write + Send + 'static) -> Re
     }
     let layout = match layout {
         Ok(layout) => layout,
-        // Without a directory for the user's files there is nothing to add.
-        Err(_) if matches!(args.view, View::List) => {
+        // Without a home directory there are no files of the user to add. Any
+        // other error stops the list too, because no session starts with it.
+        Err(PathsError::NoHomeDir) if matches!(args.view, View::List) => {
             let bundled = Current::bundled()?;
             return list(&bundled.catalog, &InUse::new(&bundled), args.json, &mut out);
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return failed(error.into(), args.json, &mut out),
     };
     if matches!(args.view, View::List) {
         return match load_catalog(args, &layout) {

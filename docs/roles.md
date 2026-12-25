@@ -535,6 +535,8 @@ A new session uses the saved catalog, which the last `verona models refresh` dow
 
 When Verona passes over an older or damaged saved catalog, `verona doctor` shows a warning, and `verona models list`, `roles` and `resolve` say so too. The file stays in place until the next refresh replaces it. It is `model-catalog/models-dev.json` in the cache directory that `verona doctor` prints. With `--json`, those three `verona models` commands set `catalog.source` to `bundled` or `cached`, `catalog.passed_over` to the reason or `null`, and `catalog.overrides` to what `models.json` changes or `null`.
 
+These three commands read your settings. If a setting that the command needs is invalid, or `VERONA_HOME` is a relative path, it prints the error and exits with code 1. `list` does not check the role and provider preferences, so use `roles` for those. With `--json`, the error is JSON on standard output. If Verona has no [home directory](configuration.md#environment-and-storage) and `VERONA_HOME` is not set, `verona models list` lists the bundled catalog, and the other two report the error.
+
 The bundled catalog has fewer models than a refreshed one. If you configured a model that only a refreshed catalog has, run `verona models refresh` after each upgrade. Until then, a role with that model uses the next provider that can serve the role. If none can, the run fails, and the error suggests the refresh. The error suggests it too when the saved catalog is in use and lacks the role's model. If your `models.json` removes the model, the error says that instead.
 
 ### Children of a resumed session
