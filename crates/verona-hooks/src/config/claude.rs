@@ -117,7 +117,10 @@ impl Settings {
                 return Err(ClaudeSettingsError::Groups { event });
             };
             for (i, group) in groups.into_iter().enumerate() {
-                // The parser's message can quote the group.
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "the parser's message can quote the group"
+                )]
                 let group: Group = serde_json::from_value(group)
                     .map_err(|_| ClaudeSettingsError::Group { event, group: i })?;
                 for (j, hook) in group.hooks.into_iter().enumerate() {
@@ -135,7 +138,10 @@ impl Settings {
                         let next = identities.len();
                         let identity = *identities.entry(hook.to_string()).or_insert(next);
                         let filter = Selector::new(event, &group.matcher, identity)?;
-                        // The parser's message can quote the hook.
+                        #[expect(
+                            clippy::map_err_ignore,
+                            reason = "the parser's message can quote the hook"
+                        )]
                         let command: CommandSettings =
                             serde_json::from_value(hook).map_err(|_| HookEntryError::Fields)?;
                         let name = HandlerName::new(format!("claude.{layer}.{key}.{i}.{j}"))
@@ -249,8 +255,12 @@ impl Selector {
                     .collect(),
             )
         } else {
-            // The error's message quotes the pattern.
-            Matcher::Pattern(Regex::new(matcher).map_err(|_| HookEntryError::Matcher)?)
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error's message quotes the pattern"
+            )]
+            let pattern = Regex::new(matcher).map_err(|_| HookEntryError::Matcher)?;
+            Matcher::Pattern(pattern)
         };
         Ok(Self {
             event,

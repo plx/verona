@@ -64,7 +64,7 @@ use verona_provider::{
         WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
-    http::{HttpClient, HttpConfig},
+    http::{HttpClient, HttpConfig, HttpError},
     ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
 };
@@ -73,7 +73,7 @@ use verona_provider_compat::gemini;
 use verona_types::ModelId;
 
 /// Configuration errors never include credential material or input URLs.
-#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     /// The project is not a Google Cloud project ID or project number.
     #[error("expected a Google Cloud project ID or project number")]
@@ -86,7 +86,7 @@ pub enum ClientError {
     Credentials,
     /// Initialization of the shared HTTP transport failed.
     #[error("failed to configure Vertex HTTP transport")]
-    Transport,
+    Transport(#[source] HttpError),
 }
 
 /// A project and location on the public Google Cloud service.
@@ -148,6 +148,10 @@ impl Vertex {
     /// Rejects SDK configuration or HTTP initialization.
     pub fn new(project: &GcpProject, location: &Location) -> Result<Self, ClientError> {
         let root = endpoint::root(project, location)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error can quote the credentials file"
+        )]
         let credentials = Builder::default()
             .with_scopes(["https://www.googleapis.com/auth/cloud-platform"])
             .build()
@@ -180,7 +184,7 @@ impl Vertex {
         credentials: GoogleCredentials,
         config: HttpConfig,
     ) -> Result<Self, ClientError> {
-        let http = HttpClient::single_request(config).map_err(|_| ClientError::Transport)?;
+        let http = HttpClient::single_request(config).map_err(ClientError::Transport)?;
         Ok(Self {
             root,
             credentials,
@@ -280,10 +284,18 @@ impl Vertex {
             }
             _ => return Err(protocol::invalid()),
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "reqwest's error can quote the URL, which names the project"
+        )]
         let mut post = post
             .body(request.body.clone())
             .build()
             .map_err(|_| protocol::invalid())?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, as this error does"
+        )]
         let headers = tokio::time::timeout(Duration::from_secs(30), self.authorize())
             .await
             .map_err(|_| ProviderError::Network {

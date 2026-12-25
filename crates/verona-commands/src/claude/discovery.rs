@@ -44,6 +44,10 @@ pub fn discover_commands(
         "commands",
         Kind::ClaudeCommand,
         |origin, base, path, text| {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "each path starts with the directory that was searched, so this cannot fail"
+            )]
             let relative = path.strip_prefix(base).map_err(|_| Cause::Outside)?;
             let Imported { value, warnings } = command(relative, text, sources)?;
             Ok(Imported {

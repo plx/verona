@@ -39,6 +39,10 @@ type Timeout = Secs<1>;
 // `Config::section` keeps what an error expected and drops the rejected value
 // (#791). An error inside an internally tagged enum has no field path, so the
 // key that it names is the whole list. Say which field is wrong.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the settings loader shows only what was expected here, and this says the whole rule"
+)]
 fn handler_name<'de, D: Deserializer<'de>>(input: D) -> Result<HandlerName, D::Error> {
     HandlerName::deserialize(input).map_err(|_| {
         D::Error::invalid_value(
@@ -48,6 +52,10 @@ fn handler_name<'de, D: Deserializer<'de>>(input: D) -> Result<HandlerName, D::E
     })
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the settings loader shows only what was expected here, and this says the whole rule"
+)]
 fn handler_url<'de, D: Deserializer<'de>>(input: D) -> Result<HttpEndpoint<HookUrl>, D::Error> {
     HttpEndpoint::deserialize(input).map_err(|_| {
         D::Error::invalid_value(

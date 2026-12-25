@@ -115,6 +115,10 @@ impl Proxy {
             return Err(StatusCode::FORBIDDEN);
         }
         let (client, url) = self.destination(uri).await?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the sandboxed command gets only a status, and reqwest's error can tell it about the host's network"
+        )]
         let mut response = client
             .request(request.method().clone(), url)
             .send()
@@ -125,6 +129,10 @@ impl Proxy {
             return Err(StatusCode::BAD_GATEWAY);
         }
         let mut data = Vec::new();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the sandboxed command gets only a status, and reqwest's error can tell it about the host's network"
+        )]
         while let Some(chunk) = response
             .chunk()
             .await

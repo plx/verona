@@ -348,6 +348,7 @@ impl CredentialError {
                 format!("{self}: {}", source.kind())
             }
             Self::Layout(source @ PathsError::NoHomeDir) => format!("{self}: {source}"),
+            Self::OAuth(OAuthError::Transport(source)) => format!("{self}: {source}"),
             Self::OAuth(_) | Self::Layout(_) | Self::Store(_) | Self::EmptyHelper { .. } => {
                 self.to_string()
             }
@@ -804,6 +805,7 @@ fn run_helper(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oauth::TransportFailure;
     use std::thread;
     use std::time::Instant;
     use verona_types::InvalidEnvVarName;
@@ -915,6 +917,11 @@ mod tests {
         }
         let empty = not_found(&provider(), vec![]);
         assert_eq!(empty.without_paths(), empty.to_string());
+        let refused = OAuthError::Transport(TransportFailure::Refused);
+        assert_eq!(
+            CredentialError::OAuth(refused).without_paths(),
+            "the request to the OAuth endpoint failed: connection refused"
+        );
     }
 
     #[test]

@@ -46,6 +46,10 @@ verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHO
 
 The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant.
 
+If a sign-in cannot reach the service, the error ends with the reason, such
+as `connection refused`. A device sign-in that you declined or that expired
+says so. The error leaves out the endpoint's URL and the service's answer.
+
 Embedded hosts can also authorize a remote MCP server with its approved OAuth issuer and resource. Verona reuses the resource’s native-keychain grant across connections and invokes the host’s browser presenter when the server requests sign-in. [Connecting a remote MCP server with OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth)
 
 ## Inspecting configuration

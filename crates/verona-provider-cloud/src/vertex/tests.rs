@@ -16,11 +16,11 @@ use verona_content::{
 use verona_provider::{
     adapter::Change,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
-    http::{HttpError, HttpStatusError, ProxyConfig},
+    http::{HttpStatusError, ProxyConfig},
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_types::secret::Secret;
-use verona_types::{BilledTokens, MediaType};
+use verona_types::{BilledTokens, MediaType, error::ErrorChain};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -396,6 +396,42 @@ fn locations_select_only_the_documented_google_hosts() {
     ] {
         assert!(matches!(GcpProject::new(bad), Err(ClientError::Project)));
         assert!(matches!(Location::new(bad), Err(ClientError::Location)));
+    }
+}
+
+#[test]
+fn a_transport_that_cannot_be_built_says_why_without_the_settings() {
+    for (proxy, user_agent, reason) in [
+        (
+            ProxyConfig::Disabled,
+            "private\nagent",
+            "failed to parse header value",
+        ),
+        (
+            ProxyConfig::Url("http://user:private@[fixture".into()),
+            "agent",
+            "builder error: invalid IPv6 address",
+        ),
+    ] {
+        let config = HttpConfig {
+            proxy,
+            user_agent: user_agent.into(),
+            ..HttpConfig::default()
+        };
+        let error = Vertex::with_credentials(
+            &project(),
+            &location("global"),
+            Rotating::default().into(),
+            config,
+        )
+        .expect_err("a refused transport");
+        assert_eq!(
+            ErrorChain::new(&error).to_string(),
+            format!(
+                "failed to configure Vertex HTTP transport: invalid HTTP client configuration: builder error: {reason}"
+            )
+        );
+        assert!(!format!("{error:?}").contains("private"), "{error:?}");
     }
 }
 

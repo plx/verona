@@ -218,8 +218,10 @@ impl Registry {
                     prompt.name
                 )));
             }
-            // valid_part has already ruled out what a command name may not
-            // contain, so this cannot fail.
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "valid_part has already ruled out what a command name may not contain, so this cannot fail"
+            )]
             let name =
                 CommandName::new(format!("mcp__{server}__{}", prompt.name)).map_err(|_| {
                     RegistryError::Invalid(format!(

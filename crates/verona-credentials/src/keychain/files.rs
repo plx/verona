@@ -132,9 +132,15 @@ impl Directory {
         for entry in fs::Dir::read_from(self.lock.file()).map_err(io::Error::from)? {
             let entry = entry.map_err(io::Error::from)?;
             if let Some(raw) = entry.file_name().to_bytes().strip_prefix(b"key.") {
-                // A file name that is not hex-encoded UTF-8 holds no valid
-                // name either, so it fails the same way.
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "text that is not hex holds no valid name either, so it fails the same way"
+                )]
                 let bytes = hex::decode(raw).map_err(|_| CredentialNameError)?;
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "bytes that are not UTF-8 are no valid name either, so they fail the same way"
+                )]
                 let name = String::from_utf8(bytes).map_err(|_| CredentialNameError)?;
                 names.push(CredentialName::new(name)?);
             }

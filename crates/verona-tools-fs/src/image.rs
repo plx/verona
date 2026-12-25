@@ -212,6 +212,10 @@ pub(crate) fn notebook_preview(
         .bytes()
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect::<Vec<_>>();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the error adds only the place of the bad character, counted without the line breaks that the file has"
+    )]
     let data = BASE64_STANDARD
         .decode(encoded)
         .map_err(|_| ToolError::failed("invalid notebook image encoding"))?;

@@ -298,6 +298,10 @@ pub struct ParseSpillHandleError {
 impl FromStr for SpillHandle {
     type Err = ParseSpillHandleError;
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the digest's error quotes the same text and gives the rule for a bare digest"
+    )]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let hex = s.trim().strip_prefix(Self::PREFIX).unwrap_or(s.trim());
         hex.parse().map(Self).map_err(|_| ParseSpillHandleError {

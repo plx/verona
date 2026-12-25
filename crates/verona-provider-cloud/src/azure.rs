@@ -246,6 +246,10 @@ impl Azure {
     /// # Errors
     /// Returns [`AzureError::Identity`] if the SDK cannot create the chain.
     pub fn with_developer_identity(self) -> Result<Self, AzureError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error text never leaves this crate, because it can quote the host's environment"
+        )]
         let credential = DeveloperToolsCredential::new(None).map_err(|_| AzureError::Identity)?;
         Ok(self.with_credential(credential))
     }
