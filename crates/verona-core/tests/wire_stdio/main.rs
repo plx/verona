@@ -1,10 +1,9 @@
 //! A scripted engine is a separate OS process, speaking Verona on its pipes (#286).
 
 // This target runs without the libtest harness, so cfg(test) is off and
-// clippy's allow-expect-in-tests and allow-panic-in-tests do not reach it.
+// clippy's allow-expect-in-tests does not reach it.
 #![expect(
     clippy::expect_used,
-    clippy::panic,
     reason = "a failed setup step or protocol read fails this test process"
 )]
 #![expect(
@@ -368,6 +367,10 @@ async fn reconnect_during_approval() {
         .expect("reattach to waiting writer");
     let handle = subscribed.active.expect("active writer");
     assert_eq!(handle.reader().head().expect("journal head"), head);
+    #[expect(
+        clippy::panic,
+        reason = "another answer fails this test process, which clippy does not see as a test"
+    )]
     let Some(Ok(FeedItem::Approvals(snapshot))) = subscribed.feed.next().await else {
         panic!("reconnected client should receive the already pending question");
     };
