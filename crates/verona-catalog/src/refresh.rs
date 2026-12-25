@@ -839,10 +839,7 @@ mod tests {
                 json!({NAME:{"models":{"a":{"limit":limit,"aliases":[NAME]},NAME:{"limit":limit}}}}),
                 format!("alias {SHOWN} of {SHOWN}/a is already taken"),
             ),
-            (
-                json!({NAME:1}),
-                format!("catalog JSON has the wrong shape: provider {SHOWN}: "),
-            ),
+            (json!({NAME:1}), format!("provider {SHOWN} is invalid: ")),
             // serde repeats a value that it does not know.
             (
                 json!({"p":{"models":{"m":{"kind":NAME,"limit":limit}}}}),

@@ -33,6 +33,7 @@ use verona_roles::config::RolesConfigError;
 use verona_skills::grants::SkillGrantsError;
 use verona_store::layout::LayoutError;
 use verona_telemetry::init::InitError;
+use verona_tools::{result::ToolError, source::SourceError};
 use verona_types::escape::Escaped;
 
 use crate::settings::{RulePlace, SettingPlace, catalog::LoadError};
@@ -150,35 +151,30 @@ impl Link {
         if let Some(error) = error.downcast_ref::<RegistryError>() {
             return Some(Self::language_servers(error));
         }
-        match error.downcast_ref::<RoleError>() {
-            Some(RoleError::Config(error)) => return Some(Self::config(error)),
-            Some(RoleError::Definitions(error)) => return Some(Self::roles(error)),
-            Some(RoleError::Settings(error)) => return Some(Self::of(error)),
-            _ => {}
+        if let Some(error) = error.downcast_ref::<RoleError>() {
+            return Some(Self::role(error));
         }
-        match error.downcast_ref::<SettingsError>() {
-            Some(SettingsError::Config(error)) => return Some(Self::config(error)),
-            Some(SettingsError::Roles(error)) => return Some(Self::roles(error)),
-            _ => {}
+        if let Some(error) = error.downcast_ref::<SettingsError>() {
+            return Some(Self::session_settings(error));
         }
-        match error.downcast_ref::<ConsultationError>() {
-            Some(ConsultationError::Settings(error)) => return Some(Self::config(error)),
-            Some(ConsultationError::Roles(error)) => return Some(Self::roles(error)),
-            _ => {}
+        if let Some(error) = error.downcast_ref::<ConsultationError>() {
+            return Some(Self::decisions(error));
         }
-        match error.downcast_ref::<HookSettingsError>() {
-            Some(HookSettingsError::Config(error)) => return Some(Self::config(error)),
-            Some(error @ HookSettingsError::Handler { at, .. }) => {
-                return Some(Self::placed(&error.to_string(), at.as_ref()));
-            }
-            _ => {}
+        if let Some(error) = error.downcast_ref::<HookSettingsError>() {
+            return Some(match error {
+                HookSettingsError::Config(error) => Self::config(error),
+                HookSettingsError::Handler { at, .. } => {
+                    Self::placed(&error.to_string(), at.as_ref())
+                }
+                HookSettingsError::Claude { .. } => Self::new(error.to_string()),
+            });
         }
-        match error.downcast_ref::<SkillGrantsError>()? {
-            SkillGrantsError::Config(error) => Some(Self::config(error)),
-            error @ SkillGrantsError::Rules { at, .. } => {
-                Some(Self::placed(&error.to_string(), at.as_ref()))
-            }
-        }
+        error
+            .downcast_ref::<SkillGrantsError>()
+            .map(|error| match error {
+                SkillGrantsError::Config(error) => Self::config(error),
+                SkillGrantsError::Rules { at, .. } => Self::placed(&error.to_string(), at.as_ref()),
+            })
     }
 
     /// An error that quotes a value.
@@ -208,13 +204,17 @@ impl Link {
             return Some(Self::new(text.trim_end()));
         }
         if let Some(error) = error.downcast_ref::<Escaped<serde_json::Error>>() {
-            // Why the user's `models.json` is not valid. Only a value of the
-            // wrong type is quoted as it is written. Another message names no
-            // value, or a price that is out of range.
+            // Why the user's `models.json` is not valid. Only two kinds of
+            // message quote a value: the ones that `without_value` knows, and
+            // `MoneyError`, which ends with a price that is out of range.
             let whole = error.to_string();
             let text = without_value(&whole);
-            let known = text != "invalid value";
-            return Some(Self::new(if known { text } else { whole }));
+            let text = match whole.rsplit_once(", not ") {
+                _ if text != "invalid value" => text,
+                Some((expected, _)) if whole.starts_with("expected a finite, ") => expected.into(),
+                _ => whole,
+            };
+            return Some(Self::new(text));
         }
         error
             .is::<serde_json::Error>()
@@ -232,30 +232,53 @@ impl Link {
             });
         }
         // These two leave the path out of their own message.
-        if let Some(LayoutError::Io { path, .. }) = error.downcast_ref() {
-            return Some(Self::new(error.to_string()).hiding(path));
+        if let Some(error) = error.downcast_ref::<LayoutError>() {
+            let link = Self::new(error.to_string());
+            return Some(match error {
+                LayoutError::Io { path, .. } => link.hiding(path),
+                LayoutError::Journal(_) | LayoutError::Catalog(_) => link,
+            });
         }
-        if let Some(LoadError::Overrides { file, .. }) = error.downcast_ref() {
-            return Some(Self::new(error.to_string()).hiding(file));
+        if let Some(error) = error.downcast_ref::<LoadError>() {
+            let link = Self::new(error.to_string());
+            return Some(match error {
+                LoadError::Overrides { file, .. } => link.hiding(file),
+                LoadError::Catalog(_) => link,
+            });
         }
-        match error.downcast_ref::<ServersError>() {
-            Some(ServersError::Settings(error)) => return Some(Self::config(error)),
-            Some(ServersError::Manifest { path, .. }) => {
-                return Some(
-                    Self::new(format!("reading MCP manifest {}", name(path))).hiding(path),
-                );
-            }
-            _ => {}
+        if let Some(error) = error.downcast_ref::<ServersError>() {
+            return Some(match error {
+                ServersError::Settings(error) => Self::config(error),
+                ServersError::Manifest { path, .. } => {
+                    Self::new(format!("reading MCP manifest {}", name(path))).hiding(path)
+                }
+                ServersError::Merge(_)
+                | ServersError::Url { .. }
+                | ServersError::Server { .. }
+                | ServersError::Start { .. }
+                | ServersError::Catalogue { .. }
+                | ServersError::TimedOut { .. } => Self::new(error.to_string()),
+            });
         }
-        match error.downcast_ref::<ManagerError>() {
-            Some(ManagerError::Registry(error)) => return Some(Self::language_servers(error)),
-            Some(ManagerError::Io(error)) => return Some(Self::of(error)),
-            Some(ManagerError::Unmanaged(path)) => {
-                return Some(
-                    Self::new("no managed language server for the directory").hiding(path),
-                );
-            }
-            _ => {}
+        // Why an MCP server did not start or list its tools.
+        if error.is::<Escaped<ToolError>>() || error.is::<Escaped<SourceError>>() {
+            return Some(Self::new(without_url(&error.to_string())));
+        }
+        if let Some(error) = error.downcast_ref::<ManagerError>() {
+            return Some(match error {
+                ManagerError::Registry(error) => Self::language_servers(error),
+                ManagerError::Io(error) => Self::of(error),
+                ManagerError::Unmanaged(path) => {
+                    Self::new("no managed language server for the directory").hiding(path)
+                }
+                ManagerError::Uri(path) => {
+                    Self::new("no URI can name a path to a language server").hiding(path)
+                }
+                ManagerError::Path(_) => {
+                    Self::new("a language server cannot use a path of the project")
+                }
+                ManagerError::Install(_) | ManagerError::Client(_) => Self::new(error.to_string()),
+            });
         }
         match error.downcast_ref::<InstructionError>() {
             Some(InstructionError::Load(DiscoveryError::Discover(error))) => {
@@ -278,16 +301,20 @@ impl Link {
         if let Some(error) = error.downcast_ref::<ProcessError>() {
             return Some(Self::process(error));
         }
-        match error.downcast_ref::<InitError>() {
-            Some(InitError::OpenFile { path, .. }) => {
-                return Some(Self::new("cannot open the log file").hiding(path));
-            }
-            Some(InitError::InvalidFilter { source_kind, .. }) => {
-                return Some(
-                    Self::new(format!("invalid log filter from {source_kind:?}")).ending(),
-                );
-            }
-            _ => {}
+        if let Some(error) = error.downcast_ref::<InitError>() {
+            return Some(match error {
+                InitError::OpenFile { path, .. } => {
+                    Self::new("cannot open the log file").hiding(path)
+                }
+                InitError::InvalidFilter { source_kind, .. } => {
+                    Self::new(format!("invalid log filter from {source_kind:?}")).ending()
+                }
+                InitError::AlreadyInitialized(_) | InitError::Privacy(_) => {
+                    Self::new(error.to_string())
+                }
+                #[cfg(all(feature = "dev-disclosure", debug_assertions))]
+                InitError::Warning(_) => Self::new(error.to_string()),
+            });
         }
         // An I/O error shows the error that it holds as its own.
         error
@@ -319,6 +346,56 @@ impl Link {
             | RolesConfigError::LooserDataPolicy { .. } => {
                 Self::placed(&error.to_string(), error.location())
             }
+        }
+    }
+
+    fn role(error: &RoleError) -> Self {
+        match error {
+            RoleError::Config(error) => Self::config(error),
+            RoleError::Definitions(error) => Self::roles(error),
+            RoleError::Settings(error) => Self::session_settings(error),
+            RoleError::Catalog(_)
+            | RoleError::Defaults(_)
+            | RoleError::Resolve(_)
+            | RoleError::Parameter { .. } => Self::new(error.to_string()),
+        }
+    }
+
+    fn session_settings(error: &SettingsError) -> Self {
+        match error {
+            SettingsError::Config(error) => Self::config(error),
+            SettingsError::Roles(error) => Self::roles(error),
+            // TOML's error shows the line at fault.
+            SettingsError::DecodeLayer(_) => {
+                Self::new("the recorded configuration could not be decoded").ending()
+            }
+            SettingsError::EncodeLayer(_) => {
+                Self::new("the configuration could not be recorded").ending()
+            }
+            SettingsError::Session(_)
+            | SettingsError::Store(_)
+            | SettingsError::Decode { .. }
+            | SettingsError::InvalidCacheTtl
+            | SettingsError::InvalidCheck
+            | SettingsError::UnsupportedControl
+            | SettingsError::MissingLoop => Self::new(error.to_string()),
+        }
+    }
+
+    fn decisions(error: &ConsultationError) -> Self {
+        match error {
+            ConsultationError::Settings(error) => Self::config(error),
+            ConsultationError::Roles(error) => Self::roles(error),
+            ConsultationError::Object(error) => Self::session_settings(error),
+            ConsultationError::Configuration(_)
+            | ConsultationError::ApprovalPolicy(_)
+            | ConsultationError::NoContext
+            | ConsultationError::UnknownInvocation
+            | ConsultationError::AlreadyRequested
+            | ConsultationError::WrongSession
+            | ConsultationError::Data(_)
+            | ConsultationError::Evaluation(_)
+            | ConsultationError::Session(_) => Self::new(error.to_string()),
         }
     }
 
@@ -354,8 +431,15 @@ impl Link {
     }
 
     fn directory(error: &DiscoverError) -> Self {
-        let DiscoverError::Resolve { path, .. } = error;
-        Self::new("cannot resolve a directory of the project").hiding(path)
+        match error {
+            DiscoverError::Resolve { path, .. } => {
+                Self::new("cannot resolve a directory of the project").hiding(path)
+            }
+            DiscoverError::GitLookup { dir, .. } => {
+                Self::new("cannot tell whether a directory is the root of a Git repository")
+                    .hiding(dir)
+            }
+        }
     }
 
     /// The setup opens an environment only for the working directory.
@@ -381,7 +465,7 @@ impl Link {
                 let program = Path::new(program);
                 Self::new(format!("failed to start {}", name(program))).hiding(program)
             }
-            _ => Self::new(error.to_string()),
+            ProcessError::Wait(_) | ProcessError::Capture(_) => Self::new(error.to_string()),
         }
     }
 }
@@ -395,6 +479,17 @@ fn file(at: &Source) -> Option<Hidden> {
         }),
         Origin::Builtin | Origin::Env { .. } | Origin::Flag { .. } => None,
     }
+}
+
+/// `text` without the address that `reqwest` adds to the message of a failed
+/// request. The address is a value of the configuration.
+fn without_url(text: &str) -> String {
+    let mut parts = text.split(" for url (");
+    let mut shown = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        shown.push_str(part.split_once(')').map_or("", |(_, rest)| rest));
+    }
+    shown
 }
 
 /// The name of a file or program without its directory.

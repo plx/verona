@@ -149,7 +149,8 @@ settings, and what it runs and serves.
   in the same file does. (#1443)
 - Any other error of the setup reaches a client through `describe`
   (`src/run/client_error.rs`), which leaves out paths and the values of
-  settings. It shows an error that it does not know as it is. A change that
+  settings. It shows an error that it does not know as it is, and a `match`
+  there names each variant, so that a new one needs a decision. A change that
   adds an error to the setup, or a path or value to the message of one, adds
   an arm and a test there. The context of an error that shows a `Source` is a
   type with that source, such as `SettingPlace` (`src/settings.rs`), never a

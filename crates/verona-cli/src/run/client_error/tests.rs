@@ -159,7 +159,7 @@ fn a_manifest_that_cannot_be_read_is_named_without_its_directory() {
     let manifest = dir.path().join(PRIVATE).join(".mcp.json");
     fs::create_dir_all(&manifest).expect("a directory in the place of the file");
     let cwd = root(&dir);
-    let checkout = verona_instructions::config_root(&cwd);
+    let checkout = verona_instructions::config_root(&cwd).expect("the config root");
     let result = verona_mcp::config::Servers::discover(
         &user(""),
         &checkout,
@@ -173,6 +173,36 @@ fn a_manifest_that_cannot_be_read_is_named_without_its_directory() {
         "reading MCP manifest .mcp.json: not a regular file",
         Some(manifest),
     );
+}
+
+#[tokio::test]
+async fn an_mcp_server_that_cannot_be_reached_is_named_without_its_address() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = closed.local_addr().expect("the address").to_string();
+    drop(closed);
+    let dir = tempfile::tempdir().expect("directory");
+    let checkout = verona_instructions::config_root(&root(&dir)).expect("the config root");
+    let servers = verona_mcp::config::Servers::discover(
+        &user(&format!("[mcp.servers.docs]\nurl = 'http://{address}/mcp'")),
+        &checkout,
+        dir.path(),
+        false,
+        None,
+        &verona_credentials::environment::SecretEnvironment::default(),
+    )
+    .expect("a valid declaration");
+    let mut tools = verona_tools::registry::ToolRegistry::new();
+    let error = servers
+        .attach(&mut tools, std::time::Duration::from_secs(20))
+        .await
+        .expect_err("nothing listens");
+    let error = Error::new(error);
+    let whole = format!("{error:#}");
+    assert!(whole.contains(&address), "nothing to hide: {whole}");
+    let text = describe(&error).text;
+    assert!(!text.contains(&address) && !text.contains("://"), "{text}");
+    assert!(text.starts_with("starting MCP server docs: "), "{text}");
+    assert!(text.contains("Connection refused"), "{text}");
 }
 
 #[test]
@@ -201,6 +231,16 @@ fn an_error_about_a_directory_or_a_program_has_no_path() {
             Some(path.clone()),
         ),
         (resolve().into(), directory, Some(path.clone())),
+        (
+            DiscoverError::GitLookup {
+                dir: path.clone(),
+                source: denied(),
+            }
+            .into(),
+            "cannot tell whether a directory is the root of a Git repository: \
+             permission denied",
+            Some(path.clone()),
+        ),
         (
             InstructionError::Load(resolve().into()).into(),
             directory,
@@ -294,11 +334,23 @@ fn an_error_that_wraps_the_one_of_the_loader_hides_the_same() {
 #[test]
 fn a_change_to_the_model_catalog_is_not_quoted() {
     let limits = r#"{ "context": 10, "output": "fixture-secret" }"#;
-    let wrong = format!(r#"{{ "a": {{ "models": {{ "b": {{ "limit": {limits} }} }} }} }}"#);
+    let model = |entry| format!(r#"{{ "a": {{ "models": {{ "b": {entry} }} }} }}"#);
+    let wrong = model(format!(r#"{{ "limit": {limits} }}"#));
+    let price = r#"{ "limit": { "context": 2, "output": 1 }, "cost": { "input": -417 } }"#;
+    let price = model(price.into());
     for (text, reason) in [
         (
             wrong.as_str(),
             "model a/b is invalid: invalid value, expected u64",
+        ),
+        (
+            r#"{ "a": { "models": "fixture-secret" } }"#,
+            "provider a is invalid: invalid value, expected a table",
+        ),
+        (
+            price.as_str(),
+            "model a/b is invalid: expected a finite, non-negative number of US \
+             dollars per million tokens",
         ),
         // A reason without a value stays.
         (
@@ -325,6 +377,13 @@ fn a_record_that_is_no_json_is_not_quoted() {
     let error = serde_json::from_value::<u8>(PRIVATE.into()).expect_err("a string");
     let text = "the JSON of a saved record is not valid";
     check(io::Error::other(error), text, None);
+}
+
+#[test]
+fn a_recorded_configuration_that_is_no_toml_is_not_quoted() {
+    let error = toml::from_str::<toml::Table>("a = fixture-secret").expect_err("no value");
+    let text = "the recorded configuration could not be decoded";
+    check(SettingsError::DecodeLayer(error), text, None);
 }
 
 #[test]
