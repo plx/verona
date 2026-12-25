@@ -17,7 +17,7 @@ use verona_types::links::{Hop, HopKind, LinkWalk};
 
 use crate::env::{
     CancelSignal, DirEntry, DirectoryPage, EnvError, EnvResult, Environment, EnvironmentId,
-    EnvironmentKind, FileKind, Metadata, Roots,
+    EnvironmentKind, FileKind, Metadata, PhysicalPath, ResolvedPath, Roots,
 };
 use crate::process::{self, CommandSpec, ProcessOutput, Shell};
 
@@ -141,7 +141,7 @@ impl LocalEnvironment {
 
     /// Follows `resolved` to where it really leads, and checks that it stays
     /// within the roots on the way.
-    async fn confine(&self, resolved: &Path) -> EnvResult<PathBuf> {
+    async fn confine(&self, resolved: &Path) -> EnvResult<PhysicalPath> {
         let (roots, path) = (self.roots.clone(), resolved.to_path_buf());
         tokio::task::spawn_blocking(move || confined(&roots, &path))
             .await
@@ -157,7 +157,7 @@ impl LocalEnvironment {
 /// except a link that leads to a root itself or to a directory above one. That
 /// one is part of another name for the root, as `/var` is for a workspace
 /// under `/private/var` on macOS, and can be anywhere.
-fn confined(roots: &Roots, resolved: &Path) -> EnvResult<PathBuf> {
+fn confined(roots: &Roots, resolved: &Path) -> EnvResult<PhysicalPath> {
     let failed = |err| EnvError::from_io("resolve", resolved, err);
     let inside = |path: PathBuf| {
         if roots.contains(&path) {
@@ -180,7 +180,7 @@ fn confined(roots: &Roots, resolved: &Path) -> EnvResult<PathBuf> {
             inside(leads_to)?;
         }
     }
-    Ok(real)
+    Ok(PhysicalPath::new(real))
 }
 
 /// Follows the links in `path`, an absolute path, with the walk that every
@@ -250,10 +250,10 @@ struct Located {
     /// The path resolved lexically against the roots, with links not
     /// followed. Errors and listings name it, and an operation on a link
     /// itself, rather than its target, uses it.
-    resolved: PathBuf,
+    resolved: ResolvedPath,
     /// The real path, with every symbolic link followed. An operation on the
     /// file a link leads to uses it.
-    real: PathBuf,
+    real: PhysicalPath,
 }
 
 /// Shells that accept the POSIX command language the model writes. A user's
@@ -332,16 +332,12 @@ impl Environment for LocalEnvironment {
 
     /// Resolves against the canonical roots, and also accepts absolute paths
     /// spelled with a root as it was given.
-    fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
+    fn resolve(&self, path: &Path) -> EnvResult<ResolvedPath> {
         match self.roots.resolve(path) {
             Err(EnvError::OutsideRoots { path: resolved }) => {
                 for alias in &self.aliases {
                     if let Ok(rest) = resolved.strip_prefix(&alias.given) {
-                        return Ok(if rest.as_os_str().is_empty() {
-                            alias.canonical.clone()
-                        } else {
-                            alias.canonical.join(rest)
-                        });
+                        return self.roots.resolve(&alias.canonical.join(rest));
                     }
                 }
                 Err(EnvError::OutsideRoots { path: resolved })
@@ -369,7 +365,7 @@ impl Environment for LocalEnvironment {
         Ok(bytes)
     }
 
-    async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
+    async fn physical_path(&self, path: &Path) -> EnvResult<PhysicalPath> {
         self.locate(path).await.map(|located| located.real)
     }
 
@@ -399,11 +395,13 @@ impl Environment for LocalEnvironment {
         // path, so a final symlink is removed and its target is kept.
         let Located { resolved, .. } = self.locate(path).await?;
         let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) else {
-            return Err(EnvError::IsADirectory { path: resolved });
+            return Err(EnvError::IsADirectory {
+                path: resolved.into_path_buf(),
+            });
         };
         // Unlink the entry itself when its final component is a symlink.
         let parent = self.confine(parent).await?;
-        tokio::fs::remove_file(parent.join(name))
+        tokio::fs::remove_file(parent.as_path().join(name))
             .await
             .map_err(|err| EnvError::from_io("remove file", &resolved, err))
     }
@@ -415,12 +413,12 @@ impl Environment for LocalEnvironment {
         let permissions = match tokio::fs::metadata(&real).await {
             Ok(meta) if meta.is_dir() => {
                 return Err(EnvError::IsADirectory {
-                    path: resolved.clone(),
+                    path: resolved.to_path_buf(),
                 });
             }
             Ok(meta) if meta.permissions().readonly() => {
                 return Err(EnvError::PermissionDenied {
-                    path: resolved.clone(),
+                    path: resolved.to_path_buf(),
                 });
             }
             Ok(meta) => Some(meta.permissions()),
@@ -428,9 +426,9 @@ impl Environment for LocalEnvironment {
             Err(err) => return Err(fail("write", err)),
         };
 
-        let (Some(parent), Some(_)) = (real.parent(), real.file_name()) else {
+        let (Some(parent), Some(_)) = (real.as_path().parent(), real.as_path().file_name()) else {
             return Err(EnvError::IsADirectory {
-                path: resolved.clone(),
+                path: resolved.to_path_buf(),
             });
         };
         tokio::fs::create_dir_all(parent)
@@ -445,7 +443,7 @@ impl Environment for LocalEnvironment {
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
 
-        let written = write_then_rename(&temp, &real, contents, permissions).await;
+        let written = write_then_rename(&temp, real.as_path(), contents, permissions).await;
         if written.is_err() {
             // Best effort: the temporary file may not exist, and the original
             // error is the one worth reporting.
@@ -557,9 +555,11 @@ impl Environment for LocalEnvironment {
             .await
             .map_err(|err| EnvError::from_io("run in", &resolved, err))?;
         if !meta.is_dir() {
-            return Err(EnvError::NotADirectory { path: resolved });
+            return Err(EnvError::NotADirectory {
+                path: resolved.into_path_buf(),
+            });
         }
-        spec.cwd = Some(real);
+        spec.cwd = Some(real.into_path_buf());
         #[cfg(unix)]
         self.login.apply(&mut spec);
         for name in self.secret_env.names() {
@@ -1224,8 +1224,12 @@ mod tests {
         env.write_atomic(&alias.join("x.txt"), b"x").await.unwrap();
         assert_eq!(std::fs::read(real.join("x.txt")).unwrap(), b"x");
         assert_eq!(
-            env.resolve(&alias).unwrap(),
+            env.resolve(&alias).unwrap().as_path(),
             std::fs::canonicalize(&real).unwrap()
+        );
+        assert_eq!(
+            env.resolve(&alias.join("a/../b/c.txt")).unwrap().as_path(),
+            std::fs::canonicalize(&real).unwrap().join("b/c.txt")
         );
         assert!(matches!(
             env.resolve(&alias.join("../x")),

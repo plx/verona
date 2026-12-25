@@ -11,7 +11,7 @@ use std::{
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath};
 use verona_types::Blake3Digest;
 
 use crate::state::{FileSnapshot, FileStateTracker};
@@ -52,8 +52,9 @@ struct Observed {
 
 #[derive(Debug, Default)]
 struct Signals {
-    watched: BTreeMap<PathBuf, PathBuf>,
-    dirty: BTreeSet<PathBuf>,
+    /// Each watched file, and where the read policy said that it leads.
+    watched: BTreeMap<ResolvedPath, PathBuf>,
+    dirty: BTreeSet<ResolvedPath>,
 }
 
 impl Signals {
@@ -143,7 +144,7 @@ impl Native {
 pub struct FileWatch {
     tracker: Arc<FileStateTracker>,
     native: Native,
-    files: BTreeMap<PathBuf, Observed>,
+    files: BTreeMap<ResolvedPath, Observed>,
     signals: Arc<Mutex<Signals>>,
 }
 
@@ -181,7 +182,7 @@ impl FileWatch {
 
     /// Enroll a successful read or reset the baseline after the session's own write
     /// to an already enrolled path. The tracker supplies the bytes actually observed.
-    pub fn observe(&mut self, path: &Path, read: bool) {
+    pub fn observe(&mut self, path: &ResolvedPath, read: bool) {
         if !read && !self.files.contains_key(path) {
             return;
         }
@@ -190,9 +191,9 @@ impl FileWatch {
         };
         let mut signals = self.signals.lock().unwrap_or_else(PoisonError::into_inner);
         // Cover the interval between completing the read and registering the watcher.
-        signals.dirty.insert(path.to_owned());
+        signals.dirty.insert(path.clone());
         self.files.insert(
-            path.to_owned(),
+            path.clone(),
             Observed {
                 checked_modified: record.snapshot.modified,
                 snapshot: record.snapshot,
@@ -204,7 +205,7 @@ impl FileWatch {
 
     /// Record the session's own successful unlink of a watched file.
     /// A later external recreation still produces a creation notice.
-    pub fn observe_removal(&mut self, path: &Path) {
+    pub fn observe_removal(&mut self, path: &ResolvedPath) {
         if let Some(file) = self.files.get_mut(path) {
             file.seen = Seen::Missing;
             file.rearm = true;
@@ -224,7 +225,7 @@ impl FileWatch {
         &mut self,
         env: &dyn Environment,
         authorized_target: impl Fn(&Path) -> Option<PathBuf>,
-    ) -> Vec<(PathBuf, FileChange)> {
+    ) -> Vec<(ResolvedPath, FileChange)> {
         let mut directories = BTreeMap::new();
         let mut targets = BTreeMap::new();
         let mut hints = {
@@ -326,6 +327,7 @@ impl FileWatch {
 mod tests {
     use super::*;
     use crate::state::{ReadRange, StaleFile};
+    use crate::write::testing::resolved;
     use proptest::prelude::*;
     use std::{fs, time::Duration};
     use verona_exec::local::LocalEnvironment;
@@ -356,7 +358,7 @@ mod tests {
         env: LocalEnvironment,
         tracker: Arc<FileStateTracker>,
         watch: FileWatch,
-        path: PathBuf,
+        path: ResolvedPath,
     }
     impl Fixture {
         fn new() -> Self {
@@ -550,10 +552,10 @@ mod tests {
             names in proptest::collection::btree_set("[a-c]/[a-z]{1,3}",0..20),
             events in proptest::collection::vec("[a-g]",0..8)
         ) {
-            let mut signals=Signals { watched:names.iter().map(|name| (PathBuf::from(name),PathBuf::from(name))).collect(), ..Signals::default() };
+            let mut signals=Signals { watched:names.iter().map(|name| (resolved(name),resolved(name).into_path_buf())).collect(), ..Signals::default() };
             let mut expected=BTreeSet::new();
             for path in events {
-                let p=PathBuf::from(path);
+                let p=resolved(&path).into_path_buf();
                 expected.extend(signals.watched.keys().filter(|item| item.starts_with(&p)).cloned());
                 signals.receive(&Ok(Event::new(EventKind::Any).add_path(p)));
                 prop_assert_eq!(&signals.dirty,&expected);

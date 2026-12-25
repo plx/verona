@@ -1,11 +1,6 @@
 //! Bounded image reads and native image results for `read` and `view_image` (#201).
 
-use std::{
-    io::Cursor,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::SystemTime,
-};
+use std::{io::Cursor, path::Path, sync::Arc, time::SystemTime};
 
 use async_trait::async_trait;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -13,7 +8,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use verona_exec::env::{EnvError, Environment};
+use verona_exec::env::{EnvError, Environment, ResolvedPath};
 use verona_tools::{
     context::ToolContext,
     meta::ToolMeta,
@@ -98,7 +93,7 @@ pub(crate) async fn read_bytes(
 /// client.
 pub(crate) async fn render(
     ctx: &ToolContext,
-    path: PathBuf,
+    path: ResolvedPath,
     shown: &str,
     bytes: Vec<u8>,
     modified: Option<SystemTime>,
@@ -128,7 +123,7 @@ pub(crate) async fn render(
     ctx.check_cancelled()?;
     let (width, height) = preview.displayed;
     let (source_width, source_height) = preview.original;
-    let structured = json!({"path":path,"media_type":preview.media_type,"width":width,"height":height,"source_width":source_width,"source_height":source_height});
+    let structured = json!({"path":path.as_path(),"media_type":preview.media_type,"width":width,"height":height,"source_width":source_width,"source_height":source_height});
     let result = ToolResult::new(vec![ToolContent::image(
         preview.media_type,
         BASE64_STANDARD.encode(preview.payload),

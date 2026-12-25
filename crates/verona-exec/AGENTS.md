@@ -43,9 +43,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Paths are `PathBuf`, the operation and session ids are `OperationId`
-  and `SessionId` (`ShellEgress::open`, `Environment::session_login`), the
-  `LoginSnapshot` digest is a `LoginCaptureDigest` wrapping
+- Paths are `ResolvedPath` or `PhysicalPath`, the operation and session
+  ids are `OperationId` and `SessionId` (`ShellEgress::open`,
+  `Environment::session_login`), the `LoginSnapshot` digest is a
+  `LoginCaptureDigest` wrapping
   `verona_types::Blake3Digest`, and its names are `EnvVarName`s.
 
 ## Tests
