@@ -44,10 +44,13 @@ conversions to the client protocol.
   ([spec 13.1](../../docs/spec/data-model.md))
 - A request that the harness makes for itself, such as a page summary or a
   compaction handoff, records what it is for as its first source, before any
-  context entry. `last_conversation_input` (`src/prepare.rs`) tells it apart
-  by this. Code that asks for the last request of a session uses that
-  function, and never the role or the model.
-  ([#1395](https://github.com/plx/verona/issues/1395))
+  context entry. `RequestKind::of` (`src/prepare.rs`) tells the kinds apart by
+  the type of this source, so each new kind needs a type of its own and a
+  variant there. Code that asks for the last request of a session uses
+  `last_conversation_input`, and code that compares requests compares those of
+  one `RequestKind`. Neither goes by the role or the model.
+  ([#1395](https://github.com/plx/verona/issues/1395),
+  [#1424](https://github.com/plx/verona/issues/1424))
 - The scheduler journals each call's permission decision before the tool
   runs, gives only allowed calls `operation.started`, and commits results
   in the model's call order, even when a batch of reads finishes out of

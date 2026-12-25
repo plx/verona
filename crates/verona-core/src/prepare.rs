@@ -1364,8 +1364,8 @@ pub struct BuiltRequest {
     ///
     /// A request of the session's own conversation starts with a context
     /// entry. A request that the harness makes for itself starts with what it
-    /// is for, such as its instruction. [`last_conversation_input`] tells the
-    /// two apart by this.
+    /// is for, such as its instruction. [`RequestKind::of`] tells them apart by
+    /// this.
     pub included_source_refs: Vec<SourceRef>,
     /// Item indices at the resume points of the open attempts.
     pub resume_points: Vec<usize>,
@@ -1489,16 +1489,51 @@ pub fn last_conversation_input(state: &SessionState, epoch: EpochId) -> Option<&
     let received = state.invocations.records().filter(|r| r.model_received());
     received
         .map(|record| &record.input)
-        .filter(|input| input.epoch_id == epoch && is_conversation(input))
+        .filter(|input| {
+            input.epoch_id == epoch && RequestKind::of(input) == RequestKind::Conversation
+        })
         .max_by_key(|input| input.observed_through_seq)
 }
 
-/// Whether the request carries the session's own conversation. Its role does
-/// not tell, because a user can select any role for the conversation.
-fn is_conversation(input: &InvocationInput) -> bool {
-    // An input without sources names no other purpose.
-    let first = input.included_source_refs.first();
-    first.is_none_or(|source| matches!(source, SourceRef::Entry { .. }))
+/// What a recorded request was made for.
+///
+/// The harness makes some requests for itself. They do not continue the
+/// conversation, even when they run on the same model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RequestKind {
+    /// The session's own conversation.
+    Conversation,
+    /// The summary of a fetched page.
+    PageSummary,
+    /// The handoff of a compaction.
+    Handoff,
+    /// Something else, recorded by another version.
+    Other,
+}
+
+impl RequestKind {
+    /// The kind of the request that `input` records, by its first source. Its
+    /// role does not tell, because a user can select any role for the
+    /// conversation.
+    #[must_use]
+    pub fn of(input: &InvocationInput) -> Self {
+        match input.included_source_refs.first() {
+            // An input without sources names no other purpose.
+            None | Some(SourceRef::Entry { .. }) => Self::Conversation,
+            // The fetch that asked for the summary.
+            Some(SourceRef::Operation { .. }) => Self::PageSummary,
+            // The instruction to write the handoff.
+            Some(SourceRef::Object { .. }) => Self::Handoff,
+            Some(
+                SourceRef::Event { .. }
+                | SourceRef::Message { .. }
+                | SourceRef::Invocation { .. }
+                | SourceRef::Session { .. }
+                | SourceRef::External { .. }
+                | SourceRef::Unknown(_),
+            ) => Self::Other,
+        }
+    }
 }
 
 /// Source references in first-seen order, without repeats.

@@ -7,6 +7,7 @@ use super::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use verona_core::prepare::RequestKind;
 use verona_model::{
     apply::Payload,
     event::JournalEvent,
@@ -40,7 +41,10 @@ pub(super) fn show(
 ) -> Result<()> {
     let events = read_events(project, session)?;
     let mut requests = BTreeMap::<InvocationId, (InvocationInput, Timestamp)>::new();
-    let mut history = CacheHistory::default();
+    // The harness's own requests never share a prefix with the conversation. A
+    // comparison across kinds would report changes that never happened, and
+    // forget the prefix that the provider still holds.
+    let mut histories = BTreeMap::<RequestKind, CacheHistory>::new();
     let mut reports = Vec::new();
     for raw in events {
         let JournalEvent::Known(event) = raw else {
@@ -87,6 +91,7 @@ pub(super) fn show(
                 // are a header.
                 let namespace =
                     serde_json::to_string(&(provider, &frozen.headers, &body["anthropic_beta"]))?;
+                let history = histories.entry(RequestKind::of(&input)).or_default();
                 let report = history.observe(&namespace, &body, &response.usage, sent);
                 if as_json {
                     reports.push(json!({"invocation":step.invocation_id,"model":body["model"],"cache":report}));

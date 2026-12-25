@@ -53,13 +53,17 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
 
 /// Puts the compaction role on a model that another tokenizer counts.
 fn use_older_compaction_model(f: &Fixture) {
+    use_compaction_model(f, "claude-sonnet-4-6");
+}
+
+fn use_compaction_model(f: &Fixture, model: &str) {
     let config = f.root.join("home/config");
     std::fs::create_dir_all(&config).expect("create fixture configuration");
     std::fs::write(
         config.join("config.toml"),
-        "[providers.anthropic.roles.compaction]\nmodel='claude-sonnet-4-6'\n",
+        format!("[providers.anthropic.roles.compaction]\nmodel='{model}'\n"),
     )
-    .expect("choose an older model for the handoff");
+    .expect("choose a model for the handoff");
 }
 
 fn scripted_turn(n: usize) -> String {
@@ -123,6 +127,49 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
     assert!(!continued.contains("observed test output"));
     assert!(!continued.contains(verona_permissions::provenance::HANDOFF_NOTICE));
     assert_history(&f, &server.uri(), id).await;
+}
+
+#[tokio::test]
+async fn the_cache_view_does_not_compare_the_conversation_with_a_handoff_on_the_main_model() {
+    let f = fixture(200_000);
+    use_compaction_model(&f, "claude-opus-5-6");
+    // The role needs a larger context window. The input limit still forces the
+    // handoff.
+    let catalog = StorageLayout::under_home(f.root.join("home"))
+        .cache_dir()
+        .join("model-catalog/models-dev.json");
+    let text = std::fs::read_to_string(&catalog).expect("local catalog");
+    assert_eq!(text.matches("100000").count(), 1);
+    std::fs::write(&catalog, text.replace("100000", "240000")).expect("raise the window");
+    let server = MockServer::start().await;
+    let turn = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let reply = scripted_turn(turn.fetch_add(1, Ordering::SeqCst));
+            let reply = cache::written_but_never_read(&reply);
+            ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream")
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let id = open_scope(&f, &server.uri()).await;
+    let continued = resume(&f, &server.uri(), id).await;
+    assert!(
+        continued.status.success(),
+        "{}",
+        String::from_utf8_lossy(&continued.stderr)
+    );
+    // The new epoch keeps the system prompt, which the first request wrote.
+    let rows = cache::statuses(&f.inspect(&server.uri(), "cache").await);
+    assert_eq!(
+        rows,
+        [
+            ("no_known_prefix", 0),
+            ("unmarked", 0),
+            ("expected_miss", 1),
+        ]
+        .map(|(status, misses)| (json!("claude-opus-5-6"), json!(status), json!(misses)))
+    );
 }
 
 #[tokio::test]
