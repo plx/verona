@@ -1,4 +1,6 @@
 //! End-to-end child session and message delivery scenarios (#283).
+#[path = "children/alias.rs"]
+mod alias;
 #[path = "children/inherit.rs"]
 mod inherit;
 #[path = "children/instructions.rs"]

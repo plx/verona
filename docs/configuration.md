@@ -989,7 +989,7 @@ The file has the format of [models.dev](https://models.dev/api.json). It has an 
 
 | Field | What it sets |
 | --- | --- |
-| `aliases` | Other names for the model, in a list. Use them with `--model`, as the `model` of a role, and for an Anthropic model in a [Claude Code agent file](user-guide.md#the-model-of-a-claude-code-agent). The provider gets the model's ID. |
+| `aliases` | Other names for the model, in a list. Use them with `--model`, as the `model` of a role, in a client's [`model_override`](protocol.md), and for an Anthropic model in a [Claude Code agent file](user-guide.md#the-model-of-a-claude-code-agent). The provider gets the model's ID. |
 | `limit.context`, `limit.input`, `limit.output` | Token limits: the context window, the input if the provider limits it further, and one response. |
 | `cost.input`, `cost.output`, `cost.cache_read`, `cost.cache_write` | US dollars per million tokens. |
 | `tool_call`, `reasoning`, `structured_output`, `caching` | What the model supports, `true` or `false`. |

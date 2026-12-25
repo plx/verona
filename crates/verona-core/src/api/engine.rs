@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1328, #1329).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1328, #1329, #1490).
 
 pub(crate) mod blocking;
 mod child_tools;
@@ -16,10 +16,11 @@ pub use preamble::NewSession;
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
 use crate::{
+    controls::with_model_id,
     interrupt::{Steering, SteeringError},
     r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome, Starting},
     prepare::RequestPreamble,
-    roles::RoleProviders,
+    roles::{RoleError, RoleProviders},
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
     structured::OutputContract,
@@ -36,6 +37,7 @@ use std::{
     },
 };
 use tokio::sync::{oneshot, watch};
+use verona_catalog::model::Catalog;
 use verona_config::{load::Config, lock::FileLock};
 use verona_context::{archive::ArchiveTools, tool_search};
 use verona_exec::env::Environment;
@@ -48,7 +50,7 @@ use verona_model::{
 use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
 use verona_prompt::notices::Notice;
 use verona_protocol::{
-    command::{ClientCommand, ClientCommandId, Command},
+    command::{ClientCommand, ClientCommandId, Command, Control},
     event::{ErrorInfo, ErrorKind, Rejection},
 };
 use verona_store::{
@@ -633,6 +635,7 @@ impl Engine {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
         };
+        let controls = self.starting_controls(controls)?;
         let project = self.builder.project.clone();
         if let Some(cwd) = cwd {
             // The execution environment is configured for this one project.
@@ -677,7 +680,7 @@ impl Engine {
             ));
             session.commit(startup).map_err(storage)?;
             for control in controls {
-                session.set_control(control.clone()).map_err(storage)?;
+                session.set_control(control).map_err(storage)?;
             }
             Ok(())
         };
@@ -711,6 +714,30 @@ impl Engine {
             .map_err(storage)?;
         agent.session_mut().set_journal(env.journal.clone());
         Ok((agent, lease))
+    }
+
+    /// The controls of a start command as the session records them. The session
+    /// has no catalog yet, so this uses the one that it is about to record.
+    fn starting_controls(&self, controls: &[Control]) -> Result<Vec<Control>, ErrorInfo> {
+        let mut controls = controls.to_vec();
+        if controls
+            .iter()
+            .any(|control| matches!(control, Control::ModelOverride { .. }))
+        {
+            let catalog = match &self.builder.roles {
+                Some(providers) => Arc::clone(&providers.catalog),
+                // As in `Starting::configured`.
+                None => Arc::new(
+                    verona_catalog::snapshot::bundled()
+                        .map_err(|error| run_error(RoleError::from(error).into()))?,
+                ),
+            };
+            controls = controls
+                .into_iter()
+                .map(|control| with_model_id(control, &catalog))
+                .collect();
+        }
+        Ok(controls)
     }
 
     fn start(
@@ -809,6 +836,7 @@ impl Engine {
                 .and_then(|h| h.downcast_ref::<Arc<dyn Environment>>())
                 .cloned(),
             questions: agent.questions.clone(),
+            catalog: Arc::clone(&agent.providers.catalog),
             writer: tokio::sync::Mutex::new(Some(agent)),
             reader,
             approvals,
@@ -922,6 +950,9 @@ struct Active {
     writer: tokio::sync::Mutex<Option<AgentLoop>>,
     approvals: Arc<Approvals>,
     questions: Arc<crate::questions::Broker>,
+    /// The catalog that the session recorded, which never changes. One from
+    /// before sessions recorded a catalog uses the engine's.
+    catalog: Arc<Catalog>,
     phase: watch::Sender<RunState>,
     submissions: Arc<Submissions>,
     // The order in which commands from every client apply.
@@ -1173,7 +1204,9 @@ impl SessionHandle {
             Command::SendMessage { content, .. } => Action::Message(Arc::new(
                 Incoming::user(content, self.inner.environment.as_ref()).await?,
             )),
-            Command::SetControl { control, .. } => Action::Control(control),
+            Command::SetControl { control, .. } => {
+                Action::Control(with_model_id(control, &self.inner.catalog))
+            }
             Command::Interrupt { .. } => return self.interrupt(command.id, place).await,
             Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
             _ => return Err(invalid("unsupported session command")),
@@ -1506,7 +1539,7 @@ impl Drop for SubmitGuard {
 enum Action {
     Command(Box<crate::commands::Prepared>),
     Message(Arc<Incoming>),
-    Control(verona_protocol::command::Control),
+    Control(Control),
 }
 
 #[cfg(test)]

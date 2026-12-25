@@ -1,5 +1,5 @@
 //! The user's `models.json` changes the model catalog of every command and
-//! every new session (#1391).
+//! every new session (#1391, #1490).
 
 use super::{Fixture, Mock, MockServer, ResponseTemplate, child_catalog, method, response};
 use crate::{project_store, saved_catalog, session_events};
@@ -35,6 +35,11 @@ impl Project {
             })
             .mount(&server)
             .await;
+        Self::with(server)
+    }
+
+    /// A project whose provider is `server`.
+    fn with(server: MockServer) -> Self {
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.root.join("home/config")).expect("configuration directory");
         Self { fixture, server }
@@ -306,6 +311,63 @@ async fn a_resumed_session_keeps_the_catalog_that_it_recorded() {
     // Both sessions have a catalog, so a report on them does not need the file.
     fs::write(project.file(), "{").expect("break the overrides");
     assert_eq!(project.cost(&old).await, 16.0);
+}
+
+/// A client of the server has no `--model`. It names the model in a control.
+#[tokio::test]
+async fn a_child_of_a_resumed_session_runs_on_the_model_that_a_client_chose_by_alias() {
+    for at_start in [true, false] {
+        // The parent starts a child in its own role, once it is told to delegate.
+        let spawn = json!({"task": "Read the greeting.", "role": "main"});
+        let project = Project::with(child_catalog::provider(spawn).await);
+        project.configure(
+            "permissions.default_mode = 'bypass'\n\
+             providers.anthropic.roles.main.model = 'claude-haiku-4-5'\n",
+        );
+        project.change(&json!({OPUS: {"aliases": ["mine"]}}));
+
+        let mut serve = project.fixture.subcommand(&project.server.uri(), "serve");
+        let (child, mut client) = super::start_client(&mut serve);
+        client.initialize().await;
+        let choice = json!({
+            "kind": "model_override", "role": "main", "provider": "anthropic", "model": "mine"
+        });
+        let controls = if at_start { vec![&choice] } else { vec![] };
+        let start = json!({"command_id": "start", "controls": controls});
+        client.send(2, "session/start_session", start).await;
+        let session = client.until(|reply| reply["id"] == 2).await["result"]["session"].clone();
+        let subscribe = json!({"session": session});
+        client.send(3, "session/subscribe", subscribe).await;
+        if !at_start {
+            let choose = json!({"command_id": "choose", "session": session, "control": choice});
+            client.send(4, "session/set_control", choose).await;
+        }
+        // The client sees the model's ID, and its own command.
+        let changed = client
+            .until(|frame| frame["params"]["event"]["type"] == "control_changed")
+            .await;
+        let command = if at_start { "start" } else { "choose" };
+        assert_eq!(changed["params"]["command"], command, "{changed}");
+        let shown = &changed["params"]["event"]["control"];
+        assert_eq!(shown["model"], OPUS, "{changed}");
+        drop(client);
+        let stopped = child.wait_with_output().await.expect("stop the server");
+        assert!(stopped.status.success(), "{stopped:?}");
+
+        project.change(&json!({SONNET: {"aliases": ["mine"]}}));
+        let session = session.as_str().expect("a session");
+        let resume = [
+            "sessions",
+            "resume",
+            session,
+            "--prompt",
+            "Delegate it.",
+            "--json",
+        ];
+        project.json(&resume).await;
+        // Three requests are the parent's, and one is the child's.
+        assert_eq!(project.sent().await, [OPUS; 4], "at the start: {at_start}");
+    }
 }
 
 /// Rewrites `session` as one from before sessions recorded their catalog.

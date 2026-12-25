@@ -13,7 +13,7 @@ mod outcome;
 mod tests;
 pub use outcome::{ChildResult, ChildStatus};
 
-use crate::controls::ModelOverride;
+use crate::{controls::ModelOverride, roles::use_model_id};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -696,7 +696,7 @@ impl Engine {
                 reserve(s, task, &text, &selection, profile, tools, limits)
             })
             .await?;
-        let child = self.open_child(reserved).await?;
+        let child = self.open_child(parent, reserved).await?;
         child
             .idle(move |child| child.run_pending_child(task))
             .await?;
@@ -722,7 +722,7 @@ impl Engine {
                 saved_reservation(s, sent)
             })
             .await?;
-        let child = self.open_child(reserved).await?;
+        let child = self.open_child(parent, reserved).await?;
         child
             .idle(move |child| child.run_pending_child(task))
             .await?;
@@ -734,7 +734,17 @@ impl Engine {
     }
 
     // Like `Engine::open`, this replays or creates a session on a blocking thread.
-    async fn open_child(&self, reservation: Reservation) -> Result<SessionHandle, ErrorInfo> {
+    async fn open_child(
+        &self,
+        parent: &SessionHandle,
+        mut reservation: Reservation,
+    ) -> Result<SessionHandle, ErrorInfo> {
+        // A parent from before #1490 can have an alias here. The child looks
+        // the choice up in the current catalog, so give it the model's id in
+        // the catalog that the parent runs on.
+        for pin in reservation.initial.overrides.values_mut() {
+            use_model_id(&parent.inner.catalog, &pin.provider, &mut pin.model);
+        }
         self.offload(move |engine| engine.open_child_inner(&reservation))
             .await
     }
