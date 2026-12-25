@@ -591,6 +591,10 @@ impl AgentLoop {
                 decision.err(),
                 &record,
             );
+            // It had failed before, so a resumed session stops trying early.
+            if health.is_some() && recovery.is_some() {
+                self.providers.keep_cooldowns();
+            }
             // A refused request starts no cooldown, so `health` says nothing
             // about it. A fallback must not repeat output that already arrived.
             let refused = record.partial.is_none()

@@ -6,6 +6,7 @@
 //! configuration references the chosen resolution and its immutable trace.
 
 mod health;
+mod resumed;
 mod unserved;
 pub use health::{HealthChange, HealthFailure, ProviderCooldown};
 pub use unserved::Unserved;
@@ -170,6 +171,8 @@ pub struct RoleProviders {
     unavailable: BTreeMap<ProviderId, Unusable>,
     /// See [`Self::advise_unavailable`].
     advice: Option<String>,
+    /// Which cooldowns the session that uses this copy may cut short.
+    resumed: resumed::Resumed,
     /// Replace it through [`Self::set_catalog`], which keeps bound adapters in step.
     pub(crate) catalog: Arc<Catalog>,
 }
@@ -183,6 +186,7 @@ impl std::fmt::Debug for RoleProviders {
             bindings,
             unavailable,
             advice,
+            resumed,
             catalog,
         } = self;
         f.debug_struct("RoleProviders")
@@ -191,6 +195,7 @@ impl std::fmt::Debug for RoleProviders {
             .field("bindings", bindings)
             .field("unavailable", unavailable)
             .field("advice", advice)
+            .field("resumed", resumed)
             .field("catalog_models", &catalog.len())
             .field("catalog_snapshot_date", &catalog.snapshot_date())
             .finish_non_exhaustive()
@@ -217,6 +222,7 @@ impl RoleProviders {
             bindings: BTreeMap::new(),
             unavailable: BTreeMap::new(),
             advice: None,
+            resumed: resumed::Resumed::default(),
             catalog: Arc::new(catalog),
         }
     }
@@ -417,7 +423,9 @@ impl RoleProviders {
         self.providers.get(provider).map(|(transport, _)| transport)
     }
 
-    pub(crate) fn restore_health(&self, session: &Session) -> Result<(), SettingsError> {
+    /// Restores the cooldowns that `session` recorded. If it has run before, it
+    /// may [cut some of them short](resumed).
+    pub(crate) fn restore_health(&mut self, session: &Session) -> Result<(), SettingsError> {
         #[derive(Deserialize)]
         struct Diagnostic {
             provider_health: Option<HealthChange>,
@@ -451,6 +459,9 @@ impl RoleProviders {
                 }
             }
         }
+        if session.epoch().is_some() {
+            self.resumed = resumed::Resumed::at(session.env().clock.now());
+        }
         Ok(())
     }
 
@@ -460,12 +471,14 @@ impl RoleProviders {
         }
     }
 
+    /// The recovery to record if a call to `provider` that starts `now`
+    /// succeeds. `None` if the provider has no failure to recover from.
     pub(crate) fn recovery(&self, provider: &ProviderId, now: Timestamp) -> Option<HealthChange> {
         self.providers
             .get(provider)?
             .1
             .last_outage()
-            .filter(|outage| now >= outage.retry_at)
+            .filter(|outage| now >= outage.retry_at || self.resumed.may_cut(outage))
             .map(HealthChange::Recovered)
     }
 
@@ -492,7 +505,18 @@ impl RoleProviders {
     ) -> Result<RoleCandidates, RoleError> {
         let input = resolver_input(settings)?;
         let mut available = self.remaining_at(now);
-        let primary = Resolver::new(&input, &available, self).resolve(role)?;
+        let primary = match Resolver::new(&input, &available, self).resolve(role) {
+            Ok(primary) => primary,
+            Err(error) => {
+                // No other provider follows this one. If the call fails, the
+                // person gets its error.
+                let fallbacks = Vec::new();
+                return match available.cut_short(&input, role, &error) {
+                    Some(primary) => Ok(RoleCandidates { primary, fallbacks }),
+                    None => Err(error.into()),
+                };
+            }
+        };
         available.selected.insert(primary.provider.clone());
         let mut fallbacks = Vec::new();
         while available.selected.len() < self.providers.len() {
@@ -511,7 +535,7 @@ impl RoleProviders {
             .iter()
             .filter_map(|(id, (_, health))| {
                 let outage = health.last_outage()?;
-                (now < outage.retry_at).then(|| (id.clone(), outage.reason()))
+                (now < outage.retry_at).then(|| (id.clone(), outage))
             })
             .collect();
         RemainingProviders {
@@ -525,7 +549,7 @@ impl RoleProviders {
 pub(crate) struct RemainingProviders<'a> {
     registry: &'a RoleProviders,
     selected: BTreeSet<ProviderId>,
-    unhealthy: BTreeMap<ProviderId, String>,
+    unhealthy: BTreeMap<ProviderId, ProviderCooldown>,
 }
 
 impl ProviderAvailability for RemainingProviders<'_> {
@@ -534,9 +558,9 @@ impl ProviderAvailability for RemainingProviders<'_> {
             Availability::Unavailable {
                 reason: "selected earlier in the fallback order".into(),
             }
-        } else if let Some(reason) = self.unhealthy.get(provider) {
+        } else if let Some(outage) = self.unhealthy.get(provider) {
             Availability::Unavailable {
-                reason: reason.clone(),
+                reason: outage.reason(),
             }
         } else if self.registry.get(provider).is_some() {
             Availability::Available

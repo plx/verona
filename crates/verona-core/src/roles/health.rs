@@ -32,7 +32,8 @@ pub struct ProviderCooldown {
     pub observed_through: Seq,
     /// When the cooldown began, in Unix milliseconds.
     pub observed_at: Timestamp,
-    /// Earliest time the provider can serve a role again.
+    /// Earliest time the provider can serve a role again. A resumed session may
+    /// call it before that after a network failure (#1458).
     pub retry_at: Timestamp,
 }
 
@@ -100,13 +101,14 @@ impl HealthFailure {
 }
 
 /// A circuit opened after failed transport or recovered after a successful
-/// post-cooldown call. Both carry the originating failure for replay.
+/// call. Both carry the originating failure for replay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "cooldown", rename_all = "snake_case")]
 pub enum HealthChange {
     /// Suppress new dispatches until the recorded time.
     CoolingDown(ProviderCooldown),
-    /// A call after the recorded deadline succeeded.
+    /// A call succeeded after the recorded deadline, or before it in a resumed
+    /// session that had no other provider (#1458).
     Recovered(ProviderCooldown),
 }
 
