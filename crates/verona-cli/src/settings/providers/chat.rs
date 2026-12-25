@@ -1,5 +1,6 @@
 //! Host-only Chat Completions registrations and explicit model limits (#157).
 
+use crate::settings::SettingPlace;
 use anyhow::{Context, Error, Result};
 use serde::Deserialize;
 use std::{
@@ -54,12 +55,14 @@ struct Limits {
 /// Names the setting at `path` in the entry `name` and where the host set it,
 /// as `ConfigError::Invalid` does. It gives the context for an error about a
 /// value that has the right type and breaks another rule (#791).
-fn setting(host: &Config, name: &str, path: &[&str]) -> String {
+fn setting(host: &Config, name: &str, path: &[&str]) -> SettingPlace {
     let key = CHAT_COMPLETIONS.key([name].iter().chain(path).copied());
-    match host.locate(&key).map(Source::without_override_value) {
+    let at = host.locate(&key).map(Source::without_override_value);
+    let text = match &at {
         Some(at) => format!("{at}: key `{key}`"),
         None => format!("key `{key}`"),
-    }
+    };
+    SettingPlace { text, at }
 }
 
 /// The default has no deployment.

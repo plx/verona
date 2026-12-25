@@ -66,14 +66,14 @@ pub(crate) fn sandbox(host: &Config, cwd: &Path) -> Result<Option<Sandbox>> {
             .and_then(|path| host.locate(&path.fold(SANDBOX.path(), |key, name| key.child(name))))
             // A missing worker has no declaration. Point to its activation.
             .or_else(|| host.locate(&SANDBOX.path().child("enabled")));
-        let context = match location {
+        let text = match &location {
             Some(at) if matches!(at.origin, Origin::Flag { .. }) => {
                 "checking host [sandbox] from the command-line overrides".into()
             }
             Some(at) => format!("checking host [sandbox] from {at}"),
             None => "checking host [sandbox]".into(),
         };
-        anyhow::Error::new(error).context(context)
+        anyhow::Error::new(error).context(SettingPlace { text, at: location })
     })
 }
 
@@ -342,6 +342,22 @@ pub(crate) fn validate_permissions(
         }
     })?;
     Ok(rules)
+}
+
+/// Where a setting is written. It is the context of an error, and it has no
+/// value.
+#[derive(Clone, Debug)]
+pub(crate) struct SettingPlace {
+    /// Shows `at`, if it does, as its own `Display` does, so that
+    /// `run::client_error` can replace it for a client.
+    pub(crate) text: String,
+    pub(crate) at: Option<Source>,
+}
+
+impl fmt::Display for SettingPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 /// What Verona did with a permission rule or a list of them, and where that is

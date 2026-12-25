@@ -87,9 +87,9 @@ pub fn from_models_dev_str(
 /// # Errors
 ///
 /// Returns [`CatalogError::Shape`] when the value is not an object of
-/// providers, [`CatalogError::InvalidModel`] when a model entry lacks its
-/// limits or has a field of the wrong type, and the errors of
-/// [`Catalog::new`].
+/// providers, [`CatalogError::InvalidProvider`] when a provider entry has a
+/// field of the wrong type, [`CatalogError::InvalidModel`] when a model entry
+/// lacks its limits or has such a field, and the errors of [`Catalog::new`].
 pub fn from_models_dev_value(
     value: Value,
     snapshot_date: Option<&str>,
@@ -101,8 +101,12 @@ pub fn from_models_dev_value(
     };
     let mut models = Vec::new();
     for (provider_key, provider_value) in providers {
-        let raw: RawProvider = serde_json::from_value(provider_value)
-            .map_err(|err| CatalogError::Shape(format!("provider {provider_key}: {err}")))?;
+        let raw: RawProvider = serde_json::from_value(provider_value).map_err(|source| {
+            CatalogError::InvalidProvider {
+                provider: ProviderId::new(provider_key.as_str()),
+                source: Escaped::line(source),
+            }
+        })?;
         let provider = ProviderId::new(raw.id.unwrap_or_else(|| provider_key.clone()));
         for (model_key, model_value) in raw.models {
             let raw_model: RawModel = serde_json::from_value(model_value).map_err(|source| {
@@ -519,7 +523,7 @@ mod tests {
         ));
         assert!(matches!(
             from_models_dev_str(r#"{"acme": {"models": []}}"#, None),
-            Err(CatalogError::Shape(_))
+            Err(CatalogError::InvalidProvider { ref provider, .. }) if provider.as_str() == "acme"
         ));
         let missing_limit = r#"{"acme": {"models": {"m": {"name": "M"}}}}"#;
         assert!(matches!(

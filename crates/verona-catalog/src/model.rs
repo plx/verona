@@ -313,6 +313,15 @@ pub enum CatalogError {
     #[error("catalog JSON has the wrong shape: {}", Escaped::line(.0))]
     Shape(String),
 
+    /// One provider entry could not be read.
+    #[error("provider {} is invalid", Escaped::line(provider))]
+    InvalidProvider {
+        /// The provider key.
+        provider: ProviderId,
+        /// What was wrong with the entry.
+        source: Escaped<serde_json::Error>,
+    },
+
     /// One model entry could not be read.
     #[error(
         "model {}/{} is invalid",

@@ -33,7 +33,7 @@ use verona_types::escape::Escaped;
 use verona_types::{LOG_ENV_VAR, LOG_PRIVATE_ENV_VAR};
 
 use crate::escape::escape_toml;
-use crate::load::{ConfigError, Warning, WarningKind};
+use crate::load::{ConfigError, Warning, WarningKind, file_of};
 
 /// The prefix of environment variables that set configuration keys.
 pub const ENV_PREFIX: &str = "VERONA_";
@@ -252,6 +252,19 @@ impl Source {
         self
     }
 
+    /// The source for a reader outside of the host, such as a client of a
+    /// server: the kind of the file and the place in it, without the file's
+    /// path. Another source has no path, and a `-c` argument loses its text.
+    #[must_use]
+    pub fn without_path(&self) -> String {
+        match &self.origin {
+            Origin::File { location, .. } => file_of(self.layer, *location),
+            Origin::Builtin | Origin::Env { .. } | Origin::Flag { .. } => {
+                self.clone().without_override_value().to_string()
+            }
+        }
+    }
+
     /// The source to name in an error about the value at `key`. Keep a `-c`
     /// argument that sets only this value, directly or in a profile. Leave
     /// out the text of any other, such as an inline table, because it can
@@ -459,6 +472,7 @@ impl LayerData {
     ) -> Result<Self, ConfigError> {
         let path = path.into();
         let parse_error = |err: toml::de::Error| ConfigError::Parse {
+            layer,
             location: Location::from_offset(text, err.span().map_or(0, |span| span.start)),
             message: err.message().trim().to_owned(),
             path: path.clone(),
@@ -499,7 +513,7 @@ impl LayerData {
     /// [`ConfigError::Parse`] when it is not valid TOML.
     pub fn read_file(layer: Layer, path: impl AsRef<Path>) -> Result<Option<Self>, ConfigError> {
         let path = path.as_ref();
-        read_text(path)?
+        read_text(layer, path)?
             .map(|text| Self::from_toml(layer, path, &text))
             .transpose()
     }
@@ -655,6 +669,7 @@ impl LayerData {
                 key,
                 at: Some(source),
                 message: "expected a nonempty profile name".into(),
+                quotes_value: false,
             }),
         }
     }
@@ -674,6 +689,7 @@ impl LayerData {
             at: Some(self.source_of(&key).without_override_value()),
             key,
             message: message.into(),
+            quotes_value: false,
         };
         let Value::Table(definitions) = definitions else {
             return Err(invalid(profiles, "expected a table of named profiles"));
@@ -923,11 +939,13 @@ impl fmt::Display for Override {
     }
 }
 
-pub(crate) fn read_text(path: &Path) -> Result<Option<String>, ConfigError> {
+/// Reads the file of `layer`. `None` if it does not exist.
+pub(crate) fn read_text(layer: Layer, path: &Path) -> Result<Option<String>, ConfigError> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(ConfigError::Io {
+            layer,
             path: path.to_owned(),
             source,
         }),

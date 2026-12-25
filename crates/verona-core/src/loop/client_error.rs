@@ -262,7 +262,7 @@ mod tests {
     use std::io;
     use std::path::PathBuf;
 
-    use verona_config::load::ConfigError;
+    use verona_config::{layer::Layer, load::ConfigError};
     use verona_model::id::{IdGen, SystemIdGen};
     use verona_permissions::paths::PathPolicyError;
     use verona_permissions::remember::RememberError;
@@ -292,6 +292,7 @@ mod tests {
 
     fn configuration() -> ConfigError {
         ConfigError::Io {
+            layer: Layer::User,
             path: path(),
             source: io(),
         }
