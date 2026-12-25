@@ -130,8 +130,8 @@ pub const RETRY_AFTER_MS_HEADER: &str = "retry-after-ms";
 pub enum ProxyConfig {
     /// Use `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` from the
     /// environment (and the system proxy settings where the platform has
-    /// them). A client connects to nothing while one of them holds an address
-    /// that cannot be read ([`Self::check`]).
+    /// them). A client connects to nothing while one of the first three holds
+    /// an address that cannot be read ([`Self::check`]).
     #[default]
     Environment,
     /// Connect directly, ignoring the environment.

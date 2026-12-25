@@ -102,6 +102,8 @@ their reservation. A small remaining budget may leave a row skipped even
 if its expected token count is low. The deadline includes retries and backoff.
 Ctrl-C signals cancellation and drains observations. A rate limit, overload,
 timeout or missing answer carries no prediction. Account errors stop the run.
+A [proxy variable](../configuration.md#proxies) that Verona cannot read stops
+the run before its first job.
 
 ### Inspect checkpoints and counts
 

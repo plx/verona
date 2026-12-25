@@ -16,6 +16,7 @@ use verona_decision::{
     question::{DecisionQuestion, DecisionState},
     subq::{SubqBackend, SubqConfig},
 };
+use verona_provider::http::ProxyConfig;
 use verona_types::{Blake3Digest, time::Clock};
 
 use super::{Ledger, Limits};
@@ -50,6 +51,9 @@ impl<'a> Worker<'a> {
         if !limits.live || limits.expired(clock.now()) || !needs_model || !log.fits(&limits) {
             return Ok(Self { snap: None, clock });
         }
+        // The backend records only that the transport failed, and the ledger
+        // never repeats a finished job. Stop before the first one instead.
+        ProxyConfig::Environment.check()?;
         let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv, None)
             .resolve(&"subq".into())
             .context("missing Snap credentials")?
