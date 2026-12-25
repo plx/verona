@@ -15,9 +15,10 @@ to `verona-exec`.
   caller names the field it uses: `metadata` reads `real`, and `remove_file`
   unlinks through `resolved`'s parent so that it removes a link, not its target.
 - Only `Roots::resolve` makes a `ResolvedPath`, and only `confined` makes a
-  `PhysicalPath`. No other public function, trait default or conversion makes
-  either, so a path that nobody resolved cannot take the place of one that a
-  policy checked. ([GLOSSARY.md](../../GLOSSARY.md#paths))
+  `PhysicalPath`. No public constructor, trait default or conversion takes an
+  arbitrary path, so a function that asks for one of these types cannot be
+  given a path that nobody resolved. The operations of `Environment` take any
+  `&Path` and resolve it themselves. ([GLOSSARY.md](../../GLOSSARY.md#paths))
 - `process::run` starts each command in a new session on Unix or a job object
   on Windows (`verona_process::wrap`), and the whole tree is killed when the
   command exits, times out, is cancelled or its future is dropped

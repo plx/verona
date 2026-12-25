@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use verona_exec::env::{EnvError, Environment, FileKind, PhysicalPath, ResolvedPath};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath};
 use verona_tools_fs::{
     state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck},
     text,
@@ -69,28 +69,25 @@ pub struct PlannedPath<'a> {
 /// [`PatchAccess::new`](tool::PatchAccess::new), from the paths the host
 /// checked, make one.
 ///
-/// It is not the environment's [`PhysicalPath`], which says where a path leads
-/// now. The host's side of the comparison comes from its own path policy, and
-/// a file that an earlier hunk makes room for does not lead anywhere yet.
+/// It is not the environment's
+/// [`PhysicalPath`](verona_exec::env::PhysicalPath), which says where a path
+/// leads now. The host's side of the comparison comes from its own path policy,
+/// and a file that an earlier hunk makes room for does not lead anywhere yet.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Physical(PathBuf);
 
 impl Physical {
     /// Where `path` leads in `env`, with every symbolic link followed.
     async fn of(env: &dyn Environment, path: &Path) -> Result<Self, EnvError> {
-        env.physical_path(path).await.map(Self::from)
+        env.physical_path(path)
+            .await
+            .map(|target| Self(target.into_path_buf()))
     }
 
     /// The physical path.
     #[must_use]
     pub fn as_path(&self) -> &Path {
         &self.0
-    }
-}
-
-impl From<PhysicalPath> for Physical {
-    fn from(path: PhysicalPath) -> Self {
-        Self(path.into_path_buf())
     }
 }
 
