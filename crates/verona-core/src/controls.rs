@@ -29,6 +29,7 @@ use verona_model::policy::PolicySet;
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_protocol::command::{Control, Effort};
+use verona_provider::request::CacheTtl;
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_types::{ModelId, PermissionMode, ProviderId, RoleId};
@@ -65,10 +66,10 @@ pub enum SettingsError {
         /// The decoding error.
         source: serde_json::Error,
     },
-    /// The configured cache lifetime cannot be sent by the Messages adapter.
+    /// The recorded cache lifetime cannot be sent by the Messages adapter.
     #[error("prompt_cache.anthropic_ttl must be 5m or 1h")]
     InvalidCacheTtl,
-    /// A configured after-edit check is not a nonempty shell command.
+    /// A recorded after-edit check is not a nonempty shell command.
     #[error("checks.after_edit must be a nonempty command string")]
     InvalidCheck,
     /// This engine cannot apply a newer client's control.
@@ -160,25 +161,54 @@ pub(crate) enum CheckAuthority {
 /// # Errors
 /// Returns the invalid key and its source location when available.
 pub fn validate_host_controls(host: &Config) -> Result<(), ConfigError> {
-    host.section::<crate::budgets::Limits>(&BUDGETS)?;
-    host.section::<crate::questions::Settings>(&ASK_USER)?;
-    Ok(())
+    validate_budgets(host)?;
+    validate_question_defaults(host)
+}
+
+/// Validate only the budgets, as [`validate_host_controls`] does.
+///
+/// # Errors
+/// Returns the invalid key and its source location when available.
+pub fn validate_budgets(host: &Config) -> Result<(), ConfigError> {
+    host.section::<crate::budgets::Limits>(&BUDGETS).map(drop)
+}
+
+/// Validate only the question defaults, as [`validate_host_controls`] does.
+///
+/// # Errors
+/// Returns the invalid key and its source location when available.
+pub fn validate_question_defaults(host: &Config) -> Result<(), ConfigError> {
+    host.section::<crate::questions::Settings>(&ASK_USER)
+        .map(drop)
+}
+
+/// The lifetime in a value of `prompt_cache.anthropic_ttl`.
+fn parse_cache_ttl(value: &toml::Value) -> Option<CacheTtl> {
+    value
+        .as_str()
+        .and_then(verona_provider_anthropic::cache::ttl)
 }
 
 /// Read the configured lifetime of Anthropic cache writes. The default is five minutes.
 ///
 /// # Errors
-/// Returns an error for an unsupported value.
-pub fn anthropic_cache_ttl(
-    values: &toml::Table,
-) -> Result<verona_provider::request::CacheTtl, SettingsError> {
-    let Some(value) = PROMPT_CACHE.key(["anthropic_ttl"]).lookup(values) else {
-        return Ok(verona_provider::request::CacheTtl::Default);
+/// Returns an error for an unsupported value. It names the key and where it
+/// is set.
+pub fn anthropic_cache_ttl(config: &Config) -> Result<CacheTtl, ConfigError> {
+    let key = PROMPT_CACHE.key(["anthropic_ttl"]);
+    let Some(value) = config.get(&key) else {
+        return Ok(CacheTtl::Default);
     };
-    value
-        .as_str()
-        .and_then(verona_provider_anthropic::cache::ttl)
-        .ok_or(SettingsError::InvalidCacheTtl)
+    parse_cache_ttl(value).ok_or_else(|| config.invalid(key, "expected `5m` or `1h`"))
+}
+
+/// Read the lifetime of Anthropic cache writes that a session recorded.
+pub(crate) fn recorded_cache_ttl(recorded: &toml::Table) -> Result<CacheTtl, SettingsError> {
+    let key = PROMPT_CACHE.key(["anthropic_ttl"]);
+    let Some(value) = key.lookup(recorded) else {
+        return Ok(CacheTtl::Default);
+    };
+    parse_cache_ttl(value).ok_or(SettingsError::InvalidCacheTtl)
 }
 
 /// Session settings materialized from the reducer's configuration projection.
@@ -625,7 +655,7 @@ impl Session {
         validate_host_controls(&host)?;
         let budget = BUDGETS.path();
         let questions = ASK_USER.path();
-        anthropic_cache_ttl(config.values())?;
+        anthropic_cache_ttl(config)?;
         let cache_ttl = PROMPT_CACHE.key(["anthropic_ttl"]);
         let (roles, providers) = (ROLES.path(), PROVIDERS.path());
         let root = KeyPath::root();
@@ -991,6 +1021,60 @@ mod tests {
                     && message.contains(&format!("key `{key}`")),
                 "{errors:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_invalid_check_or_cache_lifetime_is_located_in_the_layer_that_supplies_it() {
+        let mut session = Session::create(env()).unwrap();
+        let config = |user: &str, project: &str| {
+            let layer = |source, path, text| LayerData::from_toml(source, path, text).unwrap();
+            Config::from_layers(
+                verona_config::schema::Schema::builtin(),
+                vec![
+                    layer(Layer::User, "user.toml", user),
+                    layer(Layer::Project, "project.toml", project),
+                ],
+            )
+            .unwrap()
+        };
+        let check = "expected a nonempty command string";
+        let host = "# Host\nchecks.after_edit=' '";
+        for (user, project, trusted, expected) in [
+            // An untrusted checkout has no say in what starts a process.
+            ("", "checks.after_edit=0", false, None),
+            (
+                "",
+                "checks.after_edit=0",
+                true,
+                Some(format!(
+                    "project.toml:1:8 (project layer): key `checks.after_edit`: {check}"
+                )),
+            ),
+            (
+                host,
+                "checks.after_edit=0",
+                false,
+                Some(format!(
+                    "user.toml:2:8 (user layer): key `checks.after_edit`: {check}"
+                )),
+            ),
+            (host, "checks.after_edit='true'", true, None),
+            (
+                "prompt_cache.anthropic_ttl='2h'",
+                "",
+                false,
+                Some(
+                    "user.toml:1:14 (user layer): key `prompt_cache.anthropic_ttl`: \
+                     expected `5m` or `1h`"
+                        .into(),
+                ),
+            ),
+        ] {
+            let mut config = config(user, project);
+            config.set_workspace_trusted(trusted);
+            let error = session.apply_config(&config).err();
+            assert_eq!(error.map(|error| error.to_string()), expected, "{project}");
         }
     }
 

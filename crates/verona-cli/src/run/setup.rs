@@ -646,10 +646,7 @@ fn permission_settings(
 ) -> Result<SchedulerConfig> {
     Ok(SchedulerConfig {
         approval_shadow: verona_core::decisions::shadow::Config::local_rules(host)?,
-        skill_grants: verona_skills::grants::Policy::from_config(
-            config,
-            &settings::config_root(cwd),
-        )?,
+        skill_grants: settings::skill_grants(config, cwd)?,
         approval_files: Some(settings::approval_files(cwd, layout, config)?),
         // Interactive engines keep this config. Headless runs deny at once.
         approvals: verona_permissions::approval::ApprovalFlow::headless(

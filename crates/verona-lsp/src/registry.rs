@@ -90,13 +90,12 @@ impl Registry {
     /// requires manager opt-in.
     ///
     /// # Errors
-    /// Reports invalid host configuration or overlapping file extensions.
+    /// Reports invalid host configuration or overlapping file extensions. The
+    /// error names the key and where it is set.
     pub fn from_config(config: &Config) -> Result<Self, RegistryError> {
         let host = config.host_settings()?;
-        let credentials = host
-            .get_section::<verona_credentials::resolve::CredentialsConfig>()?
-            .unwrap_or_default();
         let execution = config.execution_settings()?;
+        // First, so that an error in `[credentials]` does not hide one here.
         let custom = Section::read(&execution)?;
         let mut definitions = BTreeMap::new();
         for (server, languages) in [
@@ -126,9 +125,17 @@ impl Registry {
             );
         }
         definitions.extend(custom.servers);
-        let mut registry = Self::new(definitions)?;
+        let mut registry = Self::new(definitions).map_err(|error| match error {
+            RegistryError::Invalid(_) => execution
+                .invalid(LSP.key(["servers"]), error.to_string())
+                .into(),
+            error => error,
+        })?;
         registry.tools = Section::read(&host)?.tools;
         registry.diagnostics = custom.diagnostics;
+        let credentials = host
+            .get_section::<verona_credentials::resolve::CredentialsConfig>()?
+            .unwrap_or_default();
         registry.secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         Ok(registry)

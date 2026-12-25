@@ -7,7 +7,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Owns the `verona` binary: arguments (`crates/verona-cli/src/args.rs`),
   exit codes (`Exit`), settings loading and the commands.
 - Only this crate may print to stdout or stderr.
-- Share parsers with `doctor`. Inspect effective servers once with
+- Put each setting's reader in `settings::offline::SETTINGS`, which `doctor`
+  and `config validate` share. Inspect effective servers once with
   `Servers::inspect` (`crates/verona-mcp/src/config.rs`).
 - Share `settings::mcp_servers` (`crates/verona-cli/src/settings.rs`) between
   startup and `config validate`. Offline discovery needs only credential

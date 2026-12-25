@@ -108,7 +108,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_config::{load::Config, schema::PERMISSIONS};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::PERMISSIONS,
+};
 use verona_types::ApprovalId;
 
 use crate::matcher::{Decision, Matcher, Reason, ToolInfo};
@@ -347,10 +350,11 @@ impl ApprovalConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`ApprovalConfigError::Timeout`] unless [`TIMEOUT_KEY`] is a
-    /// whole number from 1 through [`MAX_TIMEOUT_MS`].
-    pub fn from_config(config: &Config) -> Result<Self, ApprovalConfigError> {
-        let Some(value) = config.get(&PERMISSIONS.key([TIMEOUT_KEY])) else {
+    /// Returns [`ConfigError::Invalid`] with the key and its source unless
+    /// [`TIMEOUT_KEY`] is a whole number from 1 through [`MAX_TIMEOUT_MS`].
+    pub fn from_config(config: &Config) -> Result<Self, ConfigError> {
+        let key = PERMISSIONS.key([TIMEOUT_KEY]);
+        let Some(value) = config.get(&key) else {
             return Ok(Self::default());
         };
         value
@@ -358,20 +362,14 @@ impl ApprovalConfig {
             .and_then(|ms| u64::try_from(ms).ok())
             .filter(|ms| (1..=MAX_TIMEOUT_MS).contains(ms))
             .map(|ms| Self::default().with_timeout(Duration::from_millis(ms)))
-            .ok_or(ApprovalConfigError::Timeout)
+            .ok_or_else(|| {
+                let range = format!("from 1 to {MAX_TIMEOUT_MS}");
+                config.invalid(
+                    key,
+                    format!("expected a whole number of milliseconds {range}"),
+                )
+            })
     }
-}
-
-/// An invalid approval setting in the `[permissions]` section.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ApprovalConfigError {
-    /// [`TIMEOUT_KEY`] is out of range or not a whole number.
-    #[error(
-        "permissions.{} must be a whole number of milliseconds from 1 through {}",
-        TIMEOUT_KEY,
-        MAX_TIMEOUT_MS
-    )]
-    Timeout,
 }
 
 /// Who settled an [`ApprovalOutcome`].
@@ -994,7 +992,7 @@ mod tests {
         clippy::unwrap_in_result,
         reason = "setup failures panic, so they are not mistaken for the error under test"
     )]
-    fn configured(flags: &[&str]) -> Result<ApprovalConfig, ApprovalConfigError> {
+    fn configured(flags: &[&str]) -> Result<ApprovalConfig, ConfigError> {
         let config = verona_config::load::Loader::new()
             .flags(flags.iter().copied())
             .load()
@@ -1004,7 +1002,7 @@ mod tests {
 
     #[test]
     fn the_timeout_setting_is_optional_and_in_milliseconds() {
-        assert_eq!(configured(&[]), Ok(ApprovalConfig::default()));
+        assert_eq!(configured(&[]).unwrap(), ApprovalConfig::default());
         assert_eq!(configured(&[]).unwrap().timeout, None);
         assert_eq!(
             configured(&["permissions.approval_timeout_ms=1500"])
@@ -1021,11 +1019,10 @@ mod tests {
         for invalid in ["0", "-5", "86400001", "1.5", "'30s'"] {
             let error = configured(&[&format!("permissions.approval_timeout_ms={invalid}")])
                 .expect_err(invalid);
-            assert_eq!(error, ApprovalConfigError::Timeout);
             assert_eq!(
                 error.to_string(),
-                "permissions.approval_timeout_ms must be a whole number of milliseconds from 1 \
-                 through 86400000"
+                "command-line overrides (flags layer): key `permissions.approval_timeout_ms`: \
+                 expected a whole number of milliseconds from 1 to 86400000"
             );
         }
     }

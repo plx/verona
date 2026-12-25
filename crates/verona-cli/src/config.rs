@@ -9,9 +9,7 @@ use verona_config::{
     escape::escape_toml,
     layer::{KeyPath, Origin, Source},
     paths::StorageLayout,
-    schema::EDITING,
 };
-use verona_credentials::resolve::CredentialsConfig;
 use verona_hooks::{Point, Registry};
 use verona_roles::config::load_roles;
 
@@ -19,7 +17,10 @@ use crate::{
     Exit,
     args::{ConfigOverride, OverrideParser},
     output::write_json_pretty,
-    settings,
+    settings::{
+        self,
+        offline::{SETTINGS, Views},
+    },
 };
 use verona_types::{error::ErrorChain, escape::Escaped};
 
@@ -117,32 +118,17 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             Ok(())
         }
         View::Validate => {
-            settings::providers::chat::Clients::load(&host)?;
-            settings::web_search(&host)?;
-            settings::shell(&host, &cwd)?;
-            settings::instruction_settings(&config, &host)?;
-            settings::visibility(&config)?;
-            verona_config::ignore_files::checkpoints(&config)?;
-            let hooks = settings::hooks(&config, &host, &cwd)?;
-            config.section::<verona_tools_patch::selection::EditPolicy>(&EDITING)?;
+            let views = Views {
+                config: &config,
+                host: &host,
+                layout: &layout,
+                cwd: &cwd,
+            };
+            for setting in SETTINGS {
+                (setting.read)(&views)?;
+            }
             let roles = load_roles(&config)?;
-            verona_core::decisions::validate_config(&config)?;
-            verona_decision::rules::RulesBackend::from_config(&config)?;
-            verona_core::decisions::shadow::Config::local_rules(&host)?;
-            verona_decision::local::LocalBackend::from_config(&host)?;
-            verona_decision::subq::SubqConfig::from_config(&host)?;
-            verona_decision::jev::JevConfig::from_config(&host)?;
-            let execution = config.execution_settings()?;
-            verona_lsp::registry::Registry::from_config(&config)?;
-            verona_core::controls::anthropic_cache_ttl(config.values())?;
-            verona_core::controls::validate_host_controls(&host)?;
-            settings::validate_permissions(&config, &host, &cwd, settings::permission_home())?;
-            verona_skills::grants::Policy::from_config(&config, &settings::config_root(&cwd))?;
-            let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
-            let secrets =
-                verona_credentials::environment::SecretEnvironment::from_config(&credentials);
-            settings::mcp_servers(&config, &host, &layout, &cwd, &secrets)?;
-            verona_core::checks::command(execution.values())?;
+            let hooks = settings::hooks(&config, &host, &cwd)?;
             let mut warnings: Vec<_> = config.warnings().iter().map(ToString::to_string).collect();
             warnings.extend(
                 roles

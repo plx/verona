@@ -634,7 +634,13 @@ min_confidence=0.8";
             .unwrap()
             .is_some()
     );
-    assert!(shadow::Config::local_rules(&config(&invalid, section)).is_err());
+    assert_eq!(
+        shadow::Config::local_rules(&config(&invalid, section))
+            .unwrap_err()
+            .to_string(),
+        "host:1:11 (user layer): key `decision.shadow`: \
+         invalid decision configuration for approval_assessment"
+    );
 }
 
 proptest::proptest! {

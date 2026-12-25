@@ -9,6 +9,7 @@ use crate::r#loop::LoopError;
 use crate::scope_tools::{artifacts, materialize::StoreMaterializer, separate_decision};
 use crate::session::{EventDraft, Session};
 use serde_json::{Value, json};
+use verona_config::load::{Config, ConfigError};
 use verona_config::schema::CHECKS;
 use verona_content::block::ToolCallBlock;
 use verona_content::item::{Item, Role};
@@ -62,21 +63,35 @@ pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
             != Some(false)
 }
 
-/// Read the optional after-edit command from configuration values.
+/// The command in a value of `checks.after_edit`.
+fn parse(value: &toml::Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.trim().is_empty())
+}
+
+/// Read the optional after-edit command from `execution`, the view that
+/// [`Config::execution_settings`] gives.
 ///
 /// # Errors
 ///
-/// Returns an error if the configured command is not a nonempty string.
-pub fn command(values: &toml::Table) -> Result<Option<&str>, SettingsError> {
+/// Returns an error if the configured command is not a nonempty string. It
+/// names the key and where it is set.
+pub fn configured(execution: &Config) -> Result<Option<&str>, ConfigError> {
+    let key = CHECKS.key(["after_edit"]);
+    let Some(value) = execution.get(&key) else {
+        return Ok(None);
+    };
+    match parse(value) {
+        Some(command) => Ok(Some(command)),
+        None => Err(execution.invalid(key, "expected a nonempty command string")),
+    }
+}
+
+/// Read the optional after-edit command that a session recorded.
+pub(crate) fn command(recorded: &toml::Table) -> Result<Option<&str>, SettingsError> {
     CHECKS
         .key(["after_edit"])
-        .lookup(values)
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or(SettingsError::InvalidCheck)
-        })
+        .lookup(recorded)
+        .map(|value| parse(value).ok_or(SettingsError::InvalidCheck))
         .transpose()
 }
 

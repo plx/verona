@@ -113,7 +113,8 @@ impl Config {
     /// capture or supply rules to the observer.
     ///
     /// # Errors
-    /// Returns invalid host settings or malformed rules.
+    /// Returns invalid host settings or malformed rules, with the key and where
+    /// it is set.
     pub fn local_rules(
         config: &verona_config::load::Config,
     ) -> Result<Option<Self>, ConsultationError> {
@@ -129,7 +130,14 @@ impl Config {
             return Ok(None);
         };
         let backend = Backend::Portable(Arc::new(RulesBackend::from_config(&host)?));
-        Self::new(settings, backend).map(Some)
+        match Self::new(settings, backend) {
+            Ok(config) => Ok(Some(config)),
+            Err(error @ ConsultationError::Configuration(_)) => {
+                let key = verona_config::schema::DECISION.key(["shadow"]);
+                Err(host.invalid(key, error.to_string()).into())
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
