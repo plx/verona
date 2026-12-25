@@ -71,22 +71,34 @@ pub(super) fn import(
             trusted.map(|root| root.as_path().join(".claude/settings.local.json")),
         ),
     ] {
-        if let Some(path) = file
-            && let Some(settings) =
-                read(&path).map_err(|source| HookSettingsError::Claude { layer, source })?
-        {
+        if let Some(path) = file {
+            let settings = match read(&path) {
+                Ok(Some(settings)) => settings,
+                Ok(None) => continue,
+                Err(source) => {
+                    return Err(HookSettingsError::Claude {
+                        layer,
+                        path,
+                        source,
+                    });
+                }
+            };
             if let Some(disabled) = settings.disable_all_hooks {
                 enabled = !disabled;
             }
-            sources.push((layer, settings));
+            sources.push((layer, path, settings));
         }
     }
     if enabled {
         let mut identities = BTreeMap::new();
-        for (layer, settings) in sources {
+        for (layer, path, settings) in sources {
             settings
                 .register(registry, layer, cwd, &mut identities)
-                .map_err(|source| HookSettingsError::Claude { layer, source })?;
+                .map_err(|source| HookSettingsError::Claude {
+                    layer,
+                    path,
+                    source,
+                })?;
         }
     }
     Ok(())

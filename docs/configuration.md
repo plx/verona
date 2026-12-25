@@ -367,8 +367,11 @@ server availability.
 
 Verona checks `mcp.servers.<name>.url` when it loads an enabled HTTP
 server. Supply an HTTP or HTTPS URL without a user name or password.
-Queries and fragments are allowed. A rejected URL reports the setting
-and the failed rule without printing the value.
+Queries and fragments are allowed. A rejected URL reports the setting,
+the file and line where it is set, and the failed rule, without printing
+the value. Any other invalid field of a server is reported the same way. For
+a server in `.mcp.json` or Claude's state file, the error names the file and
+not the line.
 
 If Verona cannot reach an HTTP server, the error gives the scheme, host and
 port of its URL and the cause, such as a refused connection. A failed start
@@ -536,8 +539,8 @@ resume uses current settings and never replays prior hooks.
 `verona doctor` and `verona config validate` check the same enabled hook
 settings without launching a handler. An error in Verona's settings names the
 key and where it is set. It also names the handler, if the settings read well
-but the handler cannot be registered. An error in a Claude settings file gives
-the line and column of invalid JSON, or the event and the indices of the group
+but the handler cannot be registered. An error in a Claude settings file names
+the file, and gives the line and column of invalid JSON, or the event and the indices of the group
 and the hook, counted from 0.
 
 By default Verona also imports foreground command hooks from
@@ -1489,7 +1492,7 @@ For skills, each switch applies to both project and user directories. Native Ver
 
 Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. A `layouts.agent` check names each [agent file](user-guide.md#understand-startup-warnings), native or for Claude Code, that a new session would skip or import only in part. It also names each one that is not used because another file has the same name. If `instructions.sources.claude` is off, one such check says that the files for Claude Code are not checked. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
 
-Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. A non-boolean flag fails the check for a native or project declaration and produces a warning for Claude’s state file. Doctor also identifies project servers awaiting checkout approval. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
+Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. An invalid declaration, such as a non-boolean flag, fails the check, which names the key and the file. If the declaration awaits checkout approval, the check gives a warning instead, because no session uses it yet. A state file that Verona cannot read or parse stops a session and fails the check `servers.claude`. Doctor also identifies valid project servers awaiting checkout approval. If the checkout’s own settings turn off `instructions.sources.claude`, no session reads its `.mcp.json`, so doctor does not check it. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
 
 ### Structured question defaults
 

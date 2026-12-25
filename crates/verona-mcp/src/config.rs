@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 use verona_config::{
-    layer::{KeyPath, Layer, Origin},
+    layer::{KeyPath, Layer, Origin, Source},
     load::{Config, ConfigError},
     schema::MCP,
 };
@@ -32,12 +32,17 @@ use verona_types::{EnvVarName, HttpEndpoint, InvalidEndpoint, endpoint::McpServe
 
 use crate::{Endpoint, Lifecycle, McpSource};
 
-type Entries = BTreeMap<String, Result<Entry, ServerError>>;
+/// The fields that native settings can change for an imported server.
+const FLAGS: [&str; 4] = ["enabled", "disabled", "enabled_tools", "disabled_tools"];
+
+type Entries = BTreeMap<String, Result<Entry, Box<InvalidServer>>>;
 type Declarations = BTreeMap<String, Map<String, Value>>;
 
 struct Entry {
     cwd: PathBuf,
     source: ServerSource,
+    /// The JSON file that declares the server. `None` for a native declaration.
+    file: Option<PathBuf>,
     fields: Map<String, Value>,
     overrides: BTreeSet<String>,
 }
@@ -60,8 +65,8 @@ pub struct InspectedServer {
     pub source: ServerSource,
     /// Whether the current checkout decision allows this declaration.
     pub approved: bool,
-    /// Whether discovery enables the server, or the failing field's source and error.
-    pub enabled: Result<bool, (ServerSource, ServerError)>,
+    /// Whether discovery enables the server, or why it rejects the declaration.
+    pub enabled: Result<bool, Box<InvalidServer>>,
 }
 
 /// Offline findings for each source and one effective entry per server.
@@ -71,8 +76,11 @@ pub struct Inspection {
     pub project: Result<Option<usize>, ManifestError>,
     /// Names in the user and current-project Claude state, before native overrides.
     pub claude_state: Result<Option<Vec<String>>, ManifestError>,
-    /// Whether the native settings could be merged.
-    pub configuration: Result<(), ServerError>,
+    /// Whether the native settings that a session uses could be merged.
+    pub configuration: Result<(), ConfigError>,
+    /// Whether they can still be merged once the checkout is approved. `Ok` if
+    /// it is approved already.
+    pub pending_configuration: Result<(), ConfigError>,
     /// Effective servers, including checkout-only candidates awaiting approval.
     pub servers: BTreeMap<String, InspectedServer>,
 }
@@ -106,28 +114,13 @@ pub enum ServersError {
         /// What is wrong with it.
         source: ManifestError,
     },
-    /// The settings that may start a process could not be rebuilt.
+    /// The settings that may start a process could not be rebuilt, or have no
+    /// table of servers.
     #[error(transparent)]
     Settings(#[from] ConfigError),
-    /// The native settings could not be merged with the imported servers.
+    /// A server's declaration is invalid.
     #[error(transparent)]
-    Merge(#[from] ServerError),
-    /// An enabled server's URL is invalid.
-    #[error("invalid MCP server setting {key}")]
-    Url {
-        /// The URL's key in the settings or in the imported file.
-        key: KeyPath,
-        /// The rule that the URL breaks.
-        source: InvalidEndpoint,
-    },
-    /// An enabled server's declaration is invalid.
-    #[error("invalid MCP server {}", Escaped::line(name))]
-    Server {
-        /// The server's name.
-        name: String,
-        /// What is wrong with the declaration.
-        source: ServerError,
-    },
+    Server(#[from] Box<InvalidServer>),
     /// The server did not start or did not complete the handshake.
     #[error("starting MCP server {name}")]
     Start {
@@ -157,6 +150,54 @@ pub enum ServersError {
         /// The deadline that passed.
         source: tokio::time::error::Elapsed,
     },
+}
+
+/// Where a server's declaration is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeclaredAt {
+    /// In Verona's settings.
+    Settings(Source),
+    /// In a JSON file for Claude. Verona does not know the line.
+    Manifest(PathBuf),
+}
+
+impl std::fmt::Display for DeclaredAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Settings(source) => source.fmt(f),
+            Self::Manifest(path) => Escaped::line(path.display()).fmt(f),
+        }
+    }
+}
+
+/// A declaration that discovery rejects. The message names the key and where
+/// it is written, never a value.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{}invalid MCP server setting {key}",
+    at.as_ref().map_or_default(|at| format!("{at}: "))
+)]
+pub struct InvalidServer {
+    /// The invalid key in the settings or in the JSON file, or the server's own
+    /// key if no single field is wrong.
+    pub key: KeyPath,
+    /// Where the key is written, when it is known.
+    pub at: Option<DeclaredAt>,
+    /// What is wrong with the declaration.
+    pub source: ServerError,
+}
+
+impl InvalidServer {
+    fn native(settings: &Config, name: &str, source: ServerError) -> Box<Self> {
+        let server = MCP.key(["servers", name]);
+        let key = source.field().map_or(server.clone(), |f| server.child(f));
+        let at = settings.locate(&key).map(Source::without_override_value);
+        Box::new(Self {
+            key,
+            at: at.map(DeclaredAt::Settings),
+            source,
+        })
+    }
 }
 
 struct Server {
@@ -230,30 +271,12 @@ impl Servers {
             None
         };
         let mut entries = imported(state, project, root, host_dir);
-        configure(
-            &mut entries,
-            config.execution_settings()?.as_ref(),
-            root,
-            host_dir,
-        )?;
+        let settings = config.execution_settings()?;
+        configure(&mut entries, &settings, root, host_dir)?;
         let mut servers = BTreeMap::new();
         for (name, entry) in entries {
-            let entry = entry?;
-            match entry.resolve(&name, secrets) {
-                Ok(Some(server)) => {
-                    servers.insert(name, server);
-                }
-                Ok(None) => {}
-                Err(ServerError::Endpoint(source)) => {
-                    let key = match entry.source {
-                        ServerSource::Native => MCP.key(["servers", &name, "url"]),
-                        ServerSource::Project | ServerSource::ClaudeState => {
-                            KeyPath::new(["mcpServers", &name, "url"])
-                        }
-                    };
-                    return Err(ServersError::Url { key, source });
-                }
-                Err(source) => return Err(ServersError::Server { name, source }),
+            if let Some(server) = entry?.resolve(&name, &settings, secrets)? {
+                servers.insert(name, server);
             }
         }
         Ok(Self(servers))
@@ -301,17 +324,14 @@ impl Servers {
             None
         };
         let mut entries = imported(state_entries, approved, root, host_dir);
-        let mut configuration = configure(
-            &mut entries,
-            config.execution_settings()?.as_ref(),
-            root,
-            host_dir,
-        );
-        let mut servers = inspect_entries(entries, true);
+        let settings = config.execution_settings()?;
+        let configuration = configure(&mut entries, &settings, root, host_dir);
+        let mut servers = inspect_entries(entries, &settings, true);
+        let mut pending_configuration = Ok(());
         if !config.workspace_trusted() {
             let mut pending = imported(None, project_entries, root, host_dir);
-            configuration = configuration.and(configure(&mut pending, config, root, host_dir));
-            for (name, candidate) in inspect_entries(pending, false) {
+            pending_configuration = configure(&mut pending, config, root, host_dir);
+            for (name, candidate) in inspect_entries(pending, config, false) {
                 servers.entry(name).or_insert(candidate);
             }
         }
@@ -319,6 +339,7 @@ impl Servers {
             project,
             claude_state: state,
             configuration,
+            pending_configuration,
             servers,
         })
     }
@@ -386,13 +407,14 @@ fn imported(
     host_dir: &Path,
 ) -> Entries {
     let mut entries = Entries::new();
-    let mut add = |declarations: Declarations, source, cwd: &Path| {
+    let mut add = |declarations: Declarations, source, file: &Path, cwd: &Path| {
         entries.extend(declarations.into_iter().map(|(name, fields)| {
             (
                 name,
                 Ok(Entry {
                     cwd: cwd.to_owned(),
                     source,
+                    file: Some(file.to_owned()),
                     fields,
                     overrides: BTreeSet::new(),
                 }),
@@ -403,11 +425,13 @@ fn imported(
         add(
             declarations,
             ServerSource::ClaudeState,
+            path,
             path.parent().unwrap_or(host_dir),
         );
     }
     if let Some(declarations) = project {
-        add(declarations, ServerSource::Project, root.as_path());
+        let file = root.as_path().join(PROJECT_MCP_MANIFEST);
+        add(declarations, ServerSource::Project, &file, root.as_path());
     }
     entries
 }
@@ -417,20 +441,23 @@ fn configure(
     settings: &Config,
     root: &ConfigRoot,
     host_dir: &Path,
-) -> Result<(), ServerError> {
+) -> Result<(), ConfigError> {
     let Some(mcp) = settings.values().get(MCP.name) else {
         return Ok(());
     };
-    let servers = mcp
-        .get("servers")
-        .and_then(|v| v.as_table())
-        .ok_or(ServerError::Declaration("mcp.servers must be a table"))?;
+    let Some(servers) = mcp.get("servers") else {
+        return Err(settings.invalid(MCP.path(), "expected a `servers` table"));
+    };
+    let Some(servers) = servers.as_table() else {
+        return Err(settings.invalid(MCP.key(["servers"]), "expected a table of servers"));
+    };
     for (name, value) in servers {
-        let Ok(Value::Object(fields)) = serde_json::to_value(value) else {
+        let Some(Ok(Value::Object(fields))) = value.as_table().map(serde_json::to_value) else {
             // Serializer details may quote private values.
+            let error = ServerError::declaration("MCP declaration must be a table");
             entries.insert(
                 name.clone(),
-                Err(ServerError::Declaration("MCP declaration must be a table")),
+                Err(InvalidServer::native(settings, name, error)),
             );
             continue;
         };
@@ -443,86 +470,91 @@ fn configure(
                     _ => None,
                 })
                 .unwrap_or(host_dir);
-            Entry {
+            Ok(Entry {
                 cwd: cwd.to_owned(),
                 source: ServerSource::Native,
+                file: None,
                 fields,
                 overrides: BTreeSet::new(),
-            }
+            })
         } else {
-            if !fields.keys().all(|key| {
-                matches!(
-                    key.as_str(),
-                    "enabled" | "disabled" | "enabled_tools" | "disabled_tools"
-                )
-            }) {
+            let transport = fields.keys().find(|key| !FLAGS.contains(&key.as_str()));
+            if let Some(field) = transport {
+                let error = ServerError::InvalidOverride {
+                    server: name.clone(),
+                    field: field.clone(),
+                };
                 entries.insert(
                     name.clone(),
-                    Err(ServerError::InvalidOverride(name.clone())),
+                    Err(InvalidServer::native(settings, name, error)),
                 );
                 continue;
             }
-            let mut previous = entries.remove(name).transpose()?.unwrap_or_else(|| Entry {
-                cwd: host_dir.to_owned(),
-                source: ServerSource::Native,
-                fields: Map::new(),
-                overrides: BTreeSet::new(),
+            let imported = entries.remove(name).unwrap_or_else(|| {
+                Ok(Entry {
+                    cwd: host_dir.to_owned(),
+                    source: ServerSource::Native,
+                    file: None,
+                    fields: Map::new(),
+                    overrides: BTreeSet::new(),
+                })
             });
-            previous.overrides = fields.keys().cloned().collect();
-            if fields.contains_key("enabled") {
-                previous.fields.remove("disabled");
-            }
-            if fields.contains_key("disabled") {
-                previous.fields.remove("enabled");
-            }
-            previous.fields.extend(fields);
-            previous
+            imported.map(|mut entry| {
+                entry.overrides = fields.keys().cloned().collect();
+                if fields.contains_key("enabled") {
+                    entry.fields.remove("disabled");
+                }
+                if fields.contains_key("disabled") {
+                    entry.fields.remove("enabled");
+                }
+                entry.fields.extend(fields);
+                entry
+            })
         };
-        entries.insert(name.clone(), Ok(entry));
+        entries.insert(name.clone(), entry);
     }
     Ok(())
 }
 
 impl Entry {
-    fn error_source(&self, error: &ServerError) -> ServerSource {
-        match error {
-            ServerError::Enablement
-                if self.overrides.contains("enabled") || self.overrides.contains("disabled") =>
-            {
-                ServerSource::Native
-            }
-            ServerError::Filter(key) if self.overrides.contains(*key) => ServerSource::Native,
-            ServerError::InvalidOverride(_)
-            | ServerError::Namespace(_)
-            | ServerError::Endpoint(_)
-            | ServerError::Enablement
-            | ServerError::Filter(_)
-            | ServerError::Declaration(_) => self.source,
-        }
-    }
-
+    /// `settings` are the ones that supplied the overrides.
     fn resolve(
         &self,
         name: &str,
+        settings: &Config,
         secrets: &SecretEnvironment,
-    ) -> Result<Option<Server>, ServerError> {
-        verona_tools::registry::validate_namespace(name).map_err(ServerError::Namespace)?;
-        server(&self.cwd, &self.fields, secrets)
+    ) -> Result<Option<Server>, Box<InvalidServer>> {
+        verona_tools::registry::validate_namespace(name)
+            .map_err(ServerError::Namespace)
+            .and_then(|()| server(&self.cwd, &self.fields, secrets))
+            .map_err(|error| self.invalid(name, settings, error))
+    }
+
+    fn invalid(&self, name: &str, settings: &Config, source: ServerError) -> Box<InvalidServer> {
+        let overridden = source.field().is_some_and(|f| self.overrides.contains(f));
+        match &self.file {
+            Some(file) if !overridden => Box::new(InvalidServer {
+                key: KeyPath::new(["mcpServers", name].into_iter().chain(source.field())),
+                at: Some(DeclaredAt::Manifest(file.clone())),
+                source,
+            }),
+            _ => InvalidServer::native(settings, name, source),
+        }
     }
 }
 
-fn inspect_entries(entries: Entries, approved: bool) -> BTreeMap<String, InspectedServer> {
+fn inspect_entries(
+    entries: Entries,
+    settings: &Config,
+    approved: bool,
+) -> BTreeMap<String, InspectedServer> {
     let secrets = SecretEnvironment::default();
     entries
         .into_iter()
         .map(|(name, entry)| {
             let source = entry.as_ref().map_or(ServerSource::Native, |e| e.source);
             let enabled = entry
-                .map_err(|error| (source, error))
-                .and_then(|e| {
-                    e.resolve(&name, &secrets)
-                        .map_err(|error| (e.error_source(&error), error))
-                })
+                .and_then(|e| e.resolve(&name, settings, &secrets))
                 .map(|s| s.is_some());
             (
                 name,
@@ -543,9 +575,9 @@ pub enum Enablement {
     Enabled,
     /// `"enabled": false` or `"disabled": true` turns the server off.
     Disabled,
-    /// `enabled` or `disabled` holds a value other than a boolean, which
-    /// discovery rejects.
-    Invalid,
+    /// The named flag, `enabled` or `disabled`, holds a value other than a
+    /// boolean, which discovery rejects.
+    Invalid(&'static str),
 }
 
 /// A server declared in an inspected file. Nothing has been started.
@@ -701,7 +733,7 @@ fn enablement(obj: &Map<String, Value>) -> Enablement {
     for (flag, disabled_value) in [("enabled", false), ("disabled", true)] {
         if let Some(value) = obj.get(flag) {
             match value.as_bool() {
-                None => return Enablement::Invalid,
+                None => return Enablement::Invalid(flag),
                 Some(value) if value == disabled_value => return Enablement::Disabled,
                 Some(_) => {}
             }
@@ -741,15 +773,23 @@ fn server_url<'de, D: Deserializer<'de>>(
 /// A discovery error that never quotes a declaration's values.
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
-    /// The named server tries to replace part of a transport.
-    #[error("a transport override for {} requires a command or URL", Escaped::line(.0))]
-    InvalidOverride(String),
+    /// A server's settings replace part of a transport.
+    #[error(
+        "a transport override for {} requires a command or URL",
+        Escaped::line(server)
+    )]
+    InvalidOverride {
+        /// The server's name.
+        server: String,
+        /// The first field that is not a flag or a filter.
+        field: String,
+    },
     /// The server name is not a valid tool namespace.
     #[error(transparent)]
     Namespace(RegistryError),
-    /// One of the enablement flags is not a boolean.
+    /// The named enablement flag is not a boolean.
     #[error("enablement must be a boolean")]
-    Enablement,
+    Enablement(&'static str),
     /// The named tool filter is invalid.
     #[error("tool filters must be lists of names")]
     Filter(&'static str),
@@ -757,8 +797,40 @@ pub enum ServerError {
     #[error(transparent)]
     Endpoint(InvalidEndpoint),
     /// The declaration or transport is invalid.
-    #[error("{0}")]
-    Declaration(&'static str),
+    #[error("{problem}")]
+    Declaration {
+        /// The invalid field, or `None` if the fields do not go together.
+        field: Option<String>,
+        /// The rule that the declaration breaks.
+        problem: &'static str,
+    },
+}
+
+impl ServerError {
+    fn declaration(problem: &'static str) -> Self {
+        Self::Declaration {
+            field: None,
+            problem,
+        }
+    }
+
+    fn in_field(field: &str, problem: &'static str) -> Self {
+        Self::Declaration {
+            field: Some(field.to_owned()),
+            problem,
+        }
+    }
+
+    /// The field of the declaration that is invalid, if it is one.
+    fn field(&self) -> Option<&str> {
+        match self {
+            Self::InvalidOverride { field, .. } => Some(field),
+            Self::Enablement(field) | Self::Filter(field) => Some(field),
+            Self::Endpoint(_) => Some("url"),
+            Self::Declaration { field, .. } => field.as_deref(),
+            Self::Namespace(_) => None,
+        }
+    }
 }
 
 /// Check a stdio server's command line where it is declared.
@@ -771,12 +843,16 @@ pub enum ServerError {
 /// Names the field that holds a NUL byte, never its value.
 pub fn validate_command_line(command: &Path, args: &[String]) -> Result<(), ServerError> {
     if command.as_os_str().as_encoded_bytes().contains(&0) {
-        return Err(ServerError::Declaration(
+        return Err(ServerError::in_field(
+            "command",
             "command must not contain a NUL byte",
         ));
     }
     if args.iter().any(|arg| arg.contains('\0')) {
-        return Err(ServerError::Declaration("args must not contain a NUL byte"));
+        return Err(ServerError::in_field(
+            "args",
+            "args must not contain a NUL byte",
+        ));
     }
     Ok(())
 }
@@ -789,21 +865,32 @@ fn server(
     match enablement(obj) {
         Enablement::Enabled => {}
         Enablement::Disabled => return Ok(None),
-        Enablement::Invalid => return Err(ServerError::Enablement),
+        Enablement::Invalid(flag) => return Err(ServerError::Enablement(flag)),
     }
     let mut transport = obj.clone();
-    for key in ["enabled", "disabled", "enabled_tools", "disabled_tools"] {
+    for key in FLAGS {
         transport.remove(key);
     }
-    let decl: Declaration = serde_json::from_value(Value::Object(transport))
-        .map_err(|_| ServerError::Declaration("unsupported transport field or invalid value"))?;
+    // Serde's error can quote a private value, so find the field without it. No
+    // field depends on another one here.
+    let decl = Declaration::deserialize(&transport).map_err(|_| ServerError::Declaration {
+        field: transport
+            .iter()
+            .find(|(key, value)| {
+                Declaration::deserialize(&Map::from_iter([((*key).clone(), (*value).clone())]))
+                    .is_err()
+            })
+            .map(|(key, _)| key.clone()),
+        problem: "unsupported transport field or invalid value",
+    })?;
     let filter = Filter::parse(obj)?;
     let endpoint = match (decl.command, decl.url, decl.transport.as_deref()) {
         (Some(command), None, None | Some("stdio")) if !command.is_empty() => {
             let program = PathBuf::from(command);
             validate_command_line(&program, &decl.args)?;
             if decl.env.values().any(|value| value.contains('\0')) {
-                return Err(ServerError::Declaration(
+                return Err(ServerError::in_field(
+                    "env",
                     "env values must not contain a NUL byte",
                 ));
             }
@@ -818,7 +905,7 @@ fn server(
             Endpoint::Http(url.map_err(ServerError::Endpoint)?)
         }
         _ => {
-            return Err(ServerError::Declaration(
+            return Err(ServerError::declaration(
                 "expected one stdio command or one Streamable HTTP URL",
             ));
         }
@@ -968,13 +1055,14 @@ mod tests {
         assert_eq!(discover(&config(secret, false)).unwrap().names().count(), 0);
         let bad = config(secret, true);
         let failure = chain(&discover(&bad).unwrap_err());
-        assert!(failure.contains("mcp.servers.docs.url"), "{failure}");
+        let place = format!("{}:2:1 (user layer): ", user.display());
+        let named = format!("{place}invalid MCP server setting mcp.servers.docs.url: ");
+        assert!(failure.starts_with(&named), "{failure}");
         assert!(failure.contains("user name or password"), "{failure}");
         assert!(!failure.contains("private"), "{failure}");
         let inspection = Servers::inspect(&bad, &config_root(root), root, false, None).unwrap();
-        let (source, error) = inspection.servers["docs"].enabled.as_ref().unwrap_err();
-        assert_eq!(*source, ServerSource::Native);
-        assert!(failure.contains(&error.to_string()));
+        let error = inspection.servers["docs"].enabled.as_ref().unwrap_err();
+        assert_eq!(ErrorChain::new(error).to_string(), failure);
         assert!(!format!("{inspection:?}").contains("private"));
         std::fs::write(&user, "[mcp.servers.docs]\nurl=['private']\n").unwrap();
         let malformed = Loader::new()
@@ -1050,29 +1138,35 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         ] {
             let native = format!("[mcp.servers.notes]\n{native}\n");
             let project = json!({"mcpServers":{"notes":project}}).to_string();
-            let expected = format!("{field} must not contain a NUL byte");
-            for (settings, imports, source) in [
+            let problem = format!("{field} must not contain a NUL byte");
+            let line = if field == "command" { 2 } else { 3 };
+            for (settings, imports, place) in [
                 (
                     native.as_str(),
                     r#"{"mcpServers":{}}"#,
-                    ServerSource::Native,
+                    format!(
+                        "{}:{line}:1 (user layer): invalid MCP server setting mcp.servers",
+                        user.display()
+                    ),
                 ),
-                ("", project.as_str(), ServerSource::Project),
+                (
+                    "",
+                    project.as_str(),
+                    format!(
+                        "{}: invalid MCP server setting mcpServers",
+                        manifest.display()
+                    ),
+                ),
             ] {
                 std::fs::write(&user, settings).unwrap();
                 std::fs::write(&manifest, imports).unwrap();
                 let config = load();
                 let failure = chain(&discover(&config).unwrap_err());
-                assert_eq!(
-                    failure,
-                    format!("invalid MCP server notes: {expected}"),
-                    "{source:?}"
-                );
+                assert_eq!(failure, format!("{place}.notes.{field}: {problem}"));
                 let inspection =
                     Servers::inspect(&config, &config_root(root), root, true, None).unwrap();
-                let (reported, error) = inspection.servers["notes"].enabled.as_ref().unwrap_err();
-                assert_eq!(*reported, source);
-                assert_eq!(error.to_string(), expected);
+                let error = inspection.servers["notes"].enabled.as_ref().unwrap_err();
+                assert_eq!(ErrorChain::new(error).to_string(), failure);
                 assert!(!format!("{inspection:?}").contains("SENTINEL"));
             }
             // A disabled server never starts, so its command line is not checked.
@@ -1102,9 +1196,23 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             let native =
                 format!("[mcp.servers.notes]\ncommand = 'notes'\nenv = {{ {key} = {text} }}\n");
             let project = json!({"mcpServers":{"notes":{"command":"notes","env":{name:value}}}});
-            for (settings, imports, source) in [
-                (native, json!({"mcpServers":{}}), ServerSource::Native),
-                (String::new(), project, ServerSource::Project),
+            for (settings, imports, place) in [
+                (
+                    native,
+                    json!({"mcpServers":{}}),
+                    format!(
+                        "{}:3:1 (user layer): invalid MCP server setting mcp.servers",
+                        user.display()
+                    ),
+                ),
+                (
+                    String::new(),
+                    project,
+                    format!(
+                        "{}: invalid MCP server setting mcpServers",
+                        manifest.display()
+                    ),
+                ),
             ] {
                 std::fs::write(&user, settings).unwrap();
                 std::fs::write(&manifest, imports.to_string()).unwrap();
@@ -1126,10 +1234,10 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                     assert!(inspected.unwrap());
                     continue;
                 };
-                let expected_chain = format!("invalid MCP server notes: {expected}");
-                assert_eq!(chain(&servers.unwrap_err()), expected_chain, "{source:?}");
-                let (reported, error) = inspected.unwrap_err();
-                assert_eq!((*reported, error.to_string()), (source, expected.into()));
+                let expected = format!("{place}.notes.env: {expected}");
+                assert_eq!(chain(&servers.unwrap_err()), expected);
+                let error = inspected.unwrap_err();
+                assert_eq!(ErrorChain::new(error).to_string(), expected);
                 assert!(!format!("{inspection:?}").contains("SENTINEL"));
             }
         }
@@ -1148,8 +1256,14 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         for (declaration, expected) in [
             (json!({"command":"a","enabled":false}), Enablement::Disabled),
             (json!({"command":"a","disabled":true}), Enablement::Disabled),
-            (json!({"command":"a","enabled":"no"}), Enablement::Invalid),
-            (json!({"command":"a","disabled":null}), Enablement::Invalid),
+            (
+                json!({"command":"a","enabled":"no"}),
+                Enablement::Invalid("enabled"),
+            ),
+            (
+                json!({"command":"a","disabled":null}),
+                Enablement::Invalid("disabled"),
+            ),
             (json!({"command":"a","enabled":true}), Enablement::Enabled),
             (json!({"command":"a"}), Enablement::Enabled),
         ] {
@@ -1176,7 +1290,11 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             match expected {
                 Enablement::Enabled => assert_eq!(discovered.unwrap(), ["x"]),
                 Enablement::Disabled => assert_eq!(discovered.unwrap(), Vec::<String>::new()),
-                Enablement::Invalid => assert!(discovered.is_err()),
+                Enablement::Invalid(flag) => {
+                    let error = chain(&discovered.unwrap_err());
+                    let key = format!("setting mcpServers.x.{flag}: ");
+                    assert!(error.contains(&key), "{error}");
+                }
             }
         }
     }
@@ -1238,23 +1356,162 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 assert_eq!(x.enabled.as_ref().unwrap(), &enabled);
                 assert_eq!(discovered.unwrap().names().any(|n| n == "x"), enabled);
             } else {
-                assert!(matches!(
-                    x.enabled,
-                    Err((ServerSource::Native, ServerError::Enablement))
-                ));
-                let err = discovered.unwrap_err();
+                let line = declaration.lines().count() + 1;
+                let expected = format!(
+                    "{}:{line}:1 (user layer): invalid MCP server setting \
+                     mcp.servers.x.enabled: enablement must be a boolean",
+                    user.display()
+                );
+                let error = x.enabled.as_ref().unwrap_err();
+                assert_eq!(ErrorChain::new(error).to_string(), expected);
+                assert_eq!(chain(&discovered.unwrap_err()), expected);
+            }
+        }
+    }
+
+    /// Discovery and inspection name the same key, file and line (#1472).
+    #[test]
+    fn an_invalid_declaration_is_located_in_the_file_that_supplies_it() {
+        const SENTINEL: &str = "PRIVATE-SENTINEL";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".verona")).unwrap();
+        let (user, local) = (root.join("user.toml"), root.join(".verona/config.toml"));
+        let (manifest, state) = (root.join(PROJECT_MCP_MANIFEST), root.join(".claude.json"));
+        let user_at = |line| format!("{}:{line} (user layer)", user.display());
+        let project_at = |line| format!("{}:{line} (project layer)", local.display());
+        let shared = "[mcp.servers.x]\ncommand='a'\n";
+        for (native, checkout, project, expected) in [
+            // The value that wins decides, also below another one of its table.
+            (
+                format!("{shared}args=[1]\n"),
+                "mcp.servers.x.command='b'",
+                "",
+                format!("{}: @mcp.servers.x.args", user_at("3:1")),
+            ),
+            (
+                shared.to_owned(),
+                "mcp.servers.x.headers={a='PRIVATE-SENTINEL'}",
+                "",
+                format!("{}: @mcp.servers.x.headers", project_at("1:15")),
+            ),
+            // No single field is wrong, so the highest layer with the table is named.
+            (
+                shared.to_owned(),
+                "\nmcp.servers.x.url='https://PRIVATE-SENTINEL.invalid'",
+                "",
+                format!("{}: @mcp.servers.x", project_at("2:13")),
+            ),
+            (
+                "mcp.servers.x='PRIVATE-SENTINEL'".to_owned(),
+                "",
+                "",
+                format!("{}: @mcp.servers.x", user_at("1:13")),
+            ),
+            // A date is no table, though it becomes a JSON object.
+            (
+                "mcp.servers.x=2026-12-25".to_owned(),
+                "",
+                "",
+                format!("{}: @mcp.servers.x", user_at("1:13")),
+            ),
+            // The settings change only a filter of a server in a JSON file.
+            (
+                "mcp.servers.x.enabled_tools='PRIVATE-SENTINEL'".to_owned(),
+                "",
+                r#"{"command":"a"}"#,
+                format!("{}: @mcp.servers.x.enabled_tools", user_at("1:15")),
+            ),
+            (
+                "mcp.servers.x.enabled=true".to_owned(),
+                "",
+                r#"{"command":"a","type":["PRIVATE-SENTINEL"]}"#,
+                format!("{}: @mcpServers.x.type", manifest.display()),
+            ),
+            (
+                "mcp.servers.x.args=['PRIVATE-SENTINEL']".to_owned(),
+                "",
+                r#"{"command":"a"}"#,
+                format!("{}: @mcp.servers.x.args", user_at("1:15")),
+            ),
+        ] {
+            std::fs::write(&user, &native).unwrap();
+            std::fs::write(&local, checkout).unwrap();
+            let expected = expected.replace('@', "invalid MCP server setting ");
+            // The user's state file declares the server too, or the checkout does.
+            let files = if project.is_empty() { 1 } else { 2 };
+            for (file, other) in [(&manifest, &state), (&state, &manifest)]
+                .into_iter()
+                .take(files)
+            {
+                let servers = if project.is_empty() { "" } else { r#""x":"# };
+                let text = format!("{{\"mcpServers\":{{{servers}{project}}}}}");
+                std::fs::write(file, text).unwrap();
+                std::fs::write(other, r#"{"mcpServers":{}}"#).unwrap();
+                let expected =
+                    expected.replace(&manifest.display().to_string(), &file.display().to_string());
+                let mut config = Loader::new()
+                    .user_file(&user)
+                    .project_root(&config_root(root))
+                    .load()
+                    .unwrap();
+                config.set_workspace_trusted(true);
+                let (at, state) = (config_root(root), Some(state.as_path()));
+                let secrets = SecretEnvironment::default();
+                let error =
+                    Servers::discover(&config, &at, root, true, state, &secrets).unwrap_err();
+                let shown = chain(&error);
                 assert!(
-                    matches!(
-                        &err,
-                        ServersError::Server { name, source: ServerError::Enablement }
-                            if name == "x"
-                    ),
-                    "{err:?}"
+                    shown.starts_with(&format!("{expected}: ")),
+                    "{expected}\n{shown}"
                 );
-                assert_eq!(
-                    chain(&err),
-                    "invalid MCP server x: enablement must be a boolean"
+                assert!(!format!("{shown}{error:?}").contains(SENTINEL), "{error:?}");
+                let inspection = Servers::inspect(&config, &at, root, true, state).unwrap();
+                let error = inspection.servers["x"].enabled.as_ref().unwrap_err();
+                assert_eq!(ErrorChain::new(error).to_string(), shown);
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_table_of_servers_is_located_and_an_unapproved_one_is_kept_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".verona")).unwrap();
+        let (user, local) = (root.join("user.toml"), root.join(".verona/config.toml"));
+        for (settings, key, column) in [("mcp.servers=3", "mcp.servers", 5), ("[mcp]", "mcp", 2)] {
+            for (host, trusted) in [(true, false), (false, true), (false, false)] {
+                std::fs::write(&user, if host { settings } else { "" }).unwrap();
+                std::fs::write(&local, if host { "" } else { settings }).unwrap();
+                let mut config = Loader::new()
+                    .user_file(&user)
+                    .project_root(&config_root(root))
+                    .load()
+                    .unwrap();
+                config.set_workspace_trusted(trusted);
+                let at = config_root(root);
+                let secrets = SecretEnvironment::default();
+                let discovered = Servers::discover(&config, &at, root, false, None, &secrets);
+                let inspection = Servers::inspect(&config, &at, root, false, None).unwrap();
+                let (file, layer) = if host {
+                    (&user, "user")
+                } else {
+                    (&local, "project")
+                };
+                let expected = format!(
+                    "{}:1:{column} ({layer} layer): key `{key}`: expected a ",
+                    file.display()
                 );
+                if host || trusted {
+                    let error = chain(&discovered.unwrap_err());
+                    assert!(error.starts_with(&expected), "{error}");
+                    assert_eq!(inspection.configuration.unwrap_err().to_string(), error);
+                } else {
+                    assert_eq!(discovered.unwrap().names().count(), 0);
+                    inspection.configuration.unwrap();
+                    let error = inspection.pending_configuration.unwrap_err().to_string();
+                    assert!(error.starts_with(&expected), "{error}");
+                }
             }
         }
     }
@@ -1334,9 +1591,12 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         for (declaration, expected) in [
             (
                 "command = 'notes'",
-                r"invalid MCP server a\nb\u001B: invalid tool name `a\nb\u001B`: a namespace may",
+                r#"mcp.servers."a\nb\u001B": invalid tool name `a\nb\u001B`: a namespace may"#,
             ),
-            ("args = []", r"a transport override for a\nb\u001B requires"),
+            (
+                "args = []",
+                r#"mcp.servers."a\nb\u001B".args: a transport override for a\nb\u001B requires"#,
+            ),
         ] {
             let settings = format!("[mcp.servers.\"a\\nb\\u001b\"]\n{declaration}\n");
             std::fs::write(&user, settings).unwrap();
@@ -1344,7 +1604,11 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             let secrets = SecretEnvironment::default();
             let error = Servers::discover(&config, &config_root(root), root, false, None, &secrets)
                 .unwrap_err();
-            assert!(chain(&error).starts_with(expected), "{}", chain(&error));
+            let shown = chain(&error);
+            assert!(
+                shown.contains(expected) && shown.lines().count() == 1,
+                "{shown}"
+            );
         }
     }
 

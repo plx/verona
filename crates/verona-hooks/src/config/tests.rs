@@ -543,8 +543,13 @@ fn a_handler_from_an_override_is_named_without_the_argument() {
 fn rejected(root: &Path, settings: impl AsRef<[u8]>) -> ClaudeSettingsError {
     put(root, "user/settings.json", settings);
     let error = discover(root, false).unwrap_err();
-    assert_eq!(error.to_string(), "cannot import user Claude hooks");
-    let text = format!("{} {error:?}", ErrorChain::new(&error));
+    let file = root.join("user/settings.json").display().to_string();
+    assert_eq!(
+        error.to_string(),
+        format!("cannot import user Claude hooks from {file}")
+    );
+    // On macOS a temporary directory can be under `/private`.
+    let text = format!("{} {error:?}", ErrorChain::new(&error)).replace(&file, "");
     assert!(!text.contains("private"), "{text}");
     match error {
         HookSettingsError::Claude { source, .. } => source,
@@ -594,6 +599,7 @@ fn an_unreadable_claude_settings_path_keeps_the_kind_of_io_error() {
     let HookSettingsError::Claude {
         layer: "user",
         source: ClaudeSettingsError::Open(cause) | ClaudeSettingsError::Read(cause),
+        ..
     } = &error
     else {
         panic!("expected an I/O error, got {error:?}");

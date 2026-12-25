@@ -4,7 +4,7 @@
 //! settings file, apart from the name of a `[hooks]` handler. A parser's own
 //! message can quote the file, so it is left out.
 
-use std::{io, time::TryFromFloatSecsError};
+use std::{io, path::PathBuf, time::TryFromFloatSecsError};
 
 use verona_config::{layer::Source, load::ConfigError};
 use verona_types::{ByteSize, escape::Escaped};
@@ -33,10 +33,12 @@ pub enum HookSettingsError {
         source: HookEntryError,
     },
     /// A Claude settings file could not be read or used safely.
-    #[error("cannot import {layer} Claude hooks")]
+    #[error("cannot import {layer} Claude hooks from {}", Escaped::line(path.display()))]
     Claude {
         /// The settings layer of the file: `user`, `project` or `local`.
         layer: &'static str,
+        /// The file.
+        path: PathBuf,
         /// What is wrong with the file.
         source: ClaudeSettingsError,
     },
