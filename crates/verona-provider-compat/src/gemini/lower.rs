@@ -25,8 +25,10 @@ fn unsupported(what: &'static str) -> LowerError {
 /// declares for `field`. A count that does not fit is refused, never truncated
 /// (#969).
 fn narrow(field: &'static str, tokens: BilledTokens) -> Result<i32, LowerError> {
-    // The conversion error says only that the count does not fit, which this
-    // error says with the count and the field.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the count does not fit, which this error says with the count and the field"
+    )]
     i32::try_from(tokens.get()).map_err(|_| LowerError::Unsupported {
         what: format!(
             "{field} of {tokens} tokens, above the API's limit of {}",

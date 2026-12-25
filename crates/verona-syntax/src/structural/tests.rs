@@ -85,7 +85,27 @@ fn literal_unicode_identifiers_are_not_wildcards_and_deep_patterns_fail() {
     assert_eq!(ranges.len(), 1);
     assert_eq!(&source[ranges[0].clone()], "µA(2)");
     let nested = format!("{}1{}", "a(".repeat(170), ")".repeat(170));
-    assert!(Query::new(Language::Python, &nested).is_err());
+    let error = Query::new(Language::Python, &nested).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "could not parse the structural pattern: pattern nesting exceeds 128"
+    );
+}
+
+#[test]
+fn a_refused_pattern_says_whether_it_is_a_lone_sequence_or_several_nodes() {
+    for language in [Language::Rust, Language::Python] {
+        assert!(matches!(
+            Query::new(language, "$$$ARGS"),
+            Err(StructuralError::LoneSequence)
+        ));
+        for several in ["", "a; b"] {
+            assert!(matches!(
+                Query::new(language, several),
+                Err(StructuralError::Pattern)
+            ));
+        }
+    }
 }
 
 proptest! {

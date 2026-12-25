@@ -667,6 +667,10 @@ impl Catalog {
             .map(|(from, event_id, kind, to)| {
                 Ok(SessionLink {
                     from: parse_session(from)?,
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "the id's error repeats the stored text, which Corrupt has"
+                    )]
                     event_id: event_id.parse().map_err(|_| CatalogError::Corrupt {
                         what: "event ID",
                         value: event_id,
@@ -819,6 +823,10 @@ impl RawSession {
 }
 
 fn parse_session(value: String) -> Result<SessionId, CatalogError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the id's error repeats the stored text, which Corrupt has"
+    )]
     value.parse().map_err(|_| CatalogError::Corrupt {
         what: "session ID",
         value,
@@ -826,6 +834,10 @@ fn parse_session(value: String) -> Result<SessionId, CatalogError> {
 }
 
 fn parse_status(value: String) -> Result<SessionStatus, CatalogError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the status's error is only the stored text, which Corrupt has"
+    )]
     value.parse().map_err(|_| CatalogError::Corrupt {
         what: "status",
         value,

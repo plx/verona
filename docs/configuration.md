@@ -1231,7 +1231,7 @@ calibration_temperature = 1.0
 chat_template_kwargs = { enable_thinking = false }
 ```
 
-Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
+Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. If the template does not parse, or uses any other name, the error gives the kind of fault and the line. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
 
 ## Jev decisions through OpenRouter
 

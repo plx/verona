@@ -49,6 +49,40 @@ fn backend(base: &str) -> LocalBackend {
     )
     .expect("local backend")
 }
+
+#[tokio::test]
+async fn a_bad_prompt_template_is_named_by_kind_and_line_without_its_text() {
+    // The server is never called.
+    let templated = |template: &str| {
+        let config = json!({
+            "endpoint": "http://127.0.0.1:1/unused", "model": "fixture", "user_template": template
+        });
+        LocalBackend::new(
+            serde_json::from_value(config).expect("fixture configuration"),
+            HttpClient::new(HttpConfig::default()).expect("HTTP client"),
+        )
+    };
+    let error = templated("{{ question }}\n{{ private private }}").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid user prompt template: syntax error on line 2"
+    );
+
+    let backend = templated("{{ question }}\n\n{{ private }}").expect("a template that parses");
+    let question = DecisionQuestion::yes_no("Continue?").unwrap();
+    let error = backend
+        .answer(&DecisionState::builder().build(), &[question])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        DecisionError::Unsupported {
+            message: "could not render the configured decision prompt: undefined value on line 3"
+                .into()
+        }
+    );
+}
+
 fn token(t: &str, weight: f64) -> Value {
     json!({"token":t,"logprob":weight.ln()})
 }

@@ -252,8 +252,13 @@ impl ProjectStore {
                 [SqlText(id)],
                 |r| r.get(0),
             )?;
-            result.incomplete_events += usize::try_from(missing)
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the conversion error says only that the number does not fit, which OutOfRange says with what it counts"
+            )]
+            let missing = usize::try_from(missing)
                 .map_err(|_| ProjectionError::OutOfRange("pending archive count"))?;
+            result.incomplete_events += missing;
             result.hits.extend(query_session(&tx, id, query, &phrase)?);
             // Keep memory bounded by the global limit as well as the per-session limit.
             result.hits.sort_by(|a, b| {

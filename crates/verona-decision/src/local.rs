@@ -103,6 +103,10 @@ impl fmt::Debug for LocalConfig {
 }
 
 fn endpoint<'de, D: Deserializer<'de>>(de: D) -> Result<HttpEndpoint<ApiRoot>, D::Error> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the settings loader shows only what was expected here (#1267), and this says the whole rule"
+    )]
     String::deserialize(de)?.parse().map_err(|_| {
         D::Error::invalid_value(
             Unexpected::Other("endpoint"),
@@ -120,6 +124,10 @@ pub enum LocalError {
     /// An invalid model, template or temperature.
     #[error("invalid local decision configuration: {0}")]
     Invalid(&'static str),
+    /// The prompt template does not parse. This holds what is wrong with it
+    /// and the line, never its text.
+    #[error("invalid user prompt template: {0}")]
+    Template(String),
     /// The HTTP client could not be initialized.
     #[error(transparent)]
     Http(#[from] HttpError),
@@ -159,7 +167,7 @@ impl LocalBackend {
                     .clone()
                     .unwrap_or_else(|| DEFAULT_TEMPLATE.into()),
             )
-            .map_err(|_| LocalError::Invalid("invalid user prompt template"))?;
+            .map_err(|error| LocalError::Template(template_fault(&error)))?;
         let name = format!("local/{}", config.model);
         Ok(Self {
             http,
@@ -210,8 +218,11 @@ impl LocalBackend {
             state => state.to_string(), question => question.instructions(), options => options,
         })
         };
-        let user = render().map_err(|_| DecisionError::Unsupported {
-            message: "could not render the configured decision prompt".into(),
+        let user = render().map_err(|error| DecisionError::Unsupported {
+            message: format!(
+                "could not render the configured decision prompt: {}",
+                template_fault(&error)
+            ),
         })?;
         let mut body = json!({"model": self.config.model, "stream":false, "max_tokens":1, "temperature":1,
         "logprobs":true, "top_logprobs":20, "messages":[
@@ -221,6 +232,10 @@ impl LocalBackend {
         if !self.config.chat_template_kwargs.is_empty() {
             body["chat_template_kwargs"] = json!(&self.config.chat_template_kwargs);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the body is already a JSON value, so there is no cause to keep"
+        )]
         serde_json::to_vec(&body).map_err(|_| invalid("invalid decision request"))
     }
 
@@ -230,6 +245,10 @@ impl LocalBackend {
         question: &DecisionQuestion,
     ) -> Result<DecisionAnswer, DecisionError> {
         let budget = TokenBudget::for_body(&body, Some(1));
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the endpoint is checked with the settings and the request has no credential, and reqwest's error can quote the endpoint"
+        )]
         let request = self
             .http
             .post(self.config.endpoint.as_url().clone())
@@ -255,6 +274,10 @@ impl LocalBackend {
                     BodyError::TooLarge { .. } => invalid("oversized one-token response"),
                     BodyError::Read(error) => transport(error),
                 })?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the server's answer, which an error never copies"
+        )]
         let wire: Completion = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("expected chat completion with token log probabilities"))?;
         let [choice] = wire.choices.as_slice() else {
@@ -289,6 +312,16 @@ impl DecisionBackend for LocalBackend {
                 latency: start.elapsed(),
             },
         })
+    }
+}
+
+/// What is wrong with the prompt template, and where. The error's own detail
+/// can quote the template or a value from the decision state.
+fn template_fault(error: &minijinja::Error) -> String {
+    let kind = error.kind();
+    match error.line() {
+        Some(line) => format!("{kind} on line {line}"),
+        None => kind.to_string(),
     }
 }
 
@@ -388,6 +421,10 @@ impl Position {
             .map(|p| ((p - max) / temperature).exp())
             .collect();
         let sum: f64 = weights.iter().sum();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the answer's error can quote an option, and it says only that a weight is not a probability"
+        )]
         DecisionAnswer::for_question(question, weights.into_iter().map(|w| w / sum))
             .map_err(|_| invalid("could not normalize option scores"))
     }

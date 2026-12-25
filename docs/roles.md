@@ -413,6 +413,8 @@ settings before sending a prompt. A local server can forward requests.
 An invalid [provider endpoint](configuration.md#provider-endpoints) in
 `--base-url` exits with code 2 before discovery. The error names the flag
 and the failed rule and omits the submitted URL.
+If a metadata request fails, the error says why, such as `connection refused`
+or `HTTP 404 Not Found`, and leaves out the URL and the text of the server.
 
 | Profile | Example port | Discovery and serving window |
 | --- | --- | --- |

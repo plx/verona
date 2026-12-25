@@ -171,8 +171,9 @@ impl Tool for Search {
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
-        let query: Query = serde_json::from_value(args)
-            .map_err(|_| ToolError::invalid_arguments("expected a search query"))?;
+        let query: Query = serde_json::from_value(args).map_err(|error| {
+            ToolError::invalid_arguments(format!("expected a search query: {error}"))
+        })?;
         let names = self.matches(&query.query)?;
         let text = if names.is_empty() {
             "No matching deferred tools.".into()
@@ -270,6 +271,24 @@ mod tests {
             search.matches("tool").unwrap(),
             ["tool_1", "tool_2", "tool_3"]
         );
+    }
+
+    #[tokio::test]
+    async fn arguments_that_are_no_query_say_what_is_wrong_with_them() {
+        for (args, reason) in [
+            (json!({}), "missing field `query`"),
+            (
+                json!({"query": 7}),
+                "invalid type: integer `7`, expected a string",
+            ),
+        ] {
+            let error = catalog(&[("tool", 1)])
+                .call(&ToolContext::new(test_operation_id(1)), args)
+                .await
+                .unwrap_err();
+            let message = format!("expected a search query: {reason}");
+            assert_eq!(error, ToolError::invalid_arguments(message));
+        }
     }
 
     #[tokio::test]

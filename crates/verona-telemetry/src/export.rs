@@ -73,8 +73,10 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 fn http_client() -> Result<reqwest::blocking::Client, ExporterError> {
     // A host can build its exporter on an async runtime, where a debug build
     // of reqwest panics when it makes a blocking client.
-    // Failures drop their cause, as in `Exporter::otlp`: `ExporterError` shows
-    // nothing from the configuration or the environment.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a cause can hold a proxy's URL from the environment, and ExporterError shows nothing from there"
+    )]
     std::thread::Builder::new()
         .spawn(|| {
             BlockingHttpClient::new(
@@ -110,6 +112,10 @@ impl Exporter {
     /// exporter. The endpoint was already checked when it was parsed.
     pub fn otlp(endpoint: &OtlpEndpoint) -> Result<Self, ExporterError> {
         let client = WatchedClient::new(http_client()?);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a cause can hold the endpoint or a header from the environment, and ExporterError shows neither"
+        )]
         let exporter = ReportingExporter::build(client, |client| {
             opentelemetry_otlp::SpanExporter::builder()
                 .with_http()

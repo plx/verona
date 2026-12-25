@@ -11,6 +11,11 @@
 //! - [`export`] projects committed live work to local tracing and opt-in
 //!   OpenTelemetry spans (#631, #263).
 
+#![warn(
+    clippy::map_err_ignore,
+    reason = "on in one crate after another until #791 turns it on for the workspace"
+)]
+
 pub mod export;
 pub mod init;
 pub mod span;

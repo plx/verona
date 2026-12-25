@@ -112,6 +112,14 @@ pub enum StructuralError {
     /// The pattern must parse as one ast-grep pattern.
     #[error("invalid structural pattern, expected a single syntax node")]
     Pattern,
+    /// The pattern is only a variadic capture, which stands for no single node.
+    #[error(
+        "a structural pattern cannot be only a sequence such as $$$ARGS: capture one node with $VALUE, or put the sequence inside a larger pattern"
+    )]
+    LoneSequence,
+    /// The pattern did not parse, or it is nested too deeply. This holds why.
+    #[error("could not parse the structural pattern: {0}")]
+    PatternParse(String),
     /// A template refers to a name the pattern did not capture.
     #[error("replacement contains a metavariable missing from the pattern")]
     Unbound,
@@ -127,6 +135,19 @@ pub enum StructuralError {
     /// A unique match was requested.
     #[error("structural pattern matched more than one node, narrow it or set replace_all")]
     Ambiguous,
+}
+
+fn refused(error: PatternError) -> StructuralError {
+    match error {
+        PatternError::Parse(why) => StructuralError::PatternParse(why),
+        PatternError::RootMultiMetaVar(_) => StructuralError::LoneSequence,
+        // Each says that the pattern is not one node, and quotes it with
+        // Verona's own marker in place of `$`.
+        PatternError::NoContent(_)
+        | PatternError::MultipleNode(_)
+        | PatternError::InvalidKind(_)
+        | PatternError::NoSelectorInContext { .. } => StructuralError::Pattern,
+    }
 }
 
 const MAX_MATCHES: usize = 65_536;
@@ -152,8 +173,7 @@ impl Query {
             language: language.grammar().ok_or(StructuralError::Parse)?,
             marker,
         };
-        let pattern =
-            Pattern::try_new(pattern, grammar.clone()).map_err(|_| StructuralError::Pattern)?;
+        let pattern = Pattern::try_new(pattern, grammar.clone()).map_err(refused)?;
         if pattern.has_error() {
             return Err(StructuralError::Pattern);
         }
@@ -161,7 +181,15 @@ impl Query {
     }
 
     fn parse(&self, source: &str) -> Result<AstGrep<StrDoc<Grammar>>, StructuralError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the conversion error says only that the length does not fit, as Limit does"
+        )]
         u32::try_from(source.len()).map_err(|_| StructuralError::Limit)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "ast-grep's error says only that Tree-sitter gave no tree for this grammar, as Parse does"
+        )]
         AstGrep::try_new(source, self.grammar.clone()).map_err(|_| StructuralError::Parse)
     }
 
@@ -268,8 +296,8 @@ impl<'a> Template<'a> {
         if text.len() > MAX_PATTERN_BYTES {
             return Err(StructuralError::Limit);
         }
-        let fix =
-            TemplateFix::try_new(text, &query.grammar).map_err(|_| StructuralError::Unbound)?;
+        // Its error type has no variants, so a template always parses.
+        let Ok(fix) = TemplateFix::try_new(text, &query.grammar);
         let used = fix.used_vars();
         if !used.is_subset(&query.pattern.defined_vars()) {
             return Err(StructuralError::Unbound);
@@ -346,6 +374,10 @@ impl<'a> Template<'a> {
         if bytes.len() > remaining {
             return Err(StructuralError::Limit);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the template and the captured nodes are UTF-8, so a fault can only be in how ast-grep joined them, and the UTF-8 error holds the source"
+        )]
         String::from_utf8(bytes).map_err(|_| StructuralError::Parse)
     }
 }

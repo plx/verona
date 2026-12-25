@@ -569,6 +569,25 @@ async fn malformed_chunks_report_the_parse_category_and_position() {
 }
 
 #[tokio::test]
+async fn a_credential_that_cannot_be_a_header_is_refused_with_the_reason_but_not_its_text() {
+    let chat = client("http://127.0.0.1:1/v1");
+    for (key, reason) in [
+        ("private\nkey", "failed to parse header value"),
+        (" ", "blank credential"),
+    ] {
+        let key = Credentials::ApiKey(Secret::new(key));
+        let wire = chat.lower(&request()).expect("a request that lowers");
+        let refused = collect(chat.stream(wire, key, CancellationToken::new())).await;
+        let message =
+            format!("the Chat Completions credential is not a valid header value: {reason}");
+        assert_eq!(
+            refused.unwrap_err(),
+            ProviderError::InvalidRequest(ErrorDetail::new(message))
+        );
+    }
+}
+
+#[tokio::test]
 async fn cancellation_after_a_delta_keeps_the_exact_partial_output() {
     let token = CancellationToken::new();
     let bytes = chunk(&json!({"content":"partial"}), None);
