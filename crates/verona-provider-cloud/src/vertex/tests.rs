@@ -16,7 +16,7 @@ use verona_content::{
 use verona_provider::{
     adapter::Change,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
-    http::{HttpStatusError, ProxyConfig},
+    http::{HttpError, HttpStatusError, ProxyConfig},
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_types::secret::Secret;
@@ -399,40 +399,22 @@ fn locations_select_only_the_documented_google_hosts() {
     }
 }
 
+/// reqwest's error for this proxy quotes the whole URL.
 #[test]
-fn a_transport_that_cannot_be_built_says_why_without_the_settings() {
-    for (proxy, user_agent, reason) in [
-        (
-            ProxyConfig::Disabled,
-            "private\nagent",
-            "failed to parse header value",
-        ),
-        (
-            ProxyConfig::Url("http://user:private@[fixture".into()),
-            "agent",
-            "builder error: invalid IPv6 address",
-        ),
-    ] {
-        let config = HttpConfig {
-            proxy,
-            user_agent: user_agent.into(),
-            ..HttpConfig::default()
-        };
-        let error = Vertex::with_credentials(
-            &project(),
-            &location("global"),
-            Rotating::default().into(),
-            config,
-        )
-        .expect_err("a refused transport");
-        assert_eq!(
-            ErrorChain::new(&error).to_string(),
-            format!(
-                "failed to configure Vertex HTTP transport: invalid HTTP client configuration: builder error: {reason}"
-            )
-        );
-        assert!(!format!("{error:?}").contains("private"), "{error:?}");
-    }
+fn a_transport_that_cannot_be_built_does_not_show_a_proxy_password() {
+    let config = HttpConfig {
+        proxy: ProxyConfig::Url("user:private@proxy.example:99999".into()),
+        ..HttpConfig::default()
+    };
+    let error = Vertex::with_credentials(
+        &project(),
+        &location("global"),
+        Rotating::default().into(),
+        config,
+    )
+    .expect_err("a refused transport");
+    let shown = format!("{error:?} {}", ErrorChain::new(&error));
+    assert!(!shown.contains("private"), "{shown}");
 }
 
 #[test]

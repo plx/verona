@@ -64,7 +64,7 @@ use verona_provider::{
         WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
-    http::{HttpClient, HttpConfig, HttpError},
+    http::{HttpClient, HttpConfig},
     ratelimit::{QuotaScope, TokenBudget},
     request::CanonicalRequest,
 };
@@ -73,7 +73,7 @@ use verona_provider_compat::gemini;
 use verona_types::ModelId;
 
 /// Configuration errors never include credential material or input URLs.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum ClientError {
     /// The project is not a Google Cloud project ID or project number.
     #[error("expected a Google Cloud project ID or project number")]
@@ -86,7 +86,7 @@ pub enum ClientError {
     Credentials,
     /// Initialization of the shared HTTP transport failed.
     #[error("failed to configure Vertex HTTP transport")]
-    Transport(#[source] HttpError),
+    Transport,
 }
 
 /// A project and location on the public Google Cloud service.
@@ -184,7 +184,11 @@ impl Vertex {
         credentials: GoogleCredentials,
         config: HttpConfig,
     ) -> Result<Self, ClientError> {
-        let http = HttpClient::single_request(config).map_err(ClientError::Transport)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an HttpError can hold a proxy's URL with its password"
+        )]
+        let http = HttpClient::single_request(config).map_err(|_| ClientError::Transport)?;
         Ok(Self {
             root,
             credentials,

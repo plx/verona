@@ -235,6 +235,7 @@ impl WebSearch {
     fn build(settings: Settings, mut config: HttpConfig) -> Result<Option<Self>, ToolError> {
         let fallback = if let Some(url) = settings.searxng_url {
             config.max_error_body_bytes = 0;
+            // An HttpError can hold a proxy's URL, but `configured` sets no proxy.
             let client = HttpClient::single_request(config).map_err(|error| {
                 ToolError::failed(format!(
                     "Could not configure web search transport: {}",

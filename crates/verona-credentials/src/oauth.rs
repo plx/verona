@@ -89,7 +89,7 @@ pub enum TransportFailure {
     /// The HTTP client or the request could not be built.
     #[error("the request could not be built")]
     Build,
-    /// Nothing listens at the endpoint's address.
+    /// Nothing listens at the address of the endpoint, or of the proxy before it.
     #[error("connection refused")]
     Refused,
     /// The connection could not be made for another reason, such as an unknown host or TLS.
@@ -194,7 +194,7 @@ impl OAuthClient {
     /// This is a blocking operation. Async hosts should run it on a blocking worker.
     ///
     /// # Errors
-    /// Reports invalid configuration, a denied or expired grant, or storage errors.
+    /// Reports invalid configuration, a denied or expired grant, transport or storage errors.
     pub fn sign_in_device(
         &self,
         account: &OAuthAccount,
