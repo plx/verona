@@ -277,6 +277,19 @@ async fn nobody_is_asked_about_a_scope_change_that_needs_a_reviewing_model() {
     assert_eq!(person.asked(), [""; 0]);
 }
 
+/// Without anyone to ask, the model reads what is wrong with the call and not
+/// that an approval is missing.
+#[tokio::test]
+async fn a_bad_scope_call_says_what_is_wrong_when_there_is_nobody_to_ask() {
+    for questions in [Questions::Change, Questions::ToolAndChange] {
+        let (mut agent, p, _) = manual(questions);
+        agent.scheduler.approvals = ApprovalFlow::headless(ApprovalConfig::default());
+        let result = call(&mut agent, &p, "scope_retry", json!({"attempt":"a99"})).await;
+        let text = "Unknown attempt handle a99. No attempt is open.";
+        assert_eq!(result, (false, text.to_owned()), "{questions:?}");
+    }
+}
+
 /// A scope can close while a person decides about a call that needs it.
 #[tokio::test]
 async fn a_yes_does_not_carry_out_a_change_that_became_impossible() {
