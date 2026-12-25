@@ -1,21 +1,28 @@
 //! Native public-client OAuth sign-in and refresh (#199).
 //!
 //! Browser sign-in uses an ephemeral loopback listener, S256 PKCE and state.
-//! Device sign-in delegates polling and pacing to the OAuth client. Tokens
+//! Device sign-in delegates polling and pacing to the OAuth client, and
+//! reports each request that gets no usable answer (`device`, #1496). Tokens
 //! and the endpoint that issued them share one native keychain record.
 //!
-//! An account decides whether its token is fresh by the time its [`Clock`]
-//! reads ([`OAuthAccount::with_clock`], [`SystemClock`] by default). The
-//! record stores expiry and refresh times as whole seconds since the Unix
-//! epoch.
+//! An account decides whether its token is fresh, and whether a device code
+//! has expired, by the time its [`Clock`] reads
+//! ([`OAuthAccount::with_clock`], [`SystemClock`] by default). The record
+//! stores expiry and refresh times as whole seconds since the Unix epoch.
 
 mod browser;
+mod device;
 mod http;
 pub mod mcp;
 #[cfg(test)]
 mod tests;
 
-use std::{io, sync::Arc, thread, time::Duration};
+use std::{
+    io,
+    sync::Arc,
+    thread,
+    time::{Duration, SystemTime},
+};
 
 use oauth2::{
     AuthType, ClientId, DeviceAuthorizationUrl, DeviceCodeErrorResponse,
@@ -47,7 +54,8 @@ pub enum OAuthError {
     /// The local redirect could not be served.
     #[error("could not receive the OAuth callback on loopback")]
     Callback(#[source] io::Error),
-    /// Sign-in expired while waiting for the browser callback, or the device code expired.
+    /// Sign-in expired while waiting for the browser callback, or the device code expired while
+    /// the token endpoint still answered.
     #[error("OAuth sign-in timed out")]
     Timeout,
     /// The resource owner declined the authorization request.
@@ -197,15 +205,40 @@ impl OAuthClient {
     /// Requests a device code, presents its verification URI and user code, and polls until done.
     /// This is a blocking operation. Async hosts should run it on a blocking worker.
     ///
+    /// A poll that fails can succeed later, so polling goes on until the code expires. `waiting`
+    /// gets such a failure at once, so that a host can tell the person who waits. It gets the
+    /// next one only if the reason changed or the token endpoint has answered in between.
+    ///
     /// # Errors
     /// Reports invalid configuration, a denied or expired grant, transport or storage errors.
+    /// If the last poll before the code expired failed, the error is that failure and not
+    /// [`OAuthError::Timeout`]. [`TransportFailure::Build`] and [`TransportFailure::TooLarge`]
+    /// cannot pass by themselves, so they end the sign-in at once.
     pub fn sign_in_device(
         &self,
         account: &OAuthAccount,
         device_url: impl IntoEndpoint<OAuthUrl>,
         present: impl FnOnce(&Url, &str) -> Result<(), OAuthError>,
+        waiting: impl FnMut(&OAuthError),
     ) -> Result<(), OAuthError> {
-        let endpoint = DeviceAuthorizationUrl::from_url(device_url.into_endpoint()?.into_url());
+        self.sign_in_device_with(
+            account,
+            device_url.into_endpoint()?,
+            present,
+            waiting,
+            thread::sleep,
+        )
+    }
+
+    fn sign_in_device_with(
+        &self,
+        account: &OAuthAccount,
+        device_url: HttpEndpoint<OAuthUrl>,
+        present: impl FnOnce(&Url, &str) -> Result<(), OAuthError>,
+        waiting: impl FnMut(&OAuthError),
+        sleep: impl Fn(Duration),
+    ) -> Result<(), OAuthError> {
+        let endpoint = DeviceAuthorizationUrl::from_url(device_url.into_url());
         let client = self.base().set_device_authorization_url(endpoint);
         let http = http::Http::new()?;
         let mut request = client.exchange_device_code();
@@ -216,10 +249,12 @@ impl OAuthClient {
             request.request(&http).map_err(sign_in_error)?;
         let verification = HttpEndpoint::<OAuthUrl>::new(grant.verification_uri().as_str())?;
         present(verification.as_url(), grant.user_code().secret())?;
+        let polls = device::Polls::new(&http, waiting);
         let tokens = client
             .exchange_device_access_token(&grant)
-            .request(&http, thread::sleep, None)
-            .map_err(device_error)?;
+            .set_time_fn(|| system_time(account.clock.now()).into())
+            .request(&polls, sleep, None)
+            .map_err(|error| polls.into_failure().unwrap_or_else(|| device_error(error)))?;
         account.replace(self, &tokens)
     }
 
@@ -381,7 +416,7 @@ fn sign_in_error<T: ErrorResponse + 'static>(
     }
 }
 
-/// Why no token came for a device code.
+/// Why no token came for a device code, if the last poll got an answer.
 fn device_error(error: RequestTokenError<OAuthError, DeviceCodeErrorResponse>) -> OAuthError {
     if let RequestTokenError::ServerResponse(response) = &error {
         match response.error() {
@@ -414,6 +449,11 @@ fn refresh_error(
         },
         RequestTokenError::Parse(..) | RequestTokenError::Other(_) => OAuthError::Exchange,
     }
+}
+
+/// `at` in the type that `oauth2` converts from. A time before the epoch gives the epoch.
+fn system_time(at: Timestamp) -> SystemTime {
+    SystemTime::UNIX_EPOCH + at.saturating_duration_since(Timestamp::UNIX_EPOCH)
 }
 
 /// The whole seconds since the Unix epoch that a record stores for `at`,

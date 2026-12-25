@@ -13,7 +13,7 @@ use verona_credentials::{
     oauth::{OAuthAccount, OAuthClient, OAuthError},
 };
 use verona_types::secret::Secret;
-use verona_types::{HttpEndpoint, endpoint::OAuthUrl};
+use verona_types::{HttpEndpoint, endpoint::OAuthUrl, error::ErrorChain};
 
 use crate::args::EndpointParser;
 
@@ -79,19 +79,35 @@ impl LoginArgs {
                 .map_err(|_| OAuthError::Presentation)
             })?;
         } else if let Some(endpoint) = &self.device_url {
-            client.sign_in_device(&account, endpoint.clone(), |url, code| {
-                writeln!(
-                    out,
-                    "Open {url} in your browser and enter {}.",
-                    code.escape_default()
-                )
-                .and_then(|()| out.flush())
-                .map_err(|_| OAuthError::Presentation)
-            })?;
+            client.sign_in_device(
+                &account,
+                endpoint.clone(),
+                |url, code| {
+                    writeln!(
+                        out,
+                        "Open {url} in your browser and enter {}.",
+                        code.escape_default()
+                    )
+                    .and_then(|()| out.flush())
+                    .map_err(|_| OAuthError::Presentation)
+                },
+                show_waiting,
+            )?;
         }
         writeln!(out, "Authorized {}.", self.name)?;
         Ok(())
     }
+}
+
+/// Tells the person who waits why no token can come at the moment (#1496).
+fn show_waiting(failure: &OAuthError) {
+    // The sign-in can still succeed if nobody reads standard error any more,
+    // so a failed write is dropped. `eprintln!` would panic.
+    let _ = writeln!(
+        io::stderr(),
+        "verona credentials: {}. Verona asks the --token-url endpoint again until the code expires.",
+        ErrorChain::new(failure)
+    );
 }
 
 pub(crate) fn run(args: &CredentialArgs, out: &mut impl Write) -> Result<()> {
