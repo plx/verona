@@ -563,6 +563,34 @@ pub struct Resolution {
     pub trace: Trace,
 }
 
+impl Resolution {
+    /// The same choice, for a host that resolved the role again after `error`,
+    /// with more providers available. Its trace starts with the steps of the
+    /// resolution that failed, so it also says why no provider could serve the
+    /// role then (#1458).
+    #[must_use]
+    pub fn after(mut self, error: &ResolveError) -> Self {
+        let mut trace = error.trace().clone();
+        // The error of a rejected pin has the reason, and its trace does not.
+        if let ResolveError::OverrideRejected {
+            role,
+            provider,
+            reason,
+            ..
+        } = error
+        {
+            trace.push(TraceStep::Skip {
+                role: role.clone(),
+                provider: provider.clone(),
+                reason: reason.clone(),
+            });
+        }
+        trace.steps.append(&mut self.trace.steps);
+        self.trace = trace;
+        self
+    }
+}
+
 /// Why a role could not be resolved. Every variant carries the trace up to
 /// the failure. The message is one line, whatever the names in it hold,
 /// because a checkout's configuration can supply them.
@@ -1729,6 +1757,47 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_choice_after_a_failed_resolution_says_first_why_that_one_failed() {
+        let pin = "[overrides.main]\nprovider = 'openai'\nmodel = 'big'";
+        let role =
+            "role main (llm, requires tools, reasoning): try [anthropic, openai] (global priority)";
+        let pinned = "  session override pins main to openai/big";
+        for (extra, expected) in [
+            (
+                "",
+                &[
+                    role,
+                    "  skip anthropic: unavailable (no credentials)",
+                    "  skip openai: unavailable (no credentials)",
+                    role,
+                    "  skip anthropic: unavailable (no credentials)",
+                    "  select openai/big for main (role preference)",
+                ][..],
+            ),
+            (
+                pin,
+                &[
+                    role,
+                    pinned,
+                    "  skip openai: unavailable (no credentials)",
+                    role,
+                    pinned,
+                    "  select openai/big for main (session override)",
+                ],
+            ),
+        ] {
+            let input = input(extra);
+            let error = resolve_with(&input, &BTreeSet::new(), "main").expect_err("no provider");
+            let openai = BTreeSet::from([ProviderId::from("openai")]);
+            let choice = resolve_with(&input, &openai, "main").expect("openai serves it");
+            let after = choice.clone().after(&error);
+            assert_eq!(after.trace.to_string(), expected.join("\n"));
+            let trace = after.trace.clone();
+            assert_eq!(after, Resolution { trace, ..choice });
+        }
     }
 
     /// What [`SkipReason::DataRetention`] says about a model of `provider`.

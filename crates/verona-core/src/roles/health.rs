@@ -1,6 +1,6 @@
 //! Provider cooldowns learned from observed transports (#267).
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,8 @@ pub struct ProviderCooldown {
     pub observed_through: Seq,
     /// When the cooldown began, in Unix milliseconds.
     pub observed_at: Timestamp,
-    /// Earliest time the provider can serve a role again.
+    /// Earliest time the provider can serve a role again. A resumed session may
+    /// call it before that after a network failure (#1458).
     pub retry_at: Timestamp,
 }
 
@@ -100,13 +101,14 @@ impl HealthFailure {
 }
 
 /// A circuit opened after failed transport or recovered after a successful
-/// post-cooldown call. Both carry the originating failure for replay.
+/// call. Both carry the originating failure for replay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "cooldown", rename_all = "snake_case")]
 pub enum HealthChange {
     /// Suppress new dispatches until the recorded time.
     CoolingDown(ProviderCooldown),
-    /// A call after the recorded deadline succeeded.
+    /// A call succeeded after the recorded deadline, or before it in a resumed
+    /// session that had no other provider (#1458).
     Recovered(ProviderCooldown),
 }
 
@@ -168,14 +170,34 @@ impl HealthChange {
 /// One small shared state per registration, including across engine sessions.
 /// Re-registering a transport or changing its credential creates fresh state.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Health(Arc<Mutex<Option<HealthChange>>>);
+pub(super) struct Health(Arc<Mutex<Known>>);
+
+#[derive(Debug, Default)]
+struct Known {
+    change: Option<HealthChange>,
+    /// When the last cooldown ends that no network failure started. A network
+    /// failure in another session can replace that cooldown in `change`.
+    kept_until: Option<Timestamp>,
+}
 
 impl Health {
-    pub(super) fn observe(&self, change: &HealthChange) {
-        let mut current = self
-            .0
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn observe(&self, change: &HealthChange) {
+        let mut guard = self.known();
+        let Known {
+            change: current,
+            kept_until,
+        } = &mut *guard;
+        if let HealthChange::CoolingDown(outage) = change
+            && outage.cause != HealthFailure::Network
+        {
+            *kept_until = (*kept_until).max(Some(outage.retry_at));
+        }
         if let Some(known) = &*current {
             if known.evidence() == change.evidence() {
                 // Replaying the original failure cannot undo a later recovery.
@@ -204,14 +226,15 @@ impl Health {
     }
 
     pub(super) fn last_outage(&self) -> Option<ProviderCooldown> {
-        let state = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &*state {
+        match &self.known().change {
             Some(HealthChange::CoolingDown(evidence)) => Some(evidence.clone()),
             _ => None,
         }
+    }
+
+    /// Whether a cooldown that no network failure started still runs at `now`.
+    pub(super) fn must_wait(&self, now: Timestamp) -> bool {
+        self.known().kept_until.is_some_and(|end| now < end)
     }
 }
 

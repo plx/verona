@@ -162,7 +162,11 @@ If a provider exhausts its transport retries for an overload, quota, network or 
 
 The failed transport attempt records the cause, originating session and invocation, and the earliest retry time. The next resolution trace explains why it skipped that provider. For a provider without a key, the trace names the sources that Verona checked, such as an environment variable, and never a key. A successful call after the cooldown records recovery. Shared registrations carry these observations between active sessions, and reopening a session restores observations for the same account and deployment. A replacement account or endpoint starts eligible. Adapters without a stable deployment identity share health only through their live registration. Request-specific errors and partial output keep their existing handling.
 
-If a cooldown leaves no provider for the role, the turn fails. Its error gives the reason for each provider, and the time in UTC when a cooldown ends.
+If cooldowns leave no provider for the role, the turn fails. Its error gives the reason for each provider, and the time in UTC when a cooldown ends.
+
+A resumed session makes an exception for a network failure, because you may have fixed your network in the meantime. If cooldowns leave a role without a provider, the session calls the provider whose cooldown ends first. It does so only for a cooldown that a network failure started before you resumed the session. A provider that works still goes first. After any other failure, such as a rate limit, the cooldown lasts its full time, and so does every wait that a provider asked for.
+
+If that call succeeds, the cooldown is over. If it fails, the turn ends with its error, and the provider starts a new cooldown. From then on, this session waits for every cooldown, until you resume it again. A session that stays open, as in `verona serve`, also waits for every cooldown, even if another client resumes it. The resolution trace first gives the reason why each provider was skipped, and then the steps that led to this one.
 
 ## Summarizing a web page
 
