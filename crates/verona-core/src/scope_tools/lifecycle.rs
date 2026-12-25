@@ -17,7 +17,9 @@ use verona_model::transition::{
     ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, Succeed, TransitionError, enter,
     finish, succeed,
 };
-use verona_permissions::approval::{ApprovalOutcome, ApprovalRequest};
+use verona_permissions::approval::{
+    ApprovalDecision, ApprovalOutcome, ApprovalRequest, ApprovalSource,
+};
 use verona_permissions::matcher::Reason;
 use verona_skills::scope::{ScopedSkill, extend_schema};
 use verona_tools::result::ToolResult;
@@ -54,6 +56,12 @@ pub(super) enum DraftError {
     Engine(Box<LoopError>),
 }
 
+impl From<LoopError> for DraftError {
+    fn from(e: LoopError) -> Self {
+        Self::Engine(Box::new(e))
+    }
+}
+
 impl From<crate::session::SessionError> for DraftError {
     fn from(e: crate::session::SessionError) -> Self {
         Self::Engine(Box::new(e.into()))
@@ -70,6 +78,14 @@ impl From<TransitionError> for DraftError {
     fn from(e: TransitionError) -> Self {
         Self::Refuse(e.to_string())
     }
+}
+
+/// A proposed change with the verdict on it so far.
+struct Draft {
+    proposal: Proposal,
+    verdict: Verdict,
+    /// The innermost open attempt.
+    top: Option<AttemptId>,
 }
 
 // Freeze the estimate and verdict before committing the accepted cut (#654).
@@ -113,9 +129,72 @@ impl ScopeCall<'_> {
         refusal: Option<&str>,
         informed_by: Option<InformedBy>,
     ) -> Result<ScopeAction, LoopError> {
+        let refusal = refusal.map(|reason| DraftError::Refuse(reason.to_owned()));
         if !self.command.changes_context(&self.call.arguments) {
-            return self.record_or_offer(session, refusal);
+            return match refusal.map_or_else(|| self.record_or_offer(session), Err) {
+                Ok(action) => Ok(action),
+                Err(DraftError::Refuse(reason)) => Ok(ScopeAction {
+                    result: ToolResult::error(reason),
+                    events: Vec::new(),
+                    replaces_result: false,
+                }),
+                Err(DraftError::Engine(e)) => Err(*e),
+            };
         }
+        let mut draft = self.draft(session, informed_by)?;
+        let decided =
+            refusal.map_or_else(|| self.decide(session, &mut draft, answer, standing), Err);
+        let reason = match decided {
+            Ok(action) => return Ok(action),
+            Err(DraftError::Refuse(reason)) => reason,
+            Err(DraftError::Engine(e)) => return Err(*e),
+        };
+        let Draft {
+            proposal,
+            mut verdict,
+            ..
+        } = draft;
+        verdict.decision = Decision::Reject;
+        verdict.reason_ref = Some(session.put_json(&reason)?);
+        Ok(ScopeAction {
+            result: ToolResult::error(&reason),
+            events: separate_decision(session, proposal, verdict),
+            replaces_result: false,
+        })
+    }
+
+    /// Why the call is refused even if a person allows it, or `None` when it
+    /// would then be carried out (#1453).
+    ///
+    /// Ask this before a person. It takes the same path as [`Self::propose`]
+    /// with a person's yes and commits nothing, so the two agree on every
+    /// check and its text. The session can change until the answer comes, so
+    /// `propose` checks all of it again.
+    pub(crate) fn refused(&self, session: &Session) -> Result<Option<String>, LoopError> {
+        let outcome = if self.command.changes_context(&self.call.arguments) {
+            let allowed = ApprovalOutcome {
+                id: self.operation.scope_change_approval(),
+                decision: ApprovalDecision::AllowOnce,
+                source: ApprovalSource::Approver,
+                remembered: None,
+            };
+            let mut draft = self.draft(session, None)?;
+            self.decide(session, &mut draft, Some(&allowed), None)
+        } else {
+            self.record_or_offer(session)
+        };
+        match outcome {
+            Ok(_) => Ok(None),
+            Err(DraftError::Refuse(reason)) => Ok(Some(reason)),
+            Err(DraftError::Engine(e)) => Err(*e),
+        }
+    }
+
+    fn draft(
+        &self,
+        session: &Session,
+        informed_by: Option<InformedBy>,
+    ) -> Result<Draft, LoopError> {
         let at = session.event_ref(session.next_id());
         let author = ActorRef::Model {
             invocation_id: Some(self.invocation),
@@ -134,7 +213,7 @@ impl ScopeCall<'_> {
         let proposal = Proposal {
             id: session.next_id(),
             kind,
-            proposed_by: author.clone(),
+            proposed_by: author,
             surface: ProposalSurface::ToolCall,
             attempt_id: if self.command == Command::Retry {
                 self.retry_target(session, top).ok()
@@ -153,7 +232,7 @@ impl ScopeCall<'_> {
         let policy_id = crate::controls::session_policies(session.state())
             .approval
             .clone();
-        let mut verdict = Verdict {
+        let verdict = Verdict {
             proposal_id: proposal.id,
             mode,
             decided_by: ActorRef::Harness,
@@ -162,36 +241,41 @@ impl ScopeCall<'_> {
             reason_ref: None,
             defined_by: at,
         };
-        let mut refusal = self.review(answer, standing, &mut verdict, refusal);
-        if self.command == Command::Raise && refusal.is_none() {
-            match self.raise(session, &author, &verdict.decided_by, top) {
-                Ok(action) => return Ok(action),
-                Err(DraftError::Refuse(message)) => refusal = Some(message),
-                Err(DraftError::Engine(e)) => return Err(*e),
-            }
-        }
-        let reason = if let Some(reason) = refusal {
-            reason
-        } else {
-            let decision = LifecycleDecision::Embedded {
-                proposal: Box::new(proposal.clone()),
-                verdict: Box::new(verdict.clone()),
-            };
-            match self.build(session, at, &author, top, decision) {
-                Ok((transition, result)) => {
-                    return accepted(session, at, mode, transition, result);
-                }
-                Err(DraftError::Refuse(message)) => message,
-                Err(DraftError::Engine(e)) => return Err(*e),
-            }
-        };
-        verdict.decision = Decision::Reject;
-        verdict.reason_ref = Some(session.put_json(&reason)?);
-        Ok(ScopeAction {
-            result: ToolResult::error(&reason),
-            events: separate_decision(session, proposal, verdict),
-            replaces_result: false,
+        Ok(Draft {
+            proposal,
+            verdict,
+            top,
         })
+    }
+
+    /// Reviews the draft and builds what carries it out. The verdict says who
+    /// decided, also when the change is refused.
+    fn decide(
+        &self,
+        session: &Session,
+        draft: &mut Draft,
+        answer: Option<&ApprovalOutcome>,
+        standing: Option<verona_model::id::ObjectRef>,
+    ) -> Result<ScopeAction, DraftError> {
+        if let Some(reason) = self.review(answer, standing, &mut draft.verdict) {
+            return Err(DraftError::Refuse(reason));
+        }
+        let Draft {
+            proposal,
+            verdict,
+            top,
+        } = &*draft;
+        let author = &proposal.proposed_by;
+        if self.command == Command::Raise {
+            return self.raise(session, author, &verdict.decided_by, *top);
+        }
+        let at = proposal.defined_by;
+        let decision = LifecycleDecision::Embedded {
+            proposal: Box::new(proposal.clone()),
+            verdict: Box::new(verdict.clone()),
+        };
+        let (transition, result) = self.build(session, at, author, *top, decision)?;
+        Ok(accepted(session, at, verdict.mode, transition, result)?)
     }
 
     pub(crate) fn approval_request(&self, s: &Session) -> Option<ApprovalRequest> {
@@ -218,11 +302,7 @@ impl ScopeCall<'_> {
         answer: Option<&ApprovalOutcome>,
         standing: Option<verona_model::id::ObjectRef>,
         verdict: &mut Verdict,
-        refusal: Option<&str>,
     ) -> Option<String> {
-        if let Some(message) = refusal {
-            return Some(message.to_owned());
-        }
         let mut schema = self.command.input_schema();
         if self.skill.is_some() {
             extend_schema(&mut schema);

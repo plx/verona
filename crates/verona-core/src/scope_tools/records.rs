@@ -4,7 +4,6 @@ use super::{
     Command,
     lifecycle::{DraftError, ScopeAction, ScopeCall},
 };
-use crate::r#loop::LoopError;
 use crate::session::{EventDraft, Session, SessionError};
 use serde_json::Value;
 use verona_content::item::{Item, Role};
@@ -21,11 +20,8 @@ use verona_tools::tool::Tool;
 use verona_tools::validate::CompiledSchema;
 
 impl ScopeCall<'_> {
-    pub(super) fn record_or_offer(
-        &self,
-        s: &Session,
-        refusal: Option<&str>,
-    ) -> Result<ScopeAction, LoopError> {
+    /// Carries out a call that proposes no change, so nobody reviews it.
+    pub(super) fn record_or_offer(&self, s: &Session) -> Result<ScopeAction, DraftError> {
         #[expect(
             clippy::unwrap_in_result,
             clippy::expect_used,
@@ -33,62 +29,51 @@ impl ScopeCall<'_> {
         )]
         let schema = CompiledSchema::compile(&self.command.input_schema())
             .expect("built-in scope tool schema");
-        let error = refusal.map(ToOwned::to_owned).or_else(|| {
-            schema
-                .validate(&self.call.arguments)
-                .err()
-                .map(|e| e.to_string())
-        });
+        if let Err(error) = schema.validate(&self.call.arguments) {
+            return Err(DraftError::Refuse(error.to_string()));
+        }
         let mut events = Vec::new();
         let args = &self.call.arguments;
-        let result = if let Some(error) = error {
-            ToolResult::error(error)
-        } else {
-            match self.command {
-                Command::Rewind | Command::Fold => self.offer_cuts(s)?,
-                Command::Succeed => match self.read_goal(s) {
-                    Ok(goal) => goal,
-                    Err(DraftError::Refuse(message)) => ToolResult::error(message),
-                    Err(DraftError::Engine(e)) => return Err(*e),
-                },
-                Command::Note | Command::Export => {
-                    let at = s.event_ref(s.next_id());
-                    let (payload, message) = if self.command == Command::Note {
-                        let note = Note {
-                            id: s.next_id(),
-                            text_ref: s.put_json(&args["text"])?,
-                            source_refs: vec![SourceRef::Invocation {
-                                invocation_id: self.invocation,
-                            }],
-                            metadata: args.get("metadata").and_then(Value::as_object).cloned(),
-                            defined_by: at,
-                        };
-                        let message = format!("Recorded note {}.", note.id);
-                        (Payload::NoteRecorded(note), message)
-                    } else {
-                        #[expect(
-                            clippy::expect_used,
-                            reason = "the arguments passed the schema above, which requires a string kind"
-                        )]
-                        let export = ExportRef {
-                            id: s.next_id(),
-                            kind: args["kind"].as_str().expect("validated kind").into(),
-                            descriptor_ref: s.put_json(&args["descriptor"])?,
-                        };
-                        let message = format!("Recorded export {}.", export.id);
-                        (Payload::ExportRecorded(export), message)
+        let result = match self.command {
+            Command::Rewind | Command::Fold => self.offer_cuts(s)?,
+            Command::Succeed => self.read_goal(s)?,
+            Command::Note | Command::Export => {
+                let at = s.event_ref(s.next_id());
+                let (payload, message) = if self.command == Command::Note {
+                    let note = Note {
+                        id: s.next_id(),
+                        text_ref: s.put_json(&args["text"])?,
+                        source_refs: vec![SourceRef::Invocation {
+                            invocation_id: self.invocation,
+                        }],
+                        metadata: args.get("metadata").and_then(Value::as_object).cloned(),
+                        defined_by: at,
                     };
-                    events.push(EventDraft::new(
-                        at.event_id,
-                        ActorRef::Model {
-                            invocation_id: Some(self.invocation),
-                        },
-                        payload,
-                    ));
-                    ToolResult::text(message)
-                }
-                _ => unreachable!("lifecycle changes have their own decision"),
+                    let message = format!("Recorded note {}.", note.id);
+                    (Payload::NoteRecorded(note), message)
+                } else {
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "the arguments passed the schema above, which requires a string kind"
+                    )]
+                    let export = ExportRef {
+                        id: s.next_id(),
+                        kind: args["kind"].as_str().expect("validated kind").into(),
+                        descriptor_ref: s.put_json(&args["descriptor"])?,
+                    };
+                    let message = format!("Recorded export {}.", export.id);
+                    (Payload::ExportRecorded(export), message)
+                };
+                events.push(EventDraft::new(
+                    at.event_id,
+                    ActorRef::Model {
+                        invocation_id: Some(self.invocation),
+                    },
+                    payload,
+                ));
+                ToolResult::text(message)
             }
+            _ => unreachable!("lifecycle changes have their own decision"),
         };
         Ok(ScopeAction {
             result,

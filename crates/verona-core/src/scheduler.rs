@@ -15,6 +15,7 @@ mod progress;
 mod reads;
 mod redact;
 mod refusal;
+mod scope_step;
 mod scripts;
 mod skills;
 mod spill_reader;
@@ -79,10 +80,11 @@ use verona_types::{McpDescriptionId, PermissionMode, ToolCallId};
 use crate::controls::SettingsError;
 use crate::diagnostics::{EditPhase, Omission};
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
-use crate::scope_tools::{self, ScopeCall};
+use crate::scope_tools;
 use crate::session::{EventDraft, SessionError};
 use arguments::{ArgumentCheck, Presented, RecordedRepair};
 use refusal::Refusal;
+use scope_step::ScopeStep;
 use verona_types::error::ErrorChain;
 
 /// How a loop schedules calls. The default uses normal permission rules and
@@ -471,6 +473,7 @@ impl Resolved {
         Resolution {
             refusal: self.refusals.get(&index),
             arguments: self.arguments.get(&index),
+            scope: None,
         }
     }
 }
@@ -482,6 +485,8 @@ struct Resolution<'a> {
     refusal: Option<&'a Refusal>,
     /// What checking its arguments repaired or skipped.
     arguments: Option<&'a ArgumentCheck>,
+    /// The step that a scope tool call takes.
+    scope: Option<ScopeStep>,
 }
 
 impl TurnPolicy {
@@ -615,6 +620,7 @@ impl AgentLoop {
                 resolution.refusal = resolution
                     .refusal
                     .or_else(|| (!activation_first && self.activation(call)).then_some(&early));
+                resolution.scope = self.scope_step(calls, index, lifecycle, group);
                 let op = auth
                     .prepare(self, call, invocation, cause, resolution, &spiller)
                     .await?;
@@ -636,14 +642,11 @@ impl AgentLoop {
                     auth = Authorizer::new(self, policy.observations)?;
                     continue;
                 }
-                if let [(index, call)] = batch
-                    && let Some(command) = scope_tools::command(&self.setup, &call.name)
+                if let [(index, _)] = batch
+                    && let Some(step) = self.scope_step(calls, *index, lifecycle, group)
                 {
-                    let first = lifecycle
-                        .filter(|i| *i != *index && command.changes_context(&call.arguments))
-                        .map(|i| &calls[i]);
                     cause = self
-                        .run_scope_call(&pending[0], command, invocation, group, first, &spiller)
+                        .run_scope_call(&pending[0], step, invocation, group, &spiller)
                         .await?;
                     continue;
                 }
@@ -883,20 +886,14 @@ impl AgentLoop {
     async fn run_scope_call(
         &mut self,
         op: &Pending<'_>,
-        command: scope_tools::Command,
+        step: ScopeStep,
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
-        first: Option<&ToolCallBlock>,
         spiller: &Spiller,
     ) -> Result<EventRef, LoopError> {
-        let refusal = op.denied.as_ref().map(Refusal::reason).or_else(|| first.map(|first| {
-            if command == scope_tools::Command::Enter && first.name == op.call.name {
-                "A response can enter only one scope."
-            } else {
-                "This response requested another scope transition on the same context. Propose this change after seeing its outcome."
-            }
-        }));
-        let mut refusal = refusal.map(str::to_owned);
+        let command = step.command();
+        let denied = op.denied.as_ref().map(Refusal::reason);
+        let mut refusal = denied.or(step.second_change()).map(str::to_owned);
         let skill = match self.scoped_skill(op.call) {
             Ok(skill) => skill,
             Err(reason) => {
@@ -904,16 +901,14 @@ impl AgentLoop {
                 None
             }
         };
-        let call = ScopeCall {
-            command,
+        let call = step.call(
+            &self.setup,
+            &self.scheduler,
+            op.call,
             skill,
-            call: op.call,
             invocation,
-            operation: op.id,
-            group,
-            goals_readable: scope_tools::goals_readable(&self.setup),
-            checkpoints: &self.scheduler.scope_checkpoints,
-        };
+            op.id,
+        );
         let mut answer = None;
         let standing = if command == scope_tools::Command::Finish
             && self.session.state().controls.approval.lifecycle_proposal
@@ -923,9 +918,16 @@ impl AgentLoop {
         } else {
             None
         };
+        let request = if refusal.is_none() && standing.is_none() {
+            call.approval_request(&self.session)
+        } else {
+            None
+        };
+        if request.is_some() {
+            refusal = call.refused(&self.session)?;
+        }
         if refusal.is_none()
-            && standing.is_none()
-            && let Some(request) = call.approval_request(&self.session)
+            && let Some(request) = request
         {
             answer = self
                 .steering
@@ -1167,6 +1169,7 @@ impl AgentLoop {
             refusal.cloned().or(checked.denied),
             diagnostic_paths.first(),
         )?;
+        self.refuse_unasked(source, &mut checked, call, invocation, id)?;
         self.observe_tool(source, &attribution, call, &info, &checked);
         let patch::Arguments {
             args,
@@ -1928,6 +1931,13 @@ impl<'a> RequestSource<'a> {
     fn refusal(self) -> Option<&'a Refusal> {
         match self {
             Self::Tool(_, resolution) => resolution.refusal,
+            Self::Check => None,
+        }
+    }
+
+    fn scope(self) -> Option<ScopeStep> {
+        match self {
+            Self::Tool(_, resolution) => resolution.scope,
             Self::Check => None,
         }
     }
