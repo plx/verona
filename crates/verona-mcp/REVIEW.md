@@ -11,6 +11,9 @@ to `verona-mcp`.
   error) live only here. `Servers::inspect` uses the same import precedence,
   native overrides and validation as discovery. A candidate awaiting checkout
   approval can appear in diagnostics but cannot hide an approved declaration.
+  `Inspection::pending_errors` has the error that discovery would give for an
+  approved declaration once the checkout is approved. Inspection gets it from
+  the same merge as discovery, never from the checkout's fields alone (#1517).
 - Settings with only flags or filters never start a server and never stop a
   session because their server is missing (#1512). Their values are still
   checked. Code that adds servers from another source applies the user's

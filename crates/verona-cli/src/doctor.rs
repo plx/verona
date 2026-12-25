@@ -600,16 +600,7 @@ fn check_servers(report: &mut Report, inspection: &Inspection) {
             }
             Err(error) => error,
         };
-        let fix = match error.source {
-            ServerError::Enablement(_) => "Set enabled or disabled to true or false.",
-            ServerError::Endpoint(_) => {
-                "Set url to an HTTP or HTTPS address without embedded credentials."
-            }
-            ServerError::Namespace(_)
-            | ServerError::Filter(_)
-            | ServerError::Declaration { .. }
-            | ServerError::InvalidOverride { .. } => "Check the MCP server declaration.",
-        };
+        let fix = server_fix(&error.source);
         // The error names the key and where it is, and never a value.
         let (name, error) = (format!("server.{name}"), ErrorChain::new(error));
         if entry.approved {
@@ -617,6 +608,16 @@ fn check_servers(report: &mut Report, inspection: &Inspection) {
         } else {
             unapproved(report, name, error, fix);
         }
+    }
+    // Each of these servers has its own check above, for what it is now.
+    for (name, error) in &inspection.pending_errors {
+        let fix = server_fix(&error.source);
+        unapproved(
+            report,
+            format!("server.{name}"),
+            ErrorChain::new(error),
+            fix,
+        );
     }
     for (name, entry) in &inspection.unmatched {
         report.add(
@@ -628,6 +629,19 @@ fn check_servers(report: &mut Report, inspection: &Inspection) {
                  declares the server, you can keep the entry for that project.",
             ),
         );
+    }
+}
+
+fn server_fix(error: &ServerError) -> &'static str {
+    match error {
+        ServerError::Enablement(_) => "Set enabled or disabled to true or false.",
+        ServerError::Endpoint(_) => {
+            "Set url to an HTTP or HTTPS address without embedded credentials."
+        }
+        ServerError::Namespace(_)
+        | ServerError::Filter(_)
+        | ServerError::Declaration { .. }
+        | ServerError::InvalidOverride { .. } => "Check the MCP server declaration.",
     }
 }
 

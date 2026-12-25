@@ -24,8 +24,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   one `InspectedServer` per name and the manifest diagnostics. Each record
   identifies the transport's `ServerSource`, checkout approval and effective
   enablement or `InvalidServer`, the error that discovery returns. That names
-  the invalid key and where it is written, a `DeclaredAt`. `verona doctor`
-  uses this view without connecting.
+  the invalid key and where it is written, a `DeclaredAt`. A *pending error*,
+  in `Inspection::pending_errors`, is the one that the approval of the checkout
+  would bring for a server in use. `verona doctor` uses this view without
+  connecting.
 - **Tool filter**: `enabled_tools` and `disabled_tools` in a declaration,
   matched against the server's own tool names.
 - **Endpoint**: `Endpoint` (`crates/verona-mcp/src/lib.rs`): `Stdio`, a
