@@ -363,6 +363,14 @@ impl HeadlessProviders {
         providers
     }
 
+    /// The same providers for an error that a client of `verona serve` reads,
+    /// which must not have the path of a key file or of a credential helper.
+    pub(crate) fn with_client_reasons(&self) -> Self {
+        let mut providers = self.clone();
+        providers.registry = self.registry.with_client_reasons();
+        providers
+    }
+
     /// Select the startup transport against the same role and model the engine will pin.
     pub(crate) fn select(
         &self,

@@ -21,14 +21,14 @@ use verona_core::{
 use verona_model::id::{ObjectRef, SessionId};
 use verona_store::{
     journal::SqliteJournal,
-    layout::{OBJECTS_DIR, ProjectStore, SESSIONS_DIR, session_file},
+    layout::{OBJECTS_DIR, ProjectStore, session_file, sessions_dir},
     objects::{FsObjectStore, ObjectStore},
     schema::StoreOptions,
 };
 use verona_telemetry::usage::UsageReport;
 use verona_types::escape::Escaped;
 
-use crate::output::write_json;
+use crate::{inspect::reading, output::write_json};
 
 #[derive(Debug, Args)]
 pub(crate) struct UsageArgs {
@@ -101,14 +101,17 @@ fn add_project(
     path: &Path,
     selected: Option<SessionId>,
 ) -> Result<()> {
+    let dir = sessions_dir(path);
+    let listing = || format!("reading {}", dir.display());
     let sessions = if let Some(id) = selected {
+        let exists = path.join(session_file(&id)).try_exists();
         ensure!(
-            path.join(session_file(&id)).try_exists()?,
+            exists.with_context(|| reading(path, id))?,
             "session {id} was not found in project {project}"
         );
         vec![id]
-    } else if path.join(SESSIONS_DIR).try_exists()? {
-        ProjectStore::session_ids_in(path)?
+    } else if dir.try_exists().with_context(listing)? {
+        ProjectStore::session_ids_in(path).with_context(listing)?
     } else {
         return Ok(());
     };
@@ -122,8 +125,7 @@ fn add_project(
         if matches!(result, Err(ApiError::Missing(_))) && selected.is_none() {
             continue;
         }
-        let (usage, version) =
-            result.with_context(|| format!("reading session {id} in project {project}"))?;
+        let (usage, version) = result.with_context(|| reading(path, id))?;
         let prices = if let Some(version) = version {
             let cached = match last_catalog.take() {
                 Some(cached) if cached.0 == version => cached,

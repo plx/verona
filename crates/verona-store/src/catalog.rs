@@ -29,7 +29,9 @@ use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+};
 use verona_model::apply::Payload;
 use verona_model::event::JournalEvent;
 #[cfg(test)]
@@ -457,14 +459,15 @@ impl fmt::Debug for Catalog {
 }
 
 impl Catalog {
-    /// Opens (creating if needed) the catalog database at `path`.
+    /// Opens (creating if needed) the catalog database at `path`. An error
+    /// does not name the file, because a client of `verona serve` sees it.
     ///
     /// # Errors
     ///
     /// Returns [`CatalogError`] if the database cannot be opened, configured,
     /// or migrated.
     pub fn open(path: &Path, options: &StoreOptions) -> Result<Self, CatalogError> {
-        Self::prepare(Connection::open(path)?, options)
+        Self::prepare(schema::connect(path, OpenFlags::default())?, options)
     }
 
     /// Opens a private in-memory catalog that disappears when dropped.
