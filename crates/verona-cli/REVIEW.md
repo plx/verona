@@ -52,6 +52,11 @@ settings, and what it runs and serves.
   (`Output::write_original`). `config watch` needs none of these, because it
   prints only key paths and errors from `verona-config`. A new view has a test
   with `tests/fixtures/hostile.rs`, as text and as JSON.
+- In the text and JSON formats, `render_event` (`src/run.rs`) prints each
+  notice, live or recorded, on standard error and never on standard output.
+  It must not panic if nobody reads standard error. A run that ends with the
+  text of a notice that it printed does not print it again
+  ([tests](tests/run/notices.rs)).
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes

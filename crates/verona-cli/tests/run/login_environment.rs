@@ -27,7 +27,7 @@ pub(super) fn executable(path: &Path, source: &str) {
     write_executable(path, &format!("#!/bin/sh\nset -eu\n{source}\n")).expect("write script");
 }
 
-fn fixture(profile: &str, config: &str) -> Fixture {
+pub(super) fn fixture(profile: &str, config: &str) -> Fixture {
     let f = Fixture::new();
     fs::create_dir_all(f.root.join("user")).expect("fixture home");
     fs::create_dir_all(f.root.join("home/config")).expect("host config directory");
@@ -49,7 +49,7 @@ exec /bin/sh "$@"
     f
 }
 
-fn command(f: &Fixture, url: &str, name: &str) -> Command {
+pub(super) fn command(f: &Fixture, url: &str, name: &str) -> Command {
     let mut cmd = f.subcommand(url, name);
     cmd.env_clear()
         .env("HOME", f.root.join("user"))
@@ -62,7 +62,7 @@ fn command(f: &Fixture, url: &str, name: &str) -> Command {
     cmd
 }
 
-async fn execute(cmd: &mut Command) -> (Vec<u8>, String) {
+pub(super) async fn execute(cmd: &mut Command) -> (Vec<u8>, String) {
     let output = cmd.output().await.expect("launch CLI");
     let stderr = String::from_utf8(output.stderr).expect("UTF-8 on standard error");
     assert!(output.status.success(), "{stderr}");
@@ -88,14 +88,14 @@ async fn run_and_tell(f: &Fixture, url: &str) -> (SessionId, Vec<String>) {
 }
 
 /// The lines of standard error that are not from the log.
-fn told(stderr: &str) -> Vec<String> {
+pub(super) fn told(stderr: &str) -> Vec<String> {
     let lines = stderr
         .lines()
         .filter_map(|l| l.strip_prefix("verona run: "));
     lines.map(str::to_owned).collect()
 }
 
-fn no_paths(reason: &str) -> Vec<String> {
+pub(super) fn no_paths(reason: &str) -> Vec<String> {
     vec![format!(
         "Commands in this session do not get the toolchain paths from your login shell: \
          {reason}. Start a new session to try again."
@@ -143,7 +143,7 @@ fn snapshots(f: &Fixture, id: SessionId) -> Vec<LoginSnapshot> {
         .collect()
 }
 
-async fn model() -> MockServer {
+pub(super) async fn model() -> MockServer {
     let model = MockServer::start().await;
     let step = AtomicUsize::new(0);
     Mock::given(method("POST")).respond_with(move |_: &wiremock::Request| {
@@ -175,8 +175,8 @@ async fn last_result(model: &MockServer) -> String {
         .to_string()
 }
 
-const ALLOW: &str = "[[permissions.rules]]\neffect='allow'\ntool={name='shell'}\n";
-const ENABLED: &str = "[login_environment]\nenabled=true\n";
+pub(super) const ALLOW: &str = "[[permissions.rules]]\neffect='allow'\ntool={name='shell'}\n";
+pub(super) const ENABLED: &str = "[login_environment]\nenabled=true\n";
 
 #[tokio::test]
 async fn toolchain_survives_restart_without_recording_values_or_reexecuting_login() {

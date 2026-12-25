@@ -47,6 +47,8 @@ mod mcp;
 mod model_choice;
 #[path = "run/nested_instructions.rs"]
 mod nested_instructions;
+#[path = "run/notices.rs"]
+mod notices;
 #[path = "run/plan.rs"]
 mod plan;
 #[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]

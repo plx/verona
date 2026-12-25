@@ -113,7 +113,7 @@ A `scope_entered` or `scope_closed` event reports a context transition that open
 
 The Rust protocol types and their JSON Schema exports define the fields and variants. The session reader exposes committed state, immutable objects and the event subscription. [Commands](../crates/verona-protocol/src/command.rs) · [Events](../crates/verona-protocol/src/event.rs) · [Session reader](../crates/verona-core/src/api.rs)
 
-An ephemeral `notice` event has a `level` and a `text` for the person. Verona sends one when [login capture fails](configuration.md#find-out-why-login-capture-failed). The text gives the reason and leaves out paths, the values of variables and what the shell printed. A subscriber gets it only with `live_previews`.
+An ephemeral `notice` event has a `level` and a `text` for the person. Verona sends one when [login capture fails](configuration.md#find-out-why-login-capture-failed). The text gives the reason and leaves out paths, the values of variables and what the shell printed. A subscriber gets it only with `live_previews`. An ACP editor gets it as an `agent_message_chunk`, like a notice that the journal keeps.
 
 A `peer_message_received` event reports a message from another session. Its `sender` and `origin` identify the sending session and its journal event. Its stable `message` and optional `in_reply_to` link the two sides of a task or reply. The event records receipt. The receiving session's frozen invocation records show when it presented that input to the model.
 
@@ -144,7 +144,7 @@ Editors can launch `verona serve --acp` for ACP v1 over stdio. The agent impleme
 
 Run `just acp-conformance` to exercise the production binary from the pinned official Rust SDK client. The client builds in its own Cargo workspace so its JSON serialization features cannot change Verona’s recorded provider requests or generated bindings.
 
-ACP resolves prompt attachments without blocking requests for other sessions. Cancelling while an attachment is still downloading discards the pending message. If a live subscriber falls behind, the editor fills the rest of the turn from committed output.
+ACP resolves prompt attachments without blocking requests for other sessions. Cancelling while an attachment is still downloading discards the pending message. If a live subscriber falls behind, the editor fills the rest of the turn from committed output. A live notice that such a gap swallowed is lost, because no committed output has it.
 
 ## Structured questions
 
