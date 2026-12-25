@@ -20,11 +20,7 @@ use verona_config::layer::{KeyPath, Layer};
 use verona_config::load::{Loader, local_file, project_file};
 use verona_config::paths::StorageLayout;
 use verona_config::personal::ProjectIdentity;
-use verona_types::ConfigRoot;
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
+use verona_testkit::checkout::config_root;
 
 /// A fresh directory under Cargo's per-target temporary directory, removed
 /// when the `TempDir` drops. Its path is canonical, since the target

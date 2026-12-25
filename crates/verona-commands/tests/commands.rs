@@ -1,7 +1,5 @@
 //! Parse, discover and render public command definitions (#180, #1276).
 
-#![cfg(test)]
-
 use std::{error::Error, fs, io::ErrorKind, path::Path};
 
 use proptest::prelude::*;
@@ -14,11 +12,8 @@ use verona_commands::{
 };
 use verona_config::paths::StorageLayout;
 use verona_prompt::template::TemplateDigest;
-use verona_types::{ConfigRoot, error::ErrorChain};
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
+use verona_testkit::checkout::config_root;
+use verona_types::error::ErrorChain;
 
 const SOURCE: &str = "---\ndescription: Review changes.\nargument_hint: BRANCH\ncapabilities: [repo-guide]\ntool_grants: [read, grep]\nrole: reviewer\nresult_contract: {type: object, required: [summary]}\n---\nReview {{ args[0] }} and report a summary.\n";
 

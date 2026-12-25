@@ -8,9 +8,9 @@
 
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
+use verona_testkit::checkout::config_root;
 #[cfg(unix)]
 use verona_testkit::executable::write_executable;
-use verona_types::ConfigRoot;
 
 #[path = "config/escapes.rs"]
 mod escapes;
@@ -64,7 +64,7 @@ impl Project {
     fn trust(&self) {
         verona_permissions::trust::WorkspaceTrust::new(
             &verona_config::paths::StorageLayout::under_home(self.root.join("home")),
-            &ConfigRoot::new(self.root.join("work").try_into().unwrap()),
+            &config_root(&self.root.join("work")),
         )
         .unwrap()
         .decide(true)

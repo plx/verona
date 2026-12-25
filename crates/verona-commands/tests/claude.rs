@@ -1,8 +1,6 @@
 //! Claude command/agent compatibility tests (#238, #744, #1234, #1275, #1371).
 //! `search.rs` covers which files discovery finds.
 
-#![cfg(test)]
-
 use proptest::prelude::*;
 use std::{collections::BTreeSet, fs, path::Path};
 use tempfile::tempdir;
@@ -12,11 +10,7 @@ use verona_commands::{
     command::CommandError,
     discover::Origin,
 };
-use verona_types::ConfigRoot;
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
+use verona_testkit::checkout::config_root;
 
 const FIXTURE: &str = include_str!("fixtures/claude/commands/maintenance/describe.md");
 

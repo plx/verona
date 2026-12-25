@@ -14,15 +14,11 @@ use verona_config::{
     },
 };
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
-use verona_types::ConfigRoot;
+use verona_testkit::checkout::config_root;
 
 use super::Project;
 use Activation::{Host, Merged, Trusted};
 use Peer::{Decoder, Models};
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
 
 // Describes the sample key. A section may have keys with different authority.
 #[derive(Clone, Copy)]

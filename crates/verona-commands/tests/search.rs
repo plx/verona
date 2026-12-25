@@ -12,11 +12,7 @@ use verona_commands::{
     discover::{self, Cause, LocatedAgent, MAX_ENTRIES, MAX_LEVELS, Origin, Problem},
 };
 use verona_config::paths::StorageLayout;
-use verona_types::ConfigRoot;
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
+use verona_testkit::checkout::config_root;
 
 /// A temporary directory and its canonical path.
 fn root() -> (TempDir, PathBuf) {

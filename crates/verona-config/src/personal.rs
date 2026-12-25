@@ -12,8 +12,8 @@
 //! | `personal` | `<config>/projects/<key>/config.toml` | you, in this project and every worktree of it |
 //! | `local` | `.verona/config.local.toml` | you, in this checkout only |
 //!
-//! The file lives under Verona's config root (see [`crate::paths`]), never in
-//! the project, so it cannot be committed, survives `git clean`, and needs no
+//! The file lives under Verona's config directory (see [`crate::paths`]), never
+//! in the project, so it cannot be committed, survives `git clean`, and needs no
 //! ignore rules. Nothing in it comes from the repository, so it is the place
 //! for settings such as "this MCP server in this project, just for me", and
 //! its rules need no workspace trust.
@@ -346,6 +346,7 @@ fn canonical(path: &Path) -> Result<Option<PathBuf>, PathsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verona_testkit::checkout::config_root;
 
     /// A temporary directory, removed on drop. Its path is resolved (macOS
     /// `/var` is a link), so it matches the resolved paths identities record.
@@ -429,17 +430,15 @@ mod tests {
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("repo-feature");
         git_worktree(&main, &worktree, "repo-feature");
-        let identity = |path: PathBuf| {
-            ProjectIdentity::for_config_root(&ConfigRoot::new(path.try_into().unwrap()))
-        };
+        let identity = |path: &Path| ProjectIdentity::for_config_root(&config_root(path));
 
         let expected = ProjectIdentity::resolve(&worktree).expect("worktree");
         assert!(expected.is_linked_worktree());
         // Another spelling of the root is not another project.
-        for path in [worktree.clone(), main.join("../repo-feature")] {
+        for path in [&worktree, &main.join("../repo-feature")] {
             assert_eq!(identity(path).expect("resolves"), expected);
         }
-        let missing = identity(tmp.path().join("missing"));
+        let missing = identity(&tmp.path().join("missing"));
         assert!(matches!(missing, Err(PathsError::Io { .. })), "{missing:?}");
     }
 
@@ -677,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn the_personal_file_sits_under_the_config_root() {
+    fn the_personal_file_sits_under_the_config_directory() {
         let layout = StorageLayout::under_home("/vh");
         let identity = ProjectIdentity {
             root: "/w/wt".into(),

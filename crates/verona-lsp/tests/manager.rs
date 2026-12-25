@@ -17,11 +17,7 @@ use verona_lsp::diagnostics::Mode;
 use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
 use verona_permissions::paths::PathViolation;
-use verona_types::ConfigRoot;
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
+use verona_testkit::checkout::config_root;
 
 /// A temporary workspace, removed on drop. Its root is resolved, so it
 /// matches the resolved paths the manager records.

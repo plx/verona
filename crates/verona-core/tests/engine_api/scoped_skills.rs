@@ -56,7 +56,7 @@ fn preapproved(f: &Fixture, skills: &Discovery) -> verona_skills::grants::Policy
         .load()
         .unwrap();
     config.set_workspace_trusted(true);
-    let root = verona_types::ConfigRoot::new(f.root.clone().try_into().unwrap());
+    let root = verona_testkit::checkout::config_root(&f.root);
     verona_skills::grants::Policy::from_config(&config, &root).unwrap()
 }
 

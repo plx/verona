@@ -16,13 +16,10 @@ use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
 use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
 use verona_roles::prefs::ParamValue;
 use verona_roles::resolve::{ModelInfo, Resolver};
-use verona_types::{BilledTokens, ConfigRoot, ModelId, ProviderId, ReasoningEffort, RoleId};
+use verona_testkit::checkout::config_root;
+use verona_types::{BilledTokens, ModelId, ProviderId, ReasoningEffort, RoleId};
 
 use fixture::{scratch, write};
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
 
 fn role(id: &str) -> RoleId {
     RoleId::from(id)

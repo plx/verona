@@ -605,8 +605,8 @@ pub fn inspect_project_manifest(path: &Path) -> Result<Option<Vec<DeclaredServer
 /// List the servers a Claude state file declares for every project and for
 /// the project whose canonical config root is `project`, with the reading and
 /// enablement rules [`Servers::discover`] applies. The project entry replaces
-/// a user entry of the same name. Other projects' entries are not read. A missing file yields
-/// `None`. Inspection starts nothing.
+/// a user entry of the same name. Other projects' entries are not read. A
+/// missing file yields `None`. Inspection starts nothing.
 ///
 /// # Errors
 /// Reports a file that discovery would reject, without quoting its contents.
@@ -865,11 +865,8 @@ mod tests {
     use proptest::{collection::btree_set, option, prelude::*};
     use serde_json::json;
     use verona_config::load::Loader;
+    use verona_testkit::checkout::config_root;
     use verona_types::error::ErrorChain;
-
-    fn config_root(dir: &Path) -> ConfigRoot {
-        ConfigRoot::new(dir.to_owned().try_into().unwrap())
-    }
 
     fn chain(error: &ServersError) -> String {
         ErrorChain::new(error).to_string()
@@ -1113,13 +1110,15 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 std::fs::write(&manifest, imports.to_string()).unwrap();
                 let mut config = Loader::new()
                     .user_file(&user)
-                    .project_root(root)
+                    .project_root(&config_root(root))
                     .load()
                     .unwrap();
                 config.set_workspace_trusted(true);
                 let secrets = SecretEnvironment::default();
-                let servers = Servers::discover(&config, root, root, true, None, &secrets);
-                let inspection = Servers::inspect(&config, root, root, true, None).unwrap();
+                let servers =
+                    Servers::discover(&config, &config_root(root), root, true, None, &secrets);
+                let inspection =
+                    Servers::inspect(&config, &config_root(root), root, true, None).unwrap();
                 let inspected = inspection.servers["notes"].enabled.as_ref();
                 let Some(expected) = refused else {
                     let env = &servers.unwrap().0["notes"].env;

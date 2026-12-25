@@ -129,10 +129,10 @@ impl WorkspaceTrust {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use verona_testkit::checkout::config_root;
 
     fn trust(layout: &StorageLayout, checkout: &Path) -> WorkspaceTrust {
-        let root = ConfigRoot::new(checkout.to_owned().try_into().unwrap());
-        WorkspaceTrust::new(layout, &root).unwrap()
+        WorkspaceTrust::new(layout, &config_root(checkout)).unwrap()
     }
 
     #[test]

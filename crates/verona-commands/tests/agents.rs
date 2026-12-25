@@ -1,7 +1,5 @@
 //! Discovery, allow-list and keyless model resolution for named agents (#209, #1370, #1371).
 
-#![cfg(test)]
-
 use proptest::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,11 +18,7 @@ use verona_roles::{
     resolve::ResolverInput,
     role::RoleDef,
 };
-use verona_types::ConfigRoot;
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
+use verona_testkit::checkout::config_root;
 
 fn definition(extra: &str) -> String {
     format!("---\ndescription: Review code.\n{extra}---\nKeep the review focused.\n")

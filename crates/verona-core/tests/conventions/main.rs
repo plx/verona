@@ -259,6 +259,15 @@ const ALLOWED: &[Exception] = &[
         count: 1,
         reason: "this function finds the config root for everyone else (#770)",
     },
+    Exception {
+        identity: (
+            "R13.config_root",
+            "crates/verona-testkit/src/checkout.rs",
+            "fn config_root",
+        ),
+        count: 1,
+        reason: "makes one of a test's own directory, in a crate that only dev-dependencies name",
+    },
 ];
 
 fn allowed() -> Vec<Exception> {

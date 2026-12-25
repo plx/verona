@@ -20,13 +20,9 @@ use verona_config::schema::{
     CREDENTIALS, DECISION, HOOKS, LSP, MCP, PERMISSIONS, PROVIDERS, ROLES, SANDBOX, Section,
     SectionSpec,
 };
-use verona_types::ConfigRoot;
+use verona_testkit::checkout::config_root;
 
 use fixture::{scratch, write};
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
 
 #[test]
 fn scratch_projects_are_isolated_and_removed_on_drop() {

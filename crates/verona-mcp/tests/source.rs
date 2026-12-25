@@ -20,23 +20,20 @@ use std::{
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use verona_mcp::{Endpoint, Health, Lifecycle, McpSource};
+use verona_testkit::checkout::config_root;
 use verona_tools::{
     context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
     result::ToolError,
     source::{SourceError, SourceTrust, ToolSource},
 };
-use verona_types::{ConfigRoot, error::ErrorChain, escape::Escaped};
+use verona_types::{error::ErrorChain, escape::Escaped};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{header, method, path},
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
 
 #[tokio::test]
 async fn metadata_uses_remote_hints_only_for_host_trusted_sources() {

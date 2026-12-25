@@ -10,15 +10,12 @@ use verona_model::{
     id::{IdGen, SequentialIdGen},
     operation::OperationState,
 };
+use verona_testkit::checkout::config_root;
 use verona_tools::result::ToolResult;
 use verona_types::error::ErrorChain;
 
 use super::*;
 use crate::{Event, command::CommandEvent};
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
 
 fn native(name: &str) -> String {
     format!(

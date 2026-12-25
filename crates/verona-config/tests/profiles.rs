@@ -6,19 +6,14 @@
 mod fixture;
 
 use std::fs;
-use std::path::Path;
 
 use proptest::prelude::*;
 use verona_config::layer::{KeyPath, Layer, Origin};
 use verona_config::load::{Config, Loader, local_file, project_file};
 use verona_config::watch::ConfigWatcher;
-use verona_types::ConfigRoot;
+use verona_testkit::checkout::config_root;
 
 use fixture::{scratch, write};
-
-fn config_root(dir: &Path) -> ConfigRoot {
-    ConfigRoot::new(dir.to_owned().try_into().unwrap())
-}
 
 fn key(path: &str) -> KeyPath {
     KeyPath::parse(path).expect("valid fixture key")
