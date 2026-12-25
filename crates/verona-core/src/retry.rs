@@ -535,9 +535,9 @@ impl AgentLoop {
         owner: Option<&CancellationToken>,
     ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
         let invocation = dispatch.invocation;
-        let recovery = self
-            .providers
-            .recovery(provider_id, self.session.env().clock.now());
+        let now = self.session.env().clock.now();
+        let recovery = self.providers.recovery(provider_id, now);
+        let early = matches!(&recovery, Some(change) if now < change.evidence().retry_at);
         let policy = RetryPolicy::default();
         let mut schedule = policy.schedule();
         let max_attempts = policy.attempts();
@@ -591,8 +591,9 @@ impl AgentLoop {
                 decision.err(),
                 &record,
             );
-            // It had failed before, so a resumed session stops trying early.
-            if health.is_some() && recovery.is_some() {
+            // The provider is still down, so a resumed session makes no other
+            // early call.
+            if early && health.is_some() {
                 self.providers.keep_cooldowns();
             }
             // A refused request starts no cooldown, so `health` says nothing

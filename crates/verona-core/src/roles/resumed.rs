@@ -12,8 +12,8 @@ use verona_types::RoleId;
 
 use super::{HealthFailure, ProviderCooldown, RemainingProviders, RoleProviders};
 
-/// When the session was resumed. `None` for a new session, and once a provider
-/// has failed again.
+/// When the session was resumed. `None` for a new session, and once a call
+/// before the end of a cooldown has failed.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Resumed(Option<Timestamp>);
 
@@ -22,20 +22,27 @@ impl Resumed {
         Self(Some(now))
     }
 
-    /// Whether the session may call the provider before `outage` ends. Only
-    /// Verona asked for the wait after a network failure, because
-    /// [`ProviderError::retry_after`] never has one for it.
-    ///
-    /// [`ProviderError::retry_after`]: verona_provider::error::ProviderError::retry_after
-    pub(super) fn may_cut(self, outage: &ProviderCooldown) -> bool {
+    /// Whether a network failure before the resume started `outage`.
+    fn follows(self, outage: &ProviderCooldown) -> bool {
         outage.cause == HealthFailure::Network
             && self.0.is_some_and(|resumed| outage.observed_at < resumed)
     }
 }
 
 impl RoleProviders {
-    /// Keeps each cooldown in full from now on, because a provider failed again
-    /// after the session was resumed.
+    /// Whether the session may call the provider at `now`, before `outage`
+    /// ends. Only Verona asked for the wait after a network failure, because
+    /// [`ProviderError::retry_after`] never has one for it. The wait
+    /// after another failure can overlap this one, and is kept.
+    ///
+    /// [`ProviderError::retry_after`]: verona_provider::error::ProviderError::retry_after
+    pub(super) fn may_cut(&self, outage: &ProviderCooldown, now: Timestamp) -> bool {
+        let provider = self.providers.get(&outage.provider);
+        self.resumed.follows(outage) && provider.is_some_and(|(_, health)| !health.must_wait(now))
+    }
+
+    /// Keeps each cooldown in full from now on, because a call before the end
+    /// of one failed.
     pub(crate) fn keep_cooldowns(&mut self) {
         self.resumed = Resumed::default();
     }
@@ -50,12 +57,13 @@ impl RemainingProviders<'_> {
         mut self,
         input: &ResolverInput,
         role: &RoleId,
+        now: Timestamp,
         error: &ResolveError,
     ) -> Option<Resolution> {
         let mut waits: Vec<_> = self
             .unhealthy
             .iter()
-            .filter(|(_, outage)| self.registry.resumed.may_cut(outage))
+            .filter(|(_, outage)| self.registry.may_cut(outage, now))
             .map(|(id, outage)| (outage.retry_at, id.clone()))
             .collect();
         waits.sort_unstable();
@@ -114,9 +122,11 @@ mod tests {
     fn resumed(waits: Waits<'_>) -> RoleProviders {
         let ids = SequentialIdGen::new();
         let mut providers = RoleProviders::new(Catalog::default());
-        for (name, cause, began, ends) in waits {
+        for (name, ..) in waits {
             let adapter = Arc::new(ScriptedProvider::new(Script::new()));
             providers.register(*name, adapter, Credentials::None);
+        }
+        for (name, cause, began, ends) in waits {
             providers.observe_health(&HealthChange::CoolingDown(ProviderCooldown {
                 provider: ProviderId::from(*name),
                 registration: None,
@@ -219,6 +229,18 @@ mod tests {
             };
             let served = served_by(&resumed(&[("one", cause, 40_000, 70_000)]));
             assert_eq!(!served.is_empty(), cut, "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn a_network_failure_does_not_shorten_a_wait_that_the_provider_asked_for() {
+        use HealthFailure::{Network, RateLimited};
+        // Another session's request was on its way when the provider asked for
+        // the wait. Its failure starts a cooldown that ends later.
+        for (asked, expected) in [(75_000, &[][..]), (NOW, &["one"])] {
+            let limited = ("one", RateLimited, 10_000, asked);
+            let failed = ("one", Network, 40_000, 80_000);
+            assert_eq!(served_by(&resumed(&[limited, failed])), expected);
         }
     }
 

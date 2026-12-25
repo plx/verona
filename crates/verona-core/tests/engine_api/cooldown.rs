@@ -356,6 +356,34 @@ async fn a_provider_that_works_goes_before_one_that_is_cooling_down() {
 }
 
 #[tokio::test]
+async fn a_failure_after_the_end_of_a_cooldown_leads_to_the_provider_that_is_still_cooling_down() {
+    let fixture = Fixture::new();
+    let clock = Arc::new(ManualClock::new(epoch()));
+    let failures = [unreachable("first"), unreachable("again")];
+    let one = provider("one", failures.into_iter().chain([answer("Back.")]));
+    let two = provider("two", [unreachable("other"), unreachable("then")]);
+    let first = engine(&fixture, &clock, &[&one, &two]);
+    let handle = first.open(start()).await.expect("start a session");
+    let session = handle.id();
+    turn(&handle, "msg/1").await.expect_err("no connection");
+    drop((handle, first));
+    clock.set(after(5));
+    let next = engine(&fixture, &clock, &[&one, &two]);
+    let handle = resume(&next, session, "resume/1").await;
+    turn(&handle, "msg/2").await.expect_err("no connection");
+    drop((handle, next));
+
+    // The cooldown of `two` is over, so it goes first, as without a resume. Its
+    // failure is not one of an early call, so `one` is still called early.
+    clock.set(after(31));
+    let last = engine(&fixture, &clock, &[&one, &two]);
+    let handle = resume(&last, session, "resume/2").await;
+    turn(&handle, "msg/3").await.expect("the first one answers");
+    one.assert_finished();
+    two.assert_finished();
+}
+
+#[tokio::test]
 async fn an_open_session_and_a_new_one_wait_after_a_network_failure() {
     let fixture = Fixture::new();
     let clock = Arc::new(ManualClock::new(epoch()));

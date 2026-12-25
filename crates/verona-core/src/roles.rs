@@ -478,7 +478,7 @@ impl RoleProviders {
             .get(provider)?
             .1
             .last_outage()
-            .filter(|outage| now >= outage.retry_at || self.resumed.may_cut(outage))
+            .filter(|outage| now >= outage.retry_at || self.may_cut(outage, now))
             .map(HealthChange::Recovered)
     }
 
@@ -511,7 +511,7 @@ impl RoleProviders {
                 // No other provider follows this one. If the call fails, the
                 // person gets its error.
                 let fallbacks = Vec::new();
-                return match available.cut_short(&input, role, &error) {
+                return match available.cut_short(&input, role, now, &error) {
                     Some(primary) => Ok(RoleCandidates { primary, fallbacks }),
                     None => Err(error.into()),
                 };
