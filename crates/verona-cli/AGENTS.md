@@ -9,7 +9,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Only this crate may print to stdout or, with `output::tell`, to stderr.
 - Put each setting's reader in `settings::offline::SETTINGS`, which `doctor`
   and `config validate` share. Inspect effective servers once with
-  `Servers::inspect` (`crates/verona-mcp/src/config.rs`).
+  `settings::inspect_mcp_servers`.
 - Share `settings::mcp_servers` (`crates/verona-cli/src/settings.rs`) between
   startup and `config validate`. Offline discovery needs only credential
   variable names. Never resolve credentials or attach clients to validate.

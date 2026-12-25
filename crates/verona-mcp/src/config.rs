@@ -40,7 +40,8 @@ type Declarations = BTreeMap<String, Map<String, Value>>;
 
 struct Entry {
     cwd: PathBuf,
-    source: ServerSource,
+    /// What declares the server. `None` for settings that no server has.
+    source: Option<ServerSource>,
     /// The JSON file that declares the server. `None` for a native declaration.
     file: Option<PathBuf>,
     fields: Map<String, Value>,
@@ -69,6 +70,32 @@ pub struct InspectedServer {
     pub enabled: Result<bool, Box<InvalidServer>>,
 }
 
+/// An `mcp.servers` entry with neither a `command` nor a `url`, for which
+/// nothing in use declares a server. The message names no value.
+///
+/// It can belong to a server of another project, so it stops no session. A
+/// person can also have forgotten the `command` or `url`, so diagnostics show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmatchedEntry {
+    /// The key of the entry.
+    pub key: KeyPath,
+    /// The highest layer that sets it, when it is known.
+    pub at: Option<Source>,
+}
+
+impl std::fmt::Display for UnmatchedEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(at) = &self.at {
+            write!(f, "{at}: ")?;
+        }
+        write!(
+            f,
+            "{} has no command or url, and no MCP server in use has this name",
+            self.key
+        )
+    }
+}
+
 /// Offline findings for each source and one effective entry per server.
 #[derive(Debug)]
 pub struct Inspection {
@@ -83,6 +110,8 @@ pub struct Inspection {
     pub pending_configuration: Result<(), ConfigError>,
     /// Effective servers, including checkout-only candidates awaiting approval.
     pub servers: BTreeMap<String, InspectedServer>,
+    /// Valid entries that belong to none of [`Self::servers`], by name.
+    pub unmatched: BTreeMap<String, UnmatchedEntry>,
 }
 
 /// The largest MCP manifest or Claude state file, in bytes, that Verona reads.
@@ -326,14 +355,21 @@ impl Servers {
         let mut entries = imported(state_entries, approved, root, host_dir);
         let settings = config.execution_settings()?;
         let configuration = configure(&mut entries, &settings, root, host_dir);
-        let mut servers = inspect_entries(entries, &settings, true);
+        let (mut servers, mut unmatched) = inspect_entries(entries, &settings, true);
         let mut pending_configuration = Ok(());
         if !config.workspace_trusted() {
             let mut pending = imported(None, project_entries, root, host_dir);
             pending_configuration = configure(&mut pending, config, root, host_dir);
-            for (name, candidate) in inspect_entries(pending, config, false) {
+            let (candidates, others) = inspect_entries(pending, config, false);
+            for (name, candidate) in candidates {
                 servers.entry(name).or_insert(candidate);
             }
+            for (name, entry) in others {
+                unmatched.entry(name).or_insert(entry);
+            }
+            // An entry of the user can belong to a server that awaits approval,
+            // and one of the checkout to a server of the user.
+            unmatched.retain(|name, _| !servers.contains_key(name));
         }
         Ok(Inspection {
             project,
@@ -341,6 +377,7 @@ impl Servers {
             configuration,
             pending_configuration,
             servers,
+            unmatched,
         })
     }
 
@@ -413,7 +450,7 @@ fn imported(
                 name,
                 Ok(Entry {
                     cwd: cwd.to_owned(),
-                    source,
+                    source: Some(source),
                     file: Some(file.to_owned()),
                     fields,
                     overrides: BTreeSet::new(),
@@ -472,7 +509,7 @@ fn configure(
                 .unwrap_or(host_dir);
             Ok(Entry {
                 cwd: cwd.to_owned(),
-                source: ServerSource::Native,
+                source: Some(ServerSource::Native),
                 file: None,
                 fields,
                 overrides: BTreeSet::new(),
@@ -493,7 +530,7 @@ fn configure(
             let imported = entries.remove(name).unwrap_or_else(|| {
                 Ok(Entry {
                     cwd: host_dir.to_owned(),
-                    source: ServerSource::Native,
+                    source: None,
                     file: None,
                     fields: Map::new(),
                     overrides: BTreeSet::new(),
@@ -517,6 +554,9 @@ fn configure(
 }
 
 impl Entry {
+    /// The server to start, or `None` if it is off or nothing declares it. An
+    /// invalid flag or filter is an error in both cases.
+    ///
     /// `settings` are the ones that supplied the overrides.
     fn resolve(
         &self,
@@ -526,7 +566,10 @@ impl Entry {
     ) -> Result<Option<Server>, Box<InvalidServer>> {
         verona_tools::registry::validate_namespace(name)
             .map_err(ServerError::Namespace)
-            .and_then(|()| server(&self.cwd, &self.fields, secrets))
+            .and_then(|()| match self.source {
+                Some(_) => server(&self.cwd, &self.fields, secrets),
+                None => validate_options(&self.fields).map(|()| None),
+            })
             .map_err(|error| self.invalid(name, settings, error))
     }
 
@@ -547,25 +590,35 @@ fn inspect_entries(
     entries: Entries,
     settings: &Config,
     approved: bool,
-) -> BTreeMap<String, InspectedServer> {
+) -> (
+    BTreeMap<String, InspectedServer>,
+    BTreeMap<String, UnmatchedEntry>,
+) {
     let secrets = SecretEnvironment::default();
-    entries
-        .into_iter()
-        .map(|(name, entry)| {
-            let source = entry.as_ref().map_or(ServerSource::Native, |e| e.source);
-            let enabled = entry
-                .and_then(|e| e.resolve(&name, settings, &secrets))
-                .map(|s| s.is_some());
-            (
-                name,
-                InspectedServer {
-                    source,
-                    approved,
-                    enabled,
-                },
-            )
-        })
-        .collect()
+    let (mut servers, mut unmatched) = (BTreeMap::new(), BTreeMap::new());
+    for (name, entry) in entries {
+        let source = entry
+            .as_ref()
+            .map_or(Some(ServerSource::Native), |e| e.source);
+        let enabled = entry
+            .and_then(|e| e.resolve(&name, settings, &secrets))
+            .map(|s| s.is_some());
+        if source.is_none() && enabled.is_ok() {
+            let key = MCP.key(["servers", &name]);
+            let at = settings.locate(&key).map(Source::without_override_value);
+            unmatched.insert(name, UnmatchedEntry { key, at });
+            continue;
+        }
+        servers.insert(
+            name,
+            InspectedServer {
+                source: source.unwrap_or(ServerSource::Native),
+                approved,
+                enabled,
+            },
+        );
+    }
+    (servers, unmatched)
 }
 
 /// Whether a declaration is enabled under the rule discovery applies.
@@ -855,6 +908,16 @@ pub fn validate_command_line(command: &Path, args: &[String]) -> Result<(), Serv
         ));
     }
     Ok(())
+}
+
+/// Check the flags and filters of an entry that has no transport, by the rules
+/// of [`server`].
+fn validate_options(obj: &Map<String, Value>) -> Result<(), ServerError> {
+    match enablement(obj) {
+        Enablement::Enabled => Filter::parse(obj).map(drop),
+        Enablement::Disabled => Ok(()),
+        Enablement::Invalid(flag) => Err(ServerError::Enablement(flag)),
+    }
 }
 
 fn server(
@@ -1549,6 +1612,167 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         assert_eq!(active.names().collect::<Vec<_>>(), ["x"]);
         let disabled = Servers::inspect(&config, &config_root(root), root, false, None).unwrap();
         assert!(disabled.servers.is_empty());
+    }
+
+    /// What startup and the diagnostics make of the server `lab` for the user's
+    /// settings, the checkout's settings, its `.mcp.json` and Claude's state file.
+    struct Lab {
+        dir: tempfile::TempDir,
+        config: Config,
+    }
+
+    impl Lab {
+        fn new([user, checkout, project, state]: [&str; 4], trusted: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir(root.join(".verona")).unwrap();
+            std::fs::write(root.join("user.toml"), user).unwrap();
+            std::fs::write(root.join(".verona/config.toml"), checkout).unwrap();
+            for (file, declaration) in [(PROJECT_MCP_MANIFEST, project), (".claude.json", state)] {
+                if !declaration.is_empty() {
+                    let text = format!("{{\"mcpServers\":{{\"lab\":{declaration}}}}}");
+                    std::fs::write(root.join(file), text).unwrap();
+                }
+            }
+            let mut config = Loader::new()
+                .user_file(root.join("user.toml"))
+                .project_root(&config_root(root))
+                .load()
+                .unwrap();
+            config.set_workspace_trusted(trusted);
+            Self { dir, config }
+        }
+
+        fn discover(&self) -> Result<Servers, ServersError> {
+            let (root, secrets) = (self.dir.path(), SecretEnvironment::default());
+            let state = root.join(".claude.json");
+            let at = config_root(root);
+            Servers::discover(&self.config, &at, root, true, Some(&state), &secrets)
+        }
+
+        fn inspect(&self) -> Inspection {
+            let root = self.dir.path();
+            let state = root.join(".claude.json");
+            Servers::inspect(&self.config, &config_root(root), root, true, Some(&state)).unwrap()
+        }
+    }
+
+    /// The user's filter stops no session while its server is missing, and it
+    /// applies as soon as the server is there (#1512).
+    #[test]
+    fn a_filter_waits_for_its_server_and_then_applies() {
+        const FILTER: &str = "mcp.servers.lab.enabled_tools=['search']";
+        const JSON: &str = r#"{"command":"a"}"#;
+        const NATIVE: &str = "mcp.servers.lab.command='a'";
+        for (sources, trusted, declared) in [
+            (["", "", ""], false, None),
+            (["", "", ""], true, None),
+            (["", JSON, ""], false, Some((ServerSource::Project, false))),
+            (["", JSON, ""], true, Some((ServerSource::Project, true))),
+            ([NATIVE, "", ""], false, Some((ServerSource::Native, false))),
+            ([NATIVE, "", ""], true, Some((ServerSource::Native, true))),
+            (
+                ["", "", JSON],
+                false,
+                Some((ServerSource::ClaudeState, true)),
+            ),
+            (
+                ["", "", JSON],
+                true,
+                Some((ServerSource::ClaudeState, true)),
+            ),
+        ] {
+            let case = format!("{sources:?} trusted: {trusted}");
+            let [checkout, project, state] = sources;
+            let lab = Lab::new([FILTER, checkout, project, state], trusted);
+            let servers = lab.discover().unwrap().0;
+            let inspection = lab.inspect();
+            if let Some((source, approved)) = declared {
+                assert_eq!(servers.contains_key("lab"), approved, "{case}");
+                if approved {
+                    let filter = &servers["lab"].filter;
+                    assert!(
+                        filter.permits("search") && !filter.permits("write"),
+                        "{case}"
+                    );
+                }
+                let shown = &inspection.servers["lab"];
+                assert_eq!((shown.source, shown.approved), (source, approved), "{case}");
+                assert!(matches!(shown.enabled, Ok(true)), "{case}");
+                assert!(inspection.unmatched.is_empty(), "{case}");
+            } else {
+                assert!(
+                    servers.is_empty() && inspection.servers.is_empty(),
+                    "{case}"
+                );
+                assert_eq!(
+                    inspection.unmatched["lab"].to_string(),
+                    format!(
+                        "{}:1:13 (user layer): mcp.servers.lab has no command or url, \
+                         and no MCP server in use has this name",
+                        lab.dir.path().join("user.toml").display()
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_without_a_server_is_still_checked() {
+        for (entry, field) in [
+            ("{}", None),
+            ("{enabled=false,enabled_tools='PRIVATE-SENTINEL'}", None),
+            ("{enabled='PRIVATE-SENTINEL'}", Some(".enabled")),
+            ("{enabled_tools='PRIVATE-SENTINEL'}", Some(".enabled_tools")),
+            ("{disabled_tools=[1]}", Some(".disabled_tools")),
+            ("{args=['PRIVATE-SENTINEL']}", Some(".args")),
+        ] {
+            // The same declaration, which awaits approval, does not hide the error.
+            for project in ["", r#"{"command":"a","disabled":true}"#] {
+                let user = format!("mcp.servers.lab={entry}");
+                let lab = Lab::new([&user, "", project, ""], false);
+                let (discovered, inspection) = (lab.discover(), lab.inspect());
+                assert!(!format!("{discovered:?}{inspection:?}").contains("SENTINEL"));
+                if let Some(field) = field {
+                    let error = chain(&discovered.unwrap_err());
+                    let key = format!("setting mcp.servers.lab{field}: ");
+                    assert!(error.contains(&key), "{error}");
+                    let shown = &inspection.servers["lab"];
+                    let reason = ErrorChain::new(shown.enabled.as_ref().unwrap_err()).to_string();
+                    assert_eq!((shown.approved, reason), (true, error));
+                    assert!(inspection.unmatched.is_empty());
+                } else {
+                    assert_eq!(discovered.unwrap().names().count(), 0);
+                    let unmatched = inspection.unmatched.contains_key("lab");
+                    assert_eq!(unmatched, project.is_empty(), "{entry}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unapproved_checkout_cannot_filter_or_turn_off_a_server_of_the_user() {
+        const NATIVE: &str = "mcp.servers.lab.command='a'";
+        for (user, state) in [(NATIVE, ""), ("", r#"{"command":"a"}"#)] {
+            for entry in ["enabled=false", "enabled_tools=[]", "enabled='no'"] {
+                let checkout = format!("[mcp.servers.lab]\n{entry}\n[mcp.servers.other]\n");
+                let lab = Lab::new([user, &checkout, "", state], false);
+                let servers = lab.discover().unwrap().0;
+                assert_eq!(servers.keys().collect::<Vec<_>>(), ["lab"]);
+                assert!(servers["lab"].filter.permits("search"), "{entry}");
+                let inspection = lab.inspect();
+                let shown = &inspection.servers["lab"];
+                assert!(shown.approved && matches!(shown.enabled, Ok(true)));
+                // Only the entry without a server is left, with its own file.
+                assert_eq!(inspection.unmatched.keys().collect::<Vec<_>>(), ["other"]);
+                let at = lab.dir.path().join(".verona/config.toml");
+                assert!(
+                    inspection.unmatched["other"]
+                        .to_string()
+                        .starts_with(&format!("{}:3:14 (project layer): ", at.display()))
+                );
+            }
+        }
     }
 
     #[test]

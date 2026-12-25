@@ -108,7 +108,9 @@ settings, and what it runs and serves.
   Startup and `doctor` find the instruction files of a new session with
   `settings::start_instructions` and the settings from `settings::reads`, so
   that both leave out the same ones.
-  `layouts::check` (`src/doctor/layouts.rs`) calls `Servers::inspect` once.
+  `layouts::check` (`src/doctor/layouts.rs`) and `config validate` get the
+  servers from `settings::inspect_mcp_servers`, so both report the same entries
+  without a server (#1512).
   The report has one `server.<name>` check per merged declaration and never
   starts a server or prints its values. A declaration that stops a session
   fails its check, and so does Claude's state file. One that only a checkout

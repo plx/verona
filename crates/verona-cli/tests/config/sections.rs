@@ -636,6 +636,80 @@ fn each_command_rejects_a_claude_file_that_no_session_can_start_with() {
     }
 }
 
+/// An entry with only filters or flags can belong to a server of another
+/// project. It stops no session, and `config validate` and `doctor` say so if
+/// no server has its name (#1512).
+#[test]
+fn an_mcp_entry_without_a_server_stops_no_session_and_is_reported() {
+    let project = Project::new();
+    let marker = project.root.join("started");
+    let touch = serde_json::json!({"mcpServers":{"lab":{"command":"touch","args":[marker]}}});
+    for (entry, enabled) in [
+        ("{enabled_tools=['private-sentinel']}", true),
+        ("{enabled=false}", false),
+    ] {
+        project.write(
+            "home/config/config.toml",
+            &format!("mcp.servers.lab={entry}"),
+        );
+        for (manifest, turned_off) in [(false, false), (true, false), (true, true)] {
+            if manifest {
+                project.write("work/.mcp.json", &touch.to_string());
+            }
+            // Then no session reads the `.mcp.json`, also after the approval.
+            let switch = "instructions.sources.claude=false";
+            project.write(
+                "work/.verona/config.toml",
+                if turned_off { switch } else { "" },
+            );
+            let case = format!("{entry}, .mcp.json: {manifest}, turned off: {turned_off}");
+
+            let warnings = validate(&project, MCP.name, true)["warnings"].take();
+            let mut run = with_models(project.command("run"), "http://127.0.0.1:1");
+            let output = run.arg("Go").stdin(std::process::Stdio::null()).output();
+            let stderr = String::from_utf8(output.unwrap().stderr).unwrap();
+            // Nothing listens there, so a session that starts ends at its request.
+            assert!(stderr.contains("network error"), "{case}: {stderr}");
+            let mut doctor = with_models(project.command("doctor"), "http://127.0.0.1:1");
+            let checks = json(&mut doctor, &case, true)["checks"].take();
+            let mut checks = checks.as_array().unwrap().iter();
+            let check = checks.find(|check| check["name"] == "server.lab").unwrap();
+            let message = check["message"].as_str().unwrap();
+
+            if manifest && !turned_off {
+                assert_eq!(warnings, serde_json::json!([]), "{case}");
+                let expected = if enabled {
+                    "Project server awaits checkout approval."
+                } else {
+                    "Disabled in configuration."
+                };
+                assert_eq!(message, expected, "{case}");
+            } else {
+                let warning = warnings[0].as_str().unwrap();
+                assert!(
+                    warning.contains("home/config/config.toml:1:13 (user layer): mcp.servers.lab "),
+                    "{case}: {warning}"
+                );
+                assert_eq!(check["status"], "warning", "{case}");
+                assert_eq!(message, format!("{warning}."), "{case}");
+            }
+        }
+        std::fs::remove_file(project.root.join("work/.mcp.json")).unwrap();
+    }
+    assert!(!marker.exists());
+
+    // The text of an override can be a value that the person keeps private.
+    project.write("home/config/config.toml", "");
+    let argument = "mcp.servers.lab.enabled_tools=['private-sentinel']";
+    let mut command = project.run(&["validate", "-c", argument]);
+    let warnings = json(&mut command, MCP.name, true)["warnings"].take();
+    let start = "command-line overrides (flags layer): mcp.servers.lab ";
+    assert!(
+        warnings[0].as_str().unwrap().starts_with(start),
+        "{warnings}"
+    );
+}
+
 #[test]
 fn disabled_mcp_skips_its_url_but_local_search_is_independent_of_hosted_search() {
     let p = Project::new();
