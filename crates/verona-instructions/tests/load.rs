@@ -7,8 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use verona_instructions::{
-    Candidate, FileGate, InstructionFile, InstructionLoad, InstructionLoader, InstructionScope,
-    InstructionSnapshot, LoadError, SkippedFile, Truncation, Verdict, digest_bytes,
+    Candidate, DiscoverError, FileGate, InstructionFile, InstructionLoad, InstructionLoader,
+    InstructionScope, InstructionSnapshot, LoadError, SkippedFile, Truncation, Verdict,
+    digest_bytes,
 };
 use verona_types::ByteSize;
 
@@ -86,7 +87,8 @@ fn the_config_root_is_the_closest_git_root_or_the_working_directory() {
     let cwd = tmp.mkdir("repo/crates/app");
     let root = || {
         let cwd = cwd.clone().try_into().unwrap();
-        verona_instructions::config_root(&cwd).as_path().to_owned()
+        let root = verona_instructions::config_root(&cwd).unwrap();
+        root.as_path().to_owned()
     };
     // The temporary directory is in no repository.
     assert_eq!(root(), cwd);
@@ -97,6 +99,51 @@ fn the_config_root_is_the_closest_git_root_or_the_working_directory() {
     assert_eq!(root(), tmp.path().join("repo/crates"));
     tmp.mkdir("repo/crates/app/.git");
     assert_eq!(root(), cwd);
+}
+
+/// A search that went on would find the repository around the directory, and
+/// the settings, hooks and trust of that one would apply (#1482).
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_asked_for_git_stops_the_search() {
+    let tmp = TempRoot::new();
+    tmp.mkdir("repo/.git");
+    // A link to itself, which root cannot follow either.
+    let looped = tmp.path().join("repo/loop");
+    std::os::unix::fs::symlink("loop", &looped).unwrap();
+    let root = verona_instructions::config_root(&looped.clone().try_into().unwrap());
+    let Err(DiscoverError::GitLookup { dir, .. }) = root else {
+        panic!("{root:?}");
+    };
+    assert_eq!(dir, looped);
+
+    // The loader resolves its directory, so that one has to exist.
+    let deep = verona_testkit::checkout::dir_without_git_lookup(&tmp.path().join("repo"));
+    let plan = InstructionLoader::new(&deep).plan();
+    let Err(error @ LoadError::Discover(DiscoverError::GitLookup { .. })) = plan else {
+        panic!("{plan:?}");
+    };
+    let expected = format!(
+        "cannot tell whether {} is the root of a Git repository",
+        deep.display()
+    );
+    assert_eq!(error.to_string(), expected);
+    // With an explicit root there is nothing to look for.
+    let plan = InstructionLoader::new(&deep).with_root(tmp.path()).plan();
+    assert_eq!(plan.unwrap().root, tmp.path());
+}
+
+/// A path that does not exist or is a file holds no `.git` entry, so the
+/// search goes on above it.
+#[test]
+fn a_path_that_is_no_directory_does_not_stop_the_search_for_git() {
+    let tmp = TempRoot::new();
+    tmp.mkdir("repo/.git");
+    let file = tmp.write("repo/file", "");
+    for path in [file, tmp.path().join("repo/missing")] {
+        let root = verona_instructions::config_root(&path.try_into().unwrap()).unwrap();
+        assert_eq!(root.as_path(), tmp.path().join("repo"));
+    }
 }
 
 #[test]

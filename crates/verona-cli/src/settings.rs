@@ -66,14 +66,14 @@ pub(crate) fn sandbox(host: &Config, cwd: &Path) -> Result<Option<Sandbox>> {
             .and_then(|path| host.locate(&path.fold(SANDBOX.path(), |key, name| key.child(name))))
             // A missing worker has no declaration. Point to its activation.
             .or_else(|| host.locate(&SANDBOX.path().child("enabled")));
-        let context = match location {
+        let text = match &location {
             Some(at) if matches!(at.origin, Origin::Flag { .. }) => {
                 "checking host [sandbox] from the command-line overrides".into()
             }
             Some(at) => format!("checking host [sandbox] from {at}"),
             None => "checking host [sandbox]".into(),
         };
-        anyhow::Error::new(error).context(context)
+        anyhow::Error::new(error).context(SettingPlace { text, at: location })
     })
 }
 
@@ -183,7 +183,7 @@ pub(crate) fn workspace_trust(
     cwd: &AbsolutePath,
     layout: &StorageLayout,
 ) -> Result<WorkspaceTrust> {
-    Ok(WorkspaceTrust::new(layout, &config_root(cwd))?)
+    Ok(WorkspaceTrust::new(layout, &config_root(cwd)?)?)
 }
 
 pub(crate) fn approval_files(
@@ -191,7 +191,7 @@ pub(crate) fn approval_files(
     layout: &StorageLayout,
     config: &Config,
 ) -> Result<verona_permissions::remember::ApprovalFiles> {
-    let project = ProjectIdentity::for_config_root(&config_root(cwd))?;
+    let project = ProjectIdentity::for_config_root(&config_root(cwd)?)?;
     Ok(
         verona_permissions::remember::ApprovalFiles::new(layout, project)
             .with_profile(config.selected_profile())
@@ -207,7 +207,7 @@ pub(crate) fn skill_grants(
 ) -> Result<verona_skills::grants::Policy> {
     Ok(verona_skills::grants::Policy::from_config(
         config,
-        &config_root(cwd),
+        &config_root(cwd)?,
     )?)
 }
 
@@ -236,7 +236,7 @@ pub(crate) fn mcp_servers(
     let state = homes.claude_state.as_deref().filter(|_| claude);
     Ok(verona_mcp::config::Servers::discover(
         config,
-        &config_root(cwd),
+        &config_root(cwd)?,
         layout.config_dir(),
         claude,
         state,
@@ -253,7 +253,7 @@ pub(crate) fn hooks(
     Ok(verona_hooks::config::load(
         config,
         cwd.as_path(),
-        &config_root(cwd),
+        &config_root(cwd)?,
         claude_execution(config, host)?,
         homes.claude.as_deref(),
     )?)
@@ -264,7 +264,7 @@ pub(crate) fn loader(
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<Loader> {
-    let root = config_root(cwd);
+    let root = config_root(cwd)?;
     Ok(Loader::new()
         .defaults(verona_roles::defaults::builtin_table()?)
         .user_file(layout.user_file())
@@ -342,6 +342,22 @@ pub(crate) fn validate_permissions(
         }
     })?;
     Ok(rules)
+}
+
+/// Where a setting is written. It is the context of an error, and it has no
+/// value.
+#[derive(Clone, Debug)]
+pub(crate) struct SettingPlace {
+    /// Shows `at`, if it does, as its own `Display` does, so that
+    /// `run::client_error` can replace it for a client.
+    pub(crate) text: String,
+    pub(crate) at: Option<Source>,
+}
+
+impl fmt::Display for SettingPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 /// What Verona did with a permission rule or a list of them, and where that is

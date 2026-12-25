@@ -19,6 +19,7 @@ use crate::{
     output::write_json_pretty,
     settings::{
         self,
+        catalog::LoadError,
         offline::{SETTINGS, Views},
     },
 };
@@ -129,6 +130,8 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             }
             let roles = load_roles(&config)?;
             let hooks = settings::hooks(&config, &host, &cwd)?;
+            let chat = settings::providers::chat::Clients::load(&host)?;
+            let catalog = settings::catalog::load(&layout, &chat).map_err(LoadError::with_file)?;
             let mut warnings: Vec<_> = config.warnings().iter().map(ToString::to_string).collect();
             warnings.extend(
                 roles
@@ -136,6 +139,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                     .iter()
                     .map(|w| format!("Suspicious role setting at {}.", w.key)),
             );
+            warnings.extend(catalog.unused());
             warnings.extend(unreachable_end_hooks(&hooks));
             if args.json {
                 write_json_pretty(out, &json!({"valid":true, "warnings":warnings}))

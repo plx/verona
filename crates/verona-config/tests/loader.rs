@@ -17,8 +17,8 @@ use verona_config::load::{
     Config, ConfigError, Loader, PROJECT_DIR, WarningKind, local_file, project_file,
 };
 use verona_config::schema::{
-    CREDENTIALS, DECISION, HOOKS, LSP, MCP, PERMISSIONS, PROVIDERS, ROLES, SANDBOX, Section,
-    SectionSpec,
+    CREDENTIALS, DECISION, HOOKS, INSTRUCTIONS, LSP, MCP, PERMISSIONS, PROVIDERS, ROLES, SANDBOX,
+    Schema, Section, SectionSpec,
 };
 use verona_testkit::checkout::config_root;
 
@@ -1033,5 +1033,22 @@ fn bad_flags_fail() {
     assert!(
         matches!(err, ConfigError::InvalidOverride { .. }),
         "{err:?}"
+    );
+}
+
+#[test]
+fn a_reader_outside_of_the_host_gets_no_value_from_any_section() {
+    // No section here is one whose errors leave out the value for everyone.
+    let text = "[instructions]\nnested = 'fixture-secret'\n";
+    let layer = LayerData::from_toml(Layer::User, "/home/ada/config.toml", text).expect("TOML");
+    let config = Config::from_layers(Schema::builtin(), vec![layer]).expect("valid sections");
+    let error = config
+        .section::<std::collections::BTreeMap<String, bool>>(&INSTRUCTIONS)
+        .expect_err("a string");
+    assert!(error.to_string().contains("fixture-secret"), "{error}");
+    assert_eq!(
+        error.without_paths(),
+        "the user configuration file, line 2, column 1: key `instructions.nested`: \
+         invalid value, expected a boolean"
     );
 }

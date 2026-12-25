@@ -27,7 +27,9 @@
 //! The root is the explicit root when one is given and it contains the
 //! working directory. Otherwise it is the closest ancestor of the working
 //! directory that holds a `.git` entry. With neither, only the working
-//! directory itself is searched.
+//! directory itself is searched. When the search for `.git` fails at a
+//! directory, it stops with [`DiscoverError::GitLookup`], because a directory
+//! further up could be the root of another repository (#1482).
 //!
 //! # Symbolic links
 //!
@@ -161,6 +163,16 @@ pub enum DiscoverError {
         #[source]
         source: io::Error,
     },
+    /// Whether a directory holds a `.git` entry could not be found out, for
+    /// example because of missing permission.
+    #[error("cannot tell whether {dir} is the root of a Git repository")]
+    GitLookup {
+        /// The directory that was asked for the entry.
+        dir: PathBuf,
+        /// The underlying error.
+        #[source]
+        source: io::Error,
+    },
 }
 
 /// The directories that discovery searches for one working directory.
@@ -183,7 +195,8 @@ impl SearchPlan {
     /// # Errors
     ///
     /// Returns [`DiscoverError::Resolve`] if `cwd` cannot be resolved, for
-    /// example because it does not exist.
+    /// example because it does not exist, and [`DiscoverError::GitLookup`] if
+    /// the search for the git root fails at a directory.
     pub fn new(
         cwd: &Path,
         root: Option<&Path>,
@@ -193,9 +206,12 @@ impl SearchPlan {
         let explicit = root
             .and_then(|root| std::fs::canonicalize(root).ok())
             .filter(|root| cwd.starts_with(root));
-        let root = explicit
-            .or_else(|| find_git_root(&cwd))
-            .unwrap_or_else(|| cwd.clone());
+        let root = match explicit {
+            Some(root) => root,
+            None => closest_git_root(cwd.ancestors())?
+                .unwrap_or(&cwd)
+                .to_owned(),
+        };
         Ok(Self {
             root,
             cwd,
@@ -297,23 +313,47 @@ impl SearchPlan {
 ///
 /// It reads `cwd` as it is spelled and resolves no link, so pass a canonical
 /// path.
-#[must_use]
-pub fn config_root(cwd: &AbsolutePath) -> ConfigRoot {
-    let git = cwd.ancestors().find(|dir| is_git_root(dir.as_path()));
-    ConfigRoot::new(git.unwrap_or_else(|| cwd.clone()))
+///
+/// # Errors
+///
+/// Returns [`DiscoverError::GitLookup`] if the search fails at a directory.
+/// It does not go on to the next one: the settings, hooks and trust of another
+/// repository would then apply (#1482).
+pub fn config_root(cwd: &AbsolutePath) -> Result<ConfigRoot, DiscoverError> {
+    let git = closest_git_root(cwd.ancestors())?;
+    Ok(ConfigRoot::new(git.unwrap_or_else(|| cwd.clone())))
 }
 
-/// Finds the closest ancestor of `dir` (inclusive) that is a git root.
-fn find_git_root(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .find(|dir| is_git_root(dir))
-        .map(Path::to_path_buf)
+/// The first of `dirs`, a directory and those above it, that is a git root.
+fn closest_git_root<P: AsRef<Path>>(
+    dirs: impl Iterator<Item = P>,
+) -> Result<Option<P>, DiscoverError> {
+    for dir in dirs {
+        if is_git_root(dir.as_ref())? {
+            return Ok(Some(dir));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether `dir` holds a `.git` entry, either a directory or a worktree's
-/// `.git` file.
-fn is_git_root(dir: &Path) -> bool {
-    std::fs::symlink_metadata(dir.join(GIT_MARKER)).is_ok()
+/// `.git` file. A path that does not exist or is no directory holds none.
+fn is_git_root(dir: &Path) -> Result<bool, DiscoverError> {
+    match std::fs::symlink_metadata(dir.join(GIT_MARKER)) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(source) => Err(DiscoverError::GitLookup {
+            dir: dir.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// Resolves a path that must exist.

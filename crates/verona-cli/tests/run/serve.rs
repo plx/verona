@@ -24,6 +24,8 @@ mod interrupted_answer;
 mod mcp_provenance;
 #[path = "missing_instructions.rs"]
 mod missing_instructions;
+#[path = "model_overrides.rs"]
+mod model_overrides;
 #[path = "plan_handoff.rs"]
 mod plan_handoff;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -40,6 +42,8 @@ mod serve_errors;
 #[cfg(unix)]
 #[path = "serve_resume.rs"]
 mod serve_resume;
+#[path = "serve_setup_errors.rs"]
+pub(super) mod setup_errors;
 #[cfg(unix)]
 #[path = "startup_instructions.rs"]
 pub(super) mod startup_instructions;
@@ -362,6 +366,8 @@ async fn a_retried_build_logs_only_the_configuration_warnings_the_process_has_no
         setup_warnings(&stderr),
         [
             host_only("project", "web_search"),
+            // Why the first build failed.
+            setup_errors::could_not_open("project"),
             host_only("project", "sandbox")
         ],
         "{stderr}"
@@ -772,7 +778,7 @@ async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_i
     assert!(
         error["message"]
             .as_str()
-            .is_some_and(|message| message.contains("config.toml")),
+            .is_some_and(|message| message.starts_with("the project configuration file, line 1")),
         "{failed}"
     );
     std::fs::write(&config, "").expect("fix project configuration");
@@ -831,9 +837,14 @@ async fn a_rule_that_cannot_be_used_refuses_an_open_before_any_request() {
         let message = failed["error"]["data"]["error"]["message"].as_str();
         assert!(
             message.is_some_and(|message| {
-                message.starts_with("checking permissions.rules[0] from ")
-                    && message.contains("config.toml:1:")
-                    && message.contains(" (project layer): rule 0 of the project rules")
+                message
+                    .strip_prefix(
+                        "checking permissions.rules[0] from the project configuration file, ",
+                    )
+                    .is_some_and(|rest| {
+                        rest.starts_with("line 1, ")
+                            && rest.contains(": rule 0 of the project rules")
+                    })
             }),
             "{failed}"
         );

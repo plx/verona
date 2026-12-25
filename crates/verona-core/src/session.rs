@@ -359,6 +359,11 @@ impl Session {
 
     /// Opens a session by replaying its journal (spec 3.1).
     ///
+    /// Logs one warning if the recorded working directory is not an absolute
+    /// path here, because [`SessionInfo::working_directory`] then has none.
+    ///
+    /// [`SessionInfo::working_directory`]: verona_model::state::SessionInfo::working_directory
+    ///
     /// # Errors
     ///
     /// [`SessionError::NotFound`] when the journal holds no events for the
@@ -368,6 +373,12 @@ impl Session {
         session.catch_up()?;
         if session.state.applied_through_seq.is_none() {
             return Err(SessionError::NotFound(id));
+        }
+        let info = &session.state.session;
+        if info.recorded_working_directory().is_some() && info.working_directory().is_none() {
+            verona_log::warn!(
+                "ignoring the session's recorded working directory: it is not an absolute path here";
+                session = id);
         }
         Ok(session)
     }
@@ -888,6 +899,72 @@ mod tests {
         let opened = Session::open(env, session.id()).expect("open");
         assert_eq!(opened.state(), session.state());
         assert_eq!(opened.epoch(), session.epoch());
+    }
+
+    /// Hosts can have recorded such a path before #770, and a session can come
+    /// from another operating system.
+    #[test]
+    fn a_working_directory_that_is_no_absolute_path_replays_with_one_warning() {
+        use crate::diagnostics::tests::{ALL_EVENTS, observe};
+        use serde_json::json;
+        use verona_model::session::RecordedWorkingDirectory;
+
+        for (dirs, warns) in [
+            (&["private/work"][..], true),
+            (&["private/work", "private/other"], true),
+            (&["C:\\private\\work"], true),
+            (&["private/work", "/work"], false),
+            (&["/work"], false),
+            (&[], false),
+        ] {
+            let env = env();
+            let mut session = Session::create(env.clone()).unwrap();
+            for dir in dirs {
+                let assigned = json!({
+                    "project_id": "p", "basis": "declared", "working_directory": dir,
+                });
+                let assigned = serde_json::from_value(assigned).unwrap();
+                let event = EventDraft::new(
+                    session.next_id(),
+                    ActorRef::Harness,
+                    Payload::SessionProjectAssigned(assigned),
+                );
+                session.commit(vec![event]).unwrap();
+            }
+            let title = "Later".to_owned();
+            let event = EventDraft::new(
+                session.next_id(),
+                ActorRef::User,
+                Payload::SessionRenamed(SessionRenamed { title }),
+            );
+            session.commit(vec![event]).unwrap();
+
+            let check = observe(ALL_EVENTS, "verona_core::session", "WARN");
+            let mut reopened = Session::open(env, session.id()).unwrap();
+            assert_eq!(reopened.catch_up().unwrap(), 0);
+            let warning = json!({
+                "message": "ignoring the session's recorded working directory: \
+                            it is not an absolute path here",
+                "session": session.id(),
+            });
+            check(
+                if warns {
+                    std::slice::from_ref(&warning)
+                } else {
+                    &[]
+                },
+                &["private"],
+            );
+
+            assert_eq!(reopened.state(), session.state());
+            let info = &reopened.state().session;
+            assert_eq!(info.title.as_deref(), Some("Later"));
+            let recorded = info
+                .recorded_working_directory()
+                .map(RecordedWorkingDirectory::as_str);
+            assert_eq!(recorded, dirs.last().copied());
+            assert_eq!(info.working_directory().is_none(), warns || dirs.is_empty());
+        }
     }
 
     #[test]

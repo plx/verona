@@ -18,10 +18,14 @@
 //!   journals.
 //!
 //! Child sessions record each side of their creation link independently (#283).
+//!
+//! [`RecordedWorkingDirectory`] is owned by #770.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use verona_types::AbsolutePath;
 
 use crate::id::{AttemptId, ObjectRef, SessionId};
 use crate::refs::{EventRef, SourceRef};
@@ -66,10 +70,70 @@ pub struct SessionProjectAssigned {
     pub basis: ProjectBasis,
     /// The absolute path the session works in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub working_directory: Option<String>,
+    pub working_directory: Option<RecordedWorkingDirectory>,
     /// What the inference read, such as the origin URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceRef>,
+}
+
+/// The working directory that a `session.project_assigned` event holds
+/// (spec 3.8).
+///
+/// A new one is made from an [`AbsolutePath`]. A recorded one is read as it
+/// is, whatever its text, and is written back unchanged. If the text were
+/// checked, one relative path that a host once recorded would keep the whole
+/// session from being replayed. A path from another operating system need not
+/// be absolute here either.
+///
+/// ```
+/// use std::path::PathBuf;
+/// use verona_model::session::RecordedWorkingDirectory;
+/// use verona_types::AbsolutePath;
+///
+/// let path = AbsolutePath::try_from(PathBuf::from("/work/verona"))?;
+/// let new = RecordedWorkingDirectory::try_from(path.clone())?;
+/// assert_eq!(new.path(), Some(path));
+///
+/// let old: RecordedWorkingDirectory = serde_json::from_str(r#""work/verona""#)?;
+/// assert_eq!(old.path(), None);
+/// assert_eq!(old.as_str(), "work/verona");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RecordedWorkingDirectory(String);
+
+impl RecordedWorkingDirectory {
+    /// The directory, or `None` if the recorded text is not an absolute path
+    /// on this system. Code that uses the directory takes it from here.
+    #[must_use]
+    pub fn path(&self) -> Option<AbsolutePath> {
+        // The failure says only that the text is not an absolute path.
+        AbsolutePath::try_from(PathBuf::from(&self.0)).ok()
+    }
+
+    /// The text as it was recorded, to show or to index.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A working directory that a session cannot record, because JSON holds only
+/// UTF-8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("working directory must be UTF-8")]
+pub struct WorkingDirectoryNotUtf8;
+
+impl TryFrom<AbsolutePath> for RecordedWorkingDirectory {
+    type Error = WorkingDirectoryNotUtf8;
+
+    fn try_from(path: AbsolutePath) -> Result<Self, Self::Error> {
+        path.as_path()
+            .to_str()
+            .map(|text| Self(text.to_owned()))
+            .ok_or(WorkingDirectoryNotUtf8)
+    }
 }
 
 /// How a session's project was found (spec 3.7, 3.8).
@@ -215,7 +279,7 @@ mod tests {
         let full = SessionProjectAssigned {
             project_id: "github.com/plx/verona".to_owned(),
             basis: ProjectBasis::OriginUrl,
-            working_directory: Some("/work/verona".to_owned()),
+            working_directory: Some(RecordedWorkingDirectory("/work/verona".to_owned())),
             source: Some(SourceRef::External {
                 locator: "git remote get-url origin".to_owned(),
                 digest: None,
@@ -244,6 +308,48 @@ mod tests {
         ] {
             assert_eq!(round_trip(&basis), json!(name));
         }
+    }
+
+    #[test]
+    fn a_recorded_working_directory_keeps_its_bytes_and_is_a_path_only_if_absolute() {
+        for (text, absolute) in [
+            ("/work/verona", true),
+            ("/work/./verona/../verona/", true),
+            ("work/verona", false),
+            ("~/verona", false),
+            ("C:\\\\work", false),
+            ("", false),
+        ] {
+            let bytes =
+                format!(r#"{{"project_id":"p","basis":"declared","working_directory":"{text}"}}"#);
+            let assigned: SessionProjectAssigned = serde_json::from_str(&bytes).unwrap();
+            assert_eq!(serde_json::to_string(&assigned).unwrap(), bytes);
+            let path = assigned.working_directory.unwrap().path();
+            let path = path.map(AbsolutePath::into_path_buf);
+            // `Path` equality would miss a changed spelling.
+            assert_eq!(
+                path.map(PathBuf::into_os_string),
+                absolute.then(|| text.into()),
+                "{text}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_working_directory_keeps_its_spelling_and_is_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = |bytes: &[u8]| {
+            let path = PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()));
+            AbsolutePath::try_from(path).unwrap()
+        };
+        let recorded = RecordedWorkingDirectory::try_from(path(b"/work/../verona")).unwrap();
+        assert_eq!(recorded.as_str(), "/work/../verona");
+        assert_eq!(
+            RecordedWorkingDirectory::try_from(path(b"/work/\xff")),
+            Err(WorkingDirectoryNotUtf8)
+        );
     }
 
     #[test]

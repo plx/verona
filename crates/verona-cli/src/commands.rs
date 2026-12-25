@@ -2,7 +2,7 @@
 
 use crate::{
     args::{ConfigOverride, OverrideParser},
-    output::{lines, write_json, write_json_pretty},
+    output::{lines, tell, write_json, write_json_pretty},
     settings,
 };
 use anyhow::Result;
@@ -14,7 +14,7 @@ use verona_commands::{
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::paths::StorageLayout;
-use verona_instructions::config_root;
+use verona_instructions::{DiscoverError, config_root};
 use verona_types::{AbsolutePath, escape::Escaped};
 
 /// Options shared by slash-command operations.
@@ -54,16 +54,12 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     let claude = settings::instruction_settings(&config, &host)?
         .sources
         .claude;
-    let (registry, diagnostics) = discover(&layout, &cwd, claude);
-    #[expect(
-        clippy::print_stderr,
-        reason = "the commands subcommand presents discovery details separately from its answer"
-    )]
+    let (registry, diagnostics) = discover(&layout, &cwd, claude)?;
     for diagnostic in diagnostics {
         // A parser's excerpt has lines of its own. Indent them, so that a line
         // break from the file can't start a line that looks like Verona's own.
         let text = Escaped::block(diagnostic).to_string();
-        eprintln!("verona commands: {}", text.replace('\n', "\n  "));
+        tell("commands", text.replace('\n', "\n  "));
     }
     match &args.action {
         Action::List => write_list(out, registry.list(), args.json)?,
@@ -91,14 +87,14 @@ pub(crate) fn discover(
     layout: &StorageLayout,
     cwd: &AbsolutePath,
     claude: bool,
-) -> (Registry, Vec<String>) {
+) -> Result<(Registry, Vec<String>), DiscoverError> {
     let homes = settings::harness_homes();
     let sources = Sources::default();
-    discover_local(
+    Ok(discover_local(
         layout,
-        &config_root(cwd),
+        &config_root(cwd)?,
         claude.then_some((homes.claude.as_deref(), &sources)),
-    )
+    ))
 }
 
 fn write_list<'a>(

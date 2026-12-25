@@ -67,6 +67,7 @@ use verona_model::operation::{OperationAnchor, OperationRecord};
 use verona_model::refs::Timestamp;
 use verona_model::revision::ContextRevision;
 use verona_model::scope::{AttemptClosure, Scope, ScopeAttempt};
+use verona_model::session::RecordedWorkingDirectory;
 use verona_model::state::{SessionState, SessionStatus};
 use verona_types::error::ForeignError;
 
@@ -860,7 +861,10 @@ fn upsert_session(
         state.session.status.map(SessionStatus::as_str),
         state.session.title.as_deref(),
         state.session.project_id(),
-        state.session.working_directory(),
+        state
+            .session
+            .recorded_working_directory()
+            .map(RecordedWorkingDirectory::as_str),
     ))?;
     Ok(())
 }
@@ -1013,7 +1017,7 @@ pub struct SessionHead {
     pub title: Option<String>,
     /// The session's project key.
     pub project_id: Option<String>,
-    /// The directory the session works in.
+    /// The directory the session works in, as it was recorded.
     pub working_directory: Option<String>,
 }
 

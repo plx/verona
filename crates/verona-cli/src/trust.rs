@@ -37,14 +37,12 @@ pub(crate) struct TrustArgs {
     revoke: bool,
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "`verona trust` reports the resulting status on stdout"
-)]
-pub(crate) fn run(args: &TrustArgs) -> Result<()> {
+pub(crate) fn run(args: &TrustArgs, out: &mut impl Write) -> Result<()> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let workspace = settings::workspace_trust(&cwd, &StorageLayout::from_env()?)?;
-    if !args.status {
+    if args.status {
+        report(&workspace, out)
+    } else {
         let decision = if args.yes || args.revoke {
             Some(args.yes)
         } else {
@@ -60,13 +58,18 @@ pub(crate) fn run(args: &TrustArgs) -> Result<()> {
         workspace
             .decide(answer)
             .context("saving the checkout's trust decision")?;
+        // Exit code 1 alone would look as if nothing was saved.
+        report(&workspace, out).context("saved the trust decision, but could not show it")
     }
+}
+
+fn report(workspace: &WorkspaceTrust, out: &mut impl Write) -> Result<()> {
     let status = match workspace.status()? {
         TrustStatus::Trusted => "trusted",
         TrustStatus::Declined => "declined",
         TrustStatus::Unknown => "untrusted (no decision)",
     };
-    println!("{} is {status}.", quoted_root(&workspace));
+    writeln!(out, "{} is {status}.", quoted_root(workspace))?;
     Ok(())
 }
 

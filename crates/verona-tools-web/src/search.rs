@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use url::Url;
 use verona_permissions::domain::{destination, valid_host, valid_url_text};
 use verona_provider::{
-    http::{BodyError, HttpClient, HttpConfig},
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
     request::{CanonicalRequest, ToolSpec},
 };
 use verona_tools::{
@@ -279,10 +279,18 @@ impl WebSearch {
             .request(Method::GET, url)
             .header(header::ACCEPT, "application/json")
             .header(header::ACCEPT_ENCODING, "identity");
-        let response = client.send(request).await.map_err(|e| match e.status() {
-            Some(code) => ToolError::failed(format!("Search API returned HTTP {}.", code.as_u16())),
-            None => ToolError::failed("Could not reach the search API."),
-        })?;
+        let response = client
+            .send(request)
+            .await
+            .map_err(|e| match (&e, e.status()) {
+                (HttpError::Proxy(refused), _) => {
+                    ToolError::failed(format!("Web search sent no request: {refused}."))
+                }
+                (_, Some(code)) => {
+                    ToolError::failed(format!("Search API returned HTTP {}.", code.as_u16()))
+                }
+                (_, None) => ToolError::failed("Could not reach the search API."),
+            })?;
         let body = response
             .bytes_limited(MAX_BODY_BYTES)
             .await

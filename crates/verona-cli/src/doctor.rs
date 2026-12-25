@@ -17,7 +17,6 @@ use std::{
     io::{self, Write},
     path::Path,
 };
-use verona_catalog::refresh::{CatalogCache, Loaded};
 use verona_config::{
     layer::{KeyPath, Source},
     load::{Config, ConfigError, WarningKind},
@@ -26,13 +25,18 @@ use verona_config::{
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
+use verona_instructions::DiscoverError;
 use verona_model::id::{EventId, IdGen, SystemIdGen};
+use verona_provider::http::ProxyConfig;
 use verona_roles::{
     config::{RolesConfig, load_roles},
     resolve::Resolver,
 };
 use verona_store::layout::{catalog_file, objects_dir, objects_staging_dir, sessions_dir};
 use verona_types::{AbsolutePath, ByteSize, ProviderId, error::ErrorChain, escape::Escaped};
+
+/// The advice when the search for the project fails.
+const READABLE_PROJECT: &str = "Check that the project and its Git metadata are readable.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -153,6 +157,13 @@ fn diagnose(args: &DoctorArgs) -> Report {
             Some("Set HOME to an absolute path."),
         ),
     }
+    if let Err(error) = ProxyConfig::Environment.check() {
+        report.failed(
+            "proxy",
+            format!("Verona sends no request through a client that uses a proxy: {error}."),
+            "Use an address such as http://proxy.example:3128, or unset the variable to connect directly.",
+        );
+    }
     let layout = match StorageLayout::from_env() {
         Ok(layout) => layout,
         Err(err) => {
@@ -194,11 +205,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
             let catalog = catalog_file(dir);
             report.storage("catalog", &catalog, probe_catalog(&catalog));
         }
-        Err(err) => report.failed(
-            "storage.project",
-            ErrorChain::new(&err),
-            "Check that the project and its Git metadata are readable.",
-        ),
+        Err(err) => report.failed("storage.project", ErrorChain::new(&err), READABLE_PROJECT),
     }
     match settings::load(&cwd, &layout, &args.config) {
         Ok((config, host)) => {
@@ -209,6 +216,10 @@ fn diagnose(args: &DoctorArgs) -> Report {
                 cwd: &cwd,
             };
             check_settings(&mut report, &views);
+        }
+        // Verona does not know whose settings to load, so none is at fault.
+        Err(err) if err.is::<DiscoverError>() => {
+            report.failed("config", format!("{err:#}"), READABLE_PROJECT);
         }
         Err(err) => {
             // A parser's diagnostic can include the literal input. Retain its
@@ -221,7 +232,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
                     let at = at.clone().map(Source::without_override_value);
                     invalid::name(key, at.as_ref())
                 }
-                Some(ConfigError::Io { path, source }) => {
+                Some(ConfigError::Io { path, source, .. }) => {
                     format!("Cannot read {}: {source}", path.display())
                 }
                 _ => "Cannot load project configuration or overrides.".into(),
@@ -412,32 +423,37 @@ fn check_roles(
             None,
         );
     }
-    let loaded = CatalogCache::new(layout.cache_dir())
-        .load()
-        .map_err(anyhow::Error::from);
-    if let Ok(loaded) = &loaded {
-        let (status, fix) = match loaded.passed_over {
-            Some(_) => (
-                Status::Warning,
-                Some("Run `verona models refresh` to replace the saved catalog."),
-            ),
-            None => (Status::Ok, None),
-        };
-        let in_use = settings::catalog::in_use(loaded);
-        report.add("catalog", status, format!("Using {in_use}."), fix);
-    }
-    let refreshable = loaded.as_ref().is_ok_and(Loaded::has_saved);
-    let catalog = match loaded.and_then(|loaded| chat.catalog(loaded.catalog)) {
-        Ok(loaded) => RoleProviders::new(loaded),
-        Err(err) => {
-            report.failed(
-                "catalog",
-                format!("{err:#}"),
-                "Reinstall Verona with a valid bundled catalog.",
-            );
-            return;
-        }
+    // `invalid::check` reports an error.
+    let Ok(current) = settings::catalog::load(layout, chat) else {
+        return;
     };
+    let (status, fix) = if current.passed_over() {
+        (
+            Status::Warning,
+            Some("Run `verona models refresh` to replace the saved catalog."),
+        )
+    } else {
+        (Status::Ok, None)
+    };
+    report.add(
+        "catalog",
+        status,
+        format!("Using {}.", current.in_use()),
+        fix,
+    );
+    if let Some(changes) = current.changes() {
+        report.add("catalog.overrides", Status::Ok, changes, None);
+    }
+    if let Some(unused) = current.unused() {
+        report.add(
+            "catalog.overrides",
+            Status::Warning,
+            unused,
+            Some("Check the spelling of each key, or run `verona models refresh`."),
+        );
+    }
+    let missing = current.missing;
+    let catalog = RoleProviders::new(current.catalog);
     let resolver = Resolver::new(&roles.input, available, &catalog);
     for role in roles.input.roles.keys() {
         let name = format!("role.{role}");
@@ -457,8 +473,9 @@ fn check_roles(
             Err(err) => {
                 let mut fix = "Check the provider credentials, model preferences, data policies and role requirements."
                     .to_owned();
-                let reasons = err.trace().skipped().map(|(_, _, reason)| reason);
-                if let Some(advice) = settings::catalog::refresh_advice(refreshable, reasons) {
+                let skipped = err.trace().skipped();
+                let reasons = skipped.map(|(_, provider, reason)| (provider, reason));
+                if let Some(advice) = missing.advice(reasons) {
                     fix = format!("{fix} {advice}.");
                 }
                 report.failed(name, err, &fix);

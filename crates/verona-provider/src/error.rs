@@ -415,7 +415,10 @@ impl ProviderError {
     ///   [`Admission`](Self::Admission).
     /// - An invalid client configuration, or a request that could not be
     ///   built, is [`InvalidRequest`](Self::InvalidRequest). Nothing was
-    ///   sent, and sending again cannot help.
+    ///   sent, and sending again cannot help. So is a request that the client
+    ///   refused because it cannot read a proxy variable. Its message comes
+    ///   from the [`HttpError`], because it says what to correct and holds
+    ///   nothing private.
     /// - A failed connection, a timeout and a broken response are
     ///   [`Network`](Self::Network).
     ///
@@ -434,6 +437,7 @@ impl ProviderError {
         match error {
             HttpError::Status(response) => status(&response),
             HttpError::Admission(error) => Self::Admission(error),
+            HttpError::Proxy(error) => Self::InvalidRequest(ErrorDetail::new(error.to_string())),
             HttpError::Config(_) | HttpError::Request(_) => Self::InvalidRequest(detail(&error)),
             HttpError::Connect(_)
             | HttpError::FirstByteTimeout { .. }

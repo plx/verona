@@ -12,7 +12,8 @@ publish.workspace = true
 # crate, and `verona-exec` depends on `verona-credentials` (#751).
 [dependencies]
 process-wrap = { workspace = true }
-tokio = { workspace = true }
+# `signal` for `SIGCHLD`, to see a child exit without reaping it (#1430).
+tokio = { workspace = true, features = ["signal"] }
 
 [target.'cfg(unix)'.dependencies]
 # `event` for `poll`, so that output capture can stop waiting on a pipe that

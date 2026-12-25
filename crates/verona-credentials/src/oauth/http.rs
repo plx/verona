@@ -40,17 +40,17 @@ impl From<&reqwest::Error> for TransportFailure {
 }
 
 impl Http {
+    /// Fails at once if the client would refuse every request because it
+    /// cannot read a proxy variable, so nobody signs in for nothing.
     #[expect(
         clippy::map_err_ignore,
         reason = "an HttpError can hold a proxy's URL, and Verona's own configuration builds a client unless TLS does not start"
     )]
     pub(super) fn new() -> Result<Self, OAuthError> {
-        let client = BlockingHttpClient::new(
-            HttpConfig::default(),
-            reqwest::redirect::Policy::none(),
-            TIMEOUT,
-        )
-        .map_err(|_| TransportFailure::Build)?;
+        let config = HttpConfig::default();
+        config.proxy.check()?;
+        let client = BlockingHttpClient::new(config, reqwest::redirect::Policy::none(), TIMEOUT)
+            .map_err(|_| TransportFailure::Build)?;
         Ok(Self(client))
     }
 }

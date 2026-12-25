@@ -524,11 +524,12 @@ pub async fn run(
     let deadline = spec
         .timeout
         .and_then(|timeout| started.checked_add(timeout));
-    // Wait on the main process only. On Windows the job's own wait also
-    // waits for background processes, which are killed below instead.
+    // Wait for the main process only, and reap it after the rest of the tree
+    // has been killed. On Windows the job's own wait also waits for
+    // background processes, which are killed below instead.
     let outcome = tokio::select! {
-        status = verona_process::main_process(child.as_mut()).wait() => {
-            status.map_err(ProcessError::Wait)?;
+        exited = verona_process::main_process_exited(child.as_mut()) => {
+            exited.map_err(ProcessError::Wait)?;
             Outcome::Completed
         }
         () = until(deadline) => Outcome::TimedOut,
@@ -536,13 +537,14 @@ pub async fn run(
     };
 
     // Kill the rest of the tree, after the grace period on a timeout or a
-    // cancel. A tree that has already exited is not an error.
+    // cancel. A tree that has already exited is not an error, because its
+    // main process has not been reaped.
     let grace = match outcome {
         Outcome::Completed => Duration::ZERO,
         Outcome::TimedOut | Outcome::Cancelled => spec.kill_grace,
     };
     if let Err(error) = verona_process::terminate(child.as_mut(), grace).await {
-        verona_log::debug!("killing the process tree failed; it may have exited";
+        verona_log::debug!("killing the process tree failed";
             outcome, grace_ns = grace, error
         );
     }
@@ -816,6 +818,28 @@ mod tests {
         assert_eq!(stdout_text(&output), "done\n");
         // The background job holds stdout open; the run must not wait for it.
         assert!(output.duration < Duration::from_millis(900), "{output:?}");
+        assert_never_created(&marker, Duration::from_millis(1500)).await;
+    }
+
+    #[tokio::test]
+    async fn processes_that_are_just_starting_do_not_outlive_the_command() {
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
+        // The shell exits while each process of its background job starts the
+        // next one, 100 times. On macOS a single kill can miss the newest
+        // (#1430).
+        let spec = CommandSpec::shell(
+            r#"start() {
+                if [ $1 -lt 100 ]; then (start $(($1 + 1))); else sleep 1; touch "$MARKER"; fi
+            }
+            start 0 & echo done"#,
+        )
+        .env("MARKER", &marker);
+        for _ in 0..20 {
+            let output = run(&spec, pending()).await.expect("run");
+            assert!(output.success());
+            assert_eq!(stdout_text(&output), "done\n");
+        }
         assert_never_created(&marker, Duration::from_millis(1500)).await;
     }
 

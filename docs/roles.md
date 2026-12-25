@@ -82,7 +82,8 @@ retention = "zero"
 zero_retention_models = ["claude-opus-5-6"]
 ```
 
-Write each ID as a role preference or `--model` gives it.
+Write each model's ID. An [alias](configuration.md#your-changes-to-the-model-catalog)
+approves nothing.
 
 **Other providers.** The setting works for every provider, but Verona has a
 record only for Claude models. OpenAI and Google approve zero data retention
@@ -90,7 +91,9 @@ for a customer or a project, and neither publishes a rule for each model. With
 `retention = "zero"`, Verona rules out a model without a record and says that
 the catalog does not know. Once you have checked that the provider serves the
 model to you without retention, add it to `zero_retention_models`. The records
-are part of Verona, so `verona models refresh` does not change them.
+are part of Verona, so neither `verona models refresh` nor
+[your own changes to the catalog](configuration.md#your-changes-to-the-model-catalog)
+change them.
 
 **What a role uses instead.** If the policy rules out the model that a
 provider prefers for a role, Verona uses the preference's `policy_substitute`
@@ -159,7 +162,11 @@ If a provider exhausts its transport retries for an overload, quota, network or 
 
 The failed transport attempt records the cause, originating session and invocation, and the earliest retry time. The next resolution trace explains why it skipped that provider. For a provider without a key, the trace names the sources that Verona checked, such as an environment variable, and never a key. A successful call after the cooldown records recovery. Shared registrations carry these observations between active sessions, and reopening a session restores observations for the same account and deployment. A replacement account or endpoint starts eligible. Adapters without a stable deployment identity share health only through their live registration. Request-specific errors and partial output keep their existing handling.
 
-If a cooldown leaves no provider for the role, the turn fails. Its error gives the reason for each provider, and the time in UTC when a cooldown ends.
+If cooldowns leave no provider for the role, the turn fails. Its error gives the reason for each provider, and the time in UTC when a cooldown ends.
+
+A resumed session makes an exception for a network failure, because you may have fixed your network in the meantime. If cooldowns leave a role without a provider, the session calls the provider whose cooldown ends first. It does so only for a cooldown that a network failure started before you resumed the session. A provider that works still goes first. After any other failure, such as a rate limit, the cooldown lasts its full time, and so does every wait that a provider asked for.
+
+If that call succeeds, the cooldown is over. If it fails, the turn ends with its error, and the provider starts a new cooldown. From then on, this session waits for every cooldown, until you resume it again. A session that stays open, as in `verona serve`, also waits for every cooldown, even if another client resumes it. The resolution trace first gives the reason why each provider was skipped, and then the steps that led to this one.
 
 ## Summarizing a web page
 
@@ -377,8 +384,9 @@ The `none` mode skips credential lookup for that provider.
 A model already in the catalog needs no extra declaration. Explicit declarations
 set the limits for new sessions and default to text with tools disabled. Set
 `tools = true` only for models supporting function calls. The built-in main
-role requires them. Reopening a session preserves its saved catalog. The
-offline `models list` view continues to list the base catalog.
+role requires them. Reopening a session preserves its saved catalog.
+`verona models list` includes these models. To give one a price, use
+[`models.json`](configuration.md#your-changes-to-the-model-catalog).
 
 This adapter supports a single streamed choice, text, function tools,
 interleaved argument fragments and trailing usage. It requests
@@ -501,13 +509,13 @@ Engine embedders can share a `RateLimits` registry using `HttpClient::with_rate_
 
 Engine clients can call `SessionReader::usage()` to read the provider’s recorded token counts, including a partial response saved on failure. Each invocation keeps its requested role, selected provider, and responding model. The frozen request supplies the model when the response omits it. In async code, call it as `reader.offload(SessionReader::usage).await`, because it replays the session.
 
-Use `InvocationUsage::cost_usd`, `SessionUsage::total`, or `SessionUsage::by_role` with the catalog snapshot and price overrides for the run. Pass `RunOutcome::invocations` to `SessionUsage::for_invocations` to price one run within a session. These estimates use the catalog’s USD base prices per million tokens for uncached input, cache reads, cache writes, and output. Output includes reasoning. The catalog covers token charges only.
+Use `InvocationUsage::cost_usd`, `SessionUsage::total`, or `SessionUsage::by_role` with the catalog that the session recorded. Pass `RunOutcome::invocations` to `SessionUsage::for_invocations` to price one run within a session. These estimates use the catalog’s USD base prices per million tokens for uncached input, cache reads, cache writes, and output. Output includes reasoning. The catalog covers token charges only.
 
 A missing model, a missing price for a used category, or a missing input or output count leaves the cost unknown. A group that contains an unknown invocation also has an unknown cost. Its reported token counts remain available. An explicitly free price produces a known zero. Every catalog price must be a finite number that is not negative: a catalog, an override file or a stored session catalog that holds any other price fails to load, instead of leaving that model's cost unknown.
 
 ## Refresh the model catalog
 
-`verona models refresh` retrieves the public models.dev feed, validates it and atomically replaces the model catalog in Verona’s cache. It prints the effective catalog’s content digest and model count. Pass `--json` for machine-readable output or `--source URL` for a models.dev-compatible mirror. The mirror may redirect to another address, because the download sends no key.
+`verona models refresh` retrieves the public models.dev feed, validates it and atomically replaces the model catalog in Verona’s cache. It prints the content digest and model count of the catalog that it saved, without your [own changes](configuration.md#your-changes-to-the-model-catalog). Pass `--json` for machine-readable output or `--source URL` for a models.dev-compatible mirror. The mirror may redirect to another address, because the download sends no key.
 
 To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download, unless it is older than the bundled catalog. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, or use [the bundled catalog](#which-catalog-is-in-use). The OpenAI transport checks reasoning support against the same catalog. A model that a refresh marks as reasoning gets encrypted reasoning history and accepts effort and summary settings in the next session. A model that a refresh marks as nonreasoning gets neither. The Anthropic transport checks image and PDF input against the same catalog, along with the request-wide limit on images and PDF pages: 600 each for a model whose context window is at least 1,000,000 tokens, and 100 otherwise.
 
@@ -519,15 +527,17 @@ When a model is absent from the catalog, OpenAI keeps support for reasoning, ima
 
 The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement. It also rejects a feed in which any model, including one it would skip, has a negative price.
 
-Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog for that session. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.
+Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog for that session. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use the prices of [the catalog in use](#which-catalog-is-in-use).
 
 ### Which catalog is in use
 
-A new session uses the saved catalog, which the last `verona models refresh` downloaded, unless the catalog bundled with Verona is newer. An upgrade can therefore bring new models without another refresh. Verona compares the time of the saved file with the time the bundled data last changed. It also uses the bundled catalog if the saved one is missing or damaged.
+A new session uses the saved catalog, which the last `verona models refresh` downloaded, unless the catalog bundled with Verona is newer. An upgrade can therefore bring new models without another refresh. Verona compares the time of the saved file with the time the bundled data last changed. It also uses the bundled catalog if the saved one is missing or damaged. The models of your `chat_completions` deployments and then your [own changes](configuration.md#your-changes-to-the-model-catalog) in `models.json` apply on top of either.
 
-When Verona passes over an older or damaged saved catalog, `verona doctor` shows a warning, and `verona models list`, `roles` and `resolve` say so too. The file stays in place until the next refresh replaces it. It is `model-catalog/models-dev.json` in the cache directory that `verona doctor` prints. With `--json`, those three `verona models` commands set `catalog.source` to `bundled` or `cached`, and `catalog.passed_over` to the reason or `null`.
+When Verona passes over an older or damaged saved catalog, `verona doctor` shows a warning, and `verona models list`, `roles` and `resolve` say so too. The file stays in place until the next refresh replaces it. It is `model-catalog/models-dev.json` in the cache directory that `verona doctor` prints. With `--json`, those three `verona models` commands set `catalog.source` to `bundled` or `cached`, `catalog.passed_over` to the reason or `null`, and `catalog.overrides` to what `models.json` changes or `null`.
 
-The bundled catalog has fewer models than a refreshed one. If you configured a model that only a refreshed catalog has, run `verona models refresh` after each upgrade. Until then, a role with that model uses the next provider that can serve the role. If none can, the run fails, and the error suggests the refresh. The error suggests it too when the saved catalog is in use and lacks the role's model.
+These three commands read your settings. If a setting that the command needs is invalid, or `VERONA_HOME` is a relative path, it prints the error and exits with code 1. `list` does not check the role and provider preferences, so use `roles` for those. With `--json`, the error is JSON on standard output. If Verona has no [home directory](configuration.md#environment-and-storage) and `VERONA_HOME` is not set, `verona models list` lists the bundled catalog, and the other two report the error.
+
+The bundled catalog has fewer models than a refreshed one. If you configured a model that only a refreshed catalog has, run `verona models refresh` after each upgrade. Until then, a role with that model uses the next provider that can serve the role. If none can, the run fails, and the error suggests the refresh. The error suggests it too when the saved catalog is in use and lacks the role's model. If your `models.json` removes the model, the error says that instead.
 
 ### Children of a resumed session
 

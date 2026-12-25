@@ -317,7 +317,7 @@ fn socket_warnings(logging: LoggingArgs) -> tokio::sync::mpsc::Sender<ClientWarn
     let (sender, mut warnings) = tokio::sync::mpsc::channel(64);
     tokio::task::spawn_blocking(move || {
         while let Some(warning) = warnings.blocking_recv() {
-            if crate::run::socket_logging(&logging).is_err() {
+            if crate::run::server_logging(&logging).is_err() {
                 continue;
             }
             match warning {

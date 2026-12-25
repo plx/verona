@@ -128,7 +128,7 @@ pub enum CatalogFact {
     Status(SessionStatus),
     /// The session's title.
     Title(String),
-    /// The session's working directory.
+    /// The session's working directory, as it was recorded.
     WorkingDir(String),
     /// The latest project assignment supplies no working directory.
     ClearWorkingDir,
@@ -221,10 +221,14 @@ impl CatalogIndexer for ModelIndexer {
             }
             Payload::SessionSealed(_) => vec![CatalogFact::Status(SessionStatus::Sealed)],
             Payload::SessionRenamed(renamed) => vec![CatalogFact::Title(renamed.title)],
+            // The catalog shows the directory as it was recorded, also if it
+            // is not an absolute path here.
             Payload::SessionProjectAssigned(assigned) => vec![
                 assigned
                     .working_directory
-                    .map_or(CatalogFact::ClearWorkingDir, CatalogFact::WorkingDir),
+                    .map_or(CatalogFact::ClearWorkingDir, |dir| {
+                        CatalogFact::WorkingDir(dir.as_str().to_owned())
+                    }),
             ],
             Payload::SessionChildStarted(child) => {
                 vec![link(LinkKind::ParentOf, child.child_session_id)]
@@ -334,7 +338,8 @@ pub struct SessionRecord {
     pub status: Option<SessionStatus>,
     /// The latest title the session recorded.
     pub title: Option<String>,
-    /// The latest working directory the session recorded.
+    /// The latest working directory the session recorded, as its text. It need
+    /// not be an absolute path here.
     pub working_dir: Option<String>,
 }
 

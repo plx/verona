@@ -152,7 +152,7 @@ verona doctor
 verona doctor -C ./example --json
 ```
 
-Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`.
+Each check names the setting or component it examined. The `home` check shows the home directory Verona uses for its default storage roots and for `~` in permission rules, key file paths and instruction imports, and warns when there is none. A failed credential check suggests the environment variable or credential source to fix. A `proxy` check appears if Verona cannot read the address in a [proxy variable](configuration.md#proxies). Until you correct or unset it, every client that uses a proxy refuses to connect. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog, your [data policies](roles.md#data-retention) and the transports present in this build. The `catalog` check says whether that is the saved or the bundled catalog, and warns when Verona passed over a saved one. The `catalog.overrides` check lists what [your `models.json`](configuration.md#your-changes-to-the-model-catalog) changes. The command makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent. If Verona cannot read the Git metadata that identifies the project, such as `.git/config`, commands stop with an error that names the file, and `verona doctor` reports it under `storage.project`. The same holds when Verona cannot find out whether the working directory, or one above it, has a `.git` entry, for example because you may not search that directory. Verona does not go on to a repository further up, because its settings, hooks and trust could be the wrong ones.
 
 Doctor also reads each setting that a session reads when it starts. A setting that stops a session fails a check, which names the key and where it is set, and leaves out the value:
 
@@ -215,12 +215,12 @@ The schema covers only the answers of the session that the command starts. Veron
 
 Choose another configured role with `--role`, override its model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
-`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key or a [data policy](roles.md#data-retention) that rules out the model.
+`--model` takes the model's id alone, such as `gpt-6.2-astra`, not the `openai/gpt-6.2-astra` form that `verona models list` prints. It also takes an [alias](configuration.md#your-changes-to-the-model-catalog) of yours. Verona uses the first provider in the role's priority order that has the model in the catalog and can serve the role with it. If each of those providers is refused, the error gives every reason, such as a missing key or a [data policy](roles.md#data-retention) that rules out the model.
 
 If the catalog lists the model under none of the providers in the order, a role with requirements, such as `main`, refuses it, and a role without requirements sends it to the first available provider. If that provider's [data policy](roles.md#data-retention) rules out the model, the run stops with that reason and no other provider gets the request. In every other case the refusal says which of these applies:
 
 - You passed a provider and an id that the catalog has together. The error gives the id to pass alone.
-- The catalog does not know the model. `verona models refresh` may add it.
+- The catalog does not know the model. `verona models refresh` may add it, unless your [`models.json`](configuration.md#your-changes-to-the-model-catalog) removes it.
 - Providers outside the order have the model. The error names those that Verona has a transport for.
 - Verona has no transport for any provider that has the model. A refreshed catalog lists many such providers.
 
@@ -230,7 +230,7 @@ Verona removes its built-in provider credential variables and configured credent
 
 When a tool result is too long, Verona saves the full text and shows the model the beginning, the end and a `spill:` handle. The model can use `read_spill` with a handle from this session, a byte offset starting at zero and a positive byte length. Pages contain whole UTF-8 characters and at most 32 KiB. If the offset falls inside a character, the error gives the byte offset to retry. To continue, add the number of bytes returned to the offset. An offset at or beyond the end returns an empty page.
 
-A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result.
+A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result. The exit code is the same if nobody reads standard error any more, for example because the program that read it has ended.
 
 Ctrl-C before the turn starts also exits with code 130, and prints no result. Verona first stops a running credential helper, the sandbox check and the MCP servers it has started. While it resolves credentials, it waits up to 30 seconds for a step that it cannot stop, such as an OAuth token refresh. Press Ctrl-C again to end that wait. Other work can delay the exit by at most 5 seconds. `verona doctor`, `verona models roles` and `verona models resolve` treat Ctrl-C the same way.
 
@@ -551,7 +551,7 @@ A Claude Code agent file can have a `model` field. Verona reads the [values that
 | `inherit` | The model of its parent. |
 | No `model` field | The model of the [`child` role](roles.md#built-in-roles). |
 
-**Short names.** Verona looks for the newest model in [the model catalog in use](roles.md#which-catalog-is-in-use) and compares the release dates. So a name can mean another model after `verona models refresh` or an upgrade. A family that the catalog gains gets a name in the same way. To stay on one version, write its full ID. Claude Code differs here: if the parent runs on an older model of the family, it uses that one for the child. Verona still uses the newest.
+**Short names.** Verona looks for the newest model in [the model catalog in use](roles.md#which-catalog-is-in-use) and compares the release dates. So a name can mean another model after `verona models refresh` or an upgrade. A family that the catalog gains gets a name in the same way. An [alias](configuration.md#your-changes-to-the-model-catalog) that you give an Anthropic model is a short name too, and wins over the family. To stay on one version, write its full ID. Claude Code differs here: if the parent runs on an older model of the family, it uses that one for the child. Verona still uses the newest.
 
 **`inherit` or no field.** With `inherit` the child runs on the provider and the model that asked for it, even if that is not a Claude model. If a child starts another child, the first child is the parent. The child takes only the model from its parent. Claude Code also gives it the effort level that you picked for the session, and Verona does not. Without the field, Claude Code also uses the parent's model, but Verona uses the `child` role. By default that role has a mid-sized model, so the child of a session on Claude Opus 5.6 runs on Claude Sonnet 5.6. Write `model: inherit` to keep the parent's model.
 
@@ -592,10 +592,12 @@ printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest 
 
 A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. A session whose model was chosen with `--model`, or later by a client, can use only the provider recorded with that choice. Any other session can use each provider in its recorded priority order. If no provider that it can use has a key, the error says which environment variables and other sources Verona checked. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
-After a network, overload, quota or server error, a session does not call the provider again for at least 30 seconds. This [cooldown](roles.md#runtime-provider-health) also applies when you resume the session. If no other provider can serve the role, the turn fails. The error names each provider and its reason, such as a missing key or the time in UTC when its cooldown ends:
+After a network, overload, quota or server error, a session does not call the provider again for at least 30 seconds. This [cooldown](roles.md#runtime-provider-health) also applies when you resume the session, with one exception. After a network failure you do not have to wait. Fix your network and resume the session. If no other provider can serve the role, Verona calls the one that had the network failure, or the one whose cooldown ends first if there are several. If that call fails too, you get its error.
+
+After another error, such as an overload, the cooldown lasts its full time. If no other provider can serve the role, the turn fails. The error names each provider and its reason, such as a missing key or the time in UTC when its cooldown ends:
 
 ```text
-verona run: no provider can serve role `main` or its fallbacks: anthropic: unavailable (network failure on invocation inv_00000000000070008000000000000001 in session ses_00000000000070008000000000000000, cooling down until 2026-12-24T20:22:55Z); openai: unavailable (no credentials for provider `openai`; checked environment variable OPENAI_API_KEY, credential store, OAuth account); google: unavailable (no credentials for provider `google`; checked environment variable GEMINI_API_KEY, credential store, OAuth account)
+verona run: no provider can serve role `main` or its fallbacks: anthropic: unavailable (overloaded on invocation inv_00000000000070008000000000000001 in session ses_00000000000070008000000000000000, cooling down until 2026-12-24T20:22:55Z); openai: unavailable (no credentials for provider `openai`; checked environment variable OPENAI_API_KEY, credential store, OAuth account); google: unavailable (no credentials for provider `google`; checked environment variable GEMINI_API_KEY, credential store, OAuth account)
 ```
 
 Resume the session again after that time. A new `verona run` does not wait for the cooldown of an earlier one.
@@ -1352,6 +1354,12 @@ host-only section. It hides an unknown key or variable name. Run
 name and where it is set. Use it too when startup fails, because a failure
 before logging starts leaves these warnings out.
 
+When you resume a session, Verona logs a warning if the working directory
+that the session recorded is not an absolute path on your system, for example
+because the session comes from another operating system. The session still
+runs, in the directory that you resume it in. The log leaves the path out, and
+`verona sessions show` prints it.
+
 Verona also logs each instruction file that a new session skips or cuts:
 
 - an `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md` file that Verona cannot
@@ -1559,13 +1567,14 @@ logs the warning `traces are not reaching the OpenTelemetry collector`. Its
 | `failure` | Meaning |
 | --- | --- |
 | `connection refused` | Nothing listens at the address. |
+| `unreadable proxy variable` | Verona did not connect, because it [cannot read a proxy variable](configuration.md#proxies). `verona doctor` names it. |
 | `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
 | `timed out` | The collector did not answer within two seconds. |
 | `HTTP status 401`, or another number | The collector answered with this status. A 401 or 403 often means a wrong key, and a 3xx is a redirect. |
 | `spans rejected` | The collector took the export but rejected some of its spans. The collector's own log may say why. |
 | `request failed` | Any other failure, such as a connection that closed early. |
 
-If `HTTP_PROXY`, `HTTPS_PROXY` or another proxy setting applies to the
+If `HTTP_PROXY`, `HTTPS_PROXY` or another [proxy setting](configuration.md#proxies) applies to the
 collector, the failure can be the proxy's. For example, `connection refused`
 can mean that the proxy is down, and `HTTP status 502` that the proxy cannot
 reach the collector.
@@ -1644,7 +1653,7 @@ verona usage --all --json
 verona usage -C ./example --session ses_00000000000070008000000000000000
 ```
 
-The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses each session’s frozen catalog prices (the bundled snapshot for older sessions without a recorded version) and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.
+The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses each session’s frozen catalog prices (those of [the catalog in use](roles.md#which-catalog-is-in-use) for older sessions without a recorded version) and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.
 
 
 ## Session task list

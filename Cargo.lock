@@ -7719,6 +7719,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "verona-testkit",
  "verona-types",
 ]
 
@@ -7919,6 +7920,7 @@ dependencies = [
  "futures",
  "governor",
  "http",
+ "hyper-util",
  "jiff 1.1.1",
  "jiter",
  "proptest",
@@ -7929,6 +7931,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "tower",
  "verona-content",
  "verona-log",
  "verona-testkit",

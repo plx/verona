@@ -24,6 +24,11 @@ to `verona-config`.
   itself. A type read from one refuses a value with
   `serde::de::Error::invalid_value`. Any other message of its own becomes
   "invalid value", which does not say what was expected. (#1267)
+- A client of `verona serve` reads `ConfigError::without_paths`, which has no
+  path and no value. A reader that builds an error with `Config::invalid` and
+  quotes the value in it adds `ConfigError::quoting_value`. A new variant, and
+  one of `PathsError`, needs a case in the tests of `without_paths` in
+  `tests/escape.rs`. (#1476)
 - An error that names a missing field gives the key of the table that lacks
   it. `deserialize_at` (`src/load.rs`) finds the key by the error's span, so
   it renders the section as an inline table, where each table has its own.

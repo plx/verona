@@ -89,10 +89,6 @@ impl From<Exit> for ExitCode {
 ///
 /// Help, version, and usage errors are printed by clap. Help and version exit
 /// with [`Exit::Success`] and usage errors with [`Exit::Usage`].
-#[expect(
-    clippy::print_stderr,
-    reason = "a failed command is reported on stderr, after anything it wrote to stdout"
-)]
 fn dispatch<I, T>(args: I) -> Exit
 where
     I: IntoIterator<Item = T>,
@@ -115,7 +111,7 @@ where
     let result = match &cli.command {
         args::Command::Run(args) => run::run(args, &cli.logging),
         args::Command::Serve(args) => serve::run(args, &cli.logging),
-        args::Command::Trust(args) => trust::run(args).map(|()| Exit::Success),
+        args::Command::Trust(args) => trust::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Sessions(args) => sessions::run(args, &cli.logging),
         args::Command::Credentials(args) => {
             credentials::run(args, &mut out).map(|()| Exit::Success)
@@ -134,7 +130,7 @@ where
     result.unwrap_or_else(|error| {
         // The error can quote a file from an untrusted checkout.
         let error = Escaped::block(format!("{error:#}"));
-        eprintln!("verona {}: {error}", cli.command.name());
+        output::tell(cli.command.name(), error);
         Exit::Failure
     })
 }

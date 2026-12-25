@@ -1,9 +1,10 @@
 //! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1328, #1329, #1330, #1353).
 
+use super::client_error::{Described, Hidden, describe};
 use crate::{
     args::{self, LoggingArgs, RunArgs},
     runtime::blocking,
-    settings,
+    settings::{self, catalog::LoadError},
 };
 use anyhow::{Context, Result};
 use std::{
@@ -11,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
-use verona_catalog::{model::Catalog, refresh::CatalogCache};
+use verona_catalog::model::Catalog;
 use verona_checkpoint::git::InspectError;
 use verona_commands::agent::ModelPin;
 use verona_config::{
@@ -74,7 +75,7 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 use verona_tools_patch::selection::EditPolicy;
-use verona_types::{AbsolutePath, ProviderId, RoleId, time::Timestamp};
+use verona_types::{AbsolutePath, RoleId, time::Timestamp};
 
 #[derive(Clone, Copy)]
 enum Launch {
@@ -109,17 +110,17 @@ pub(crate) struct ServerError {
 }
 
 impl ServerError {
-    fn setup(error: &anyhow::Error) -> Self {
+    async fn setup(error: &anyhow::Error, logging: &LoggingArgs) -> Self {
         // Most failures come from the host's setup rather than from the
         // command, so `InvalidCommand` would blame the client, and the
         // protocol has no kind for configuration.
         Self {
-            info: ErrorInfo::new(ErrorKind::Internal, format!("{error:#}")),
+            info: ErrorInfo::new(ErrorKind::Internal, Self::text(error, logging).await),
             session_only: false,
         }
     }
 
-    fn session(error: &anyhow::Error) -> Self {
+    async fn session(error: &anyhow::Error, logging: &LoggingArgs) -> Self {
         let kind = match error.downcast_ref::<Unusable>() {
             Some(Unusable::NotFound(_) | Unusable::NoEvents(_)) => ErrorKind::UnknownSession,
             Some(Unusable::Unreadable { .. }) => ErrorKind::Storage,
@@ -127,9 +128,36 @@ impl ServerError {
             None => ErrorKind::Internal,
         };
         Self {
-            info: ErrorInfo::new(kind, format!("{error:#}")),
+            info: ErrorInfo::new(kind, Self::text(error, logging).await),
             session_only: true,
         }
+    }
+
+    /// What the client reads. Logs the file that this leaves out.
+    async fn text(error: &anyhow::Error, logging: &LoggingArgs) -> String {
+        let Described { text, hidden } = describe(error);
+        if let Some(Hidden { path, layer }) = hidden {
+            let (logging, reason) = (logging.clone(), text.clone());
+            // The setup installs the log after it has read the configuration,
+            // so this can be the first event. Without a log there is nowhere
+            // to report that the log cannot be opened, or that this could not
+            // run. The client has the reason in any case.
+            let _ = blocking(move || {
+                server_logging(&logging)?;
+                verona_log::warn!(
+                    "a client could not open a session; run `verona doctor` for details";
+                    layer = public!(
+                        layer.map_or("none", Layer::name),
+                        "Only \"none\" and the fixed labels in Layer::name"
+                    ),
+                    path,
+                    reason
+                );
+                Ok(())
+            })
+            .await;
+        }
+        text
     }
 }
 
@@ -147,8 +175,23 @@ impl ServerEngine {
         session: Option<SessionId>,
         previous: Option<Self>,
     ) -> Result<Self, ServerError> {
+        // The future is large.
+        match Box::pin(Self::try_build(args, logging, session, previous)).await {
+            Ok(Ok(engine)) => Ok(engine),
+            Ok(Err(error)) => Err(ServerError::session(&error, logging).await),
+            Err(error) => Err(ServerError::setup(&error, logging).await),
+        }
+    }
+
+    /// The inner error is one whose cause is the session.
+    async fn try_build(
+        args: &RunArgs,
+        logging: &LoggingArgs,
+        session: Option<SessionId>,
+        previous: Option<Self>,
+    ) -> Result<Result<Self>> {
         let (args, logging) = (args.clone(), logging.clone());
-        let (configured, resumes) = blocking(move || {
+        let selected = blocking(move || {
             let mut loaded = Checkout::load(args, logging, None, Launch::Server)?.providers()?;
             let (selection, resumes) = match loaded.server_model(session) {
                 Ok(selected) => selected,
@@ -156,23 +199,23 @@ impl ServerEngine {
             };
             Ok(Ok((loaded.configured(selection)?, resumes)))
         })
-        .await
-        .map_err(|error| ServerError::setup(&error))?
-        .map_err(|error| ServerError::session(&error))?;
-        let (builder, _, _) = builder(configured)
-            .await
-            .map_err(|error| ServerError::setup(&error))?;
+        .await?;
+        let (configured, resumes) = match selected {
+            Ok(selected) => selected,
+            Err(error) => return Ok(Err(error)),
+        };
+        let (builder, _, _) = builder(configured).await?;
         let builder = builder.interactive_approvals();
         let engine = match previous {
-            Some(previous) => blocking(move || Ok(builder.build_replacing(&previous.engine)))
-                .await
-                .map_err(|error| ServerError::setup(&error))?,
+            Some(previous) => {
+                blocking(move || Ok(builder.build_replacing(&previous.engine))).await?
+            }
             None => builder.build(),
         };
-        Ok(Self {
+        Ok(Ok(Self {
             engine,
             resumes: resumes.map(Arc::new),
-        })
+        }))
     }
 
     /// Whether this engine can open `session`, or a new session.
@@ -314,12 +357,14 @@ impl Checkout {
         // resumed session, because they start with the current configuration
         // (#1266). The engine gives the resumed session itself the catalog
         // that it recorded.
-        let loaded = CatalogCache::new(self.layout.cache_dir()).load()?;
-        let refreshable = loaded.has_saved();
-        let catalog = chat.catalog(loaded.catalog)?;
-        let aliases = super::profiles::aliases(&catalog);
-        let providers =
-            settings::providers::HeadlessProviders::load(&self.host, catalog, refreshable, &chat)?;
+        let current = settings::catalog::load(&self.layout, &chat);
+        let current = match self.launch {
+            Launch::Headless => current.map_err(LoadError::with_file)?,
+            // A client gets this error, so it has no path.
+            Launch::Server => current?,
+        };
+        let aliases = super::profiles::aliases(&current.catalog);
+        let providers = settings::providers::HeadlessProviders::load(&self.host, current, &chat)?;
         Ok(Loaded {
             checkout: self,
             paths,
@@ -585,11 +630,11 @@ fn assemble(
     }
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
-    let assignment = assignment(&paths, cwd.as_path())?;
-    let (opening, structured) = opening(recorded, &args, &selection.provider, paths.dir());
+    let assignment = assignment(&paths, &cwd)?;
+    let (opening, structured) = opening(recorded, &args, &selection, paths.dir());
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
-        let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude);
+        let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude)?;
         // The registry supplies rendered diagnostics for `verona commands`.
         // They can contain file contents, even under private disclosure.
         if !diagnostics.is_empty() {
@@ -684,7 +729,7 @@ fn register_search(
 fn opening(
     recorded: Option<Recorded>,
     args: &RunArgs,
-    provider: &ProviderId,
+    selection: &Resolution,
     project: &Path,
 ) -> (super::Opening, bool) {
     if let Some(recorded) = recorded {
@@ -696,7 +741,7 @@ fn opening(
     } else {
         (
             super::Opening::New {
-                controls: controls(args, provider),
+                controls: controls(args, selection),
                 project: project.to_owned(),
             },
             args.output_schema.is_some(),
@@ -704,7 +749,7 @@ fn opening(
     }
 }
 
-fn assignment(paths: &ProjectDataPaths, cwd: &Path) -> Result<SessionProjectAssigned> {
+fn assignment(paths: &ProjectDataPaths, cwd: &AbsolutePath) -> Result<SessionProjectAssigned> {
     let basis = match paths.source() {
         ProjectSource::Origin(_) => ProjectBasis::OriginUrl,
         ProjectSource::RepositoryRoot(_) => ProjectBasis::RepositoryRoot,
@@ -713,11 +758,7 @@ fn assignment(paths: &ProjectDataPaths, cwd: &Path) -> Result<SessionProjectAssi
     Ok(SessionProjectAssigned {
         project_id: paths.source().project_id(),
         basis,
-        working_directory: Some(
-            cwd.to_str()
-                .context("working directory must be UTF-8")?
-                .into(),
-        ),
+        working_directory: Some(cwd.clone().try_into()?),
         source: None,
     })
 }
@@ -770,10 +811,10 @@ fn provider_logging(
     })
 }
 
-// A client can disconnect before any engine exists, or while another client
-// is building one. Keep installation lazy and serialize just this step (#1071).
-#[cfg(unix)]
-pub(crate) fn socket_logging(logging: &LoggingArgs) -> Result<()> {
+// A client can disconnect, or its open can fail, before any engine exists or
+// while another client is building one. Keep installation lazy and serialize
+// just this step (#1071, #1476).
+pub(crate) fn server_logging(logging: &LoggingArgs) -> Result<()> {
     process_logging(logging, Launch::Server, |_| {}).map(drop)
 }
 
@@ -1366,17 +1407,20 @@ fn git_state(cwd: &Path) -> GitFacts {
     })
 }
 
-fn controls(args: &RunArgs, provider: &ProviderId) -> Vec<Control> {
+fn controls(args: &RunArgs, selection: &Resolution) -> Vec<Control> {
     let mut controls = Vec::new();
     let role = args.role.clone().unwrap_or_else(|| RoleId::new("main"));
     if args.role.is_some() {
         controls.push(Control::Role { role: role.clone() });
     }
-    if let Some(model) = &args.model {
+    if args.model.is_some() {
+        // The model's ID, also if `--model` has an alias. A child that a later
+        // process starts inherits the pin and looks it up in the catalog of
+        // that time, where the alias can be another model's (#1391).
         controls.push(Control::ModelOverride {
             role,
-            provider: provider.clone(),
-            model: model.clone(),
+            provider: selection.provider.clone(),
+            model: selection.model.clone(),
             effort: None,
         });
     }

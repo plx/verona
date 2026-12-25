@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_types::{BilledTokens, ModelId, ProviderId, escape::Escaped, time::Timestamp};
 
@@ -87,9 +87,9 @@ pub fn from_models_dev_str(
 /// # Errors
 ///
 /// Returns [`CatalogError::Shape`] when the value is not an object of
-/// providers, [`CatalogError::InvalidModel`] when a model entry lacks its
-/// limits or has a field of the wrong type, and the errors of
-/// [`Catalog::new`].
+/// providers, [`CatalogError::InvalidProvider`] when a provider entry has a
+/// field of the wrong type, [`CatalogError::InvalidModel`] when a model entry
+/// lacks its limits or has such a field, and the errors of [`Catalog::new`].
 pub fn from_models_dev_value(
     value: Value,
     snapshot_date: Option<&str>,
@@ -101,8 +101,12 @@ pub fn from_models_dev_value(
     };
     let mut models = Vec::new();
     for (provider_key, provider_value) in providers {
-        let raw: RawProvider = serde_json::from_value(provider_value)
-            .map_err(|err| CatalogError::Shape(format!("provider {provider_key}: {err}")))?;
+        let raw: RawProvider = serde_json::from_value(provider_value).map_err(|source| {
+            CatalogError::InvalidProvider {
+                provider: ProviderId::new(provider_key.as_str()),
+                source: Escaped::line(source),
+            }
+        })?;
         let provider = ProviderId::new(raw.id.unwrap_or_else(|| provider_key.clone()));
         for (model_key, model_value) in raw.models {
             let raw_model: RawModel = serde_json::from_value(model_value).map_err(|source| {
@@ -120,7 +124,33 @@ pub fn from_models_dev_value(
     Catalog::new(snapshot_date.map(str::to_owned), models)
 }
 
-#[derive(Deserialize)]
+/// The models of `catalog` in the models.dev shape, keyed by provider and
+/// model id. [`from_models_dev_value`] reads the same models from it, so an
+/// override file can change a catalog from any source.
+///
+/// # Errors
+///
+/// When a model cannot be encoded.
+pub(crate) fn to_models_dev_value(catalog: &Catalog) -> Result<Value, CatalogError> {
+    let mut providers = BTreeMap::new();
+    for provider in catalog.providers() {
+        let models = catalog
+            .provider_models(provider)
+            .map(|model| {
+                let raw = serde_json::to_value(RawModel::from(model))?;
+                Ok((model.id.to_string(), raw))
+            })
+            .collect::<Result<_, CatalogError>>()?;
+        let raw = RawProvider {
+            id: Some(provider.to_string()),
+            models,
+        };
+        providers.insert(provider.as_str(), raw);
+    }
+    Ok(serde_json::to_value(providers)?)
+}
+
+#[derive(Serialize, Deserialize)]
 struct RawProvider {
     #[serde(default)]
     id: Option<String>,
@@ -128,13 +158,13 @@ struct RawProvider {
     models: BTreeMap<String, Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RawModel {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
     name: Option<String>,
-    #[serde(default, rename = "type")]
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     model_type: Option<String>,
     #[serde(default)]
     kind: Option<ModelKind>,
@@ -146,24 +176,24 @@ struct RawModel {
     tool_call: bool,
     #[serde(default)]
     structured_output: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     caching: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     knowledge: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     release_date: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     deprecation_date: Option<String>,
     #[serde(default)]
     status: Option<ModelStatus>,
     #[serde(default)]
     modalities: Option<RawModalities>,
     limit: RawLimit,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     cost: Option<Pricing>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RawModalities {
     #[serde(default)]
     input: Vec<Modality>,
@@ -173,12 +203,72 @@ struct RawModalities {
 
 /// The `limit` object of models.dev, in the provider's billed tokens.
 /// [`RawModel::into_model`] converts each count once.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RawLimit {
     context: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     input: Option<u64>,
     output: u64,
+}
+
+/// Whether a provider that charges `cost` offers prompt caching, for an entry
+/// that does not say so itself.
+fn implied_caching(cost: Option<Pricing>) -> bool {
+    cost.is_some_and(|cost| cost.cache_read.is_some())
+}
+
+/// The inverse of [`RawModel::into_model`].
+impl From<&Model> for RawModel {
+    fn from(model: &Model) -> Self {
+        #[expect(
+            clippy::unneeded_field_pattern,
+            reason = "a new field must not compile until the entry has it too; the provider is the key above it"
+        )]
+        let Model {
+            provider: _,
+            id,
+            aliases,
+            name,
+            kind,
+            context_window,
+            input_limit,
+            output_limit,
+            pricing,
+            modalities,
+            features,
+            knowledge_cutoff,
+            release_date,
+            deprecation_date,
+            status,
+        } = model;
+        Self {
+            id: Some(id.to_string()),
+            name: Some(name.clone()),
+            model_type: None,
+            kind: Some(*kind),
+            aliases: aliases.clone(),
+            reasoning: features.reasoning,
+            tool_call: features.tools,
+            structured_output: features.structured_output,
+            // Left out where the price implies it, so that an override of the
+            // price still decides it.
+            caching: (features.caching != implied_caching(*pricing)).then_some(features.caching),
+            knowledge: knowledge_cutoff.clone(),
+            release_date: release_date.clone(),
+            deprecation_date: deprecation_date.clone(),
+            status: Some(status.clone()),
+            modalities: Some(RawModalities {
+                input: modalities.input.clone(),
+                output: modalities.output.clone(),
+            }),
+            limit: RawLimit {
+                context: context_window.get(),
+                input: input_limit.map(BilledTokens::get),
+                output: output_limit.get(),
+            },
+            cost: *pricing,
+        }
+    }
 }
 
 impl RawModel {
@@ -189,9 +279,7 @@ impl RawModel {
             (None, Some(_)) => return None,
         };
         let id = self.id.unwrap_or(key);
-        let caching = self
-            .caching
-            .unwrap_or_else(|| self.cost.is_some_and(|cost| cost.cache_read.is_some()));
+        let caching = self.caching.unwrap_or_else(|| implied_caching(self.cost));
         Some(Model {
             provider: provider.clone(),
             name: self.name.unwrap_or_else(|| id.clone()),
@@ -435,7 +523,7 @@ mod tests {
         ));
         assert!(matches!(
             from_models_dev_str(r#"{"acme": {"models": []}}"#, None),
-            Err(CatalogError::Shape(_))
+            Err(CatalogError::InvalidProvider { ref provider, .. }) if provider.as_str() == "acme"
         ));
         let missing_limit = r#"{"acme": {"models": {"m": {"name": "M"}}}}"#;
         assert!(matches!(

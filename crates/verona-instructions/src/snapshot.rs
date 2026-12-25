@@ -415,7 +415,7 @@ impl InstructionLoader {
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory cannot be resolved.
+    /// As for [`plan`](Self::plan).
     pub fn harness_layouts(&self) -> Result<crate::layouts::LayoutReport, LoadError> {
         Ok(self
             .plan()?
@@ -433,7 +433,8 @@ impl InstructionLoader {
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory cannot be resolved.
+    /// Returns an error if the working directory cannot be resolved, or the
+    /// search for the git root fails at a directory.
     pub fn plan(&self) -> Result<SearchPlan, LoadError> {
         Ok(SearchPlan::new(
             &self.cwd,
@@ -451,7 +452,7 @@ impl InstructionLoader {
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory cannot be resolved.
+    /// As for [`plan`](Self::plan).
     pub fn load_at_start(&self, gate: &dyn FileGate) -> Result<InstructionLoad, LoadError> {
         let plan = self.plan()?;
         let discovery = plan.discover(&self.import_settings, &self.harness_homes, gate);
@@ -524,8 +525,7 @@ impl InstructionLoader {
     ///
     /// # Errors
     ///
-    /// Returns an error if the working directory or `path` cannot be
-    /// resolved.
+    /// As for [`plan`](Self::plan), and if `path` cannot be resolved.
     pub fn load_reached(
         &self,
         path: &Path,

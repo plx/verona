@@ -12,6 +12,8 @@ mod mcp;
 mod notices;
 #[path = "acp_second_approval.rs"]
 mod second_approval;
+#[path = "acp_setup_errors.rs"]
+mod setup_errors;
 use super::{
     Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with,
     stop_sequence_response,

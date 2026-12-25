@@ -29,7 +29,6 @@ use futures::FutureExt;
 use order::Place;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
@@ -43,7 +42,7 @@ use verona_model::{
     apply::Payload,
     id::{IdGen, Seq, SessionId, SystemIdGen},
     refs::ActorRef,
-    session::{SessionCreated, SessionProjectAssigned, SessionResumed},
+    session::{RecordedWorkingDirectory, SessionCreated, SessionProjectAssigned, SessionResumed},
 };
 use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
 use verona_prompt::notices::Notice;
@@ -636,7 +635,8 @@ impl Engine {
         let project = self.builder.project.clone();
         if let Some(cwd) = cwd {
             // The execution environment is configured for this one project.
-            if project.working_directory.as_deref().map(Path::new) != Some(cwd.as_path()) {
+            let configured = project.working_directory.as_ref();
+            if configured.and_then(RecordedWorkingDirectory::path).as_ref() != Some(cwd) {
                 return Err(invalid(
                     "requested cwd does not match the configured execution workspace",
                 ));

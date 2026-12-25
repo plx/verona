@@ -1,4 +1,4 @@
-//! Command exit status and output streams through the real binary (#643).
+//! Command exit status and output streams through the real binary (#643, #1479, #1489).
 
 #![cfg(test)]
 #![expect(
@@ -148,5 +148,184 @@ fn invalid_otel_traces_endpoint_exits_usage_without_echoing_it() {
         );
         assert!(!error.contains(args[2]), "{args:?} {error}");
         assert!(!error.contains("secret"), "{args:?} {error}");
+    }
+}
+
+/// Commands with nobody at the other end of an output (#1479).
+#[cfg(unix)]
+mod closed {
+    use std::{
+        fs,
+        io::Write,
+        net::Shutdown,
+        os::{fd::OwnedFd, unix::net::UnixStream},
+        path::PathBuf,
+        process::{Command, Output, Stdio},
+    };
+
+    /// An output on which each write fails as on a pipe that nobody reads. A
+    /// pipe would work until the last copy of its other end is closed, and a
+    /// child of another test can inherit one.
+    fn closed() -> Stdio {
+        let (writer, _reader) = UnixStream::pair().expect("socket pair");
+        writer.shutdown(Shutdown::Write).expect("stop writing");
+        OwnedFd::from(writer).into()
+    }
+
+    struct Fixture {
+        root: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("temporary directory");
+            let root = dir.path().to_path_buf();
+            // The name of this command has a space, so `commands` reports it.
+            let commands = root.join("project/.verona/commands");
+            fs::create_dir_all(&commands).expect("project commands");
+            fs::write(commands.join("a b.md"), "Goal").expect("refused command");
+            // Reading a directory fails, also for root.
+            fs::create_dir_all(root.join("broken/.verona/config.toml")).expect("broken project");
+            let hooks =
+                include_str!("../../verona-testkit/decision-import/fixtures/hooks-v1.jsonl");
+            let hook = hooks.lines().next().expect("a hook event");
+            fs::write(root.join("hook.json"), hook).expect("hook event");
+            Self { root, _dir: dir }
+        }
+
+        fn command(&self, project: &str, args: &[&str]) -> Command {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+            command
+                .env_clear()
+                .env("HOME", self.root.join("user"))
+                .env("VERONA_HOME", self.root.join("home"))
+                .current_dir(self.root.join(project))
+                .args(args)
+                .stdin(Stdio::null());
+            command
+        }
+
+        /// The outputs of the command with a standard error that somebody
+        /// reads, and with one that nobody reads.
+        fn both(&self, project: &str, args: &[&str]) -> [Output; 2] {
+            [Stdio::piped(), closed()].map(|stderr| {
+                let mut command = self.command(project, args);
+                command.stderr(stderr).output().expect("run verona")
+            })
+        }
+    }
+
+    #[test]
+    fn a_command_keeps_its_exit_code_and_output_if_nobody_reads_standard_error() {
+        let fixture = Fixture::new();
+        for (project, args, code) in [
+            // These two succeed and say something beside their answer.
+            ("project", &["models", "list"][..], 0),
+            ("project", &["commands", "list"], 0),
+            // These fail with an error.
+            ("broken", &["models", "roles"], 1),
+            ("broken", &["run", "-o", "json", "Hello?"], 1),
+            // This asks a question.
+            ("project", &["trust"], 1),
+            ("project", &["run", "--bogus"], 2),
+        ] {
+            let [read, unread] = fixture.both(project, args);
+            assert_eq!(read.status.code(), Some(code), "{args:?}: {read:?}");
+            assert_ne!(read.stderr, b"", "{args:?}");
+            assert_eq!(unread.status.code(), Some(code), "{args:?}: {unread:?}");
+            assert_eq!(unread.stdout, read.stdout, "{args:?}");
+        }
+        // The question that nobody saw has no answer.
+        let [status, _] = fixture.both("project", &["trust", "--status"]);
+        let status = String::from_utf8(status.stdout).unwrap();
+        assert!(
+            status.ends_with("is untrusted (no decision).\n"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn an_export_fails_without_a_panic_if_its_report_is_lost() {
+        let fixture = Fixture::new();
+        let file = fixture.root.join("hooks.jsonl");
+        let file = file.to_str().expect("UTF-8 path");
+        let hook = fs::File::open(fixture.root.join("hook.json")).expect("hook event");
+        let capture = ["decision-import", "capture", "--claude-version", "2.1.331"];
+        let captured = fixture
+            .command("project", &capture)
+            .args(["--file", file])
+            .stdin(hook)
+            .status()
+            .expect("run verona");
+        assert!(captured.success());
+
+        let export = ["decision-import", "export", "--file", file];
+        let [read, unread] = fixture.both("project", &export);
+        assert_eq!(read.status.code(), Some(0), "{read:?}");
+        serde_json::from_slice::<serde_json::Value>(&read.stderr).expect("a report");
+        assert_eq!(unread.status.code(), Some(1), "{unread:?}");
+        assert_eq!(unread.stdout, read.stdout);
+    }
+
+    #[test]
+    fn an_answer_that_nobody_reads_is_an_error_with_and_without_standard_error() {
+        let fixture = Fixture::new();
+        for stderr in [Stdio::piped(), closed()] {
+            let output = fixture
+                .command("project", &["doctor"])
+                .stdout(closed())
+                .stderr(stderr)
+                .output()
+                .expect("run verona");
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+
+    #[test]
+    fn trust_says_whether_it_saved_a_decision_that_it_cannot_show() {
+        let fixture = Fixture::new();
+        let run = |args: &[&str], answer: &str, stdout: Stdio| {
+            let file = fixture.root.join("answer");
+            fs::write(&file, answer).expect("answer");
+            fixture
+                .command("project", args)
+                .stdin(fs::File::open(file).expect("answer"))
+                .stdout(stdout)
+                .output()
+                .expect("run verona")
+        };
+        let cause = {
+            let (mut writer, _reader) = UnixStream::pair().expect("socket pair");
+            writer.shutdown(Shutdown::Write).expect("stop writing");
+            writer.write_all(b"answer").expect_err("a closed output")
+        };
+        let saved = "saved the trust decision, but could not show it: ";
+        for (args, answer, message, status) in [
+            (
+                &["trust", "--status"][..],
+                "",
+                "",
+                "untrusted (no decision)",
+            ),
+            (&["trust", "--yes"], "", saved, "trusted"),
+            (&["trust", "--status"], "", "", "trusted"),
+            (&["trust", "--revoke"], "", saved, "declined"),
+            (&["trust"], "yes\n", saved, "trusted"),
+        ] {
+            let output = run(args, answer, closed());
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            // The question comes first, on the same line as the error.
+            let expected = format!("verona trust: {message}{cause}\n");
+            assert!(error.ends_with(&expected), "{args:?}: {error}");
+
+            let shown = run(&["trust", "--status"], "", Stdio::piped());
+            let shown = String::from_utf8(shown.stdout).unwrap();
+            assert!(
+                shown.ends_with(&format!("\" is {status}.\n")),
+                "{args:?}: {shown}"
+            );
+        }
     }
 }

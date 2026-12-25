@@ -124,7 +124,8 @@ fn decide(_file: &Candidate) -> Verdict {
 /// Why the instruction files of a session could not be looked for.
 #[derive(Debug, thiserror::Error)]
 pub enum InstructionError {
-    /// The working directory could not be resolved.
+    /// The working directory could not be resolved, or the project root could
+    /// not be found.
     #[error(transparent)]
     Load(#[from] LoadError),
     /// A permission rule could not be compiled.
@@ -156,8 +157,8 @@ impl SchedulerConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if a directory cannot be resolved, or a permission
-    /// rule cannot be compiled.
+    /// Returns an error if a directory cannot be resolved, the search for the
+    /// project root fails, or a permission rule cannot be compiled.
     pub fn load_instructions(
         &self,
         loader: &InstructionLoader,

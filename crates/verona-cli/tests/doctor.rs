@@ -35,6 +35,10 @@ impl Setup {
     }
 
     fn doctor(&self) -> Command {
+        self.doctor_in(&self.root.join("project"))
+    }
+
+    fn doctor_in(&self, dir: &std::path::Path) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
         command
             .env_clear()
@@ -43,7 +47,7 @@ impl Setup {
             .env("VERONA_HOME", self.root.join("store"))
             .arg("doctor")
             .arg("-C")
-            .arg(self.root.join("project"));
+            .arg(dir);
         command
     }
 
@@ -131,6 +135,42 @@ fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_for
         .as_str()
         .expect("fix");
     assert!(fix.contains("FIXTURE_PROVIDER_TOKEN") && !fix.contains("ANTHROPIC_API_KEY"));
+}
+
+#[test]
+fn a_proxy_address_that_cannot_be_read_is_a_failed_check_without_the_value() {
+    let setup = Setup::new();
+    let doctor = |proxy: &str| {
+        let mut command = setup.doctor();
+        command
+            .env("ANTHROPIC_API_KEY", "fixture-only-key")
+            .env("HTTPS_PROXY", proxy);
+        command
+    };
+    // An address that can be read adds no check.
+    for proxy in ["", "http://user:synthetic-password@127.0.0.1:1"] {
+        let checks = report(&mut doctor(proxy), 0);
+        assert!(checks.iter().all(|check| check["name"] != "proxy"));
+    }
+
+    let bad = "socks9://user:synthetic-password@127.0.0.1:1";
+    let checks = report(&mut doctor(bad), 1);
+    let failed: Vec<_> = checks.iter().filter(|c| c["status"] == "failed").collect();
+    assert_eq!(
+        failed,
+        [&serde_json::json!({
+            "name": "proxy",
+            "status": "failed",
+            "message": "Verona sends no request through a client that uses a proxy: cannot read \
+                a proxy address in `HTTPS_PROXY`; correct the value or unset the variable.",
+            "fix": "Use an address such as http://proxy.example:3128, or unset the variable to \
+                connect directly.",
+        })]
+    );
+    let output = doctor(bad).output().expect("run text doctor");
+    for bytes in [output.stdout, output.stderr] {
+        assert!(!String::from_utf8_lossy(&bytes).contains("synthetic"));
+    }
 }
 
 #[test]
@@ -929,6 +969,27 @@ fn unreadable_git_metadata_fails_the_project_storage_check() {
         checks.iter().all(|c| c["name"] != "storage.sessions"),
         "no project paths without a project: {checks:?}"
     );
+}
+
+/// The settings are not at fault when Verona cannot tell which directory they
+/// come from, so the check must not ask to correct them (#1482).
+#[cfg(unix)]
+#[test]
+fn a_failed_look_for_git_is_not_reported_as_an_invalid_configuration() {
+    let setup = Setup::new();
+    let deep = verona_testkit::checkout::dir_without_git_lookup(&setup.root.join("project"));
+    let checks = report(&mut setup.doctor_in(&deep), 1);
+    let config = check(&checks, "config");
+    assert_eq!(config["status"], "failed");
+    let expected = format!(
+        "cannot tell whether {} is the root of a Git repository: ",
+        deep.display()
+    );
+    let message = config["message"].as_str().expect("message");
+    assert!(message.starts_with(&expected), "{message}");
+    let fix = "Check that the project and its Git metadata are readable.";
+    assert_eq!(config["fix"], fix);
+    assert_eq!(check(&checks, "storage.project")["fix"], fix);
 }
 
 #[test]

@@ -10,6 +10,7 @@
 
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -20,23 +21,34 @@ use verona_process::{RunError, run, stop_runs};
 fn stopping_runs_kills_each_running_tree_and_refuses_later_commands() {
     let dir = tempfile::tempdir().expect("scratch dir");
     let survived = dir.path().join("survived");
+    // Every process that a command starts holds the write end of this pipe.
+    let (mut reader, writer) = std::io::pipe().expect("pipe");
     // One command with a deadline and one without. Each has a background job
-    // that would outlive a kill of the shell alone.
-    let running = ["with-timeout", "without-timeout"].map(|name| {
+    // that would outlive a kill of the shell alone. The third is starting
+    // processes when it is stopped (#1430).
+    let running = ["with-timeout", "without-timeout", "starting"].map(|name| {
         let ready = dir.path().join(name);
         let mut command = Command::new("/bin/sh");
+        let work = match name {
+            // Each shell starts the next one, and the last one waits.
+            "starting" => {
+                "start() { [ $1 -lt 500 ] || exec sleep 60; (start $(($1 + 1))); }; start 0"
+            }
+            _ => "sleep 60",
+        };
+        let script =
+            format!(r#"(sleep 2; touch "$SURVIVED") & echo started; touch "$READY"; {work}"#);
         command
-            .args([
-                "-c",
-                r#"(sleep 2; touch "$SURVIVED") & echo started; touch "$READY"; sleep 60"#,
-            ])
+            .args(["-c", &script])
             .env("READY", &ready)
             .env("SURVIVED", &survived)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped());
+            .stdout(Stdio::piped())
+            .stderr(writer.try_clone().expect("clone the pipe"));
         let timeout = (name == "with-timeout").then_some(Duration::from_secs(60));
         (ready, thread::spawn(move || run(command, timeout)))
     });
+    drop(writer);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !running.iter().all(|(ready, _)| ready.exists()) {
         assert!(Instant::now() < deadline, "the commands should start");
@@ -51,6 +63,13 @@ fn stopping_runs_kills_each_running_tree_and_refuses_later_commands() {
         assert_eq!(output.stdout, b"started\n");
     }
     assert!(stopped.elapsed() < Duration::from_secs(5));
+
+    let (gone, all_gone) = mpsc::channel();
+    thread::spawn(move || gone.send(std::io::copy(&mut reader, &mut std::io::sink())));
+    all_gone
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a process outlived the stop")
+        .expect("read");
 
     // A caller that tries several commands in turn does not start the next.
     let touched = dir.path().join("touched");

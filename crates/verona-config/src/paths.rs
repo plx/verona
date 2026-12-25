@@ -44,7 +44,8 @@
 //! names the files inside it.
 //!
 //! The user configuration file is `<config>/config.toml`
-//! ([`StorageLayout::user_file`]).
+//! ([`StorageLayout::user_file`]). The user's changes to the model catalog are
+//! in `<config>/models.json` ([`StorageLayout::model_overrides_file`]).
 //!
 //! Everything here is a pure path computation except [`home_dir`] and
 //! [`StorageLayout::from_env`] (which read the environment and the home
@@ -83,6 +84,10 @@ const DATABASE_FILE: &str = "verona.db";
 
 /// The user configuration file's name, inside the config directory.
 pub const USER_FILE: &str = "config.toml";
+
+/// The name of the file with the user's model catalog overrides, inside the
+/// config directory.
+const MODEL_OVERRIDES_FILE: &str = "models.json";
 
 /// The domain-separation context for project ids derived from an origin URL.
 /// Changing it changes every such id, so it carries a version.
@@ -143,6 +148,20 @@ pub enum PathsError {
         #[source]
         source: io::Error,
     },
+}
+
+impl PathsError {
+    /// The message for a reader outside of the host, such as a client of a
+    /// server, without a path. As in the whole message, the cause is only in
+    /// [`std::error::Error::source`].
+    #[must_use]
+    pub fn without_paths(&self) -> String {
+        match self {
+            Self::NoHomeDir => self.to_string(),
+            Self::RelativeHome(_) => format!("{HOME_ENV} must be an absolute path"),
+            Self::Io { action, .. } => format!("cannot {action}"),
+        }
+    }
 }
 
 /// Where Verona keeps config, data, state, cache and logs.
@@ -260,6 +279,14 @@ impl StorageLayout {
     #[must_use]
     pub fn user_file(&self) -> PathBuf {
         self.config.join(USER_FILE)
+    }
+
+    /// The file with the user's model catalog overrides,
+    /// `<config>/models.json` (#1391). No setting names it, so a checkout can
+    /// neither supply it nor point to another one.
+    #[must_use]
+    pub fn model_overrides_file(&self) -> PathBuf {
+        self.config.join(MODEL_OVERRIDES_FILE)
     }
 
     /// The directory for data worth keeping, such as the database.
@@ -820,6 +847,10 @@ mod tests {
             StorageLayout::resolve(Some(OsStr::new("/opt/vh")), unreachable_platform).expect("ok");
         assert_eq!(layout.config_dir(), Path::new("/opt/vh/config"));
         assert_eq!(layout.user_file(), Path::new("/opt/vh/config/config.toml"));
+        assert_eq!(
+            layout.model_overrides_file(),
+            Path::new("/opt/vh/config/models.json")
+        );
         assert_eq!(layout.data_dir(), Path::new("/opt/vh/data"));
         assert_eq!(layout.state_dir(), Path::new("/opt/vh/state"));
         assert_eq!(layout.cache_dir(), Path::new("/opt/vh/cache"));

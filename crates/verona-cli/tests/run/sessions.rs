@@ -279,6 +279,41 @@ async fn a_session_resumed_during_a_cooldown_names_the_provider_and_when_it_ends
     }
 }
 
+#[tokio::test]
+async fn a_session_resumed_after_a_network_failure_calls_its_provider_again() {
+    let f = Fixture::new();
+    let server = MockServer::start().await;
+    let messages = || Mock::given(method("POST")).and(path("/v1/messages"));
+    // The run sends its request three times. Each time the connection breaks.
+    messages()
+        .respond_with_err(|_: &wiremock::Request| {
+            std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+        })
+        .up_to_n_times(3)
+        .expect(3)
+        .mount(&server)
+        .await;
+    messages()
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let url = server.uri();
+    let mut run = f.command(&url);
+    let run = run.args(["hello", "-o", "json"]).output().await.unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    let run: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let error = run["error"].as_str().unwrap();
+    assert!(error.contains("network error"), "{error}");
+
+    let mut resume = sessions(&f, &url, false);
+    resume.args(["resume", run["session"].as_str().unwrap()]);
+    resume.args(["--prompt", "Again.", "--json"]);
+    let answer = json_output(&resume.output().await.unwrap());
+    assert_eq!(answer["session"], run["session"]);
+    assert_eq!(answer["text"], "Hello.");
+}
+
 fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>) {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};

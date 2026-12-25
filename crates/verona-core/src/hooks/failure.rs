@@ -161,6 +161,7 @@ impl FailureKind {
             HttpError::Admission(_)
             | HttpError::Config(_)
             | HttpError::Request(_)
+            | HttpError::Proxy(_)
             | HttpError::Transport { .. } => Self::NoResponse,
         }
     }

@@ -21,13 +21,14 @@ use verona_types::escape::Escaped;
 use crate::{
     Exit,
     args::{LoggingArgs, OutputFormat, PromptSource, RunArgs},
-    output::{Output, write_json},
+    output::{Output, tell, write_json},
     runtime::Interrupt,
 };
+mod client_error;
 pub(crate) mod profiles;
 mod setup;
 #[cfg(unix)]
-pub(crate) use setup::socket_logging;
+pub(crate) use setup::server_logging;
 pub(crate) use setup::{ServerEngine, ServerError};
 
 /// Automatic discovery diagnostics share only these causes (#1071, #1234, #1372).
@@ -303,15 +304,11 @@ async fn drive(
     Ok(exit)
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "the result goes to stdout and the run's error to stderr"
-)]
 fn show_error(message: &str) {
     // A provider or a file can supply part of the message, and nothing here
     // tells its line breaks from those of Verona, as in the list of an
     // output schema's violations. So all of them show as `\n` (#1404).
-    eprintln!("verona run: {}", Escaped::line(message));
+    tell("run", Escaped::line(message));
 }
 
 enum CommandResult {
@@ -519,10 +516,7 @@ fn render_event(
 }
 
 fn show_notice(notice: &Notice, shown: &mut Shown) {
-    // `eprintln!` would panic in the middle of the turn if nobody reads
-    // standard error any more. The turn does not need the notice.
-    let text = Escaped::line(&notice.text);
-    let _ = writeln!(std::io::stderr(), "verona run: {text}");
+    tell("run", Escaped::line(&notice.text));
     shown.notices.push(notice.text.clone());
 }
 

@@ -434,7 +434,8 @@ fn parse_mode(value: &toml::Value) -> Result<PermissionMode, ConfigError> {
         .map_err(|err: toml::de::Error| ConfigError::Invalid {
             at: None,
             key: default_permission_mode_key(),
-            message: err.to_string(),
+            message: err.to_string().into(),
+            quotes_value: true,
         })
 }
 

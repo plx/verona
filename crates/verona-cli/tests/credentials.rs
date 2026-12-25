@@ -56,6 +56,27 @@ fn login_rejects_bad_endpoints_without_echoing_them_or_touching_the_store() {
 }
 
 #[test]
+fn login_stops_before_it_shows_an_address_if_a_proxy_variable_cannot_be_read() {
+    let home = TempDir::new().unwrap();
+    for flag in ["--authorization-url", "--device-url"] {
+        let out = command(&home)
+            .env("ALL_PROXY", "socks9://user:synthetic@127.0.0.1:1")
+            .args(["credentials", "login", "fixture", "--client-id", "example"])
+            .args(["--token-url", "https://127.0.0.1:1/token"])
+            .args([flag, "https://127.0.0.1:1/sign-in"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{flag}");
+        assert_eq!(
+            text(&out),
+            "verona credentials: cannot read a proxy address in `ALL_PROXY`; \
+             correct the value or unset the variable\n",
+            "{flag}"
+        );
+    }
+}
+
+#[test]
 fn listing_an_empty_home_never_initializes_or_prompts_for_a_keychain() {
     let home = TempDir::new().unwrap();
     let output = command(&home)

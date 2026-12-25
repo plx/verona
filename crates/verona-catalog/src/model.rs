@@ -6,7 +6,6 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -288,6 +287,14 @@ impl Model {
     pub fn is_deprecated(&self) -> bool {
         self.status == ModelStatus::Deprecated || self.deprecation_date.is_some()
     }
+
+    /// Whether the model can take part in a session with these limits.
+    pub(crate) fn has_usable_limits(&self) -> bool {
+        self.context_window > BilledTokens::ZERO
+            && self.input_limit != Some(BilledTokens::ZERO)
+            && self.output_limit > BilledTokens::ZERO
+            && self.output_limit <= self.context_window
+    }
 }
 
 /// Errors from building or loading a catalog.
@@ -305,6 +312,15 @@ pub enum CatalogError {
     /// The JSON is valid but not in the models.dev shape.
     #[error("catalog JSON has the wrong shape: {}", Escaped::line(.0))]
     Shape(String),
+
+    /// One provider entry could not be read.
+    #[error("provider {} is invalid", Escaped::line(provider))]
+    InvalidProvider {
+        /// The provider key.
+        provider: ProviderId,
+        /// What was wrong with the entry.
+        source: Escaped<serde_json::Error>,
+    },
 
     /// One model entry could not be read.
     #[error(
@@ -350,14 +366,24 @@ pub enum CatalogError {
         alias: String,
     },
 
-    /// An override file could not be read.
-    #[error("cannot read catalog overrides from {}", Escaped::line(path.display()))]
-    Io {
-        /// The file.
-        path: PathBuf,
-        /// The I/O error.
-        source: std::io::Error,
+    /// An override gives a model limits that no session can use.
+    #[error(
+        "the token limits of model {}/{} are not usable: each limit must be at least 1, and the \
+         output limit cannot exceed the context window",
+        Escaped::line(provider),
+        Escaped::line(model)
+    )]
+    UnusableLimits {
+        /// The provider.
+        provider: ProviderId,
+        /// The model.
+        model: ModelId,
     },
+
+    /// An override file could not be read. The caller knows the path and says
+    /// it where that is safe: a client of `verona serve` can get this message.
+    #[error("the override file cannot be read")]
+    Io(#[source] std::io::Error),
 }
 
 impl From<serde_json::Error> for CatalogError {
@@ -830,14 +856,13 @@ mod tests {
             format!("alias x of p/{SHOWN} is already taken")
         );
 
-        let io = CatalogError::Io {
-            path: NAME.into(),
-            source: std::io::ErrorKind::NotFound.into(),
+        let unusable = CatalogError::UnusableLimits {
+            provider: NAME.into(),
+            model: NAME.into(),
         };
-        assert_eq!(
-            io.to_string(),
-            format!("cannot read catalog overrides from {SHOWN}")
-        );
+        assert!(unusable.to_string().starts_with(&format!(
+            "the token limits of model {SHOWN}/{SHOWN} are not usable"
+        )));
     }
 
     #[test]

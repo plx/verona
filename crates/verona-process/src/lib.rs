@@ -14,8 +14,8 @@
 //!   when the spawned child is dropped. [`Leader`] chooses between a session
 //!   and a process group on Unix.
 //! - [`terminate`] stops a spawned tree, with an optional grace period after
-//!   `SIGTERM`, and [`main_process`] reaches the program that was started
-//!   under the wrappers, to wait on it alone.
+//!   `SIGTERM`, and [`main_process_exited`] waits for the program that was
+//!   started, and for it alone, without reaping it.
 //! - [`run`] runs a [`std::process::Command`] to completion or a timeout on
 //!   the calling thread, without an async runtime, and returns its output
 //!   once the tree is gone. [`stop_runs`] kills every command that `run` is
@@ -34,4 +34,4 @@ pub use blocking::{RunError, run};
 #[doc(no_inline)]
 pub use process_wrap::tokio::{ChildWrapper, CommandWrap};
 pub use running::stop_runs;
-pub use tree::{Leader, main_process, terminate, wrap};
+pub use tree::{Leader, main_process_exited, terminate, wrap};

@@ -393,7 +393,15 @@ Given and resolved paths are `PathBuf` or `&Path`.
   was written with and is not canonical. A setting that holds it, such as a
   manifest in `permissions.skill_grants`, refuses a relative path where the
   setting is read. An entry of `instructions.external_imports` holds it too,
-  or a path that starts with `~/`.
+  or a path that starts with `~/`. The `cwd` of a client's `start_session` is
+  one too.
+- **Recorded working directory**: the directory that a session's journal says
+  it works in, a `RecordedWorkingDirectory`
+  (`crates/verona-model/src/session.rs`). A new one is made from an
+  `AbsolutePath`. An old session, or one from another operating system, can
+  hold any text, and the text is kept. Code that uses the directory takes it
+  from `SessionInfo::working_directory`, which has none for such a text.
+  The session catalog and `verona sessions` show the text.
 - **Normalized path**: a path whose `.` and `..` components were removed
   from its spelling, without touching the file system. Building a
   `NormalizedPath` (`crates/verona-types/src/path.rs`) does it, for `Roots`
@@ -434,7 +442,8 @@ Given and resolved paths are `PathBuf` or `&Path`.
   that a file checkpoint stores: plain names only, and no `.git` component in
   any letter case. A stored snapshot is checked the same way when it is read.
 - **Config root and working directory**: the config root is the enclosing git
-  root, or the working directory when there is none. It is a `ConfigRoot`
+  root, or the working directory when there is none. A failed search for the
+  root is an error and not a missing repository. It is a `ConfigRoot`
   (`crates/verona-types/src/path.rs`), and only
   `verona_instructions::config_root` makes one. Project configuration,
   commands, hooks and workspace trust are read from the config root, not the
@@ -1102,6 +1111,7 @@ by line, so every row keeps this format:
 | Walk over the symbolic links in a path | `LinkWalk` | `crates/verona-types/src/links.rs` |  |  |  |
 | One path that resolving a path passes through | `Hop` | `crates/verona-types/src/links.rs` |  |  |  |
 | Absolute path, as it was written | `AbsolutePath` | `crates/verona-types/src/path.rs` |  | the path itself |  |
+| Working directory that a session's journal holds | `RecordedWorkingDirectory` | `crates/verona-model/src/session.rs` |  | the path itself, or any text from an old session |  |
 | Config root, the directory that project settings are read from | `ConfigRoot` | `crates/verona-types/src/path.rs` |  | in memory only |  |
 | Lexically normalized path | `NormalizedPath` | `crates/verona-types/src/path.rs` |  |  |  |
 | Markdown file split into YAML front matter and body | `FrontMatter` | `crates/verona-types/src/front_matter.rs` |  |  |  |
