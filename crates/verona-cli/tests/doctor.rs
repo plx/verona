@@ -163,7 +163,11 @@ fn a_proxy_address_that_cannot_be_read_is_a_failed_check_without_the_value() {
         command
     };
     // An address that can be read adds no check.
-    for proxy in ["", "http://user:synthetic-password@127.0.0.1:1"] {
+    for proxy in [
+        "",
+        "http://user:synthetic-password@127.0.0.1:1",
+        "socks5h://user:synthetic-password@127.0.0.1:1",
+    ] {
         let checks = report(&mut doctor(proxy), 0);
         assert!(checks.iter().all(|check| check["name"] != "proxy"));
     }

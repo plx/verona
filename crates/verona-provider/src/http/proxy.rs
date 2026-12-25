@@ -20,6 +20,7 @@ use std::env::VarError;
 use std::error::Error;
 
 use http::Uri;
+use http::uri::Authority;
 use hyper_util::client::proxy::matcher::Matcher;
 use tower::filter::FilterLayer;
 
@@ -117,13 +118,25 @@ fn check(
     }
 }
 
-/// Whether the matcher gets a proxy from `value`.
+/// Whether the matcher gets the proxy that `value` names.
+///
+/// A password must have `@`, `/`, `?` and `#` percent-encoded. If one stands
+/// there as it is, the matcher takes a part of the password into the proxy's
+/// address (#1504). Then `reqwest` would write that part to the log, and
+/// could look for it as a host. So the address that the matcher found must be
+/// the whole one after the last `@`.
 fn is_readable(value: &str) -> bool {
-    Matcher::builder()
-        .http(value)
-        .build()
-        .intercept(&Uri::from_static("http://localhost/"))
-        .is_some()
+    let matcher = Matcher::builder().http(value).build();
+    let Some(proxy) = matcher.intercept(&Uri::from_static("http://localhost/")) else {
+        return false;
+    };
+    let Some((_, address)) = value.rsplit_once('@') else {
+        return true;
+    };
+    let found = proxy.uri().authority().map_or("", Authority::as_str);
+    address
+        .strip_prefix(found)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
 }
 
 /// A connector layer that refuses every connection with `error`, before it
@@ -179,20 +192,39 @@ mod tests {
             "/proxy.example",
             "*",
             " ",
+            // A password with a character that must be percent-encoded.
+            "http://user:synthetic@password@proxy.example:3128",
+            "http://user:synthetic/password@proxy.example:3128",
+            "http://user:synthetic?password@proxy.example:3128",
+            "http://user:synthetic#password@proxy.example:3128",
+            "http://user:1/synthetic@proxy.example:3128",
+            "http://proxy/synthetic@proxy.example:3128",
+            "socks5h://user:synthetic@password@proxy.example:1080",
         ] {
             assert_eq!(refused(&[("HTTPS_PROXY", value)]), ["HTTPS_PROXY"]);
         }
-        for value in [
+        for (case, value) in [
             "",
             GOOD,
             "https://proxy.example",
             "proxy.example",
             "proxy.example:3128",
-            "socks5h://proxy.example",
+            "http://user:synthetic%40password@proxy.example/path?query",
+            "http://user@proxy.example",
+            "socks4://proxy.example:1080",
+            "socks4a://proxy.example:1080",
+            "socks5://proxy.example:1080",
+            "socks5h://user:synthetic-password@proxy.example:1080",
             "HTTP://proxy.example/path",
             "http://[::1]:3128",
-        ] {
-            assert!(refused(&[("HTTPS_PROXY", value)]).is_empty(), "{value:?}");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // The number of the case stands for the value, which no failure
+            // shows.
+            let refused = refused(&[("HTTPS_PROXY", value)]);
+            assert!(refused.is_empty(), "case {case}");
         }
     }
 
