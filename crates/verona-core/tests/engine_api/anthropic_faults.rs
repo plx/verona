@@ -42,11 +42,6 @@
 //! compaction, hosted search, thinking blocks, parallel tool calls, real
 //! subprocesses, other providers and the live API.
 
-#![expect(
-    clippy::future_not_send,
-    reason = "each case runs in one task, which owns the clock's `Cell`"
-)]
-
 #[path = "anthropic_faults/case.rs"]
 mod case;
 #[path = "anthropic_faults/checks.rs"]
