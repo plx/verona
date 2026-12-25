@@ -70,8 +70,8 @@ pub struct InspectedServer {
     pub enabled: Result<bool, Box<InvalidServer>>,
 }
 
-/// An `mcp.servers` entry with neither a `command` nor a `url`, for which
-/// nothing in use declares a server. The message names no value.
+/// An `mcp.servers` entry with only flags or filters, for which nothing in use
+/// declares a server. The message names no value.
 ///
 /// It can belong to a server of another project, so it stops no session. A
 /// person can also have forgotten the `command` or `url`, so diagnostics show it.
@@ -1748,6 +1748,14 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 }
             }
         }
+        // No server can have this name, so the entry can never apply.
+        let user = "mcp.servers.'my lab'.enabled=false";
+        let lab = Lab::new([user, "", "", ""], false);
+        let error = chain(&lab.discover().unwrap_err());
+        assert!(error.contains("a namespace may contain only"), "{error}");
+        let inspection = lab.inspect();
+        assert!(inspection.servers["my lab"].enabled.is_err());
+        assert!(inspection.unmatched.is_empty());
     }
 
     #[test]

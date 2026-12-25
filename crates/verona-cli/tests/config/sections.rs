@@ -639,8 +639,10 @@ fn each_command_rejects_a_claude_file_that_no_session_can_start_with() {
 /// An entry with only filters or flags can belong to a server of another
 /// project. It stops no session, and `config validate` and `doctor` say so if
 /// no server has its name (#1512).
-#[test]
-fn an_mcp_entry_without_a_server_stops_no_session_and_is_reported() {
+#[tokio::test]
+async fn an_mcp_entry_without_a_server_stops_no_session_and_is_reported() {
+    // It rejects each request, and `run` does not repeat a rejected one.
+    let models = MockServer::start().await;
     let project = Project::new();
     let marker = project.root.join("started");
     let touch = serde_json::json!({"mcpServers":{"lab":{"command":"touch","args":[marker]}}});
@@ -665,12 +667,16 @@ fn an_mcp_entry_without_a_server_stops_no_session_and_is_reported() {
             let case = format!("{entry}, .mcp.json: {manifest}, turned off: {turned_off}");
 
             let warnings = validate(&project, MCP.name, true)["warnings"].take();
-            let mut run = with_models(project.command("run"), "http://127.0.0.1:1");
-            let output = run.arg("Go").stdin(std::process::Stdio::null()).output();
-            let stderr = String::from_utf8(output.unwrap().stderr).unwrap();
-            // Nothing listens there, so a session that starts ends at its request.
-            assert!(stderr.contains("network error"), "{case}: {stderr}");
-            let mut doctor = with_models(project.command("doctor"), "http://127.0.0.1:1");
+            let mut run = with_models(project.command("run"), &models.uri());
+            run.arg("Go").stdin(std::process::Stdio::null());
+            let output = tokio::process::Command::from(run).output().await.unwrap();
+            let output = format!("{output:?}");
+            assert!(!output.contains("private-sentinel"), "{case}: {output}");
+            // Only a session that starts sends a request.
+            let requests = models.received_requests().await.unwrap().len();
+            assert_eq!(requests, 1, "{case}: {output}");
+            models.reset().await;
+            let mut doctor = with_models(project.command("doctor"), &models.uri());
             let checks = json(&mut doctor, &case, true)["checks"].take();
             let mut checks = checks.as_array().unwrap().iter();
             let check = checks.find(|check| check["name"] == "server.lab").unwrap();
