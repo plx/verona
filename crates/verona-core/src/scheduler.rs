@@ -731,10 +731,10 @@ impl AgentLoop {
         reports: Vec<verona_lsp::diagnostics::Report>,
     ) -> Result<(), LoopError> {
         for report in reports {
+            let text = report.text(&self.display_path(&report.path));
             let notice =
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
-                    report: Redact::redact(self.scheduler.secrets.as_ref(), &report.text())
-                        .into_owned(),
+                    report: Redact::redact(self.scheduler.secrets.as_ref(), &text).into_owned(),
                 })
                 .map_err(ScheduleError::DiagnosticNotice)?;
             self.session.queue_input(&notice)?;
@@ -1124,6 +1124,14 @@ impl AgentLoop {
         self.setup.environment.as_ref()?.downcast_ref()
     }
 
+    /// `path` as the tools show it to the model.
+    fn display_path(&self, path: &Path) -> String {
+        self.shared_environment().map_or_else(
+            || path.display().to_string(),
+            |env| env.roots().display(path),
+        )
+    }
+
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
         if let Some(paths) = &self.scheduler.paths {
             return Ok(Some(paths.clone()));
@@ -1491,8 +1499,12 @@ impl AgentLoop {
             && let Some(target) = target.filter(|t| t.readable())
             && let Some(feedback) = &self.scheduler.diagnostics
         {
-            return context
-                .with_environment(feedback.access(self.session.id(), target.path.clone()));
+            let shown = self.display_path(&target.path);
+            return context.with_environment(feedback.access(
+                self.session.id(),
+                target.path.clone(),
+                shown,
+            ));
         }
         if name == verona_exec::shell_tool::SHELL_TOOL_NAME
             && self.scheduler.shell_sandbox.is_some()
@@ -2278,12 +2290,13 @@ fn check_argument_path(
         || Ok(PathBuf::from(path)),
         |env| {
             env.resolve(Path::new(path))
-                .map_err(|e| Refusal::environment(&e))
+                .map_err(|e| Refusal::environment(e, env.roots()))
         },
     )?;
-    let checked = paths
-        .check(&target, access)
-        .map_err(|e| Refusal::path(&e))?;
+    let checked = paths.check(&target, access).map_err(|violation| {
+        let roots = env.map(|env| env.roots());
+        Refusal::path(violation, &target, access, paths, roots)
+    })?;
     require_utf8(field, &checked)?;
     *args = with_path(args, field, checked.canonical());
     Ok(Some(checked))

@@ -602,6 +602,28 @@ impl PathPolicy {
         self.check_followed(followed, access)
     }
 
+    /// The violation for the first protected name that `path` has on the way,
+    /// the path as given first, or `None` when no name is protected.
+    ///
+    /// This is for a caller that words a refusal by [`check`](Self::check) for
+    /// someone who may not learn what is behind a protected name. `check`
+    /// looks at the end of the path first, so its answer for a protected link
+    /// depends on where that link leads. This one is the same whether the
+    /// first protected name is a file, a link or missing. `None` authorizes
+    /// nothing.
+    #[must_use]
+    pub fn first_protected(&self, path: &Path, access: Access) -> Option<PathViolation> {
+        let path = self.workspace.join(path);
+        // `check` returns the error of a path that cannot be followed to its
+        // end. The names up to there count here.
+        let (walk, _) = walk_links(&path, self.root_of(&path).map(|(root, _)| root));
+        let hops = walk.finish().hops;
+        hops.iter()
+            .filter(|hop| hop.kind != HopKind::Final)
+            .flat_map(Hop::names)
+            .find_map(|name| self.check_protection(&name, access).err())
+    }
+
     /// Follows `path`, an absolute path, from below the root that holds it.
     fn follow(&self, path: &Path) -> Result<Followed, PathViolation> {
         follow(path, self.root_of(path).map(|(root, _)| root))
@@ -815,8 +837,9 @@ fn stored_name(link: &Path) -> Result<PathBuf, PathViolation> {
     Ok(parent.join(name))
 }
 
-/// Follows `path`, an absolute path, from below `root` when that holds it.
-fn follow(path: &Path, root: Option<&Path>) -> Result<Followed, PathViolation> {
+/// Walks the symlinks in `path`, an absolute path, from below `root` when that
+/// holds it. Returns the walk up to where it ended, and why it could not go on.
+fn walk_links(path: &Path, root: Option<&Path>) -> (LinkWalk, Result<(), PathViolation>) {
     let unresolvable = |source| PathViolation::Unresolvable {
         path: path.to_path_buf(),
         source,
@@ -831,20 +854,32 @@ fn follow(path: &Path, root: Option<&Path>) -> Result<Followed, PathViolation> {
             // No directory to leave. Any other name below a file fails when
             // the walk asks about it.
             Ok((None, false)) if walk.rest().starts_with("..") => {
-                return Err(unresolvable(io::ErrorKind::NotADirectory.into()));
+                let source = io::ErrorKind::NotADirectory.into();
+                return (walk, Err(unresolvable(source)));
             }
             Ok((target, _)) => {
-                walk.found(target)
-                    .map_err(|TooManyLinks| PathViolation::SymlinkLoop {
-                        path: path.to_path_buf(),
-                    })?;
+                if let Err(TooManyLinks) = walk.found(target) {
+                    let path = path.to_path_buf();
+                    return (walk, Err(PathViolation::SymlinkLoop { path }));
+                }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => break,
             // The entry may be a link, and what it leads to is unknown. The
             // access would fail anyway.
-            Err(err) => return Err(unresolvable(err)),
+            Err(err) => return (walk, Err(unresolvable(err))),
         }
     }
+    (walk, Ok(()))
+}
+
+/// Follows `path`, an absolute path, from below `root` when that holds it.
+fn follow(path: &Path, root: Option<&Path>) -> Result<Followed, PathViolation> {
+    let (walk, followed) = walk_links(path, root);
+    followed?;
+    let unresolvable = |source| PathViolation::Unresolvable {
+        path: path.to_path_buf(),
+        source,
+    };
     let walked = walk.finish();
     // No link is left to follow. This gives a name its stored letter case on
     // a file system that ignores case.
@@ -1405,6 +1440,44 @@ mod tests {
                     ws.join("a/b"),
                 ]
             );
+        }
+
+        #[test]
+        fn the_first_protected_name_does_not_depend_on_what_is_behind_it() {
+            let (_tmp, ws, outside) = fixture();
+            let policy = policy(&ws);
+            symlink("server.key", ws.join("door")).expect("symlink");
+            fs::write(ws.join("other.pem"), "").expect("write");
+            let protected = |path: &str| {
+                let found = policy.first_protected(Path::new(path), Access::Read);
+                found.map(|violation| match violation {
+                    PathViolation::Protected { path, pattern, .. } => (path, pattern),
+                    other => panic!("{other}"),
+                })
+            };
+            let expected = Some((ws.join("server.key"), "**/*.key".to_owned()));
+            let key = ws.join("server.key");
+            for target in [
+                None,
+                Some(outside.join("secret.txt")),
+                Some(ws.join("other.pem")),
+                Some(ws.join("src/main.rs")),
+                Some(ws.join("src/main.rs/below")),
+                Some(key.clone()),
+            ] {
+                if let Some(target) = &target {
+                    symlink(target, &key).expect("symlink");
+                }
+                assert_eq!(protected("server.key"), expected, "{target:?}");
+                assert_eq!(protected("src/../server.key"), expected, "{target:?}");
+                assert_eq!(protected("door"), expected, "{target:?}");
+                if target.is_some() {
+                    fs::remove_file(&key).expect("remove");
+                }
+            }
+            assert_eq!(protected("src/main.rs"), None);
+            // Git internals are readable.
+            assert_eq!(protected(".git/config"), None);
         }
 
         /// A root may be reached through links of its own, as `/var` is on

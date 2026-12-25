@@ -1,0 +1,321 @@
+//! What the model reads when a path is refused before its tool runs: the path
+//! as the tools show it, and not what a link on the way leads to (#1508).
+
+use std::os::unix::fs::symlink;
+
+use super::hidden::tools;
+use super::*;
+
+/// A workspace next to a directory outside it. `vault/` is hidden.
+struct Workspace {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    outside: PathBuf,
+    agent: AgentLoop,
+}
+
+impl Workspace {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // The policy names canonical paths, which on macOS are under
+        // /private/var rather than the /var the temporary directory names.
+        let base = dir.path().canonicalize().unwrap();
+        let (root, outside) = (base.join("root"), base.join("outside"));
+        for path in [root.join("vault"), root.join("docs"), outside.clone()] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        for path in [
+            root.join("plain.txt"),
+            root.join("docs/real.key"),
+            outside.join("secret.txt"),
+        ] {
+            std::fs::write(path, "marker\n").unwrap();
+        }
+        std::fs::write(root.join(".veronaignore"), "vault/\n").unwrap();
+        let environment: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
+        let agent = agent(
+            Script::new(),
+            tools(&root, &PathVisibility::default()),
+            Some(EnvironmentHandle::new(environment)),
+        );
+        Self {
+            dir,
+            root,
+            outside,
+            agent,
+        }
+    }
+
+    /// What the model reads for a call to `tool` on `path`, and what is
+    /// recorded, or `None` when the scheduler lets the call through.
+    async fn refusal(&self, tool: &str, path: &str) -> Option<(String, String)> {
+        let arguments = match tool {
+            "apply_patch" => json!({"patch": format!(
+                "*** Begin Patch\n*** Add File: {path}\n+new\n*** End Patch"
+            )}),
+            "shell" => json!({"command": "pwd", "cwd": path}),
+            _ => json!({"path": path}),
+        };
+        self.refusal_of(tool, arguments).await
+    }
+
+    async fn refusal_of(&self, tool: &str, arguments: Value) -> Option<(String, String)> {
+        let env = self.agent.shared_environment();
+        let paths = self.agent.tool_paths().unwrap().unwrap();
+        let checked = self
+            .agent
+            .checked_arguments(
+                &tool_info(&self.agent.setup.tools, tool, env),
+                &ToolCallBlock::new("call", tool, arguments),
+                &Matcher::new(&RuleSet::new(), PathBases::default()).unwrap(),
+                Some(&paths),
+                env,
+                PermissionMode::Default,
+            )
+            .await;
+        let refusal = checked.denied?;
+        Some((refusal.message(tool), refusal.reason().to_owned()))
+    }
+
+    async fn message(&self, tool: &str, path: &str) -> String {
+        let refusal = self.refusal(tool, path).await;
+        refusal.unwrap_or_else(|| panic!("{tool} {path}")).0
+    }
+}
+
+const PROTECTED: &str = "it matches protected pattern";
+const LEADS_TO_PROTECTED: &str =
+    "it follows a symbolic link to a path that matches protected pattern";
+
+#[tokio::test]
+async fn the_model_reads_the_display_path_and_the_record_keeps_the_whole_one() {
+    let ws = Workspace::new();
+    let (root, outside) = (ws.root.display(), ws.outside.display());
+    symlink(&ws.outside, ws.root.join("out")).unwrap();
+    symlink("docs/real.key", ws.root.join("door")).unwrap();
+    symlink("loop", ws.root.join("loop")).unwrap();
+    let not_a_directory = std::io::Error::from_raw_os_error(20);
+    let above = ws.dir.path().canonicalize().unwrap();
+    let above = above.display();
+    for (tool, path, text, reason) in [
+        // The path that the call names.
+        (
+            "read",
+            "docs/../.env",
+            format!("Permission denied for read: read access to .env is refused: {PROTECTED} \"**/.env\""),
+            format!("read access to {root}/.env is refused: {PROTECTED} \"**/.env\""),
+        ),
+        (
+            "write",
+            ".git/config",
+            format!("Permission denied for write: write access to .git/config is refused: {PROTECTED} \"**/.git/**\""),
+            format!("write access to {root}/.git/config is refused: {PROTECTED} \"**/.git/**\""),
+        ),
+        (
+            "apply_patch",
+            "./docs/new.key",
+            format!("Permission denied for apply_patch: write access to docs/new.key is refused: {PROTECTED} \"**/*.key\""),
+            format!("write access to {root}/docs/new.key is refused: {PROTECTED} \"**/*.key\""),
+        ),
+        (
+            "read",
+            "plain.txt/x",
+            format!("read was not run: cannot resolve plain.txt/x: {not_a_directory}"),
+            format!("cannot resolve {root}/plain.txt/x: {not_a_directory}"),
+        ),
+        (
+            "read",
+            "loop",
+            "read was not run: loop has too many levels of symbolic links".to_owned(),
+            format!("{root}/loop has too many levels of symbolic links"),
+        ),
+        // A path outside the roots has no shorter name.
+        (
+            "read",
+            "../x.txt",
+            format!("Permission denied for read: `{above}/x.txt` is outside the environment's roots"),
+            format!("`{above}/x.txt` is outside the environment's roots"),
+        ),
+        (
+            "apply_patch",
+            "../x.txt",
+            format!("Permission denied for apply_patch: `{above}/x.txt` is outside the environment's roots"),
+            format!("`{above}/x.txt` is outside the environment's roots"),
+        ),
+        (
+            "read",
+            "",
+            "read was not run: invalid path ``: the path is empty".to_owned(),
+            "invalid path ``: the path is empty".to_owned(),
+        ),
+        // Where a link leads is not in the call, so only the record has it.
+        (
+            "read",
+            "out/secret.txt",
+            "Permission denied for read: out/secret.txt follows a symbolic link that leads outside the workspace".to_owned(),
+            format!("{outside}/secret.txt is outside the workspace"),
+        ),
+        (
+            "shell",
+            "out",
+            "Permission denied for shell: out follows a symbolic link that leads outside the workspace".to_owned(),
+            format!("{outside} is outside the workspace"),
+        ),
+        (
+            "apply_patch",
+            "out/new.txt",
+            "Permission denied for apply_patch: out/new.txt follows a symbolic link that leads outside the workspace".to_owned(),
+            format!("{outside}/new.txt is outside the workspace"),
+        ),
+        (
+            "write",
+            "door",
+            format!("Permission denied for write: write access to door is refused: {LEADS_TO_PROTECTED} \"**/*.key\""),
+            format!("write access to {root}/docs/real.key is refused: {PROTECTED} \"**/*.key\""),
+        ),
+    ] {
+        assert_eq!(
+            ws.refusal(tool, path).await,
+            Some((text, reason)),
+            "{tool} {path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_read_only_root_is_named_in_full_only_when_the_call_names_a_path_in_it() {
+    let mut ws = Workspace::new();
+    let outside = ws.outside.display().to_string();
+    symlink(&ws.outside, ws.root.join("out")).unwrap();
+    let environment = LocalEnvironment::new(&ws.root)
+        .unwrap()
+        .with_additional_root(&ws.outside)
+        .unwrap();
+    let environment: SharedEnvironment = Arc::new(environment);
+    ws.agent.setup.environment = Some(EnvironmentHandle::new(environment));
+    let paths = PathPolicy::builder(&ws.root)
+        .allow_root(&ws.outside, RootAccess::ReadOnly)
+        .build();
+    ws.agent.scheduler.paths = Some(Arc::new(paths.unwrap()));
+    let reason = format!("{outside}/new.txt is in a read-only root ({outside})");
+    assert_eq!(
+        ws.refusal("write", &format!("{outside}/new.txt")).await,
+        Some((
+            format!("Permission denied for write: {reason}"),
+            reason.clone()
+        ))
+    );
+    let text = "Permission denied for write: out/new.txt follows a symbolic link that leads \
+                into a read-only root";
+    assert_eq!(
+        ws.refusal("write", "out/new.txt").await,
+        Some((text.to_owned(), reason))
+    );
+}
+
+/// What can be at a path, for a test that the answer is always the same.
+fn put(ws: &Workspace, path: &Path, what: &str) {
+    match what {
+        "nothing" => {}
+        "file" => std::fs::write(path, "marker\n").unwrap(),
+        "link to a file" => symlink(ws.root.join("plain.txt"), path).unwrap(),
+        "link to nothing" => symlink(ws.root.join("missing"), path).unwrap(),
+        "link outside" => symlink(ws.outside.join("secret.txt"), path).unwrap(),
+        "link to a protected file" => symlink(ws.root.join("docs/real.key"), path).unwrap(),
+        "link to itself" => symlink(path, path).unwrap(),
+        "link below a file" => symlink(ws.root.join("plain.txt/x"), path).unwrap(),
+        other => panic!("{other}"),
+    }
+}
+
+/// The path policy looks before the filter does, and what it finds behind a
+/// hidden or protected name would show that something is there.
+#[tokio::test]
+async fn a_refusal_does_not_say_whether_a_hidden_or_protected_file_exists() {
+    for (place, asked, expected) in [
+        (
+            "vault/x",
+            "vault/x",
+            "`vault/x` is excluded by a .veronaignore file",
+        ),
+        (
+            ".env",
+            ".env",
+            "access to .env is refused: it matches protected pattern \"**/.env\"",
+        ),
+        // Both hidden and protected.
+        (
+            "vault/.env",
+            "vault/.env",
+            "access to vault/.env is refused: it matches protected pattern \"**/.env\"",
+        ),
+        // A link that the model may see leads there.
+        (
+            ".env",
+            "door",
+            "access to door is refused: it follows a symbolic link to a path that matches protected pattern \"**/.env\"",
+        ),
+    ] {
+        for tool in ["read", "write", "apply_patch"] {
+            let mut first: Option<String> = None;
+            for what in [
+                "nothing",
+                "file",
+                "link to a file",
+                "link to nothing",
+                "link outside",
+                "link to a protected file",
+                "link below a file",
+                "link to itself",
+            ] {
+                // The filter cannot follow a loop, so it calls any path that
+                // leads into one a loop. A protected name needs no filter.
+                if what == "link to itself" && ["vault/x", "door"].contains(&asked) {
+                    continue;
+                }
+                let ws = Workspace::new();
+                put(&ws, &ws.root.join(place), what);
+                if asked != place {
+                    symlink(place, ws.root.join(asked)).unwrap();
+                }
+                let text = ws.message(tool, asked).await;
+                assert!(text.starts_with("Permission denied for "), "{text}");
+                assert!(text.contains(expected), "{tool} {asked}, {what}: {text}");
+                let first = first.get_or_insert_with(|| text.clone());
+                assert_eq!(*first, text, "{tool} {asked}, {what}");
+            }
+        }
+    }
+}
+
+/// Below a hidden file there can be nothing, which must not show either.
+#[tokio::test]
+async fn a_path_below_a_hidden_file_reads_as_one_below_nothing() {
+    let ws = Workspace::new();
+    put(&ws, &ws.root.join("vault/x"), "file");
+    for tool in ["read", "write", "apply_patch"] {
+        let below_a_file = ws.message(tool, "vault/x/y").await;
+        let below_nothing = ws.message(tool, "vault/z/y").await;
+        assert_eq!(below_a_file, below_nothing.replace("vault/z", "vault/x"));
+    }
+}
+
+/// A patch is refused for the first path that the policy refuses, and the
+/// model reads what it would with nothing there.
+#[tokio::test]
+async fn a_patch_with_a_hidden_link_reads_as_one_without() {
+    let body =
+        "*** Begin Patch\n*** Add File: vault/a\n+a\n*** Add File: vault/x\n+x\n*** End Patch";
+    let mut texts = Vec::new();
+    for what in ["nothing", "link outside"] {
+        let ws = Workspace::new();
+        put(&ws, &ws.root.join("vault/x"), what);
+        let refusal = ws.refusal_of("apply_patch", json!({"patch": body})).await;
+        texts.push(refusal.unwrap().0);
+    }
+    assert!(
+        texts[0].contains("`vault/a` is excluded by a .veronaignore file"),
+        "{texts:?}"
+    );
+    assert_eq!(texts[0], texts[1]);
+}

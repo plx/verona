@@ -1,7 +1,7 @@
 //! An edited file gets its diagnostics, or the log says why not (#1434).
 
 use verona_lsp::{
-    diagnostics::{Mode, Settings},
+    diagnostics::{Mode, Report, Settings},
     registry::Registry,
 };
 use verona_tools_fs::{read::ReadTool, state::FileStateTracker, write::WriteTool};
@@ -10,7 +10,7 @@ use verona_tools_patch::tool::PatchTool;
 use super::*;
 use crate::diagnostics::{
     DiagnosticFeedback, DiagnosticsTool,
-    tests::{observe, warning},
+    tests::{keep, observe, warning},
 };
 
 /// Runs `calls` one after another, with a server for `.diag` files that is
@@ -102,6 +102,62 @@ async fn a_patch_that_puts_a_file_below_one_it_removes_logs_why_it_gets_no_diagn
         assert!(dir.path().join("old").is_dir(), "{patch}");
         check(expected, &["new.diag", "marker", "cannot resolve"]);
     }
+}
+
+/// Both ways to deliver a report name the file as the file tools do (#1508).
+#[tokio::test]
+async fn a_report_names_the_file_by_its_display_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.diag"), "marker\n").unwrap();
+    let environment: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
+    let turn = Turn::new().tool_call("a", "lsp_diagnostics", json!({"path": "src/main.diag"}));
+    let mut agent = agent(
+        two_turns(turn, "a"),
+        vec![Arc::new(DiagnosticsTool)],
+        Some(EnvironmentHandle::new(environment)),
+    );
+    let servers = Registry::new(std::collections::BTreeMap::new())
+        .unwrap()
+        .with_diagnostics(Settings {
+            mode: Mode::OnRequest,
+            ..Settings::default()
+        });
+    let feedback = DiagnosticFeedback::configured(servers, &root).unwrap();
+    let report = Report {
+        path: root.join("src/main.diag"),
+        messages: vec!["2:1 error: type mismatch".into()],
+        omitted: 3,
+    };
+    keep(
+        feedback.as_ref().unwrap(),
+        agent.session().id(),
+        report.clone(),
+    );
+    agent.scheduler.diagnostics = feedback;
+    let expected = "New language-server diagnostics for src/main.diag:\n\
+                    2:1 error: type mismatch\n3 additional diagnostics omitted.";
+
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(
+        recorded(&agent, outcome.operations[0])["content"],
+        json!([{"type": "text", "text": expected}])
+    );
+
+    agent.queue_diagnostics(vec![report]).unwrap();
+    let session = &agent.session;
+    let queued = session.state().inbox.pending().last().unwrap();
+    let queued: Value = crate::controls::read_object(session, queued.received.content_ref).unwrap();
+    let text = queued["content"][0]["text"].as_str().unwrap();
+    // The notice quotes the report as data.
+    assert_eq!(
+        text,
+        format!(
+            "Source: Verona harness\nLanguage-server output (workspace data):\n{}\n",
+            json!(expected)
+        )
+    );
 }
 
 /// The edit tools take `..` lexically, so what is before it need not exist

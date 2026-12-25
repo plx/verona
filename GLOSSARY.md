@@ -437,7 +437,9 @@ Given and resolved paths are `PathBuf` or `&Path`.
   (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
   relative to it with `/` separators, the root itself as `.`, and any other
   path absolute. Every tool that names a workspace path uses it, and
-  `EnvError::describe` uses it for the paths in an error. A message may instead
+  `EnvError::describe` uses it for the paths in an error. The model reads it in
+  a refusal too, while the record of the refusal keeps the absolute path
+  (`crates/verona-core/src/scheduler/refusal.rs`). A message may instead
   repeat a path as the model wrote it.
 - **Checkpoint path**: `CheckpointPath`
   (`crates/verona-checkpoint/src/snapshot.rs`), a workspace-relative path
