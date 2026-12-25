@@ -161,7 +161,7 @@ Doctor also reads each setting that a session reads when it starts. A setting th
   Run verona config validate for the reason, then correct the setting.
 ```
 
-One report has a check for each such setting. If one section has several invalid values, its check names only the first. With an invalid `[instructions]` setting, doctor cannot check the instruction files, the agent files and the MCP servers, so correct that one first.
+One report covers all sections. A check stops at the first invalid value that it finds, so correct that one and run doctor again. `[roles]` and `[providers]` share one check. The check for an MCP server names the server, not the key or the file. With an invalid `[instructions]` setting, doctor cannot check the instruction files, the agent files and the MCP servers, so correct that one first.
 
 `verona config validate` stops at the first invalid setting. It gives the reason, which can quote the value. It also checks `checkpoints.ignore_files` and the parts of `[decision]` that a session does not need when it starts. Doctor does not report those.
 
