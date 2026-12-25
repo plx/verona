@@ -1481,6 +1481,8 @@ mod bundle;
 mod command_order;
 #[path = "engine_api/commands.rs"]
 mod commands;
+#[path = "engine_api/cooldown.rs"]
+mod cooldown;
 #[path = "engine_api/proposals.rs"]
 mod proposals;
 #[path = "engine_api/scoped_skills.rs"]

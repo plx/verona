@@ -439,6 +439,11 @@ async fn only_the_client_of_a_child_without_a_key_gets_the_advice_of_the_host() 
         .await
         .expect("the error of the turn");
         assert_eq!(error.message, format!("{to_client}; restart the host"));
+        // Of two callers that wait for the turn, only the one that passes the
+        // error on to a client gets the advice (#1458).
+        let waited = handle.wait_idle().await.expect_err("failed turn");
+        assert_eq!(waited.message, to_client);
+        assert_eq!(handle.wait_idle_for_client().await, Err(error));
     }
     provider.assert_finished();
 }
