@@ -743,7 +743,7 @@ impl Engine {
         // the choice up in the current catalog, so give it the model's id in
         // the catalog that the parent runs on.
         for pin in reservation.initial.overrides.values_mut() {
-            use_model_id(&parent.inner.catalog, &pin.provider, &mut pin.model);
+            use_model_id(&parent.inner.catalog.0, &pin.provider, &mut pin.model);
         }
         self.offload(move |engine| engine.open_child_inner(&reservation))
             .await

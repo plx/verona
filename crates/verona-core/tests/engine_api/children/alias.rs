@@ -243,3 +243,21 @@ async fn a_data_policy_judges_the_model_that_a_child_inherits_by_its_id() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_debug_output_of_a_session_does_not_list_its_catalog() {
+    let f = Fixture::new();
+    let engine = engine(&f, &answers(0), catalog(FIRST), toml::Table::new());
+    let session = engine.open(start()).await.expect("start");
+    let debug = format!("{session:?}");
+    // The session's configuration names no model of this provider.
+    let google: Vec<_> = catalog(FIRST)
+        .models()
+        .filter(|model| model.provider.as_str() == "google")
+        .map(|model| model.id.to_string())
+        .collect();
+    assert_ne!(google, [""; 0]);
+    for model in google {
+        assert!(!debug.contains(&model), "{model} in {debug}");
+    }
+}

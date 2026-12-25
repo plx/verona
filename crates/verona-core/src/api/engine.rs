@@ -836,7 +836,7 @@ impl Engine {
                 .and_then(|h| h.downcast_ref::<Arc<dyn Environment>>())
                 .cloned(),
             questions: agent.questions.clone(),
-            catalog: Arc::clone(&agent.providers.catalog),
+            catalog: SessionCatalog(Arc::clone(&agent.providers.catalog)),
             writer: tokio::sync::Mutex::new(Some(agent)),
             reader,
             approvals,
@@ -939,6 +939,20 @@ fn an_inherited_descriptor_cannot_delay_or_release_the_next_writer() {
     store.try_session_writer(id).unwrap();
 }
 
+/// The catalog that a session recorded, which never changes. A session from
+/// before sessions recorded a catalog uses the engine's.
+struct SessionCatalog(Arc<Catalog>);
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl std::fmt::Debug for SessionCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionCatalog")
+            .field("models", &self.0.len())
+            .field("snapshot_date", &self.0.snapshot_date())
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 struct Active {
     stopping: Arc<AtomicBool>,
@@ -950,9 +964,7 @@ struct Active {
     writer: tokio::sync::Mutex<Option<AgentLoop>>,
     approvals: Arc<Approvals>,
     questions: Arc<crate::questions::Broker>,
-    /// The catalog that the session recorded, which never changes. One from
-    /// before sessions recorded a catalog uses the engine's.
-    catalog: Arc<Catalog>,
+    catalog: SessionCatalog,
     phase: watch::Sender<RunState>,
     submissions: Arc<Submissions>,
     // The order in which commands from every client apply.
@@ -1205,7 +1217,7 @@ impl SessionHandle {
                 Incoming::user(content, self.inner.environment.as_ref()).await?,
             )),
             Command::SetControl { control, .. } => {
-                Action::Control(with_model_id(control, &self.inner.catalog))
+                Action::Control(with_model_id(control, &self.inner.catalog.0))
             }
             Command::Interrupt { .. } => return self.interrupt(command.id, place).await,
             Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
