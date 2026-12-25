@@ -121,6 +121,9 @@ hash. No credentials or network connection are needed.
 An unmatched reservation remains uncertain and consumes its budget.
 Rerunning the command resumes skipped or missing work. Completed failures
 are retained. Use a different trial to retry a terminal or uncertain result.
+If the command logs results but cannot write the report to standard output, it
+exits with code 1, and the error says that the results are in the log. Use
+`replay` to get the report.
 
 The report separates sampling regimes, strategies, representations and
 repeat numbers. Compare mistaken hypothetical autoallows with both

@@ -21,7 +21,7 @@ use verona_types::escape::Escaped;
 use crate::{
     Exit,
     args::{LoggingArgs, OutputFormat, PromptSource, RunArgs},
-    output::{Output, tell, write_json},
+    output::{Output, shown_after, tell, write_json},
     runtime::Interrupt,
 };
 mod client_error;
@@ -256,7 +256,7 @@ async fn drive(
                 result = &mut turn => return result,
                 event = stream.next() => {
                     let event = event.context("session stream closed before turn completion")??;
-                    render_event(&event,format,out,&mut shown)?;
+                    unless_shown(session, render_event(&event,format,out,&mut shown))?;
                 }
             }
         }
@@ -279,7 +279,7 @@ async fn drive(
     };
     drop(handle);
     while let Some(event) = stream.next().await {
-        render_event(&event?, format, out, &mut shown)?;
+        unless_shown(session, render_event(&event?, format, out, &mut shown))?;
     }
     let final_text = match shown.reply {
         Some(reply) => reader.offload(move |r| reply.visible_text(r)).await?,
@@ -302,6 +302,12 @@ async fn drive(
         show_error(&message);
     }
     Ok(exit)
+}
+
+/// Names the session in the error if the run could not write its output. The
+/// session has recorded the turn, or the part of it before an interruption.
+fn unless_shown(session: SessionId, shown: Result<()>) -> Result<()> {
+    shown_after(format_args!("saved session {session}"), "its output", shown)
 }
 
 fn show_error(message: &str) {
@@ -395,15 +401,13 @@ fn render_result(
     if require_structured && structured_output.is_none() {
         final_text.clear();
     }
-    match format {
+    let shown = match format {
         OutputFormat::Text if require_structured => {
-            if let Some(value) = structured_output {
-                write_json(out, &value)?;
-            }
+            structured_output.map_or(Ok(()), |value| write_json(out, &value))
         }
-        OutputFormat::Text if !final_text.is_empty() => {
-            out.write_original(final_text.as_bytes())?;
-        }
+        OutputFormat::Text if !final_text.is_empty() => out
+            .write_original(final_text.as_bytes())
+            .map_err(Into::into),
         OutputFormat::Json => {
             let mut result =
                 json!({"session":session,"status":status,"text":final_text,"error":error});
@@ -413,11 +417,11 @@ fn render_result(
             if let CommandResult::Valid(value) = command_result {
                 result["command_result"] = value;
             }
-            write_json(out, &result)?;
+            write_json(out, &result)
         }
-        OutputFormat::Text | OutputFormat::StreamJson => {}
-    }
-    out.flush()?;
+        OutputFormat::Text | OutputFormat::StreamJson => Ok(()),
+    };
+    unless_shown(session, shown.and_then(|()| Ok(out.flush()?)))?;
     Ok((exit, error))
 }
 
