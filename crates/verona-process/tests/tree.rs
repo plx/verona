@@ -131,7 +131,9 @@ async fn killing_a_tree_of_one_process_succeeds() {
 async fn killing_a_tree_that_has_ended_succeeds() {
     let dir = tempfile::tempdir().expect("scratch dir");
     for leader in [Leader::Session, Leader::Group] {
-        let mut child = spawn(leader, "echo started; exit 3", &dir.path().join("m")).await;
+        // It still runs when the wait begins.
+        let script = "echo started; sleep 0.1; exit 3";
+        let mut child = spawn(leader, script, &dir.path().join("m")).await;
         main_process_exited(child.as_mut()).await.expect("exit");
         // Its main process still belongs to the group until it is reaped.
         terminate(child.as_mut(), Duration::ZERO)
@@ -200,20 +202,78 @@ async fn no_process_of_a_killed_tree_sees_another_die() {
 async fn no_process_outlives_a_tree_whose_main_process_has_exited() {
     let dir = tempfile::tempdir().expect("scratch dir");
     let script = format!("({STARTING_SHELL}) & echo started; exit 3");
-    for round in 0..100 {
+    for round in 0..150 {
         let leader = [Leader::Session, Leader::Group][round % 2];
         let (mut child, output) = spawn_with_output(leader, &script, &dir.path().join("m")).await;
-        // The second half is only waited for, which kills the tree too.
-        if round < 50 {
-            main_process_exited(child.as_mut()).await.expect("exit");
-            terminate(child.as_mut(), Duration::ZERO)
-                .await
-                .expect("kill the tree");
-        }
-        assert_eq!(child.wait().await.expect("wait").code(), Some(3));
+        let status = match round % 3 {
+            0 => {
+                main_process_exited(child.as_mut()).await.expect("exit");
+                terminate(child.as_mut(), Duration::ZERO)
+                    .await
+                    .expect("kill the tree");
+                child.wait().await.expect("wait")
+            }
+            // Waiting kills the tree too, and so does trying to wait.
+            1 => child.wait().await.expect("wait"),
+            _ => loop {
+                if let Some(status) = child.try_wait().expect("try to wait") {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            },
+        };
+        assert_eq!(status.code(), Some(3), "{round}");
         assert_all_gone(output).await;
         drop(child);
     }
+}
+
+/// The system can give the ID of a reaped process to another one, and a group
+/// has the ID of its main process.
+#[tokio::test]
+async fn a_tree_is_not_signalled_once_its_main_process_has_been_reaped() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let script = r#"(while [ ! -e "$MARKER" ]; do sleep 0.01; done; echo alive) & echo started"#;
+    for only_dropped in [false, true] {
+        let marker = dir.path().join(format!("{only_dropped}"));
+        let (mut child, mut output) = spawn_with_output(Leader::Group, script, &marker).await;
+        // Past the layer that would kill the background job first.
+        child.inner_mut().wait().await.expect("reap");
+        if !only_dropped {
+            child.signal(15).expect_err("a signal");
+            child.start_kill().expect_err("a kill");
+            terminate(child.as_mut(), Duration::from_secs(1))
+                .await
+                .expect_err("a kill with a grace period");
+        }
+        drop(child);
+        std::fs::write(&marker, "").expect("create the marker");
+        let line = tokio::time::timeout(Duration::from_secs(10), output.next_line())
+            .await
+            .expect("the background job should go on")
+            .expect("read stdout");
+        assert_eq!(line.as_deref(), Some("alive"), "{only_dropped}");
+    }
+}
+
+/// A harness that was started with `SIGCHLD` blocked is never told that a
+/// child has exited. Perl starts one of the tests above like that.
+#[tokio::test]
+async fn an_exit_is_noticed_although_sigchld_is_blocked() {
+    let script = r#"echo started; command -v perl > /dev/null || { echo no Perl; exit; }
+        exec perl -MPOSIX -e 'sigprocmask(SIG_BLOCK, POSIX::SigSet->new(SIGCHLD)); exec @ARGV' \
+            "$MARKER" --exact killing_a_tree_that_has_ended_succeeds"#;
+    let test = std::env::current_exe().expect("the path of this test");
+    let (_child, mut output) = spawn_with_output(Leader::Group, script, &test).await;
+    let passed = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(line) = output.next_line().await.expect("read stdout") {
+            if line == "no Perl" || line.contains(" 1 passed") {
+                return true;
+            }
+        }
+        false
+    });
+    assert!(passed.await.expect("the exit should be noticed"));
 }
 
 #[tokio::test]

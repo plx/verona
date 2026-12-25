@@ -38,7 +38,9 @@ const START_GRACE: Duration = Duration::from_secs(2);
 /// so a caller that tries several commands in turn does not start the next
 /// one. A command whose `run` has already killed its tree is not signalled. A
 /// command that is being started during this call is killed as well: this
-/// waits up to 2 seconds for it to start.
+/// waits up to 2 seconds for it to start. On macOS this returns once the
+/// killed processes are gone, or after about a second for each command with a
+/// process that cannot be killed.
 ///
 /// This cannot be undone, and calling it again does no harm. Children started
 /// with [`wrap`](crate::wrap) are not affected. Dropping them kills their

@@ -18,6 +18,11 @@ use process_wrap::tokio::{ChildWrapper, CommandWrap};
 #[cfg(unix)]
 const SIGTERM: i32 = 15;
 
+/// How long [`main_process_exited`] waits for a `SIGCHLD` before it looks
+/// again without one.
+#[cfg(unix)]
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
 /// How a child's process tree is set apart from the harness on Unix.
 ///
 /// On Windows every tree is a job object, whichever is chosen.
@@ -93,25 +98,31 @@ pub fn wrap(command: &mut CommandWrap, leader: Leader) {
 /// If the program cannot be waited for.
 pub async fn main_process_exited(child: &mut dyn ChildWrapper) -> io::Result<()> {
     #[cfg(unix)]
-    if let Some(main) = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .and_then(rustix::process::Pid::from_raw)
-    {
+    if let Some(main) = process_id(child) {
         use tokio::signal::unix::{SignalKind, signal};
 
         // Listen before the first look, so that no exit is missed between
         // a look and the wait that follows it.
         let mut children = signal(SignalKind::child())?;
         while !has_exited(main, false)? {
-            if children.recv().await.is_none() {
-                return Err(io::Error::other("no longer notified when a child exits"));
-            }
+            // Whether one came or not. A harness that was started with
+            // `SIGCHLD` blocked never gets one.
+            let _ = tokio::time::timeout(LOOK_AGAIN, children.recv()).await;
         }
         return Ok(());
     }
     // On Unix it has been reaped already, and its status is kept.
     main_process(child).wait().await.map(drop)
+}
+
+/// The process ID of the program that was started, unless `child` has been
+/// waited for. The program leads its group, so this is the group's ID too.
+#[cfg(unix)]
+fn process_id(child: &dyn ChildWrapper) -> Option<rustix::process::Pid> {
+    child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .and_then(rustix::process::Pid::from_raw)
 }
 
 /// The program that was started, under the wrappers that [`wrap`] added.
@@ -150,9 +161,9 @@ fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
 ///
 /// # Errors
 ///
-/// Returns the error from the final kill: for example, when the main process
-/// has been reaped and nothing is left of its tree, or, on macOS, when a
-/// process of the tree is still running after about a second of kills.
+/// Returns the error from the final kill: for example, on macOS, when a
+/// process of the tree is still running after about a second of kills. On Unix
+/// it also fails, and signals nothing, once the main process has been reaped.
 pub async fn terminate(child: &mut dyn ChildWrapper, grace: Duration) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -187,13 +198,9 @@ impl process_wrap::tokio::CommandWrapper for KillGroupOnDrop {
         child: Box<dyn ChildWrapper>,
         _core: &CommandWrap,
     ) -> io::Result<Box<dyn ChildWrapper>> {
-        let group = child
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw);
         Ok(Box::new(GroupChild {
             guard: GroupGuard {
-                group,
+                group: process_id(child.as_ref()),
                 begun: false,
             },
             inner: child,
@@ -213,15 +220,22 @@ struct GroupChild {
 
 #[cfg(unix)]
 impl GroupChild {
+    /// The leader of the group, if it can still be waited for. Once it has
+    /// been reaped, its ID, which is the group's, can belong to another
+    /// process, so nothing may signal the group any more.
+    fn leader(&self) -> io::Result<rustix::process::Pid> {
+        process_id(self.inner.as_ref())
+            .filter(|leader| has_exited(*leader, false).is_ok())
+            .ok_or_else(|| rustix::io::Errno::SRCH.into())
+    }
+
     /// Send the tree its first `SIGKILL`.
     fn kill_once(&mut self) -> io::Result<()> {
         use rustix::io::Errno;
 
-        let group = self.guard.group;
-        if let Some(group) = group
-            && !self.guard.begun
-        {
-            begin_kill(group);
+        let leader = self.leader()?;
+        if self.guard.group.is_some() && !self.guard.begun {
+            begin_kill(leader);
             self.guard.begun = true;
         }
         match self.inner.start_kill() {
@@ -232,8 +246,7 @@ impl GroupChild {
                     && matches!(
                         Errno::from_io_error(&error),
                         Some(Errno::PERM | Errno::SRCH)
-                    )
-                    && group.is_some_and(|leader| has_exited(leader, false).is_ok()) =>
+                    ) =>
             {
                 Ok(())
             }
@@ -258,6 +271,17 @@ impl GroupChild {
         self.guard.group = None;
         finished.and(killed)
     }
+}
+
+/// Whether the main process may be reaped after `kill`, or the error that a
+/// process of its tree is still running. Any other error is about the first
+/// `SIGKILL`, which finds no one to signal if nothing is left.
+#[cfg(unix)]
+fn may_reap(kill: io::Result<()>) -> io::Result<()> {
+    kill.or_else(|error| match error.kind() {
+        io::ErrorKind::TimedOut => Err(error),
+        _ => Ok(()),
+    })
 }
 
 #[cfg(unix)]
@@ -287,20 +311,35 @@ impl ChildWrapper for GroupChild {
         }
     }
 
+    fn signal(&self, sig: i32) -> io::Result<()> {
+        self.leader()?;
+        self.inner.signal(sig)
+    }
+
+    /// Kills what is left of the tree before it reaps the main process, as
+    /// `wait` does. This can block the thread, as `start_kill` does.
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if self.guard.group.is_some()
+            && let Ok(leader) = self.leader()
+        {
+            if !has_exited(leader, false)? {
+                return Ok(None);
+            }
+            may_reap(self.start_kill())?;
+        }
+        // Not through the layers between: that of `process_wrap` reaps the
+        // main process without Tokio's knowledge, which would then still kill
+        // its ID on drop.
+        main_process(self.inner.as_mut()).try_wait()
+    }
+
     /// Kills what is left of the tree before it reaps the main process. After
     /// that the ID of the group is no longer reserved.
     fn wait(&mut self) -> Pin<Box<dyn Future<Output = io::Result<ExitStatus>> + Send + '_>> {
         Box::pin(async {
-            // If the first wait fails, the last one says why.
-            if self.guard.group.is_some() && main_process_exited(self.inner.as_mut()).await.is_ok()
-            {
-                match self.kill_tree().await {
-                    // A process is still running.
-                    Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(error),
-                    // Any other error is about the first `SIGKILL`, which
-                    // finds no one to signal if nothing is left.
-                    _ => {}
-                }
+            if self.guard.group.is_some() {
+                main_process_exited(self.inner.as_mut()).await?;
+                may_reap(self.kill_tree().await)?;
             }
             self.inner.wait().await
         })
@@ -327,7 +366,12 @@ struct GroupGuard {
 #[cfg(unix)]
 impl Drop for GroupGuard {
     fn drop(&mut self) {
-        if let Some(group) = self.group.take() {
+        if let Some(group) = self.group.take()
+            // Otherwise the ID can belong to another group by now. The child
+            // reaps its leader only after the kill, but its inner layers can
+            // be reached and waited for too.
+            && has_exited(group, false).is_ok()
+        {
             if !self.begun {
                 kill_group(group);
             }

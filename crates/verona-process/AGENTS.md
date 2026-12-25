@@ -6,9 +6,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns the process tree: `wrap`, `Leader`, `terminate` and
   `main_process_exited` (`crates/verona-process/src/tree.rs`) for Tokio
-  children, and the
-  blocking `run` (`crates/verona-process/src/blocking.rs`), which
-  `stop_runs` (`crates/verona-process/src/running.rs`) shuts down.
+  children, and the blocking `run` (`crates/verona-process/src/blocking.rs`),
+  which `stop_runs` (`crates/verona-process/src/running.rs`) shuts down.
   `verona-exec` builds its commands with `wrap`; credential helpers, the
   Monty version probe and checkpoint Git call `run`.
 - Depends on nothing in the workspace, so that `verona-credentials`, which
@@ -28,7 +27,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Call `finish_kill` or `kill_tree` after that, before the main process is
   reaped. On macOS they kill the processes that start during the kill
   (#1430). Wait for a tree's main process with `main_process_exited`, which
-  does not reap it.
+  does not reap it. Signal no group whose main process has been reaped.
 - Record a command in `Runs` until its tree is killed, and drop the record
   before its main process is reaped. A reaped group's ID can be reused.
 - Call `stop_runs` before the harness exits without waiting for its
