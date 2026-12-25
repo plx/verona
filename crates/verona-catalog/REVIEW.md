@@ -35,7 +35,7 @@ model catalog, its bundled snapshot and its cache.
   as `Usd`, in a report's total too, until a wire field needs the `f64`.
 - `Overrides::apply` (`src/overrides.rs`) keeps every value that the file does
   not name, so `RawModel` (`src/snapshot.rs`) holds each field of `Model`, and
-  an empty file leaves `Catalog::freeze` output as it was. An entry never
+  `{}` leaves `Catalog::freeze` output as it was. An entry never
   changes an id or `Catalog::data_retention`. One that does nothing is in
   `Overridden::unused`, not an error, because a refresh or an upgrade can take
   its model away. (#1391)

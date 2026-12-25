@@ -155,6 +155,7 @@ fn add_project(
     };
     let objects = Arc::new(FsObjectStore::existing(path.join(OBJECTS_DIR)));
     let mut last_catalog: Option<(ObjectRef, Catalog)> = None;
+    let unpriced = Catalog::default();
     for id in sessions {
         let result = read_session(path, id, &objects);
         // A writer creates and initializes the database before its
@@ -177,6 +178,10 @@ fn add_project(
                 }
             };
             &last_catalog.insert(cached).1
+        } else if usage.invocations.is_empty() {
+            // Such as a session whose process was killed before it recorded
+            // its settings. There is nothing to price.
+            &unpriced
         } else {
             current.get()?
         };

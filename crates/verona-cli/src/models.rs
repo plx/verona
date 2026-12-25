@@ -399,7 +399,8 @@ fn evaluate(result: Result<Resolution, ResolveError>, missing: &Missing) -> (Cho
         ),
         Err(err) => {
             let mut error = err.to_string();
-            let reasons = err.trace().skipped().map(|(_, _, reason)| reason);
+            let skipped = err.trace().skipped();
+            let reasons = skipped.map(|(_, provider, reason)| (provider, reason));
             if let Some(advice) = missing.advice(reasons) {
                 error.push_str("; ");
                 error.push_str(advice);

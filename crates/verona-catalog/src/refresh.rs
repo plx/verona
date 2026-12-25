@@ -407,8 +407,8 @@ fn validate(bytes: &[u8]) -> Result<Catalog, RefreshError> {
             return Err(CatalogError::Shape("missing model or provider identifier".into()).into());
         }
     }
-    // Some upstream chat placeholders advertise zero context or output
-    // tokens. They cannot serve a role yet. Keep the usable models from
+    // Some upstream chat placeholders advertise a limit of zero tokens.
+    // They cannot serve a role yet. Keep the usable models from
     // the same feed, and reject an entirely unusable replacement.
     if catalog.models().any(|m| !m.has_usable_limits()) {
         let usable = catalog.models().filter(|m| m.has_usable_limits());
@@ -451,6 +451,8 @@ mod tests {
     fn placeholder_limits_are_skipped_and_an_entirely_unusable_feed_is_rejected() {
         let mut feed = feed(2);
         feed["example"]["models"]["pending"] = json!({"limit":{"context":0,"output":0}});
+        feed["example"]["models"]["closed"] =
+            json!({"limit":{"context":1000,"input":0,"output":90}});
         let parsed = validate(&serde_json::to_vec(&feed).unwrap()).unwrap();
         assert_eq!(parsed.len(), 1);
         assert!(parsed.get("example", "one").is_some());

@@ -6,7 +6,10 @@ use crate::{project_store, saved_catalog, session_events};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Output};
 use verona_catalog::snapshot::{SNAPSHOT_CHANGED, SNAPSHOT_DATE};
-use verona_model::id::{ObjectRef, Seq, SessionId};
+use verona_model::{
+    event::RawEvent,
+    id::{ObjectRef, Seq, SessionId},
+};
 use verona_store::{journal::Journal, objects::ObjectStore};
 use verona_types::MediaType;
 
@@ -283,6 +286,12 @@ async fn a_resumed_session_keeps_the_catalog_that_it_recorded() {
     project.change(&priced(OPUS, 1_000_000));
     let old = project.run(&["--model", "mine"]).await;
     assert_eq!(project.cost(&old).await, 8.0);
+    // The pin has the ID. A child that a later process starts inherits the pin
+    // and looks it up in the catalog of that time, where another model has the
+    // alias.
+    let inspect = ["inspect", "settings", "--session", &old, "--json"];
+    let pins = &project.json(&inspect).await["model_overrides"];
+    assert_eq!(pins["main"]["model"], OPUS);
 
     project.change(&priced(SONNET, 2_000_000));
     let new = project.run(&["--model", "mine"]).await;
@@ -301,7 +310,6 @@ async fn a_resumed_session_keeps_the_catalog_that_it_recorded() {
 
 /// Rewrites `session` as one from before sessions recorded their catalog.
 fn forget_catalog(project: &Project, session: &str) {
-    let id: SessionId = session.parse().expect("a session ID");
     let mut rows = session_events(&project.fixture, session);
     let store = project_store(&project.fixture);
     let mut forgotten = 0;
@@ -327,11 +335,17 @@ fn forget_catalog(project: &Project, session: &str) {
         }
     }
     assert_eq!(forgotten, 1, "the session recorded one catalog");
-    let journal = store.session_path(&id);
     drop(store);
+    replace_journal(project, session, &rows);
+}
+
+/// Makes `rows` all that `session` recorded.
+fn replace_journal(project: &Project, session: &str, rows: &[RawEvent]) {
+    let id: SessionId = session.parse().expect("a session ID");
+    let journal = project_store(&project.fixture).session_path(&id);
     fs::remove_file(journal).expect("remove the journal");
     project_store(&project.fixture)
-        .append_events(&id, Seq::ZERO, &rows)
+        .append_events(&id, Seq::ZERO, rows)
         .expect("write the journal");
 }
 
@@ -349,6 +363,13 @@ async fn usage_prices_a_session_without_a_catalog_from_the_one_in_use() {
     let error = project.error(&["usage"]).await;
     let named = format!("verona usage: reading {}: ", project.file().display());
     assert!(error.starts_with(&named), "{error}");
+
+    // A session that was stopped before its settings has nothing to price.
+    let created = &session_events(&project.fixture, &session)[..1];
+    replace_journal(&project, &session, created);
+    let report = project.json(&["usage", "--json"]).await;
+    assert_eq!(report["total"]["invocations"], 0);
+    assert!(report.to_string().contains(&session), "{report}");
 }
 
 /// Checks that each command which needs the catalog, a session included, fails
@@ -571,4 +592,30 @@ async fn a_removed_model_is_unknown_to_its_roles_and_the_errors_say_who_removed_
         .json(&["models", "resolve", "utility", "--json"])
         .await;
     assert_eq!(utility["model"], "claude-haiku-5-5");
+}
+
+#[tokio::test]
+async fn a_model_removed_from_another_provider_is_not_why_a_role_has_none() {
+    let project = Project::new().await;
+    // The gateway has the model that Anthropic's list lacks, under the same ID.
+    let mut feed = saved_catalog::feed_without("anthropic", "claude-opus-5-6");
+    let models = json!({"claude-opus-5-6": {"limit": {"context": 9, "output": 9}}});
+    feed["gateway"] = json!({"models": models});
+    let home = project.fixture.root.join("home");
+    saved_catalog::save(&home, &feed.to_string(), SNAPSHOT_CHANGED);
+    fs::write(project.file(), r#"{"gateway": null}"#).expect("write the overrides");
+    let refresh = "`verona models refresh` may add a model that the catalog lacks";
+    let error = project.error(&["run", "Hello."]).await;
+    assert!(
+        error.contains(refresh) && !error.contains("models.json"),
+        "{error}"
+    );
+    for (args, name) in [
+        (&["models", "resolve", "main", "--json"][..], "error"),
+        (&["models", "roles", "--json"], "roles"),
+    ] {
+        let output = project.verona(args).await;
+        let answer: Value = serde_json::from_slice(&output.stdout).expect("a JSON answer");
+        assert!(answer[name].to_string().contains(refresh), "{answer}");
+    }
 }

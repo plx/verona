@@ -291,6 +291,7 @@ impl Model {
     /// Whether the model can take part in a session with these limits.
     pub(crate) fn has_usable_limits(&self) -> bool {
         self.context_window > BilledTokens::ZERO
+            && self.input_limit != Some(BilledTokens::ZERO)
             && self.output_limit > BilledTokens::ZERO
             && self.output_limit <= self.context_window
     }
@@ -358,8 +359,8 @@ pub enum CatalogError {
 
     /// An override gives a model limits that no session can use.
     #[error(
-        "the token limits of model {}/{} are not usable: the context window and the output limit \
-         must be at least 1, and the output limit cannot exceed the context window",
+        "the token limits of model {}/{} are not usable: each limit must be at least 1, and the \
+         output limit cannot exceed the context window",
         Escaped::line(provider),
         Escaped::line(model)
     )]

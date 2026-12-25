@@ -461,7 +461,8 @@ fn check_roles(
             Err(err) => {
                 let mut fix = "Check the provider credentials, model preferences, data policies and role requirements."
                     .to_owned();
-                let reasons = err.trace().skipped().map(|(_, _, reason)| reason);
+                let skipped = err.trace().skipped();
+                let reasons = skipped.map(|(_, provider, reason)| (provider, reason));
                 if let Some(advice) = missing.advice(reasons) {
                     fix = format!("{fix} {advice}.");
                 }

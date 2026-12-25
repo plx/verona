@@ -12,7 +12,7 @@ use verona_catalog::{
 };
 use verona_config::paths::StorageLayout;
 use verona_roles::resolve::SkipReason;
-use verona_types::{ModelId, error::ErrorChain};
+use verona_types::{ModelId, ProviderId, error::ErrorChain};
 
 /// The model catalog that a new session uses. Every command that needs one gets
 /// it from [`load`], so that all of them see the same one.
@@ -104,7 +104,7 @@ impl Current {
         let removed = overrides.iter().flat_map(|applied| &applied.changes);
         let removed = removed
             .filter(|change| matches!(change.change, Change::Removed))
-            .map(|change| change.model.clone())
+            .map(|change| (change.provider.clone(), change.model.clone()))
             .collect();
         Self {
             catalog,
@@ -188,21 +188,24 @@ impl Current {
 pub(crate) struct Missing {
     /// [`Loaded::has_saved`]
     saved: bool,
-    /// The models that the user's override file removes.
-    removed: BTreeSet<ModelId>,
+    /// The models that the user's override file removes, each under its
+    /// provider. Another provider can have a model with the same ID.
+    removed: BTreeSet<(ProviderId, ModelId)>,
 }
 
 impl Missing {
     /// What to do about a role that no provider can serve, when one of
-    /// `reasons` is a model that the catalog lacks.
+    /// `reasons` is a model that the catalog lacks. Each comes with the provider
+    /// that was skipped.
     pub(crate) fn advice<'a>(
         &self,
-        reasons: impl IntoIterator<Item = &'a SkipReason>,
+        reasons: impl IntoIterator<Item = (&'a ProviderId, &'a SkipReason)>,
     ) -> Option<&'static str> {
         let mut unknown = false;
-        for reason in reasons {
+        for (provider, reason) in reasons {
             if let SkipReason::UnknownModel { model } = reason {
-                if self.removed(model) {
+                let model = (provider.clone(), model.clone());
+                if self.removed.contains(&model) {
                     return Some("the user's models.json removes a model that a role names");
                 }
                 unknown = true;
@@ -212,9 +215,9 @@ impl Missing {
             .then_some("`verona models refresh` may add a model that the catalog lacks")
     }
 
-    /// Whether the user's override file removes `model`, so that a refresh
-    /// cannot bring it back.
+    /// Whether the user's override file removes `model` from any provider, so
+    /// that a refresh cannot bring it back there.
     pub(crate) fn removed(&self, model: &ModelId) -> bool {
-        self.removed.contains(model)
+        self.removed.iter().any(|(_, removed)| removed == model)
     }
 }

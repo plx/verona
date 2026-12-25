@@ -264,14 +264,18 @@ fn list_unused(
     place: &KeyPath,
     unused: &mut Vec<String>,
 ) {
+    let known = before.is_some();
     for (key, value) in patch {
         let place = place.child(key);
         let before = before.and_then(|value| value.get(key));
         let after = after.and_then(|value| value.get(key));
         // The loader reads these two fields of a model, and `after` does not
-        // always have them.
-        let read = matches!(place.segments(), [_, _, _, field]
-            if ["type", "caching"].contains(&field.as_str()));
+        // always have them. A model in the catalog has a `kind`, which wins
+        // over `type`.
+        let read = match place.segments() {
+            [_, _, _, field] => field == "caching" || (field == "type" && !known),
+            _ => false,
+        };
         match value {
             Value::Object(patch) if before.is_some() || after.is_some() => {
                 list_unused(patch, before, after, &place, unused);
@@ -501,20 +505,27 @@ mod tests {
                         "rocket-5": null
                     }
                 },
-                "local": {"models": {"judge": {"cost": {"input": 1, "output": 1}}}}
+                "local": {"models": {"judge": {"cost": {"input": 1, "output": 1}}}},
+                "new": {"models": {"chat-1": {
+                    "type": "chat", "limit": {"context": 9, "output": 9}
+                }}}
             }"#,
         )
         .unwrap();
         assert_eq!(
             changes(&overridden),
-            json!([{"provider": "acme", "model": "rocket-1", "change": "changed",
-                "fields": ["output_limit"]}])
+            json!([
+                {"provider": "acme", "model": "rocket-1", "change": "changed",
+                    "fields": ["output_limit"]},
+                {"provider": "new", "model": "chat-1", "change": "added"},
+            ])
         );
         assert_eq!(
             overridden.unused,
             [
                 "acme.models.rocket-1.data_retention",
                 "acme.models.rocket-1.limits",
+                "acme.models.rocket-1.type",
                 "acme.models.rocket-4",
                 "acme.models.rocket-5",
                 r#"acme.models."rocket.3""#,
@@ -523,7 +534,7 @@ mod tests {
                 "local",
             ]
         );
-        assert_eq!(overridden.catalog.len(), 2);
+        assert_eq!(overridden.catalog.len(), 3);
     }
 
     #[test]
@@ -535,6 +546,10 @@ mod tests {
             ),
             (
                 r#"{"limit": {"output": 0}}"#,
+                "the token limits of model acme/rocket-1 are not",
+            ),
+            (
+                r#"{"limit": {"input": 0}}"#,
                 "the token limits of model acme/rocket-1 are not",
             ),
             (
