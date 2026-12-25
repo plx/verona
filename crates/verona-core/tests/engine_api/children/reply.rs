@@ -72,7 +72,7 @@ fn builder(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engi
         SessionProjectAssigned {
             project_id: "demo".into(),
             basis: ProjectBasis::Declared,
-            working_directory: Some(f.root.to_string_lossy().into_owned()),
+            working_directory: serde_json::from_value(json!(f.root)).unwrap(),
             source: None,
         },
         setup,

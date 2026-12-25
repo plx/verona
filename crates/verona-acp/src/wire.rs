@@ -424,7 +424,7 @@ mod tests {
         };
         let project = Arc::new(Project {
             host: Arc::new(Stalled),
-            cwd: PathBuf::from("/"),
+            cwd: PathBuf::from("/").try_into().unwrap(),
             initialized: AtomicBool::new(true),
             loads: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(BTreeMap::from([(session, Arc::new(attached))])),
@@ -452,6 +452,38 @@ mod tests {
         assert_eq!(reply["error"]["code"], -32601);
         drop(client);
         server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_opens_only_with_an_absolute_path_to_the_workspace() {
+        let workspace = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let project = Arc::new(Project {
+            host: Arc::new(Stalled),
+            cwd: workspace.clone().try_into().unwrap(),
+            initialized: AtomicBool::new(true),
+            loads: tokio::sync::Mutex::new(()),
+            sessions: Mutex::default(),
+        });
+        let refused = "session cwd must match the configured Verona workspace";
+        // The host answers a request that passes the check with this error.
+        let passed = "sessions are attached";
+        let (peer, _lines) = Peer::connect(1);
+        for (cwd, message) in [
+            (workspace.clone(), passed),
+            (workspace.join("src/.."), passed),
+            // This leads to the workspace too, but only from the directory
+            // that this process runs in.
+            (PathBuf::from("."), refused),
+            (PathBuf::new(), refused),
+            (workspace.join("src"), refused),
+            (workspace.join("missing"), refused),
+        ] {
+            let request = serde_json::from_value(json!({"cwd": cwd, "mcpServers": []})).unwrap();
+            let Err(error) = project.open_session(request, false, &peer).await else {
+                panic!("{} opened a session", cwd.display());
+            };
+            assert_eq!(error.message, message, "{}", cwd.display());
+        }
     }
 
     fn cancellation(request: &Value) -> Value {

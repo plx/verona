@@ -945,6 +945,7 @@ pub(crate) const fn apply_disposition(
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::path::Path;
 
     use proptest::prelude::*;
     use serde_json::{Map, json};
@@ -1157,7 +1158,7 @@ mod tests {
         Payload::SessionProjectAssigned(SessionProjectAssigned {
             project_id: project.to_owned(),
             basis: ProjectBasis::OriginUrl,
-            working_directory: working_directory.map(str::to_owned),
+            working_directory: serde_json::from_value(json!(working_directory)).unwrap(),
             source: None,
         })
     }
@@ -1845,8 +1846,8 @@ mod tests {
         let state = journal.replay();
         assert_eq!(state.session.project_id(), Some("github.com/plx/verona"));
         assert_eq!(
-            state.session.working_directory(),
-            Some("/work/verona/crates")
+            state.session.working_directory().unwrap().as_path(),
+            Path::new("/work/verona/crates")
         );
         assert_eq!(
             state.session.project.as_ref().unwrap().assigned_by,
@@ -1856,6 +1857,15 @@ mod tests {
         assert_eq!(state.session.continued_from, Some(continued_from()));
         assert_eq!(state.session.status, Some(SessionStatus::Active));
         assert!(!state.session.is_sealed());
+
+        // A recorded text that is not an absolute path changes nothing else.
+        let mut other = Journal(journal.0.clone());
+        other.push(assigned("github.com/plx/verona", Some("crates")));
+        let other = other.replay().session;
+        assert_eq!(other.working_directory(), None);
+        let recorded = other.recorded_working_directory().unwrap();
+        assert_eq!(recorded.as_str(), "crates");
+        assert_eq!(other.title, state.session.title);
 
         let mut state = state;
         let next = journal.next_seq();

@@ -8,6 +8,7 @@ use crate::{
     prepare::ModelConfig,
 };
 use futures::{StreamExt, TryStreamExt, stream::BoxStream};
+use std::path::Path;
 use verona_content::item::{Item, Role};
 use verona_model::event::RawEvent;
 use verona_model::refs::EventRef;

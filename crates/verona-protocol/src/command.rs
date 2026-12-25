@@ -45,7 +45,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
-use verona_types::{LineNumber, MediaType, ModelId, ProviderId, RoleId};
+use verona_types::{AbsolutePath, LineNumber, MediaType, ModelId, ProviderId, RoleId};
 
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
 use crate::event::{ApprovalId, ApprovalIdSchema};
@@ -94,7 +94,9 @@ pub enum Command {
     StartSession {
         /// The working directory. The engine's own when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<PathBuf>,
+        #[cfg_attr(test, ts(as = "Option<PathBuf>"))]
+        #[schemars(with = "Option<PathBuf>")]
+        cwd: Option<AbsolutePath>,
         /// Controls to set before the first message, in order.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         controls: Vec<Control>,
@@ -645,7 +647,7 @@ mod tests {
             ClientCommand::new(
                 "cmd-1",
                 Command::StartSession {
-                    cwd: Some(PathBuf::from("/work/repo")),
+                    cwd: Some(PathBuf::from("/work/repo").try_into().unwrap()),
                     controls: vec![
                         Control::Role {
                             role: "main".into(),
@@ -732,6 +734,24 @@ mod tests {
                 },
             ),
         ]
+    }
+
+    #[test]
+    fn a_start_refuses_a_relative_working_directory_where_it_is_read() {
+        let read = |cwd: &str| {
+            serde_json::from_value::<Command>(json!({"type": "start_session", "cwd": cwd}))
+        };
+        for cwd in ["/work/repo", "/work/./repo/../repo/"] {
+            let command = read(cwd).unwrap();
+            assert_eq!(
+                serde_json::to_value(command).unwrap(),
+                json!({"type": "start_session", "cwd": cwd})
+            );
+        }
+        for cwd in ["rel", "./rel", "~/rel", ""] {
+            let error = read(cwd).unwrap_err().to_string();
+            assert_eq!(error, format!("{cwd:?} is not an absolute path"));
+        }
     }
 
     /// Commands that cover the nested variants the main samples leave out.

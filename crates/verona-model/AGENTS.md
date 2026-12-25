@@ -34,6 +34,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   it through the plain re-export `verona_model::refs::Timestamp`.
   `ObjectRef` stays here and wraps `verona_types::Blake3Digest`; convert
   with `as_digest` and `From`, never by copying bytes.
+- `RecordedWorkingDirectory` reads any text. Take the directory to use from
+  `SessionInfo::working_directory`, and only show or index the text.
 
 ## Tests
 

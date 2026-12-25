@@ -514,7 +514,7 @@ mod tests {
                     end: tokio::sync::Mutex::new(Some(ended)),
                     history: Arc::clone(&history),
                 }),
-                cwd: PathBuf::new(),
+                cwd: PathBuf::from("/").try_into().unwrap(),
                 initialized: AtomicBool::new(true),
                 loads: tokio::sync::Mutex::new(()),
                 sessions: Mutex::new(BTreeMap::from([(
