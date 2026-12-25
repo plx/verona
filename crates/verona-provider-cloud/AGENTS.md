@@ -28,8 +28,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Lower Claude requests with the adapter's own catalog and
   `Route::PARTNER_OPERATED`. Refuse the `inline-tools` beta in the extras:
   neither Bedrock nor Google-managed Claude on Vertex accepts it.
-- Check the final body against the platform's own size limit, and report
-  that limit in `MediaLimits::inline_bytes`.
+- Check the final body of a Claude request against the platform's own size
+  limit, and report that limit in `MediaLimits::inline_bytes`.
 - Role params reach Bedrock and Vertex under the `anthropic` extras key,
   which `WireDialect::extras_key` names for their Messages dialect.
 
