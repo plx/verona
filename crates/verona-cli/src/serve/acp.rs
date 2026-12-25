@@ -1,7 +1,7 @@
 //! Project-specific journal reads and terminal outcomes for the ACP launcher (#287, #701, #793).
 use super::{Engine, ErrorInfo, ErrorKind, Host, SessionHandle, Subscribe, Subscription};
 use async_trait::async_trait;
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 use verona_acp::{McpServers, Position, SessionHost, StopReason};
 use verona_config::schema::MCP;
 use verona_core::{
@@ -21,12 +21,11 @@ use verona_types::{AbsolutePath, RoleId, error::ErrorChain};
 impl Host {
     fn client_mcp_environment(
         &self,
-        cwd: &Path,
+        cwd: &AbsolutePath,
         servers: &McpServers,
     ) -> anyhow::Result<SecretEnvironment> {
         let layout = super::StorageLayout::from_env()?;
-        let cwd = AbsolutePath::try_from(cwd.to_owned())?;
-        let (config, host) = crate::settings::load(&cwd, &layout, &self.args.config)?;
+        let (config, host) = crate::settings::load(cwd, &layout, &self.args.config)?;
         anyhow::ensure!(
             config.workspace_trusted(),
             "client MCP servers require checkout approval with verona trust"
@@ -52,7 +51,7 @@ impl SessionHost for Host {
     async fn open_with_mcp(
         &self,
         command: super::ClientCommand,
-        cwd: &Path,
+        cwd: &AbsolutePath,
         servers: &McpServers,
     ) -> Result<SessionHandle, ErrorInfo> {
         const DEADLINE: Duration = Duration::from_secs(30);
@@ -67,7 +66,7 @@ impl SessionHost for Host {
             ));
         }
         tokio::time::timeout(DEADLINE, async {
-            let sources = servers.connect(cwd, &secrets, DEADLINE).await?;
+            let sources = servers.connect(cwd.as_path(), &secrets, DEADLINE).await?;
             engine
                 .open_with_client_mcp(command, sources)
                 .await

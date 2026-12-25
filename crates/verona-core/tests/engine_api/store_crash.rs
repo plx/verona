@@ -291,7 +291,7 @@ impl Rig {
                 project_id: "one".into(),
                 basis: ProjectBasis::Declared,
                 source: None,
-                working_directory: Some("/src/one".into()),
+                working_directory: serde_json::from_value(json!("/src/one")).unwrap(),
             },
             config: Vec::new(),
             title: Some("Build".into()),

@@ -100,7 +100,7 @@ fn recorded(fixture: &Fixture) -> Recorded {
         Payload::SessionProjectAssigned(SessionProjectAssigned {
             project_id: "fixture".into(),
             basis: ProjectBasis::Declared,
-            working_directory: Some(NAME.into()),
+            working_directory: serde_json::from_value(json!(NAME)).unwrap(),
             source: None,
         }),
     );

@@ -149,7 +149,7 @@ impl Fixture {
             SessionProjectAssigned {
                 project_id: "demo".into(),
                 basis: ProjectBasis::Declared,
-                working_directory: Some(self.root.to_string_lossy().into_owned()),
+                working_directory: serde_json::from_value(json!(self.root)).unwrap(),
                 source: None,
             },
             setup,
@@ -879,7 +879,7 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
     let bad = ClientCommand::new(
         "bad-start",
         Command::StartSession {
-            cwd: Some(f.root.join("elsewhere")),
+            cwd: Some(f.root.join("elsewhere").try_into().unwrap()),
             controls: vec![],
         },
     );
@@ -927,6 +927,59 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
         assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
     }
     assert_eq!(handle.reader().head().unwrap(), head);
+}
+
+#[tokio::test]
+async fn a_start_takes_the_configured_workspace_in_any_spelling_that_names_it() {
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    for (id, cwd) in [("same", f.root.clone()), ("dotted", f.root.join("."))] {
+        let cwd = Some(cwd.try_into().unwrap());
+        let controls = vec![];
+        let start = Command::StartSession { cwd, controls };
+        engine.open(ClientCommand::new(id, start)).await.unwrap();
+    }
+}
+
+/// A host could record a relative directory before #770.
+#[tokio::test]
+async fn a_session_with_a_relative_working_directory_resumes_and_runs() {
+    use verona_store::journal::Journal as _;
+
+    let f = Fixture::new();
+    let store = ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).unwrap();
+    let session = SystemIdGen.next_id();
+    let relative = verona_store::sessions::SessionStart {
+        project: SessionProjectAssigned {
+            project_id: "demo".into(),
+            basis: ProjectBasis::Declared,
+            working_directory: serde_json::from_value(json!("work/demo")).unwrap(),
+            source: None,
+        },
+        config: vec![],
+        title: None,
+    };
+    store.create_session(session, relative).unwrap();
+    let stored = |store: &ProjectStore| store.read_events(&session, Seq::ZERO).unwrap()[1].clone();
+    let before = stored(&store);
+
+    let engine = f
+        .builder(Script::new().turn(Turn::new().text("done")))
+        .build();
+    let handle = engine
+        .open(ClientCommand::new(
+            "reopen",
+            Command::ResumeSession { session },
+        ))
+        .await
+        .unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    assert!(handle.wait_idle().await.unwrap().is_some());
+    let state = replayed(&handle).await;
+    assert_eq!(state.session.working_directory(), None);
+    let recorded = state.session.recorded_working_directory().unwrap();
+    assert_eq!(recorded.as_str(), "work/demo");
+    assert_eq!(stored(&store), before);
 }
 
 #[tokio::test]

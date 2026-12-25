@@ -14,6 +14,7 @@ use std::{
     thread,
 };
 
+use serde_json::json;
 use tempfile::{TempDir, tempdir};
 use verona_checkpoint::git::InspectError;
 use verona_checkpoint::worktree::{WorktreeError, create_session, remove};
@@ -97,12 +98,8 @@ impl Fixture {
                 project_id: "fixture".into(),
                 basis: ProjectBasis::Declared,
                 source: None,
-                working_directory: Some(
-                    self.checkout
-                        .to_str()
-                        .expect("UTF-8 fixture path")
-                        .to_owned(),
-                ),
+                working_directory: serde_json::from_value(json!(self.checkout))
+                    .expect("UTF-8 fixture path"),
             },
             config: Vec::new(),
             title: Some("Independent edit".into()),
@@ -123,12 +120,8 @@ impl Fixture {
 }
 
 fn path(state: &SessionState) -> PathBuf {
-    PathBuf::from(
-        state
-            .session
-            .working_directory()
-            .expect("recorded session root"),
-    )
+    let root = state.session.working_directory();
+    root.expect("recorded session root").into_path_buf()
 }
 
 #[test]

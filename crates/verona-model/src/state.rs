@@ -31,6 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use verona_types::AbsolutePath;
+
 use crate::control::{ConfigApplied, ConfigLayer, CurrentControlState, Grant, GrantEnded};
 use crate::id::{
     AttemptId, EpochId, GrantId, InvocationId, MessageId, NoteId, ObjectRef, OperationId,
@@ -46,8 +48,8 @@ use crate::pressure::PressureMeasured;
 use crate::refs::{EventRef, Timestamp};
 use crate::scope::{Scope, ScopeAttempt};
 use crate::session::{
-    SessionChildOf, SessionChildStarted, SessionContinuedFrom, SessionProjectAssigned,
-    SessionSealed,
+    RecordedWorkingDirectory, SessionChildOf, SessionChildStarted, SessionContinuedFrom,
+    SessionProjectAssigned, SessionSealed,
 };
 use crate::transition::ContextState;
 use crate::unwind::SignalIndex;
@@ -170,12 +172,21 @@ impl SessionInfo {
             .map(|p| p.assigned.project_id.as_str())
     }
 
-    /// The directory the session works in, from the latest assignment.
+    /// The directory the session works in, from the latest assignment. It is
+    /// `None` also if the recorded text is not an absolute path on this
+    /// system.
     #[must_use]
-    pub fn working_directory(&self) -> Option<&str> {
+    pub fn working_directory(&self) -> Option<AbsolutePath> {
+        self.recorded_working_directory()
+            .and_then(RecordedWorkingDirectory::path)
+    }
+
+    /// The working directory as the latest assignment recorded it.
+    #[must_use]
+    pub fn recorded_working_directory(&self) -> Option<&RecordedWorkingDirectory> {
         self.project
             .as_ref()
-            .and_then(|p| p.assigned.working_directory.as_deref())
+            .and_then(|p| p.assigned.working_directory.as_ref())
     }
 
     /// Whether the session has been sealed.

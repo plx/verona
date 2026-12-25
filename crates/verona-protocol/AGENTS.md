@@ -46,7 +46,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   counts (`BilledTokens`) as `u64` in both bindings.
 - Role, provider, model and request id fields use `verona_types::{RoleId,
   ProviderId, ModelId, ProviderRequestId}`, and block and summary-part
-  indices `BlockIndex` and `SummaryPartIndex`. Each keeps
+  indices `BlockIndex` and `SummaryPartIndex`. `StartSession.cwd` is an
+  `AbsolutePath`. Each keeps
   `#[schemars(with = ...)]` and `#[cfg_attr(test, ts(as = ...))]`, so the
   bindings keep a plain string, `uint32` or `uint`.
 

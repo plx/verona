@@ -16,6 +16,11 @@ to `verona-model`.
   `crates/verona-store/tests/fixtures/journal/` stay frozen, and a new
   event shape adds its own (README there).
   ([spec 3.2](../../docs/spec/data-model.md#32-event-envelope))
+- A recorded working directory that is not an absolute path still reads, and
+  keeps its text (`RecordedWorkingDirectory`, `src/session.rs`). Code that uses
+  the directory takes it from `SessionInfo::working_directory`, which has none
+  then. Only code that shows or indexes the text reads it. `Session::open` in
+  `verona-core` logs one warning.
 - A reader keeps what it does not know and writes it back unchanged: an
   unknown kind (`EventKind::Other`), a newer schema version
   (`JournalEvent::Raw`), an unknown envelope field

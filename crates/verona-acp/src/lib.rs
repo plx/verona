@@ -22,7 +22,7 @@ use verona_protocol::{
     event::{ErrorInfo, ErrorKind},
     wire::{FeedItem, Subscribe, Subscription, WireEngine, WireSession},
 };
-use verona_types::RoleId;
+use verona_types::{AbsolutePath, RoleId};
 use wire::{Error, Peer, Result};
 
 /// ACP's terminal outcome for a complete prompt turn.
@@ -72,7 +72,7 @@ pub trait SessionHost: WireEngine + 'static {
     async fn open_with_mcp(
         &self,
         _command: ClientCommand,
-        _cwd: &Path,
+        _cwd: &AbsolutePath,
         _servers: &McpServers,
     ) -> std::result::Result<Self::Session, ErrorInfo> {
         Err(ErrorInfo::new(
@@ -151,7 +151,7 @@ struct Attached<S> {
 
 struct Project<H: SessionHost> {
     host: Arc<H>,
-    cwd: PathBuf,
+    cwd: AbsolutePath,
     initialized: AtomicBool,
     loads: tokio::sync::Mutex<()>,
     sessions: Mutex<BTreeMap<SessionId, Arc<Attached<H::Session>>>>,
@@ -163,9 +163,10 @@ struct Project<H: SessionHost> {
 ///
 /// Returns an I/O error if the workspace or connection is unavailable.
 pub async fn serve_stdio<H: SessionHost>(host: Arc<H>, cwd: &Path) -> std::io::Result<()> {
+    let cwd = cwd.canonicalize()?;
     let project = Arc::new(Project {
         host,
-        cwd: cwd.canonicalize()?,
+        cwd: cwd.try_into().map_err(std::io::Error::other)?,
         initialized: AtomicBool::new(false),
         loads: tokio::sync::Mutex::new(()),
         sessions: Mutex::new(BTreeMap::new()),
@@ -175,8 +176,12 @@ pub async fn serve_stdio<H: SessionHost>(host: Arc<H>, cwd: &Path) -> std::io::R
 
 impl<H: SessionHost> Project<H> {
     async fn open_session(&self, request: Open, load: bool, peer: &Peer) -> Result<Value> {
-        if !request.cwd.is_absolute() || request.cwd.canonicalize().ok().as_ref() != Some(&self.cwd)
-        {
+        // A relative path, and one that leads nowhere, is not the workspace
+        // either. The editor gets one answer for all of them.
+        let served = AbsolutePath::try_from(request.cwd)
+            .ok()
+            .and_then(|cwd| cwd.as_path().canonicalize().ok());
+        if served.as_deref() != Some(self.cwd.as_path()) {
             return Err(invalid(
                 "session cwd must match the configured Verona workspace",
             ));
@@ -302,11 +307,16 @@ impl<H: SessionHost> Project<H> {
         history: bool,
     ) -> Result<()> {
         let updates = events
-            .map(event, &self.cwd, history, async |seq, invocation, role| {
-                self.host
-                    .internal_output(session, seq, invocation, role)
-                    .await
-            })
+            .map(
+                event,
+                self.cwd.as_path(),
+                history,
+                async |seq, invocation, role| {
+                    self.host
+                        .internal_output(session, seq, invocation, role)
+                        .await
+                },
+            )
             .await
             .map_err(engine_error)?;
         for update in updates {

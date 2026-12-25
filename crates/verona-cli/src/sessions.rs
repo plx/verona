@@ -307,7 +307,7 @@ fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) 
             state.applied_through_seq.unwrap_or_default()
         )?;
         if let Some(dir) = project.and_then(|p| p.working_directory) {
-            writeln!(out, "Directory {}", Escaped::line(dir))?;
+            writeln!(out, "Directory {}", Escaped::line(dir.as_str()))?;
         }
     }
     Ok(())

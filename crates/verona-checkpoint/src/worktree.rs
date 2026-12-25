@@ -13,6 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verona_model::{
     id::{Seq, SessionId},
+    session::{RecordedWorkingDirectory, WorkingDirectoryNotUtf8},
     state::SessionState,
 };
 use verona_process::RunError;
@@ -21,7 +22,7 @@ use verona_store::{
     layout::ProjectStore,
     sessions::{SessionError, SessionStart},
 };
-use verona_types::error::ErrorChain;
+use verona_types::{AbsolutePath, error::ErrorChain};
 
 use crate::{
     git::{GitCommandError, InspectError, command, open_for_status},
@@ -155,11 +156,14 @@ pub fn create_session(
         .ok_or(WorktreeError::NotACheckout)?
         .canonicalize()?;
     let base = GitOid::from(source.head_id().map_err(InspectError::Head)?.detach());
-    let root = destination(store, id)?;
+    let directory = destination(store, id)?;
+    let root = directory.as_path().to_owned();
     if root.starts_with(&source_root) || root.starts_with(source.common_dir().canonicalize()?) {
         return Err(WorktreeError::Overlap);
     }
-    start.project.working_directory = Some(root.to_str().ok_or(WorktreeError::NotUtf8)?.into());
+    let recorded = RecordedWorkingDirectory::try_from(directory)
+        .map_err(|WorkingDirectoryNotUtf8| WorktreeError::NotUtf8)?;
+    start.project.working_directory = Some(recorded);
     let writer = store.reserve_session(id)?;
     if store.head(&id).map_err(SessionError::from)? != Seq::ZERO {
         return Err(WorktreeError::SessionExists);
@@ -232,18 +236,20 @@ pub fn remove(store: &ProjectStore, id: SessionId) -> Result<(), WorktreeError> 
         return Err(WorktreeError::OutstandingOperations);
     }
     let root = destination(store, id)?;
-    if state.session.working_directory().map(Path::new) != Some(root.as_path()) {
+    if state.session.working_directory().as_ref() != Some(&root) {
         return Err(WorktreeError::NotManaged);
     }
-    remove_owned(&root, id)
+    remove_owned(root.as_path(), id)
 }
 
-fn destination(store: &ProjectStore, id: SessionId) -> io::Result<PathBuf> {
-    Ok(store
+fn destination(store: &ProjectStore, id: SessionId) -> io::Result<AbsolutePath> {
+    store
         .dir()
         .canonicalize()?
         .join("session-worktrees")
-        .join(id.to_string()))
+        .join(id.to_string())
+        .try_into()
+        .map_err(io::Error::other)
 }
 
 // Kept in Git's per-worktree administration directory. A different

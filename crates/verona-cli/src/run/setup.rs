@@ -587,7 +587,7 @@ fn assemble(
     }
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
-    let assignment = assignment(&paths, cwd.as_path())?;
+    let assignment = assignment(&paths, &cwd)?;
     let (opening, structured) = opening(recorded, &args, &selection, paths.dir());
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
@@ -706,7 +706,7 @@ fn opening(
     }
 }
 
-fn assignment(paths: &ProjectDataPaths, cwd: &Path) -> Result<SessionProjectAssigned> {
+fn assignment(paths: &ProjectDataPaths, cwd: &AbsolutePath) -> Result<SessionProjectAssigned> {
     let basis = match paths.source() {
         ProjectSource::Origin(_) => ProjectBasis::OriginUrl,
         ProjectSource::RepositoryRoot(_) => ProjectBasis::RepositoryRoot,
@@ -715,11 +715,7 @@ fn assignment(paths: &ProjectDataPaths, cwd: &Path) -> Result<SessionProjectAssi
     Ok(SessionProjectAssigned {
         project_id: paths.source().project_id(),
         basis,
-        working_directory: Some(
-            cwd.to_str()
-                .context("working directory must be UTF-8")?
-                .into(),
-        ),
+        working_directory: Some(cwd.clone().try_into()?),
         source: None,
     })
 }
