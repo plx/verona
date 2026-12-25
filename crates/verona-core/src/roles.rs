@@ -962,7 +962,7 @@ mod tests {
         };
         let available = CredentialResolver::with_env(
             config.clone(),
-            BTreeMap::from([((*name).to_owned(), "test-only".to_owned())]),
+            BTreeMap::from([(name.to_string(), "test-only".to_owned())]),
             None,
         );
         let missing = CredentialResolver::with_env(config, BTreeMap::new(), None);

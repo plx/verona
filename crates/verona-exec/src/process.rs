@@ -697,7 +697,7 @@ mod tests {
         let mut spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new()).env_clear();
         for (_, names) in verona_credentials::resolve::DEFAULT_ENV_VARS {
             for name in *names {
-                spec = spec.env(name, "fixture-only");
+                spec = spec.env(name.as_str(), "fixture-only");
             }
         }
         let spec = spec
@@ -863,7 +863,9 @@ mod tests {
             providers: [(
                 "custom".into(),
                 verona_credentials::resolve::ProviderCredentials {
-                    env: Some(vec!["VERONA_FIXTURE_ALIAS".into()]),
+                    env: Some(vec![verona_types::EnvVarName::from_static(
+                        "VERONA_FIXTURE_ALIAS",
+                    )]),
                     ..Default::default()
                 },
             )]

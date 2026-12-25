@@ -226,7 +226,7 @@ echo managed-version
     assert!(result.contains("managed-version"), "{result}");
     let first = snapshots(&f, id);
     assert!(
-        matches!(first.as_slice(), [LoginSnapshot::Started, LoginSnapshot::Captured{names, ..}] if names.contains(&"PATH".to_owned()) && names.contains(&"VIRTUAL_ENV".to_owned())),
+        matches!(first.as_slice(), [LoginSnapshot::Started, LoginSnapshot::Captured{names, ..}] if ["PATH", "VIRTUAL_ENV"].iter().all(|name| names.iter().any(|n| n.as_str() == *name))),
         "{first:?}"
     );
     fs::write(f.root.join("user/profile"), "exit 1").expect("replace profile");

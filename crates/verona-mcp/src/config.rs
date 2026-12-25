@@ -28,7 +28,7 @@ use verona_tools::{
 };
 use verona_types::{ByteSize, escape::Escaped, layout::PROJECT_MCP_MANIFEST};
 
-use verona_types::{HttpEndpoint, InvalidEndpoint, endpoint::McpServerUrl};
+use verona_types::{EnvVarName, HttpEndpoint, InvalidEndpoint, endpoint::McpServerUrl};
 
 use crate::{Endpoint, Lifecycle, McpSource};
 
@@ -161,7 +161,7 @@ pub enum ServersError {
 
 struct Server {
     endpoint: Endpoint,
-    env: BTreeMap<String, String>,
+    env: BTreeMap<EnvVarName, String>,
     filter: Filter,
 }
 
@@ -714,7 +714,7 @@ struct Declaration {
     #[serde(default)]
     args: Vec<String>,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    env: BTreeMap<EnvVarName, String>,
 }
 
 // Keep the typed rule separate from other serde errors, which can contain
@@ -795,6 +795,11 @@ fn server(
         (Some(command), None, None | Some("stdio")) if !command.is_empty() => {
             let program = PathBuf::from(command);
             validate_command_line(&program, &decl.args)?;
+            if decl.env.values().any(|value| value.contains('\0')) {
+                return Err(ServerError::Declaration(
+                    "env values must not contain a NUL byte",
+                ));
+            }
             Endpoint::Stdio {
                 program,
                 args: decl.args.into_iter().map(Into::into).collect(),
@@ -1065,6 +1070,57 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
             std::fs::write(&user, format!("{native}enabled = false\n")).unwrap();
             std::fs::write(&manifest, r#"{"mcpServers":{}}"#).unwrap();
             assert_eq!(discover(&load()).unwrap().names().count(), 0);
+        }
+    }
+
+    #[test]
+    fn an_invalid_variable_rejects_the_declaration_without_quoting_it() {
+        const NAME: &str = "unsupported transport field or invalid value";
+        const VALUE: &str = "env values must not contain a NUL byte";
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (user, manifest) = (root.join("user.toml"), root.join(PROJECT_MCP_MANIFEST));
+        for (name, value, refused) in [
+            ("ANTHROPIC_API_KEY=x", "SENTINEL", Some(NAME)),
+            ("", "SENTINEL", Some(NAME)),
+            ("NOTES\0", "SENTINEL", Some(NAME)),
+            ("NOTES", "SENTINEL\0", Some(VALUE)),
+            ("MY.VAR", "a=b", None),
+        ] {
+            // A JSON string is a TOML string too.
+            let (key, text) = (json!(name), json!(value));
+            let native =
+                format!("[mcp.servers.notes]\ncommand = 'notes'\nenv = {{ {key} = {text} }}\n");
+            let project = json!({"mcpServers":{"notes":{"command":"notes","env":{name:value}}}});
+            for (settings, imports, source) in [
+                (native, json!({"mcpServers":{}}), ServerSource::Native),
+                (String::new(), project, ServerSource::Project),
+            ] {
+                std::fs::write(&user, settings).unwrap();
+                std::fs::write(&manifest, imports.to_string()).unwrap();
+                let mut config = Loader::new()
+                    .user_file(&user)
+                    .project_root(root)
+                    .load()
+                    .unwrap();
+                config.set_workspace_trusted(true);
+                let secrets = SecretEnvironment::default();
+                let servers = Servers::discover(&config, root, root, true, None, &secrets);
+                let inspection = Servers::inspect(&config, root, root, true, None).unwrap();
+                let inspected = inspection.servers["notes"].enabled.as_ref();
+                let Some(expected) = refused else {
+                    let env = &servers.unwrap().0["notes"].env;
+                    assert_eq!(env.get(name).map(String::as_str), Some(value));
+                    assert!(inspected.unwrap());
+                    continue;
+                };
+                let expected_chain = format!("invalid MCP server notes: {expected}");
+                assert_eq!(chain(&servers.unwrap_err()), expected_chain, "{source:?}");
+                let (reported, error) = inspected.unwrap_err();
+                assert_eq!((*reported, error.to_string()), (source, expected.into()));
+                assert!(!format!("{inspection:?}").contains("SENTINEL"));
+            }
         }
     }
 

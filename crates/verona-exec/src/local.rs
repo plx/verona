@@ -563,7 +563,7 @@ impl Environment for LocalEnvironment {
         #[cfg(unix)]
         self.login.apply(&mut spec);
         for name in self.secret_env.names() {
-            spec = spec.env_remove(name);
+            spec = spec.env_remove(name.as_str());
         }
         Ok(process::run(&spec, cancel).await?)
     }

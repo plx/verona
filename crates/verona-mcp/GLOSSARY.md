@@ -15,8 +15,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `.mcp.json` (only in a trusted workspace), then `[mcp.servers.<name>]` from
   the execution settings. `enabled = false` or `disabled = true` turns a
   server off. A non-boolean flag is an error. Native settings that change
-  only flags or filters keep the imported transport. `env` keys are not
-  checked. #769 adds `EnvVarName`.
+  only flags or filters keep the imported transport. An `env`
+  key is an `EnvVarName`, and an invalid one rejects the declaration, as a NUL
+  byte in an `env` value does.
 - **Server inspection** through `Servers::inspect` returns an `Inspection` with
   one `InspectedServer` per name and the manifest diagnostics. Each record
   identifies the transport's `ServerSource`, checkout approval and effective

@@ -370,7 +370,7 @@ async fn executable(
             .cwd(outside)
             .timeout(limit);
         for name in secret_env.names() {
-            spec = spec.env_remove(name);
+            spec = spec.env_remove(name.as_str());
         }
         let output =
             process::run(&spec, std::future::pending())

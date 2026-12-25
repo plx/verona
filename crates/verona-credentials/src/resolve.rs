@@ -43,18 +43,27 @@ use verona_config::paths::{PathsError, StorageLayout, home_dir};
 use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
 use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::time::{Clock, SystemClock};
-use verona_types::{ProviderId, Secs};
+use verona_types::{EnvVarName, ProviderId, Secs};
 
 /// Default environment variable names, by provider registration key.
 ///
 /// A provider not listed here has no default and resolves from the
 /// environment only if its [`ProviderCredentials::env`] list names a variable.
-pub const DEFAULT_ENV_VARS: &[(&str, &[&str])] = &[
-    ("anthropic", &["ANTHROPIC_API_KEY"]),
-    ("openai", &["OPENAI_API_KEY"]),
-    ("google", &["GEMINI_API_KEY"]),
-    ("openrouter", &["OPENROUTER_API_KEY"]),
-    ("subq", &["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]),
+pub const DEFAULT_ENV_VARS: &[(&str, &[EnvVarName])] = &[
+    ("anthropic", &[EnvVarName::from_static("ANTHROPIC_API_KEY")]),
+    ("openai", &[EnvVarName::from_static("OPENAI_API_KEY")]),
+    ("google", &[EnvVarName::from_static("GEMINI_API_KEY")]),
+    (
+        "openrouter",
+        &[EnvVarName::from_static("OPENROUTER_API_KEY")],
+    ),
+    (
+        "subq",
+        &[
+            EnvVarName::from_static("SUBQUADRATIC_API_TOKEN"),
+            EnvVarName::from_static("SUBQ_API_KEY"),
+        ],
+    ),
 ];
 
 /// How long a helper command may run before it is killed.
@@ -64,7 +73,7 @@ pub const DEFAULT_HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// The result is empty for a provider with no default.
 #[must_use]
-pub fn default_env_vars(provider: &ProviderId) -> &'static [&'static str] {
+pub fn default_env_vars(provider: &ProviderId) -> &'static [EnvVarName] {
     DEFAULT_ENV_VARS
         .iter()
         .find(|(id, _)| *id == provider.as_str())
@@ -114,7 +123,7 @@ pub struct ProviderCredentials {
     /// environment lookup off for the provider. The resolver skips
     /// [`verona_types::LOG_PRIVATE_ENV_VAR`], which telemetry owns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env: Option<Vec<String>>,
+    pub env: Option<Vec<EnvVarName>>,
 
     /// A file whose contents are the key. A leading `~/` expands to the
     /// resolver's home directory (see [`CredentialResolver::new`]), and is
@@ -138,11 +147,10 @@ impl ProviderCredentials {
     // Telemetry alone reads the disclosure request, even if a credential
     // alias names it. Preserve the distinction between no list and an
     // explicit list with no usable entries.
-    pub(crate) fn env_aliases(&self) -> Option<impl Iterator<Item = &str>> {
+    pub(crate) fn env_aliases(&self) -> Option<impl Iterator<Item = &EnvVarName>> {
         self.env.as_ref().map(|names| {
             names
                 .iter()
-                .map(String::as_str)
                 .filter(|name| !verona_types::is_log_private_env_var(name))
         })
     }
@@ -162,7 +170,7 @@ impl ProviderCredentials {
 pub trait EnvSource {
     /// Returns the value of `name`, or `None` if it is unset or not valid
     /// Unicode.
-    fn var(&self, name: &str) -> Option<String>;
+    fn var(&self, name: &EnvVarName) -> Option<String>;
 }
 
 /// The process environment, excluding the reserved disclosure request.
@@ -174,7 +182,7 @@ impl EnvSource for ProcessEnv {
         clippy::disallowed_methods,
         reason = "ProcessEnv is how verona-credentials reads the credential variables"
     )]
-    fn var(&self, name: &str) -> Option<String> {
+    fn var(&self, name: &EnvVarName) -> Option<String> {
         if verona_types::is_log_private_env_var(name) {
             return None;
         }
@@ -183,19 +191,19 @@ impl EnvSource for ProcessEnv {
 }
 
 impl<S: BuildHasher> EnvSource for HashMap<String, String, S> {
-    fn var(&self, name: &str) -> Option<String> {
-        self.get(name).cloned()
+    fn var(&self, name: &EnvVarName) -> Option<String> {
+        self.get(name.as_str()).cloned()
     }
 }
 
 impl EnvSource for BTreeMap<String, String> {
-    fn var(&self, name: &str) -> Option<String> {
-        self.get(name).cloned()
+    fn var(&self, name: &EnvVarName) -> Option<String> {
+        self.get(name.as_str()).cloned()
     }
 }
 
 impl<T: EnvSource + ?Sized> EnvSource for &T {
-    fn var(&self, name: &str) -> Option<String> {
+    fn var(&self, name: &EnvVarName) -> Option<String> {
         (**self).var(name)
     }
 }
@@ -206,7 +214,7 @@ pub enum KeySource {
     /// An explicit override.
     Override,
     /// The named environment variable.
-    Env(String),
+    Env(EnvVarName),
     /// The file at this path, after `~` expansion.
     File(PathBuf),
     /// The helper command with this program name.
@@ -431,6 +439,7 @@ pub trait CredentialCheck {
 /// ```
 /// use std::collections::BTreeMap;
 /// use verona_credentials::resolve::{CredentialResolver, CredentialsConfig, KeySource};
+/// use verona_types::EnvVarName;
 ///
 /// let env = BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "sk-ant".to_owned())]);
 /// let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env, None);
@@ -438,7 +447,8 @@ pub trait CredentialCheck {
 /// assert!(resolver.has_credentials(&"anthropic".into()));
 /// assert!(!resolver.has_credentials(&"openai".into()));
 /// let resolved = resolver.resolve(&"anthropic".into())?;
-/// assert_eq!(resolved.source, KeySource::Env("ANTHROPIC_API_KEY".into()));
+/// const NAME: EnvVarName = EnvVarName::from_static("ANTHROPIC_API_KEY");
+/// assert_eq!(resolved.source, KeySource::Env(NAME));
 /// # Ok::<(), verona_credentials::resolve::CredentialError>(())
 /// ```
 #[derive(Clone)]
@@ -558,17 +568,14 @@ impl<E: EnvSource> CredentialResolver<E> {
     /// Returns the environment variable names checked for `provider`, in
     /// order: the configured list if there is one, else the defaults.
     #[must_use]
-    pub fn env_var_names(&self, provider: &ProviderId) -> Vec<String> {
+    pub fn env_var_names(&self, provider: &ProviderId) -> Vec<EnvVarName> {
         match self
             .config
             .provider(provider)
             .and_then(ProviderCredentials::env_aliases)
         {
-            Some(names) => names.map(str::to_owned).collect(),
-            None => default_env_vars(provider)
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect(),
+            Some(names) => names.cloned().collect(),
+            None => default_env_vars(provider).to_vec(),
         }
     }
 
@@ -799,6 +806,7 @@ mod tests {
     use super::*;
     use std::thread;
     use std::time::Instant;
+    use verona_types::InvalidEnvVarName;
 
     type Env = BTreeMap<String, String>;
 
@@ -838,7 +846,7 @@ mod tests {
         let provider = || ProviderId::from("acme");
         let program = || format!("{DIR}/get-key");
         let checked = vec![
-            KeySource::Env("ACME_KEY".into()),
+            KeySource::Env(EnvVarName::from_static("ACME_KEY")),
             KeySource::File(DIR.into()),
             KeySource::Helper(program()),
             KeySource::Stored,
@@ -911,18 +919,18 @@ mod tests {
 
     #[test]
     fn default_env_var_names() {
-        assert_eq!(default_env_vars(&"anthropic".into()), ["ANTHROPIC_API_KEY"]);
-        assert_eq!(default_env_vars(&"openai".into()), ["OPENAI_API_KEY"]);
-        assert_eq!(default_env_vars(&"google".into()), ["GEMINI_API_KEY"]);
-        assert_eq!(
-            default_env_vars(&"openrouter".into()),
-            ["OPENROUTER_API_KEY"]
-        );
-        assert_eq!(
-            default_env_vars(&"subq".into()),
-            ["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]
-        );
-        assert_eq!(default_env_vars(&"unknown".into()), [""; 0]);
+        for (provider, names) in [
+            ("anthropic", &["ANTHROPIC_API_KEY"][..]),
+            ("openai", &["OPENAI_API_KEY"]),
+            ("google", &["GEMINI_API_KEY"]),
+            ("openrouter", &["OPENROUTER_API_KEY"]),
+            ("subq", &["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]),
+            ("unknown", &[]),
+        ] {
+            let defaults = default_env_vars(&provider.into());
+            let defaults: Vec<_> = defaults.iter().map(EnvVarName::as_str).collect();
+            assert_eq!(defaults, names, "{provider}");
+        }
     }
 
     #[test]
@@ -948,7 +956,10 @@ mod tests {
         ] {
             assert_eq!(
                 resolved(&resolver, provider),
-                (value.to_owned(), KeySource::Env(var.to_owned()))
+                (
+                    value.to_owned(),
+                    KeySource::Env(EnvVarName::from_static(var))
+                )
             );
         }
     }
@@ -990,7 +1001,7 @@ mod tests {
             resolved(&resolver, "anthropic"),
             (
                 "from-env".to_owned(),
-                KeySource::Env("ANTHROPIC_API_KEY".into())
+                KeySource::Env(EnvVarName::from_static("ANTHROPIC_API_KEY"))
             )
         );
     }
@@ -1050,9 +1061,9 @@ mod tests {
     fn configured_env_list_replaces_defaults_in_order() {
         let settings = ProviderCredentials {
             env: Some(vec![
-                "FIRST_KEY".into(),
-                verona_types::LOG_PRIVATE_ENV_VAR.into(),
-                "SECOND_KEY".into(),
+                EnvVarName::from_static("FIRST_KEY"),
+                EnvVarName::from_static(verona_types::LOG_PRIVATE_ENV_VAR),
+                EnvVarName::from_static("SECOND_KEY"),
             ]),
             ..ProviderCredentials::default()
         };
@@ -1067,11 +1078,14 @@ mod tests {
         );
         assert_eq!(
             resolver.env_var_names(&"anthropic".into()),
-            ["FIRST_KEY", "SECOND_KEY"]
+            ["FIRST_KEY", "SECOND_KEY"].map(EnvVarName::from_static)
         );
         assert_eq!(
             resolved(&resolver, "anthropic"),
-            ("second".to_owned(), KeySource::Env("SECOND_KEY".into()))
+            (
+                "second".to_owned(),
+                KeySource::Env(EnvVarName::from_static("SECOND_KEY"))
+            )
         );
     }
 
@@ -1080,7 +1094,7 @@ mod tests {
         let alias = "verona_log_private";
         let neighbor = "VERONA_LOG_PRIVATE_OTHER";
         let settings = ProviderCredentials {
-            env: Some(vec![alias.into(), neighbor.into()]),
+            env: Some([alias, neighbor].map(EnvVarName::from_static).to_vec()),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(
@@ -1091,13 +1105,16 @@ mod tests {
         let expected = if cfg!(windows) { neighbor } else { alias };
         assert_eq!(
             resolved(&resolver, "anthropic").1,
-            KeySource::Env(expected.into())
+            KeySource::Env(EnvVarName::from_static(expected))
         );
     }
 
     #[test]
     fn empty_or_reserved_only_env_list_disables_env_lookup() {
-        for names in [Vec::new(), vec![verona_types::LOG_PRIVATE_ENV_VAR.into()]] {
+        for names in [
+            Vec::new(),
+            vec![EnvVarName::from_static(verona_types::LOG_PRIVATE_ENV_VAR)],
+        ] {
             let settings = ProviderCredentials {
                 env: Some(names),
                 ..ProviderCredentials::default()
@@ -1183,7 +1200,7 @@ mod tests {
         assert_eq!(
             checked,
             &[
-                KeySource::Env("ANTHROPIC_API_KEY".into()),
+                KeySource::Env(EnvVarName::from_static("ANTHROPIC_API_KEY")),
                 KeySource::File(file.path().to_path_buf())
             ]
         );
@@ -1436,7 +1453,10 @@ mod tests {
         )
         .expect("parses");
         let anthropic = config.provider(&"anthropic".into()).expect("anthropic");
-        assert_eq!(anthropic.env.as_deref(), Some(&["WORK_KEY".to_owned()][..]));
+        assert_eq!(
+            anthropic.env.as_deref(),
+            Some(&[EnvVarName::from_static("WORK_KEY")][..])
+        );
         assert_eq!(
             anthropic.file.as_deref(),
             Some(Path::new("~/.config/verona/anthropic.key"))
@@ -1458,5 +1478,21 @@ mod tests {
         }
 
         assert!(toml::from_str::<CredentialsConfig>("[anthropic]\nkey = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn an_invalid_variable_name_rejects_the_settings() {
+        for (name, rule) in [
+            ("", InvalidEnvVarName::Empty),
+            ("BAD=NAME", InvalidEnvVarName::EqualsSign),
+            (r"BAD\u0000NAME", InvalidEnvVarName::Nul),
+        ] {
+            let text = format!("[lab]\nenv = [\"LAB_API_KEY\", \"{name}\"]\n");
+            let error = toml::from_str::<CredentialsConfig>(&text).unwrap_err();
+            assert_eq!(error.message(), rule.to_string());
+        }
+        let text = "[lab]\nenv = [\"LAB_API_KEY\", \"MY.VAR\"]\n";
+        let config: CredentialsConfig = toml::from_str(text).expect("valid names");
+        assert_eq!(toml::to_string(&config).unwrap(), text);
     }
 }

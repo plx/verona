@@ -15,9 +15,9 @@ use crate::{env::EnvError, process::ProcessError};
 
 fn frame(path: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for &name in PATHS {
-        bytes.extend(name.as_bytes());
-        if name == "PATH" {
+    for name in PATHS {
+        bytes.extend(name.as_str().as_bytes());
+        if name.as_str() == "PATH" {
             bytes.extend(b"\0x\0");
             bytes.extend(path);
             bytes.push(0);
@@ -207,7 +207,7 @@ async fn capture_digest_for_a_fixed_session_and_checkout_is_stable() {
         providers: [(
             "custom".into(),
             ProviderCredentials {
-                env: Some(vec!["JAVA_HOME".into()]),
+                env: Some(vec![EnvVarName::from_static("JAVA_HOME")]),
                 ..Default::default()
             },
         )]
@@ -258,15 +258,17 @@ enum EarlierSnapshot {
 #[test]
 fn a_snapshot_from_before_the_causes_keeps_its_bytes_and_meaning() {
     let digest = LoginCaptureDigest::from(Blake3Digest::of(b"capture"));
-    let names = vec!["PATH".to_owned()];
     for (earlier, now) in [
         (EarlierSnapshot::Started, LoginSnapshot::Started),
         (
             EarlierSnapshot::Captured {
                 digest,
-                names: names.clone(),
+                names: vec!["PATH".to_owned()],
             },
-            LoginSnapshot::Captured { digest, names },
+            LoginSnapshot::Captured {
+                digest,
+                names: vec![EnvVarName::from_static("PATH")],
+            },
         ),
         (EarlierSnapshot::TimedOut, LoginSnapshot::TimedOut),
         (

@@ -47,7 +47,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   registration keys, `verona_types::ProviderId`. Credential names are
   `CredentialName`
   (`crates/verona-credentials/src/keychain.rs`), and variable names
-  `String` until #769.
+  `verona_types::EnvVarName`.
 
 ## Tests
 

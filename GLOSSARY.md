@@ -1122,6 +1122,7 @@ by line, so every row keeps this format:
 | Host key for Monty snapshots | `SnapshotKey` | `crates/verona-script/src/monty/snapshot.rs` |  | no `Display` or `Serialize` |  |
 | Secret matching in text and bytes | `Scrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
 | Secret matching across byte chunks | `StreamScrubber` | `crates/verona-types/src/secret/scrubber.rs` |  |  |  |
+| Name of an environment variable | `EnvVarName` | `crates/verona-types/src/env_var.rs` |  | not empty, with no `=` and no NUL, such as `PATH` |  |
 | Credential header scheme | `CredentialHeader` | `crates/verona-provider/src/http.rs` |  |  |  |
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
 | Hook handler name | `HandlerName` | `crates/verona-hooks/src/handler.rs` |  | any nonblank string, preserved exactly and unique per hook point |  |
