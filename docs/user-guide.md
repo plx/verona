@@ -1552,8 +1552,9 @@ because the next host could get the headers, which often hold a key, and
 the trace data. A URL that redirects, for example from `http://` to
 `https://`, fails every export.
 
-When an export fails, Verona logs the warning `traces are not reaching
-the OpenTelemetry collector`. Its `failure` field gives the reason:
+When an export fails, or the collector rejects some of its spans, Verona
+logs the warning `traces are not reaching the OpenTelemetry collector`. Its
+`failure` field gives the reason:
 
 | `failure` | Meaning |
 | --- | --- |
@@ -1561,6 +1562,7 @@ the OpenTelemetry collector`. Its `failure` field gives the reason:
 | `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
 | `timed out` | The collector did not answer within two seconds. |
 | `HTTP status 401`, or another number | The collector answered with this status. A 401 or 403 often means a wrong key, and a 3xx is a redirect. |
+| `spans rejected` | The collector took the export but rejected some of its spans. The collector's own log may say why. |
 | `request failed` | Any other failure, such as a connection that closed early. |
 
 If `HTTP_PROXY`, `HTTPS_PROXY` or another proxy setting applies to the
@@ -1570,16 +1572,20 @@ reach the collector.
 
 `failed_exports` counts the failed exports since Verona started exporting.
 The spans in a failed export are lost. An export that a retry saves is not
-a failed one. The warning leaves out the URL, the headers and the
-collector's answer.
+a failed one. `rejected_spans` counts the spans that the collector rejected
+in the exports that it took, also since Verona started exporting. The warning
+leaves out the URL, the headers and the text of the collector's answer.
 
-The warning comes back at most once every ten minutes while exports fail.
-If an export succeeds after a warning, Verona logs `traces are reaching the
-OpenTelemetry collector again` at the `info` level, which the CLI shows
-only with `-v` or `--log-level info`. The outage can return within those ten
-minutes without a new warning. These messages go only to the
+The warning comes back at most once every ten minutes while exports fail or
+spans are rejected. If all the spans of an export arrive after a warning,
+Verona logs `traces are reaching the OpenTelemetry collector again` at the
+`info` level, which the CLI shows only with `-v` or `--log-level info`. The
+outage can return within those ten minutes without a new warning. These messages go only to the
 [local log](#read-local-session-traces), never to the collector.
 A failed export does not fail the run or change its output on stdout.
+
+If spans end faster than they can be sent, the SDK's queue can fill up, and
+the SDK then drops new spans. Verona does not report this.
 
 The flag also applies to a session writer started by `sessions resume` or
 `serve`. Offline inspection never exports. Restarting a writer begins a

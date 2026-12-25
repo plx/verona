@@ -1,4 +1,4 @@
-//! How often a failed export is reported, and what the wrapper forwards.
+//! How often lost spans are reported, and what the wrapper forwards.
 
 use std::future::ready;
 use std::pin::pin;
@@ -75,11 +75,13 @@ fn start() -> Instant {
 fn warnings_are_ten_minutes_apart_and_each_has_one_recovery() {
     let mut health = Health::default();
     let start = start();
-    let mut at =
-        |seconds, succeeded| health.record(succeeded, start + Duration::from_secs(seconds));
+    let mut at = |seconds, succeeded: bool| {
+        let failure = (!succeeded).then_some(ExportFailure::Other);
+        health.record(failure, start + Duration::from_secs(seconds))
+    };
 
     assert_eq!(at(0, true), None);
-    assert_eq!(at(5, false), Some(Report::Failing));
+    assert_eq!(at(5, false), Some(Report::Failing(ExportFailure::Other)));
     assert_eq!(at(10, false), None);
     assert_eq!(at(15, true), Some(Report::Recovered));
     assert_eq!(at(20, true), None);
@@ -87,11 +89,50 @@ fn warnings_are_ten_minutes_apart_and_each_has_one_recovery() {
     assert_eq!(at(25, false), None);
     assert_eq!(at(30, true), None);
     assert_eq!(at(604, false), None);
-    assert_eq!(at(605, false), Some(Report::Failing));
+    assert_eq!(at(605, false), Some(Report::Failing(ExportFailure::Other)));
     assert_eq!(at(1204, false), None);
-    assert_eq!(at(1205, false), Some(Report::Failing));
+    assert_eq!(at(1205, false), Some(Report::Failing(ExportFailure::Other)));
     assert_eq!(at(1210, true), Some(Report::Recovered));
     assert_eq!(health.failed, 7);
+}
+
+#[test]
+fn rejected_spans_share_the_ten_minutes_with_failed_exports() {
+    let mut health = Health::default();
+    let start = start();
+    let mut at = |seconds, failure| health.record(failure, start + Duration::from_secs(seconds));
+    let rejected = |spans| Some(ExportFailure::Rejected(NonZeroU64::new(spans).unwrap()));
+    let warning = |failure: Option<ExportFailure>| failure.map(Report::Failing);
+
+    assert_eq!(at(0, rejected(2)), warning(rejected(2)));
+    assert_eq!(at(5, rejected(3)), None);
+    assert_eq!(at(10, Some(ExportFailure::Refused)), None);
+    assert_eq!(at(599, rejected(4)), None);
+    let refused = Some(ExportFailure::Refused);
+    assert_eq!(at(600, refused), warning(refused));
+    assert_eq!(at(605, rejected(5)), None);
+    // Only an export whose spans all arrive ends the outage.
+    assert_eq!(at(610, None), Some(Report::Recovered));
+    assert_eq!(at(1199, rejected(6)), None);
+    assert_eq!(at(1200, rejected(7)), warning(rejected(7)));
+    assert_eq!((health.failed, health.rejected), (2, 27));
+}
+
+#[test]
+fn only_a_positive_count_in_an_otlp_answer_is_a_rejection() {
+    let count = |body: &[u8]| rejected_spans(body).map(NonZeroU64::get);
+    // Field 1 holds the partial success, whose field 1 is the count.
+    assert_eq!(count(&[0x0a, 2, 0x08, 7]), Some(7));
+    // The count stands even if the message, field 2, is not valid UTF-8.
+    assert_eq!(count(&[0x0a, 5, 0x08, 7, 0x12, 1, 0xff]), Some(7));
+    assert_eq!(count(&[]), None);
+    assert_eq!(count(&[0x0a, 0]), None);
+    assert_eq!(count(&[0x0a, 2, 0x08, 0]), None);
+    let minus_one = [
+        0x0a, 11, 0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1,
+    ];
+    assert_eq!(count(&minus_one), None);
+    assert_eq!(count(b"<html>welcome</html>"), None);
 }
 
 #[test]
@@ -123,6 +164,7 @@ fn the_log_counts_failed_exports_and_leaves_out_the_error_text() {
     assert_eq!(failing["level"], "WARN");
     assert_eq!(failing["fields"]["failure"], "request failed");
     assert_eq!(failing["fields"]["failed_exports"], 1);
+    assert_eq!(failing["fields"]["rejected_spans"], 0);
     assert_eq!(recovered["level"], "INFO");
     assert_eq!(recovered["fields"]["failed_exports"], 2);
     assert!(!log.contains("private-detail"), "{log}");

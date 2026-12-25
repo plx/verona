@@ -405,6 +405,8 @@ opentelemetry = { version = "0.33.1", default-features = false, features = ["tra
 opentelemetry-http = { version = "0.33.1", default-features = false }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
+# Reads the collector's answer (#1349), as opentelemetry-otlp does.
+prost = "0.14.4"
 
 # CLI (#40).
 clap = { version = "4.6", features = ["derive"] }

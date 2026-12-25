@@ -1,8 +1,9 @@
-//! One local warning when trace exports fail (#1333).
+//! One local warning when trace exports fail (#1333), or when the collector
+//! takes an export but rejects some of its spans (#1349).
 //!
 //! The SDK reports a failed export only through its own log, whose events
 //! hold the URL and the response body, so it stays off. [`WatchedClient`] notes
-//! why each request failed as a fixed [`ExportFailure`], and
+//! how each request failed as a fixed [`ExportFailure`], and
 //! [`ReportingExporter`] logs it once the SDK has given up on the export.
 //!
 //! The events go to the local log from the SDK's own thread. The export sends
@@ -10,6 +11,7 @@
 
 use std::error::Error;
 use std::io;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,7 @@ use opentelemetry_sdk::{
     error::OTelSdkResult,
     trace::{SpanData, SpanExporter},
 };
+use prost::Message;
 use verona_log::{
     Loggable, RenderResult, Visible,
     policy::{Public, Rules},
@@ -28,7 +31,7 @@ use verona_provider::http::is_refused;
 /// The shortest time between two warnings from one exporter.
 const WARNING_INTERVAL: Duration = Duration::from_mins(10);
 
-/// Why an export failed. It holds no text from the collector, the
+/// Why spans of an export are lost. It holds no text from the collector, the
 /// configuration or an error message. Behind a proxy, the address and the
 /// answer can be the proxy's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,8 @@ enum ExportFailure {
     Timeout,
     /// The collector answered with this status, which is not a success.
     Status(u16),
+    /// The collector answered with a success, but rejected this many spans.
+    Rejected(NonZeroU64),
     /// Any other failure, such as a connection that closed early.
     Other,
 }
@@ -66,15 +71,46 @@ impl Loggable for ExportFailure {
     type Policy = Rules<Public>;
 
     fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
-        // Fixed text, and at most the number of the status (#1333).
+        // Fixed text, and at most the number of the status (#1333). The log
+        // has the rejected spans as a total in their own field.
         match self {
             Self::Refused => out.text("connection refused"),
             Self::Connect => out.text("could not connect"),
             Self::Timeout => out.text("timed out"),
             Self::Status(status) => out.text(&format!("HTTP status {status}")),
+            Self::Rejected(_) => out.text("spans rejected"),
             Self::Other => out.text("request failed"),
         }
     }
+}
+
+/// The part of the OTLP `ExportTraceServiceResponse` that counts rejected
+/// spans. The answer can also hold an `error_message`, which can quote the
+/// spans. It is left out here, so it is never decoded.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+struct TraceResponse {
+    #[prost(message, optional, tag = "1")]
+    partial_success: Option<PartialSuccess>,
+}
+
+/// The part of the OTLP `ExportTracePartialSuccess` that Verona reads.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+struct PartialSuccess {
+    #[prost(int64, tag = "1")]
+    rejected_spans: i64,
+}
+
+/// The spans that a collector rejected, from the body of its success.
+fn rejected_spans(body: &[u8]) -> Option<NonZeroU64> {
+    // A body that is not an OTLP answer names no rejected spans. The status is
+    // a success, so the export stays one, as it does for the SDK.
+    let rejected = TraceResponse::decode(body)
+        .ok()?
+        .partial_success?
+        .rejected_spans;
+    // Zero means that the collector took every span, and a negative count
+    // means nothing.
+    NonZeroU64::new(u64::try_from(rejected).ok()?)
 }
 
 /// How the latest request of an export failed. The client writes it, and the
@@ -117,7 +153,9 @@ impl HttpClient for WatchedClient {
     async fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
         let result = self.inner.send_bytes(request).await;
         self.latest.set(match &result {
-            Ok(response) if response.status().is_success() => None,
+            Ok(response) if response.status().is_success() => {
+                rejected_spans(response.body()).map(ExportFailure::Rejected)
+            }
             Ok(response) => Some(ExportFailure::Status(response.status().as_u16())),
             Err(error) => Some(ExportFailure::from_error(error.as_ref())),
         });
@@ -128,8 +166,8 @@ impl HttpClient for WatchedClient {
 /// What the log says about an export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Report {
-    /// Traces are not arriving.
-    Failing,
+    /// Traces are not arriving, or not all of them.
+    Failing(ExportFailure),
     /// Traces arrive again, after a warning.
     Recovered,
 }
@@ -139,6 +177,8 @@ enum Report {
 struct Health {
     /// Failed exports since the exporter was built.
     failed: u64,
+    /// Rejected spans since the exporter was built.
+    rejected: u64,
     /// When the last warning was logged.
     warned: Option<Instant>,
     /// Whether the latest report was a warning.
@@ -146,14 +186,24 @@ struct Health {
 }
 
 impl Health {
-    /// Records an export that ended at `now`, and returns what to log. At most
-    /// one warning falls in each [`WARNING_INTERVAL`], even if exports fail
-    /// and succeed by turns, and each is followed by at most one recovery.
-    fn record(&mut self, succeeded: bool, now: Instant) -> Option<Report> {
-        if succeeded {
+    /// Records an export that ended at `now`, with its `failure` unless every
+    /// span arrived, and returns what to log. At most one warning falls in each
+    /// [`WARNING_INTERVAL`], even if exports fail and succeed by turns, and
+    /// each is followed by at most one recovery.
+    fn record(&mut self, failure: Option<ExportFailure>, now: Instant) -> Option<Report> {
+        let Some(failure) = failure else {
             return std::mem::take(&mut self.failing).then_some(Report::Recovered);
+        };
+        match failure {
+            ExportFailure::Rejected(spans) => {
+                self.rejected = self.rejected.saturating_add(spans.get());
+            }
+            ExportFailure::Refused
+            | ExportFailure::Connect
+            | ExportFailure::Timeout
+            | ExportFailure::Status(_)
+            | ExportFailure::Other => self.failed = self.failed.saturating_add(1),
         }
-        self.failed = self.failed.saturating_add(1);
         if self
             .warned
             .is_some_and(|warned| now.duration_since(warned) < WARNING_INTERVAL)
@@ -162,7 +212,7 @@ impl Health {
         }
         self.warned = Some(now);
         self.failing = true;
-        Some(Report::Failing)
+        Some(Report::Failing(failure))
     }
 }
 
@@ -188,25 +238,26 @@ impl<E> ReportingExporter<E> {
         })
     }
 
-    fn report(&self, succeeded: bool, now: Instant) {
-        let (report, failed_exports) = {
+    fn report(&self, failure: Option<ExportFailure>, now: Instant) {
+        let (report, failed_exports, rejected_spans) = {
             let mut health = lock(&self.health);
-            (health.record(succeeded, now), health.failed)
+            let report = health.record(failure, now);
+            (report, health.failed, health.rejected)
         };
         match report {
-            Some(Report::Failing) => {
-                // An export can fail before it sends a request.
-                let failure = self.latest.get().unwrap_or(ExportFailure::Other);
+            Some(Report::Failing(failure)) => {
                 verona_log::warn!(
                     "traces are not reaching the OpenTelemetry collector";
                     failure,
-                    failed_exports
+                    failed_exports,
+                    rejected_spans
                 );
             }
             Some(Report::Recovered) => {
                 verona_log::info!(
                     "traces are reaching the OpenTelemetry collector again";
-                    failed_exports
+                    failed_exports,
+                    rejected_spans
                 );
             }
             None => {}
@@ -222,7 +273,13 @@ impl<E: SpanExporter> SpanExporter for ReportingExporter<E> {
     async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
         self.latest.set(None);
         let result = self.inner.export(batch).await;
-        self.report(result.is_ok(), Instant::now());
+        let failure = match &result {
+            // The collector can reject some spans of an export that it takes.
+            Ok(()) => self.latest.get(),
+            // An export can fail before it sends a request.
+            Err(_) => Some(self.latest.get().unwrap_or(ExportFailure::Other)),
+        };
+        self.report(failure, Instant::now());
         result
     }
 

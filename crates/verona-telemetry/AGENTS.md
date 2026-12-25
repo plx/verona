@@ -37,8 +37,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   (`crates/verona-telemetry/src/export.rs`). Keep the URL out of errors.
   Build its client through `verona_provider::http::BlockingHttpClient` and
   follow no redirect.
-- Log a failed export only as an `ExportFailure`
-  (`crates/verona-telemetry/src/export/report.rs`). Keep `internal-logs` off.
+- Log a failed export or rejected spans only as an `ExportFailure`
+  (`crates/verona-telemetry/src/export/report.rs`). Keep `internal-logs` off,
+  and never decode the collector's message.
 
 ## Types
 

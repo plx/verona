@@ -8163,6 +8163,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "proptest",
+ "prost",
  "reqwest",
  "serde",
  "serde_json",
