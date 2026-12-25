@@ -103,10 +103,13 @@ async fn a_failed_turn_keeps_its_exit_code_and_result_if_nobody_reads_standard_e
     assert_eq!(first["status"], "failed");
     assert!(first["error"].to_string().contains(REFUSAL), "{first}");
 
-    let mut run = fixture.command(&server.uri());
-    let output = notices::without_a_reader(run.args(["-o", "text", "Fail."])).await;
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(output.stdout, b"");
+    for (format, reports) in [("text", 0), ("stream-json", 1)] {
+        let mut run = fixture.command(&server.uri());
+        let output = notices::without_a_reader(run.args(["-o", format, "Fail."])).await;
+        assert_eq!(output.status.code(), Some(1), "{format}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8");
+        assert_eq!(stdout.matches(REFUSAL).count(), reports, "{stdout}");
+    }
 
     let session = first["session"].as_str().expect("session ID");
     let mut resume = fixture.subcommand(&server.uri(), "sessions");
