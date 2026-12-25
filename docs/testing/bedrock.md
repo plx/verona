@@ -95,4 +95,4 @@ Loaded tools use the portable `call_tool` manual, because Bedrock does not
 accept the
 [`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
 Ordinary mid-conversation system messages remain available on supported
-models. Do not request that beta in `betas`.
+models. Preparation rejects that beta in `betas`.

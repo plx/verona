@@ -4,19 +4,33 @@ use http::StatusCode;
 use serde_json::{Map, Value};
 use verona_catalog::model::Catalog;
 use verona_provider::{
-    adapter::{AdapterInfo, LoweredRequest},
+    adapter::{AdapterInfo, Capabilities, LoweredRequest},
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpError, HttpStatusError},
     request::CanonicalRequest,
 };
 use verona_provider_anthropic::{
     error::is_prompt_too_long,
-    lower::{self, ToolDelivery},
+    lower::{self, Route},
     wire::API_VERSION,
 };
 use verona_provider_compat::gemini;
 
 use super::Publisher;
+
+/// The largest [request](https://platform.claude.com/docs/en/api/overview#request-size-limits)
+/// that Google-managed Claude takes, in bytes. The documentation says 30 MB,
+/// which this reads as the smaller of its two meanings.
+const CLAUDE_BODY_LIMIT: usize = 30_000_000;
+
+/// What a Claude model supports on Vertex, given what it supports on the
+/// Claude API.
+pub(super) fn claude_capabilities(mut capabilities: Capabilities) -> Capabilities {
+    if let Some(limits) = &mut capabilities.media_limits {
+        limits.inline_bytes = CLAUDE_BODY_LIMIT;
+    }
+    capabilities
+}
 
 fn unsupported(what: &str) -> LowerError {
     LowerError::Unsupported { what: what.into() }
@@ -48,8 +62,7 @@ pub(super) fn prepare(
 
     // Vertex puts the publisher model in the path and the API version
     // inside the Messages body. The remaining JSON pointers are unchanged.
-    // Google-managed Claude does not accept the inline-tools beta.
-    let mut prepared = lower::lower_for(request, catalog, ToolDelivery::Manual)?;
+    let mut prepared = lower::lower_for(request, catalog, Route::PARTNER_OPERATED)?;
     let mut body: Map<String, Value> =
         serde_json::from_slice(&prepared.body).map_err(|e| encode(&e))?;
     if body.contains_key("anthropic_version") || body.contains_key("anthropic_beta") {
@@ -72,7 +85,13 @@ pub(super) fn prepare(
     }) {
         return Err(unsupported("invalid Vertex Messages header"));
     }
-    prepared.body = serde_json::to_vec(&body).map_err(|e| encode(&e))?.into();
+    let bytes = serde_json::to_vec(&body).map_err(|e| encode(&e))?;
+    if bytes.len() > CLAUDE_BODY_LIMIT {
+        return Err(unsupported(
+            "Vertex Claude request exceeds 30,000,000 bytes",
+        ));
+    }
+    prepared.body = bytes.into();
     prepared.adapter = adapter;
     Ok(prepared)
 }

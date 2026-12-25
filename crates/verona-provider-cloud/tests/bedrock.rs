@@ -337,6 +337,22 @@ async fn refuses_an_unknown_model_reserved_fields_and_non_sdk_credentials_before
             .insert(field.into(), json!("wrong"));
         assert!(client.lower(&input).is_err());
     }
+    for betas in [
+        json!(["inline-tools-2026-09-15"]),
+        json!(["context-1m-2025-08-07", "inline-tools-2026-09-15"]),
+    ] {
+        let mut input = request(PROFILE);
+        let extras = input.extras.get_mut("anthropic").unwrap();
+        extras.insert("betas".into(), betas);
+        // The Claude API accepts the same request.
+        lower::lower(&input).unwrap();
+        assert_eq!(
+            client.lower(&input).unwrap_err(),
+            LowerError::Unsupported {
+                what: "Bedrock does not accept the inline-tools beta".into()
+            }
+        );
+    }
     let prepared = client.lower(&request("claude-opus-4-6")).unwrap();
     assert_eq!(prepared.model.as_str(), "anthropic.claude-opus-4-6-v1");
     let mut frames = client.stream(

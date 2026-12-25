@@ -47,13 +47,13 @@
 //! Some rules depend on the model. [`ModelRules`] holds them, from the
 //! catalog crate's table of models. Which images and documents a model
 //! accepts, and how many, comes from a model catalog. How the definition of a
-//! loaded tool reaches the model also depends on the route, which
-//! [`ToolDelivery`] describes.
+//! loaded tool reaches the model, and when the smaller limit on image
+//! dimensions applies, also depend on the [`Route`].
 //!
-//! | Entry point | Catalog | Loaded tools |
+//! | Entry point | Catalog | Route |
 //! | --- | --- | --- |
-//! | [`lower`] | bundled | [`ToolDelivery::Inline`] |
-//! | [`lower_with_catalog`] | the caller's | [`ToolDelivery::Inline`] |
+//! | [`lower`] | bundled | [`Route::CLAUDE_API`] |
+//! | [`lower_with_catalog`] | the caller's | [`Route::CLAUDE_API`] |
 //! | [`lower_for`] | the caller's | the caller's choice |
 //!
 //! ```
@@ -178,9 +178,8 @@ impl ModelRules {
     }
 }
 
-/// How a route gives the model a tool that a search loaded
-/// ([`RequestItem::tool_load`]). The caller declares it, because the model id
-/// does not say which route the request takes.
+/// How a [`Route`] gives the model a tool that a search loaded
+/// ([`RequestItem::tool_load`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolDelivery {
     /// The definition by value, as a `tool_addition` block in a `system`
@@ -198,6 +197,35 @@ pub enum ToolDelivery {
     /// message may not stand before user text, so a system item directly
     /// before the manual is sent as user text too.
     Manual,
+}
+
+/// What the platform that serves a request does differently from the others.
+/// The caller declares it, because the model id does not say which platform
+/// the request goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Route {
+    /// How the platform gets a tool that a search loaded.
+    pub tool_delivery: ToolDelivery,
+    /// Whether document blocks count toward the
+    /// [20 blocks](https://platform.claude.com/docs/en/build-with-claude/vision#request-limits)
+    /// above which no image side may exceed 3,000 pixels. Image blocks always
+    /// count.
+    pub documents_count_as_images: bool,
+}
+
+impl Route {
+    /// The first-party Claude API.
+    pub const CLAUDE_API: Self = Self {
+        tool_delivery: ToolDelivery::Inline,
+        documents_count_as_images: false,
+    };
+
+    /// The platforms that a partner of Anthropic operates: Amazon Bedrock and
+    /// Google-managed Claude on Vertex AI.
+    pub const PARTNER_OPERATED: Self = Self {
+        tool_delivery: ToolDelivery::Manual,
+        documents_count_as_images: true,
+    };
 }
 
 /// A Messages API rule a request breaks, beyond the provider-neutral ones.
@@ -447,12 +475,14 @@ pub fn lower_with_catalog(
     request: &CanonicalRequest,
     catalog: &Catalog,
 ) -> Result<LoweredRequest, Rejection> {
-    lower_for(request, catalog, ToolDelivery::Inline)
+    lower_for(request, catalog, Route::CLAUDE_API)
 }
 
-/// Lower `request` for a route that delivers loaded tools as `delivery`
-/// says. Media input is checked against `catalog`, as in
-/// [`lower_with_catalog`], which is this function for the Claude API.
+/// Lower `request` for the platform that `route` describes. Media input is
+/// checked against `catalog`, as in [`lower_with_catalog`], which is this
+/// function for the Claude API. The limit on the size of the body is the
+/// Claude API's on every route, so a caller whose platform has a smaller one
+/// checks the body it sends.
 ///
 /// # Errors
 ///
@@ -460,10 +490,10 @@ pub fn lower_with_catalog(
 pub fn lower_for(
     request: &CanonicalRequest,
     catalog: &Catalog,
-    delivery: ToolDelivery,
+    route: Route,
 ) -> Result<LoweredRequest, Rejection> {
     request.validate().map_err(Rejection::Protocol)?;
-    Lowering::new(request, catalog, delivery).run()
+    Lowering::new(request, catalog, route).run()
 }
 
 /// Whether `catalog` lists image input for `model`. Lowering with the same
@@ -514,7 +544,7 @@ struct Draft {
 struct Lowering<'a> {
     request: &'a CanonicalRequest,
     rules: ModelRules,
-    delivery: ToolDelivery,
+    route: Route,
     source_map: SourceMap,
     transformations: Vec<Transformation>,
     protocol: Vec<ProtocolError>,
@@ -529,11 +559,11 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(request: &'a CanonicalRequest, catalog: &Catalog, delivery: ToolDelivery) -> Self {
+    fn new(request: &'a CanonicalRequest, catalog: &Catalog, route: Route) -> Self {
         Self {
             request,
             rules: ModelRules::for_model(request.model.as_str()),
-            delivery,
+            route,
             source_map: SourceMap::new(),
             transformations: Vec::new(),
             protocol: Vec::new(),
@@ -573,7 +603,8 @@ impl<'a> Lowering<'a> {
         body.tool_choice = self.lower_tool_choice();
         let mut drafts = self.lower_items();
         self.check_messages(&drafts);
-        self.media.check(&drafts, request, &mut self.violations);
+        self.media
+            .check(&drafts, request, self.route, &mut self.violations);
         let (thinking, effort) = self.lower_reasoning();
         body.thinking = thinking;
         body.output_config = effort.map(|effort| OutputConfigParam {
@@ -862,7 +893,7 @@ impl<'a> Lowering<'a> {
     // allow it. The item already contains its manual if the route, the model
     // or the placement needs a fallback.
     fn intended_role(&self, item: &RequestItem) -> ItemRole {
-        if self.delivery == ToolDelivery::Inline
+        if self.route.tool_delivery == ToolDelivery::Inline
             && self.rules.system_messages
             && item
                 .tool_load
@@ -1010,7 +1041,7 @@ impl<'a> Lowering<'a> {
         role: Role,
     ) -> Option<ContentBlockParam> {
         let source = &item.source;
-        if self.delivery == ToolDelivery::Inline
+        if self.route.tool_delivery == ToolDelivery::Inline
             && role == Role::System
             && let Some(load) = &item.tool_load
         {
@@ -1845,11 +1876,11 @@ mod tests {
             ("claude-future-9", false),
         ] {
             request.model = model.into();
-            for (delivery, inline) in [
-                (ToolDelivery::Inline, system_messages),
-                (ToolDelivery::Manual, false),
+            for (route, inline) in [
+                (Route::CLAUDE_API, system_messages),
+                (Route::PARTNER_OPERATED, false),
             ] {
-                let lowered = lower_for(&request, &catalog, delivery).expect("lowers");
+                let lowered = lower_for(&request, &catalog, route).expect("lowers");
                 let body = body(&lowered);
                 let role_of = |source: &str| {
                     let source = source.into();
@@ -1859,18 +1890,18 @@ mod tests {
                         .and_then(|message| message["role"].as_str())
                 };
                 let system = |system: bool| Some(if system { "system" } else { "user" });
-                assert_eq!(role_of("load"), system(inline), "{model} {delivery:?}");
+                assert_eq!(role_of("load"), system(inline), "{model} {route:?}");
                 // The manual is the item's own text, not a conversion of it.
                 let converted = lowered
                     .transformations
                     .iter()
                     .any(|change| change.source.as_str() == "load");
-                assert!(!converted, "{model} {delivery:?}");
-                assert_eq!(role_of("before"), system(inline), "{model} {delivery:?}");
+                assert!(!converted, "{model} {route:?}");
+                assert_eq!(role_of("before"), system(inline), "{model} {route:?}");
                 assert_eq!(
                     role_of("after"),
                     system(system_messages),
-                    "{model} {delivery:?}"
+                    "{model} {route:?}"
                 );
                 let body = body.to_string();
                 assert_eq!(body.contains("tool_addition"), inline, "{model}");
@@ -1879,7 +1910,7 @@ mod tests {
                     .headers
                     .iter()
                     .any(|(_, value)| value.contains("inline-tools"));
-                assert_eq!(beta, inline, "{model} {delivery:?}");
+                assert_eq!(beta, inline, "{model} {route:?}");
             }
         }
     }

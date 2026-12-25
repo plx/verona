@@ -38,9 +38,17 @@ On [Google-managed Claude](https://platform.claude.com/docs/en/build-with-claude
 send inline media. Preparation rejects remote image and document URLs and
 Files API references, including inside tool results. Loaded tools use the
 portable `call_tool` manual. Ordinary mid-conversation system messages
-remain available on supported models. Do not request the
+remain available on supported models. Preparation rejects the
 [`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages)
-on this route.
+in `betas`.
+
+Preparation also applies two limits of this platform to Claude requests. The
+encoded body can have at most 30,000,000 bytes, because the
+[documented limit](https://platform.claude.com/docs/en/api/overview#request-size-limits)
+is 30 MB. In a request with more than 20 image and document blocks together,
+no image side can exceed
+[3,000 pixels](https://platform.claude.com/docs/en/build-with-claude/vision#request-limits).
+On the Claude API, only the images count toward those 20.
 
 The adapter selects a protocol from the ID and reports it as its wire
 dialect for that model: Messages for Claude and Gemini for Gemini. The
