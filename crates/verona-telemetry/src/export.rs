@@ -92,8 +92,8 @@ fn http_client() -> Result<reqwest::blocking::Client, ExporterError> {
 
 impl Exporter {
     /// Use an existing SDK provider, for example with an in-memory collector.
-    /// Its owner reports its failed exports. Verona logs only those of
-    /// [`Self::otlp`].
+    /// Its owner reports its failed exports and rejected spans. Verona logs
+    /// only those of [`Self::otlp`].
     #[must_use]
     pub fn new(provider: SdkTracerProvider) -> Self {
         Self(provider)
@@ -102,8 +102,10 @@ impl Exporter {
     /// Send batched OTLP/HTTP protobuf requests to the supplied full endpoint.
     /// The SDK's dedicated worker owns network I/O and drains on shutdown.
     /// The exporter follows no redirect: a 3xx answer is a failed export,
-    /// which is not retried. A failed export is logged as a warning, at most
-    /// once in ten minutes, and never reaches the caller.
+    /// which is not retried. A failed export, or one of which the collector
+    /// rejects some spans, is logged as a warning, at most once in ten
+    /// minutes, and never reaches the caller. Spans that the SDK drops because
+    /// its queue is full are not reported.
     ///
     /// # Errors
     /// Returns [`ExporterError::Exporter`] when the SDK cannot initialize its

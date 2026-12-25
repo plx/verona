@@ -1,5 +1,5 @@
 //! The trace exporter's HTTP client: no redirects, and a time limit (#1307).
-//! What the log says about a failed export (#1333).
+//! What the log says about a failed export (#1333) and rejected spans (#1349).
 
 use std::{
     env,
@@ -95,6 +95,7 @@ fn warning(failure: &str) -> (String, Value) {
         "message": "traces are not reaching the OpenTelemetry collector",
         "failure": failure,
         "failed_exports": 1,
+        "rejected_spans": 0,
     });
     ("WARN".to_owned(), fields)
 }
@@ -104,8 +105,14 @@ fn warning(failure: &str) -> (String, Value) {
 async fn export(base: String) -> Result<(), impl std::error::Error> {
     let endpoint = format!("{base}/v1/traces").parse().unwrap();
     let exporter = Exporter::otlp(&endpoint).unwrap();
+    export_one_span(&exporter).await
+}
+
+/// Exports one session span and returns the SDK's result.
+async fn export_one_span(exporter: &Exporter) -> Result<(), impl std::error::Error + use<>> {
     drop(exporter.writer(SequentialIdGen::new().next_id(), std::iter::empty()));
-    tokio::task::spawn_blocking(move || exporter.0.force_flush())
+    let provider = exporter.0.clone();
+    tokio::task::spawn_blocking(move || provider.force_flush())
         .await
         .unwrap()
 }
@@ -219,6 +226,73 @@ async fn a_failed_export_gives_one_warning_with_the_kind_of_failure_and_no_secre
         warnings.push(warning(failure));
     }
     assert_eq!(log.reports(), warnings);
+}
+
+/// The body of an OTLP partial success. It is spelled out in bytes, so that it
+/// does not depend on the types that read it.
+fn partial_success(rejected_spans: u8, error_message: &str) -> Vec<u8> {
+    let message_length = u8::try_from(error_message.len()).unwrap();
+    // Each value and length must fit in one byte of a protobuf varint.
+    assert!(rejected_spans < 0x80 && message_length < 0x7c);
+    let mut body = vec![0x0a, message_length + 4, 0x08, rejected_spans];
+    body.extend([0x12, message_length]);
+    body.extend(error_message.as_bytes());
+    body
+}
+
+#[tokio::test]
+async fn rejected_spans_give_one_warning_with_their_number_and_not_the_collectors_message() {
+    if passed_in_a_fresh_process() {
+        return;
+    }
+    let log = Log::install();
+    let collector = MockServer::start().await;
+    let quoted = format!("quoted {KEY}");
+    for body in [
+        // A message without rejected spans is only advice.
+        partial_success(0, &quoted),
+        partial_success(3, &quoted),
+        // The ten minutes have not passed, so this one is only counted.
+        partial_success(4, &quoted),
+        Vec::new(),
+    ] {
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/x-protobuf"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&collector)
+            .await;
+    }
+    let endpoint = format!("{}/v1/traces", collector.uri()).parse().unwrap();
+    let exporter = Exporter::otlp(&endpoint).unwrap();
+
+    let mut reports = Vec::new();
+    for new_report in [
+        None,
+        Some((
+            "WARN",
+            json!({
+                "message": "traces are not reaching the OpenTelemetry collector",
+                "failure": "spans rejected",
+                "failed_exports": 0,
+                "rejected_spans": 3,
+            }),
+        )),
+        None,
+        Some((
+            "INFO",
+            json!({
+                "message": "traces are reaching the OpenTelemetry collector again",
+                "failed_exports": 0,
+                "rejected_spans": 7,
+            }),
+        )),
+    ] {
+        // The collector took the export, so the SDK still sees a success.
+        export_one_span(&exporter).await.unwrap();
+        reports.extend(new_report.map(|(level, fields)| (level.to_owned(), fields)));
+        assert_eq!(log.reports(), reports);
+    }
 }
 
 #[tokio::test]

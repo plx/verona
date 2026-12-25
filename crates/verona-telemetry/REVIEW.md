@@ -54,10 +54,12 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   the checked endpoint. The client is made on its own thread, because a host
   can build the exporter on an async runtime. The tests in
   `src/export/otlp_tests.rs` run the exporter against real servers.
-- A failed export gives one local warning, from `ReportingExporter`
-  (`src/export/report.rs`). `ExportFailure` holds fixed text and at most a
-  status number, so no URL, header, response body, redirect target or error
-  text reaches the log. Check a new variant for this, and check that
+- A failed export, or a success whose body counts rejected spans, gives one
+  local warning, from `ReportingExporter` (`src/export/report.rs`).
+  `ExportFailure` holds fixed text and at most a status or a count, so no
+  URL, header, response body, redirect target or error text reaches the log.
+  `PartialSuccess` leaves out the collector's `error_message`, which can
+  quote spans. Check a new variant for this, and check that
   repeated failures stay quiet for `WARNING_INTERVAL`. Never turn on the
   SDK's `internal-logs` feature, because its events hold the URL and the
   body. ([user guide](../../docs/user-guide.md#export-session-traces))
