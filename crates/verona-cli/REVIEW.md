@@ -72,7 +72,7 @@ settings, and what it runs and serves.
 - A command that cannot write its answer to standard output returns the
   error, as `writeln!` with `?` does. `println!` would panic.
   `clippy::print_stdout` rejects it, and nothing in `src` needs an exception.
-  If the command has already saved something, the error says so
+  By then `verona trust` has saved the decision, so its error says so
   ([tests](tests/exit_codes.rs), #1489).
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
