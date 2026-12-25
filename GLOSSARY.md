@@ -187,8 +187,9 @@ the provider's checked root or a `BaseUrlError` naming its variable.
     project key of the matching path in the main checkout. It is the same
     key except in a linked worktree.
   - For a project without a usable origin URL, `ProjectSource::project_id`
-    gives the id the text of the project key. Nothing else turns one into the
-    other.
+    gives the id the text of the key of the repository's root in its main
+    checkout or, outside a repository, of the working directory. Nothing else
+    turns a key into an id.
 - **Workspace**: the set of directories the agent works in, `Roots`
   (`crates/verona-exec/src/env.rs`). Its primary root is the working
   directory that relative paths resolve against. A captured state of it is a

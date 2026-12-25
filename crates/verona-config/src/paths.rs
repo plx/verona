@@ -586,7 +586,7 @@ impl ProjectSource {
     /// The project id this source gives: a readable name, a dash, and 16 hex
     /// digits of a keyed hash, as [`project_key`] describes. An origin's name
     /// is the last segment of its path, and its hash covers the normalized
-    /// URL. A path's id is its [`project_key`].
+    /// URL. A path's id has the text of its [`project_key`].
     #[must_use]
     pub fn project_id(&self) -> ProjectId {
         match self {

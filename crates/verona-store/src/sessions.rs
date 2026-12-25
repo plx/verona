@@ -27,7 +27,7 @@ use crate::layout::ProjectStore;
 use crate::objects::{ObjectError, ObjectStore};
 use crate::projections::{ProjectionError, Projector};
 
-/// Recorded inputs for a new session (spec 3.1). The project key and
+/// Recorded inputs for a new session (spec 3.1). The project id and
 /// configuration values have already been resolved by the caller.
 #[derive(Debug, Clone)]
 pub struct SessionStart {
