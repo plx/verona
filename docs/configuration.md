@@ -288,6 +288,49 @@ limits, is a host configuration error. `verona config validate` and `verona
 doctor` name the key and where it is set. These diagnostics omit the supplied
 URL and header values.
 
+### Proxies
+
+Verona sends its own requests through the proxy that these variables name.
+If both spellings of a name are set, the upper-case one counts.
+
+| Variable | Used for |
+| --- | --- |
+| `HTTPS_PROXY`, `https_proxy` | `https` addresses |
+| `HTTP_PROXY`, `http_proxy` | `http` addresses |
+| `ALL_PROXY`, `all_proxy` | Addresses whose own variable names no proxy |
+| `NO_PROXY`, `no_proxy` | A comma-separated list of hosts, domains and IP ranges to reach directly |
+
+A proxy's address starts with `http://` or `https://`, for example
+`http://proxy.example:3128`. It can include a user name and a password. An
+address without a scheme gets `http://`. An empty value counts as unset, but an
+empty upper-case variable still hides the lower-case one. On macOS, the proxies
+in the system settings apply to `http` and `https` if the variable is unset.
+SOCKS proxies are not supported. A request that needs one fails with
+`unsupported scheme`.
+
+If one of the first three variables holds something else, such as
+`socks9://proxy.example` or `http://[bad`, Verona does not connect past the
+proxy. Every request from a client that uses these variables fails before
+anything is sent. The error names the variable. It leaves out the value, which
+can hold a password:
+
+```text
+verona run: invalid request: cannot read a proxy address in `HTTPS_PROXY`; correct the value or unset the variable
+```
+
+This also stops requests to the hosts in `NO_PROXY`. Verona only complains
+about a variable that can matter. A lower-case name does not while the
+upper-case one is set, and `ALL_PROXY` does not while the other two both name a
+proxy. `verona doctor` reports the variable in its `proxy` check.
+
+Some clients always connect directly: [HTTP hooks](#lifecycle-hooks),
+`chat_completions` entries with a local `profile`, `verona models discover` and
+the filter for a [sandboxed command's
+network access](user-guide.md#allow-a-domain-for-one-shell-command). They
+ignore these variables and keep working. If `REQUEST_METHOD` is set, as it is
+in a CGI script, Verona uses none of these variables.
+[Source](../crates/verona-provider/src/http/proxy.rs)
+
 ### Host-only sections
 
 Verona reads a host-only section from host settings only: the built-in defaults, the user file, your personal configuration for the project, `VERONA_*` variables and command-line overrides. The tracked project file and the checkout-local file cannot set these sections, even in a trusted checkout. If either file sets one, Verona ignores it there and warns once for each file and section, naming the file. `verona config validate` and `verona doctor` show the warning. `verona run`, `verona sessions resume` and `verona serve` [log it](user-guide.md#understand-startup-warnings) with only the section and the layer. Move the section to your user or personal configuration file.

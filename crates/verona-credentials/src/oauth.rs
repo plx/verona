@@ -24,6 +24,7 @@ use oauth2::{
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
+use verona_provider::http::proxy::ProxyVariableError;
 use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::{
     HttpEndpoint, InvalidEndpoint,
@@ -57,6 +58,9 @@ pub enum OAuthError {
     /// The HTTP request failed or its response exceeded the body limit.
     #[error("the OAuth endpoint could not be reached or returned an oversized response")]
     Transport,
+    /// The client cannot read a proxy variable, so no request was sent.
+    #[error(transparent)]
+    Proxy(#[from] ProxyVariableError),
     /// The issuer asked for a later retry or temporarily failed to serve a request.
     #[error("the OAuth service is temporarily unavailable")]
     Unavailable,

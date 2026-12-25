@@ -24,6 +24,7 @@ pub(super) fn authorize(
     active: &impl Fn() -> bool,
     present: impl FnOnce(&Url) -> Result<(), OAuthError>,
 ) -> Result<BasicTokenResponse, OAuthError> {
+    let transport = http::Http::new()?;
     let endpoint = AuthUrl::from_url(authorization_url.into_url());
     let listener =
         TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| OAuthError::Callback)?;
@@ -71,7 +72,7 @@ pub(super) fn authorize(
         exchange = exchange.add_extra_param("resource", resource);
     }
     exchange
-        .request(&http::Http::new()?)
+        .request(&transport)
         .map_err(|_| OAuthError::Exchange)
 }
 

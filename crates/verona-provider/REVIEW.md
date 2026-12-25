@@ -53,7 +53,12 @@ every adapter builds on.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - `HttpClient` and `BlockingHttpClient` build every `reqwest` client except
   the sandbox proxy's, with rustls, a connect timeout, `USER_AGENT` and the
-  proxy setting, and no constructor skips them. `HttpClient::new` follows no
+  proxy setting, and no constructor skips them. A client that uses the proxy
+  variables of the environment refuses every connection while it cannot read
+  one (`src/http/proxy.rs`). Its error, a log and `Debug` name the variable and
+  never show the value, which can hold a password. An adapter or a tool that
+  replaces the text of an `HttpError` keeps the one of `HttpError::Proxy`.
+  `HttpClient::new` follows no
   redirect, and a redirect's error hides the target, whose query can hold a
   secret. A caller that needs redirects uses `with_redirect_policy` and says
   why, and its request carries no secret or its policy checks each target.

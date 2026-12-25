@@ -117,6 +117,8 @@ fn failed(error: &HttpError) -> DiscoveryError {
         HttpError::Connect(_) => "could not connect",
         HttpError::Transport { .. } => "the connection failed",
         HttpError::Request(_) | HttpError::Config(_) => "the request could not be built",
+        // This client ignores the proxy variables.
+        HttpError::Proxy(_) => "a proxy variable cannot be read",
         HttpError::Admission(_) => "a local quota refused the request",
     };
     DiscoveryError::Request(why.to_owned())

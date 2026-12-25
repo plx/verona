@@ -25,6 +25,8 @@ jiff = { workspace = true }
 reqwest = { workspace = true }
 tokio-tungstenite = { workspace = true }
 http = { workspace = true }
+hyper-util = { workspace = true, features = ["client-proxy"] }
+tower = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true }

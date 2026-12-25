@@ -105,14 +105,17 @@ impl WebFetch {
             .client
             .send(request)
             .await
-            .map_err(|e| match e.status() {
-                Some(code) if code.is_redirection() => ToolError::failed(
+            .map_err(|e| match (&e, e.status()) {
+                (HttpError::Proxy(refused), _) => {
+                    ToolError::failed(format!("Web fetch sent no request: {refused}."))
+                }
+                (_, Some(code)) if code.is_redirection() => ToolError::failed(
                     "Web fetch does not follow redirects. Request the destination separately.",
                 ),
-                Some(code) => {
+                (_, Some(code)) => {
                     ToolError::failed(format!("Web fetch returned HTTP {}.", code.as_u16()))
                 }
-                None => ToolError::failed("Web fetch could not reach the destination."),
+                (_, None) => ToolError::failed("Web fetch could not reach the destination."),
             })?;
         let headers = response.headers();
         if headers

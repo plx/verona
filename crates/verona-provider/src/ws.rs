@@ -62,6 +62,7 @@ use crate::{
     event::{DecodedResponse, ProviderEvent},
     http::{
         HttpClient, HttpConfig, HttpError, find_request_id, parse_retry_after, parse_should_retry,
+        proxy::ProxyVariableError,
     },
     ratelimit::Reservation,
     sse::{
@@ -284,7 +285,12 @@ impl WsClient {
             .header(header::SEC_WEBSOCKET_KEY, &key)
             .send()
             .await
-            .map_err(|error| failed("WebSocket connection failed", &error.without_url(), None))?;
+            .map_err(|error| match ProxyVariableError::find(&error) {
+                Some(refused) => {
+                    ProviderError::InvalidRequest(ErrorDetail::new(refused.to_string()))
+                }
+                None => failed("WebSocket connection failed", &error.without_url(), None),
+            })?;
         let headers = response.headers();
         let now = self.http.clock().now();
         if let Some(reservation) = reservation {
