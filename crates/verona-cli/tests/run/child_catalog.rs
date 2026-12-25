@@ -68,7 +68,7 @@ fn feed(missing: &str, alias: &str) -> Value {
 }
 
 /// The catalog that `session` recorded.
-fn recorded(fixture: &Fixture, session: &str) -> Catalog {
+pub(super) fn recorded(fixture: &Fixture, session: &str) -> Catalog {
     let store = Arc::new(project_store(fixture));
     let env = SessionEnv::new(store.clone(), store.objects().clone());
     let session = Session::open(env, session.parse().expect("session id")).expect("open session");

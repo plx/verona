@@ -6,8 +6,10 @@
 //! `verona run` with a valid and an invalid value of each section.
 
 use super::{
-    hooks, instruction_settings, mcp_servers, permission_home, providers::chat::Clients, sandbox,
-    shell, skill_grants, validate_permissions, visibility, web_search,
+    catalog::{self, LoadError},
+    hooks, instruction_settings, mcp_servers, permission_home,
+    providers::chat::Clients,
+    sandbox, shell, skill_grants, validate_permissions, visibility, web_search,
 };
 use anyhow::Result;
 use verona_config::{
@@ -70,7 +72,8 @@ impl Failure {
 /// One reader of the settings.
 pub(crate) struct Setting {
     /// The sections that this entry checks. A reader can need another one too,
-    /// which has an entry of its own.
+    /// which has an entry of its own. Empty for a file of its own beside the
+    /// configuration files.
     pub(crate) sections: &'static [SectionSpec],
     pub(crate) read: fn(&Views<'_>) -> Result<()>,
     /// `None` if doctor has no failed check here. The entry says why.
@@ -114,6 +117,21 @@ pub(crate) const SETTINGS: &[Setting] = &[
         doctor: Some(Failure::shown(
             "transport.chat_completions",
             "Check chat_completions in the host settings.",
+        )),
+    },
+    Setting {
+        // The user's models.json, on top of the catalog in use.
+        sections: &[],
+        read: |s| match Clients::load(s.host) {
+            Ok(chat) => catalog::load(s.layout, &chat)
+                .map(drop)
+                .map_err(LoadError::with_file),
+            // The entry above returns this error.
+            Err(_) => Ok(()),
+        },
+        doctor: Some(Failure::shown(
+            "catalog",
+            "Correct models.json in the configuration directory, or move it away.",
         )),
     },
     Setting {

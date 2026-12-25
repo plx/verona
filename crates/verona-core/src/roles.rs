@@ -564,6 +564,12 @@ impl ModelCatalog for RoleProviders {
         })
     }
 
+    fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
+        self.catalog
+            .get(provider, model)
+            .map(|found| found.id.clone())
+    }
+
     fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
         self.catalog.data_retention(provider, model)
     }
