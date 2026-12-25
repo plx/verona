@@ -14,7 +14,7 @@ use std::time::Duration;
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
 #[cfg(unix)]
-use crate::tree::kill_group;
+use crate::tree::{finish_kill, kill_group};
 
 /// The commands of this process.
 pub(crate) static RUNS: Runs = Runs::new();
@@ -111,6 +111,7 @@ impl Runs {
             // `stop` ran while the command was starting, so it did not see
             // this tree.
             tree.kill();
+            tree.finish_kill();
         }
         Ok((child, Running { runs: self, tree }))
     }
@@ -123,6 +124,10 @@ impl Runs {
         state.stopped = true;
         for tree in &state.trees {
             tree.kill();
+        }
+        // Only now, so that no tree waits for the end of another.
+        for tree in &state.trees {
+            tree.finish_kill();
         }
         // Whether the wait ran out makes no difference: there is nothing
         // left to do for a command that has not started by then.
@@ -176,6 +181,12 @@ impl Tree {
     fn kill(self) {
         kill_group(self.0);
     }
+
+    /// Wait for the end of [`kill`](Self::kill), up to about a second.
+    fn finish_kill(self) {
+        // The harness is stopping, so there is no one to report a failure to.
+        let _ = finish_kill(self.0);
+    }
 }
 
 /// Nothing to kill: on Windows the job object ends the tree when the harness
@@ -193,6 +204,9 @@ impl Tree {
 
     #[expect(clippy::unused_self, reason = "it kills a group on Unix")]
     fn kill(self) {}
+
+    #[expect(clippy::unused_self, reason = "it kills a group on Unix")]
+    fn finish_kill(self) {}
 }
 
 /// The process ID of `child`'s main process. A child that [`run`](crate::run)

@@ -7,13 +7,24 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufReadExt, BufReader, Lines};
+use tokio::process::ChildStdout;
 use tokio::task::JoinSet;
-use verona_process::{ChildWrapper, CommandWrap, Leader, main_process, terminate, wrap};
+use verona_process::{ChildWrapper, CommandWrap, Leader, main_process_exited, terminate, wrap};
 
 /// Spawn `sh -c script` in a tree led as `leader`, with `MARKER` set to
 /// `marker`, once the script has printed `started`.
 async fn spawn(leader: Leader, script: &str, marker: &Path) -> Box<dyn ChildWrapper> {
+    spawn_with_output(leader, script, marker).await.0
+}
+
+/// [`spawn`], with the rest of the script's output. That ends once every
+/// process of the tree is gone.
+async fn spawn_with_output(
+    leader: Leader,
+    script: &str,
+    marker: &Path,
+) -> (Box<dyn ChildWrapper>, Lines<BufReader<ChildStdout>>) {
     let mut command = CommandWrap::with_new("/bin/sh", |command| {
         command
             .args(["-c", script])
@@ -24,13 +35,22 @@ async fn spawn(leader: Leader, script: &str, marker: &Path) -> Box<dyn ChildWrap
     wrap(&mut command, leader);
     let mut child = command.spawn().expect("spawn");
     let stdout = child.stdout().take().expect("stdout");
-    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let mut lines = BufReader::new(stdout).lines();
     let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
         .await
         .expect("the script should start")
         .expect("read stdout");
     assert_eq!(line.as_deref(), Some("started"));
-    child
+    (child, lines)
+}
+
+/// Check that no process holds `output`, which every process of a tree does.
+async fn assert_all_gone(mut output: Lines<BufReader<ChildStdout>>) {
+    let line = tokio::time::timeout(Duration::from_secs(10), output.next_line())
+        .await
+        .expect("a process outlived its tree")
+        .expect("read stdout");
+    assert_eq!(line, None);
 }
 
 async fn assert_never_created(marker: &Path, after: Duration) {
@@ -52,21 +72,6 @@ async fn dropping_a_child_kills_its_tree_whichever_leader() {
         drop(spawn(leader, BACKGROUND_JOB, &marker).await);
         assert_never_created(&marker, Duration::from_millis(1500)).await;
     }
-}
-
-#[tokio::test]
-async fn the_main_process_is_the_program_that_was_started() {
-    let dir = tempfile::tempdir().expect("scratch dir");
-    let mut child = spawn(Leader::Group, BACKGROUND_JOB, &dir.path().join("m")).await;
-    let id = child.id();
-    let main = main_process(child.as_mut());
-    assert_eq!(main.id(), id);
-    // The innermost layer is the one that returns itself.
-    let address = std::ptr::from_mut(main).cast::<()>();
-    assert!(std::ptr::eq(
-        address,
-        std::ptr::from_mut(main.inner_mut()).cast::<()>()
-    ));
 }
 
 #[tokio::test]
@@ -122,11 +127,32 @@ async fn killing_a_tree_of_one_process_succeeds() {
     }
 }
 
+#[tokio::test]
+async fn killing_a_tree_that_has_ended_succeeds() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    for leader in [Leader::Session, Leader::Group] {
+        let mut child = spawn(leader, "echo started; exit 3", &dir.path().join("m")).await;
+        main_process_exited(child.as_mut()).await.expect("exit");
+        // Its main process still belongs to the group until it is reaped.
+        terminate(child.as_mut(), Duration::ZERO)
+            .await
+            .expect("nothing is left to kill");
+        assert_eq!(child.wait().await.expect("wait").code(), Some(3));
+    }
+}
+
 /// A shell that waits for the newest process of its group and then goes on.
 /// The background jobs put time between the two on a system that signals a
 /// group's processes one after another, the newest first, as macOS does (#863).
 const WAITING_SHELL: &str = "for job in 1 2 3 4 5 6 7 8 9 10; do sleep 30 & done; \
     sh -c 'echo started; exec sleep 30'";
+
+/// A shell that starts a background job and another shell, which does the
+/// same, 100 times in all. So the newest process is always about to start the
+/// next one. A system that lists the processes of a group before it signals
+/// them, as macOS does, can miss that one (#1430).
+const STARTING_SHELL: &str = "start() { [ $1 -lt 100 ] || exec sleep 30; \
+    sleep 30 & (start $(($1 + 1))); }; start 0; wait";
 
 #[tokio::test]
 async fn no_process_of_a_killed_tree_sees_another_die() {
@@ -135,16 +161,22 @@ async fn no_process_of_a_killed_tree_sees_another_die() {
     let main_shell = format!("{WAITING_SHELL}; exit $?");
     // A background job goes on to run its next command.
     let background_job = format!(r#"({WAITING_SHELL}; touch "$MARKER") & wait"#);
-    // 200 trees that are terminated, four at a time, and 50 that are dropped.
+    // Processes that are starting others when they are killed.
+    let starting = format!("echo started; {STARTING_SHELL}");
+    // 300 trees that are terminated, six at a time, and 100 that are dropped.
     for round in 0..50 {
-        let marker = dir.path().join(format!("{round}-dropped"));
-        drop(spawn(Leader::Group, &background_job, &marker).await);
+        for script in [&background_job, &starting] {
+            let marker = dir.path().join(format!("{round}-dropped"));
+            let (child, output) = spawn_with_output(Leader::Group, script, &marker).await;
+            drop(child);
+            assert_all_gone(output).await;
+        }
         let mut trees = JoinSet::new();
         for leader in [Leader::Session, Leader::Group] {
-            for script in [main_shell.clone(), background_job.clone()] {
+            for script in [main_shell.clone(), background_job.clone(), starting.clone()] {
                 let marker = dir.path().join(format!("{round}-{}", trees.len()));
                 trees.spawn(async move {
-                    let mut child = spawn(leader, &script, &marker).await;
+                    let (mut child, output) = spawn_with_output(leader, &script, &marker).await;
                     terminate(child.as_mut(), Duration::ZERO)
                         .await
                         .expect("kill the tree");
@@ -153,6 +185,7 @@ async fn no_process_of_a_killed_tree_sees_another_die() {
                         .expect("the tree should die")
                         .expect("wait");
                     assert_eq!(status.signal(), Some(9), "{leader:?}, {round}: {status:?}");
+                    assert_all_gone(output).await;
                 });
             }
         }
@@ -161,4 +194,53 @@ async fn no_process_of_a_killed_tree_sees_another_die() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let survivors = std::fs::read_dir(dir.path()).expect("list markers").count();
     assert_eq!(survivors, 0, "background jobs that outlived their trees");
+}
+
+#[tokio::test]
+async fn no_process_outlives_a_tree_whose_main_process_has_exited() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let script = format!("({STARTING_SHELL}) & echo started; exit 3");
+    for round in 0..100 {
+        let leader = [Leader::Session, Leader::Group][round % 2];
+        let (mut child, output) = spawn_with_output(leader, &script, &dir.path().join("m")).await;
+        // The second half is only waited for, which kills the tree too.
+        if round < 50 {
+            main_process_exited(child.as_mut()).await.expect("exit");
+            terminate(child.as_mut(), Duration::ZERO)
+                .await
+                .expect("kill the tree");
+        }
+        assert_eq!(child.wait().await.expect("wait").code(), Some(3));
+        assert_all_gone(output).await;
+        drop(child);
+    }
+}
+
+#[tokio::test]
+async fn the_kill_of_a_child_ends_its_tree_and_reaps_it() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let script = format!("echo started; {STARTING_SHELL}");
+    for leader in [Leader::Session, Leader::Group] {
+        let (mut child, output) = spawn_with_output(leader, &script, &dir.path().join("m")).await;
+        // This is how the MCP client stops a server.
+        Box::into_pin(child.kill()).await.expect("kill the tree");
+        let status = child.try_wait().expect("reaped").expect("has exited");
+        assert_eq!(status.signal(), Some(9), "{leader:?}: {status:?}");
+        assert_all_gone(output).await;
+    }
+}
+
+#[tokio::test]
+async fn a_tree_ends_although_its_kill_was_cancelled() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let script = format!("echo started; {STARTING_SHELL}");
+    for round in 0..50 {
+        let leader = [Leader::Session, Leader::Group][round % 2];
+        let (mut child, output) = spawn_with_output(leader, &script, &dir.path().join("m")).await;
+        // Polled once. On macOS the kill is not at its end by then.
+        let kill = terminate(child.as_mut(), Duration::ZERO);
+        let _ = tokio::time::timeout(Duration::ZERO, kill).await;
+        drop(child);
+        assert_all_gone(output).await;
+    }
 }

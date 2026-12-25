@@ -6,18 +6,26 @@ to `verona-process`.
 - The crate depends on nothing in the workspace
   (`crates/verona-process/Cargo.toml`): `verona-credentials` runs its helpers
   through it, and `verona-exec` depends on `verona-credentials`.
-- A child from `wrap` kills its whole tree when dropped, including after it
-  has exited on its own, unless the tree was already killed through the child
-  (`terminate` or `start_kill`). `run` kills what is left of the group once
-  the main process exits or the timeout passes, then reads output for at most
-  `DRAIN_GRACE`. A change keeps `tests/run.rs` and `tests/tree.rs` passing and
-  adds a test that fails without it.
+- A child from `wrap` kills its whole tree when dropped, unless the tree was
+  already killed through the child (`terminate`, `start_kill` or `kill`). Its
+  `wait` kills what is left of the tree before it reaps the main process. `run`
+  kills what is left of the group once the main process exits or the timeout
+  passes, then reads output for at most `DRAIN_GRACE`. A change keeps
+  `tests/run.rs` and `tests/tree.rs` passing and adds a test that fails without
+  it.
 - Code that sends `SIGKILL` to a group sends `SIGSTOP` first, through
   `kill_group` or `begin_kill` (`crates/verona-process/src/tree.rs`). On macOS
   that also kills the leader before the rest, but only in launchd's session: in
   any other, the leader's early exit lets a process that ignores `SIGHUP` run
   on. Linux signals a group as one, so its tests also pass without either step
   (#863, #1446).
+- A kill is over only when `late_kills` (`crates/verona-process/src/tree.rs`)
+  has ended, through `finish_kill` or `GroupChild::kill_tree`. On macOS it
+  signals again until it finds no process to signal twice in a row, and it is an
+  error if that takes too long. It sends no `SIGSTOP` until the main process has
+  exited, and nothing once that has been reaped, because the group's ID can then
+  be another's. Code that waits for a tree's main process before it kills the
+  tree uses `main_process_exited`, which does not reap it (#1430).
 - `stop_runs` kills every tree that `run` has running or is starting, and
   `run` starts nothing after it. A tree is forgotten after `run` has killed
   it and before its main process is reaped, so a reused group ID is never
