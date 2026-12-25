@@ -2309,9 +2309,7 @@ fn require_utf8(field: &str, checked: &CheckedPath) -> Result<(), Refusal> {
     if checked.canonical().to_str().is_some() && names.all(|name| name.to_str().is_some()) {
         Ok(())
     } else {
-        Err(Refusal::other(format!(
-            "{field} does not resolve to a UTF-8 path"
-        )))
+        Err(Refusal::not_utf8(field))
     }
 }
 

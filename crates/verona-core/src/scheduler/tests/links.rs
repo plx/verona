@@ -291,11 +291,12 @@ async fn a_name_that_is_not_utf8_is_refused_at_any_hop() {
                     PermissionMode::Default,
                 )
                 .await;
+            let refusal = checked.denied.unwrap();
+            let reason = format!("{field} does not resolve to a UTF-8 path");
+            assert_eq!(refusal.reason(), reason, "{tool} {path}");
             assert_eq!(
-                checked.denied,
-                Some(Refusal::other(format!(
-                    "{field} does not resolve to a UTF-8 path"
-                ))),
+                refusal.message(tool),
+                format!("{tool} was not run: {reason}"),
                 "{tool} {path}"
             );
         }

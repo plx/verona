@@ -46,6 +46,20 @@ impl Workspace {
         }
     }
 
+    /// Makes the directory outside the workspace a second root for reads.
+    fn add_read_only_root(&mut self) {
+        let environment = LocalEnvironment::new(&self.root)
+            .unwrap()
+            .with_additional_root(&self.outside)
+            .unwrap();
+        let environment: SharedEnvironment = Arc::new(environment);
+        self.agent.setup.environment = Some(EnvironmentHandle::new(environment));
+        let paths = PathPolicy::builder(&self.root)
+            .allow_root(&self.outside, RootAccess::ReadOnly)
+            .build();
+        self.agent.scheduler.paths = Some(Arc::new(paths.unwrap()));
+    }
+
     /// What the model reads for a call to `tool` on `path`, and what is
     /// recorded, or `None` when the scheduler lets the call through.
     async fn refusal(&self, tool: &str, path: &str) -> Option<(String, String)> {
@@ -187,16 +201,7 @@ async fn a_read_only_root_is_named_in_full_only_when_the_call_names_a_path_in_it
     let mut ws = Workspace::new();
     let outside = ws.outside.display().to_string();
     symlink(&ws.outside, ws.root.join("out")).unwrap();
-    let environment = LocalEnvironment::new(&ws.root)
-        .unwrap()
-        .with_additional_root(&ws.outside)
-        .unwrap();
-    let environment: SharedEnvironment = Arc::new(environment);
-    ws.agent.setup.environment = Some(EnvironmentHandle::new(environment));
-    let paths = PathPolicy::builder(&ws.root)
-        .allow_root(&ws.outside, RootAccess::ReadOnly)
-        .build();
-    ws.agent.scheduler.paths = Some(Arc::new(paths.unwrap()));
+    ws.add_read_only_root();
     let reason = format!("{outside}/new.txt is in a read-only root ({outside})");
     assert_eq!(
         ws.refusal("write", &format!("{outside}/new.txt")).await,
@@ -211,6 +216,46 @@ async fn a_read_only_root_is_named_in_full_only_when_the_call_names_a_path_in_it
         ws.refusal("write", "out/new.txt").await,
         Some((text.to_owned(), reason))
     );
+}
+
+/// A call that names a path in a read-only root is refused for that, whatever
+/// is at the path. Nothing there leads "into" the root.
+#[tokio::test]
+async fn a_write_in_a_read_only_root_reads_the_same_whatever_is_there() {
+    let mut ws = Workspace::new();
+    let outside = ws.outside.clone();
+    std::fs::write(outside.join(".veronaignore"), "vault/\n").unwrap();
+    std::fs::create_dir(outside.join("vault")).unwrap();
+    std::fs::create_dir(outside.join("real")).unwrap();
+    symlink(outside.join("real"), outside.join("within")).unwrap();
+    symlink(ws.root.join("docs"), outside.join("back")).unwrap();
+    symlink(ws.dir.path(), outside.join("away")).unwrap();
+    symlink("loop", outside.join("loop")).unwrap();
+    symlink(ws.dir.path().join("x"), outside.join("vault/link")).unwrap();
+    symlink("loop", outside.join("vault/loop")).unwrap();
+    ws.add_read_only_root();
+    for path in [
+        "new.txt",
+        "within/new.txt",
+        "back/new.txt",
+        "away/new.txt",
+        "secret.txt/below",
+        "loop",
+        "vault/nothing",
+        "vault/link",
+        "vault/loop",
+    ] {
+        let path = outside.join(path).display().to_string();
+        for tool in ["write", "apply_patch"] {
+            assert_eq!(
+                ws.message(tool, &path).await,
+                format!(
+                    "Permission denied for {tool}: {path} is in a read-only root ({})",
+                    outside.display()
+                )
+            );
+        }
+    }
 }
 
 /// What can be at a path, for a test that the answer is always the same.
@@ -300,22 +345,71 @@ async fn a_path_below_a_hidden_file_reads_as_one_below_nothing() {
     }
 }
 
-/// A patch is refused for the first path that the policy refuses, and the
-/// model reads what it would with nothing there.
+/// The policy refuses a patch for the first path that it may not touch, and
+/// the model reads what it would with nothing at the hidden one.
 #[tokio::test]
 async fn a_patch_with_a_hidden_link_reads_as_one_without() {
-    let body =
-        "*** Begin Patch\n*** Add File: vault/a\n+a\n*** Add File: vault/x\n+x\n*** End Patch";
-    let mut texts = Vec::new();
-    for what in ["nothing", "link outside"] {
-        let ws = Workspace::new();
-        put(&ws, &ws.root.join("vault/x"), what);
-        let refusal = ws.refusal_of("apply_patch", json!({"patch": body})).await;
-        texts.push(refusal.unwrap().0);
+    for (other, expected) in [
+        ("vault/a", "is excluded by a .veronaignore file"),
+        (
+            "plain.txt/x",
+            "`vault/x` is excluded by a .veronaignore file",
+        ),
+        // Refused whatever is at the hidden path.
+        (
+            ".env",
+            "access to .env is refused: it matches protected pattern \"**/.env\"",
+        ),
+    ] {
+        for paths in [[other, "vault/x"], ["vault/x", other]] {
+            let mut first: Option<String> = None;
+            for what in [
+                "nothing",
+                "file",
+                "link outside",
+                "link to a protected file",
+                "link below a file",
+                "link to itself",
+            ] {
+                // The filter cannot follow a loop. See the test above.
+                if what == "link to itself" && other != ".env" {
+                    continue;
+                }
+                let ws = Workspace::new();
+                put(&ws, &ws.root.join("vault/x"), what);
+                let [one, two] = paths;
+                let patch = format!(
+                    "*** Begin Patch\n*** Add File: {one}\n+a\n*** Add File: {two}\n+x\n\
+                     *** End Patch"
+                );
+                let refusal = ws.refusal_of("apply_patch", json!({"patch": patch})).await;
+                let text = refusal.unwrap().0;
+                let first = first.get_or_insert_with(|| text.clone());
+                assert_eq!(*first, text, "{paths:?}, {what}");
+                assert!(text.contains(expected), "{paths:?}, {what}: {text}");
+            }
+        }
     }
-    assert!(
-        texts[0].contains("`vault/a` is excluded by a .veronaignore file"),
-        "{texts:?}"
-    );
-    assert_eq!(texts[0], texts[1]);
+}
+
+/// A name that is not UTF-8 is not in the call, so a link has to lead there.
+/// macOS has no such names.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_hidden_link_to_a_name_that_is_not_utf8_reads_as_nothing() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let ws = Workspace::new();
+    let raw = std::ffi::OsStr::from_bytes(b"raw-\xff");
+    symlink(ws.root.join(raw), ws.root.join("vault/x")).unwrap();
+    for (tool, field) in [
+        ("read", "path"),
+        ("write", "path"),
+        ("apply_patch", "patch"),
+    ] {
+        let (text, reason) = ws.refusal(tool, "vault/x").await.unwrap();
+        let nothing = ws.message(tool, "vault/y").await;
+        assert_eq!(text, nothing.replace("vault/y", "vault/x"));
+        assert_eq!(reason, format!("{field} does not resolve to a UTF-8 path"));
+    }
 }

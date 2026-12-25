@@ -602,17 +602,18 @@ impl PathPolicy {
         self.check_followed(followed, access)
     }
 
-    /// The violation for the first protected name that `path` has on the way,
-    /// the path as given first, or `None` when no name is protected.
+    /// The violation for a name of `path`, whatever is behind that name: the
+    /// first protected name on the way, the path as given first, or else the
+    /// path as given when a read-only root holds it. `None` when `path` has no
+    /// such name.
     ///
     /// This is for a caller that words a refusal by [`check`](Self::check) for
-    /// someone who may not learn what is behind a protected name. `check`
-    /// looks at the end of the path first, so its answer for a protected link
-    /// depends on where that link leads. This one is the same whether the
-    /// first protected name is a file, a link or missing. `None` authorizes
-    /// nothing.
+    /// someone who may not learn what is at a path. `check` looks at the end
+    /// of the path first, so its answer for a link that it refuses depends on
+    /// where that link leads. This one is the same whether a file, a link or
+    /// nothing is there. `None` authorizes nothing.
     #[must_use]
-    pub fn first_protected(&self, path: &Path, access: Access) -> Option<PathViolation> {
+    pub fn refused_by_name(&self, path: &Path, access: Access) -> Option<PathViolation> {
         let path = self.workspace.join(path);
         // `check` returns the error of a path that cannot be followed to its
         // end. The names up to there count here.
@@ -622,6 +623,11 @@ impl PathPolicy {
             .filter(|hop| hop.kind != HopKind::Final)
             .flat_map(Hop::names)
             .find_map(|name| self.check_protection(&name, access).err())
+            .or_else(|| {
+                // A path in no root can be another name for one.
+                self.root_of(&path)?;
+                self.check_boundary(&path, access).err()
+            })
     }
 
     /// Follows `path`, an absolute path, from below the root that holds it.
@@ -1449,7 +1455,7 @@ mod tests {
             symlink("server.key", ws.join("door")).expect("symlink");
             fs::write(ws.join("other.pem"), "").expect("write");
             let protected = |path: &str| {
-                let found = policy.first_protected(Path::new(path), Access::Read);
+                let found = policy.refused_by_name(Path::new(path), Access::Read);
                 found.map(|violation| match violation {
                     PathViolation::Protected { path, pattern, .. } => (path, pattern),
                     other => panic!("{other}"),
@@ -1478,6 +1484,33 @@ mod tests {
             assert_eq!(protected("src/main.rs"), None);
             // Git internals are readable.
             assert_eq!(protected(".git/config"), None);
+        }
+
+        #[test]
+        fn a_name_in_a_read_only_root_refuses_a_write_whatever_is_behind_it() {
+            let (_tmp, ws, outside) = fixture();
+            let policy = PathPolicy::builder(&ws)
+                .allow_root(&outside, RootAccess::ReadOnly)
+                .build()
+                .expect("policy");
+            symlink(ws.join("src"), outside.join("back")).expect("symlink");
+            symlink("loop", outside.join("loop")).expect("symlink");
+            symlink(&outside, ws.join("out")).expect("symlink");
+            for name in ["new.txt", "back/new.txt", "loop"] {
+                let path = outside.join(name);
+                policy.check(&path, Access::Write).expect_err(name);
+                match policy.refused_by_name(&path, Access::Write) {
+                    Some(PathViolation::ReadOnlyRoot { path: at, root }) => {
+                        assert_eq!((at, root), (path.clone(), outside.clone()));
+                    }
+                    other => panic!("{name}: {other:?}"),
+                }
+                assert!(policy.refused_by_name(&path, Access::Read).is_none());
+            }
+            // What is behind these names decides, or no root has them.
+            for path in [ws.join("out/new.txt"), ws.join("../elsewhere")] {
+                assert!(policy.refused_by_name(&path, Access::Write).is_none());
+            }
         }
 
         /// A root may be reached through links of its own, as `/var` is on

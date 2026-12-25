@@ -77,8 +77,9 @@ impl Refusal {
     /// The model reads the display path of what it asked for, and never where
     /// a link on the way leads. The violation can name that, but the model did
     /// not write it. For a protected link, it would also show that the link is
-    /// there. So the first protected name on the way decides the words, which
-    /// are the same whatever is behind that name.
+    /// there. So a name that is refused whatever is behind it decides the
+    /// words: the first protected one on the way, or the path itself in a
+    /// read-only root.
     ///
     /// [`Environment::resolve`]: verona_exec::env::Environment::resolve
     pub(super) fn path(
@@ -99,7 +100,7 @@ impl Refusal {
         let path = PathBuf::from(&shown);
         let permission = |violation: &V| Self::Permission(ErrorChain::new(violation).to_string());
         let other = |violation: &V| Self::Other(ErrorChain::new(violation).to_string());
-        let violation = paths.first_protected(&asked, access).unwrap_or(violation);
+        let violation = paths.refused_by_name(&asked, access).unwrap_or(violation);
         let (model, tells_what_is_there) = match violation {
             V::OutsideWorkspace { path: refused } if refused != asked => (
                 Self::Permission(format!(
@@ -201,8 +202,19 @@ impl Refusal {
     pub(super) fn worded_as(self, model: Self) -> Self {
         Self::Path {
             reason: self.reason().to_owned(),
+            tells_what_is_there: model.tells_what_is_there(),
             model: Box::new(model),
-            tells_what_is_there: false,
+        }
+    }
+
+    /// A path in the argument `field` that is not UTF-8 at some hop of its
+    /// resolution. The argument itself is UTF-8, so a link leads there.
+    pub(super) fn not_utf8(field: &str) -> Self {
+        let reason = format!("{field} does not resolve to a UTF-8 path");
+        Self::Path {
+            model: Box::new(Self::Other(reason.clone())),
+            reason,
+            tells_what_is_there: true,
         }
     }
 }

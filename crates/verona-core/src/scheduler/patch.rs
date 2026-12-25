@@ -153,15 +153,37 @@ fn evaluate(
                 path: None,
             }
         }
-        Err(reason) => Arguments {
+        Err(refusal) => Arguments {
             args: call.arguments.clone(),
             decision: matcher.decide(info, &call.arguments, mode),
-            denied: Some(reason),
+            denied: Some(match refused_by_name(&named, paths, env) {
+                Some(model) => refusal.worded_as(model),
+                None => refusal,
+            }),
             access: None,
             path: None,
         },
     };
     (arguments, named)
+}
+
+/// The refusal of the first path in a patch that is refused whatever is there.
+///
+/// The model reads it for a patch that the path policy refuses. The policy
+/// stops at the first path that it refuses, which can be a hidden link before
+/// this one, and with nothing there it stops here.
+fn refused_by_name(
+    named: &[NamedPath],
+    paths: Option<&Arc<PathPolicy>>,
+    env: Option<&SharedEnvironment>,
+) -> Option<Refusal> {
+    let (paths, roots) = (paths?, env?.roots());
+    named.iter().find_map(|NamedPath { absolute, .. }| {
+        let violation = paths.refused_by_name(absolute, Access::Write)?;
+        let refusal = Refusal::path(violation, absolute, Access::Write, paths, Some(roots));
+        // A protected name behind a link can come after a hidden one.
+        (!refusal.tells_what_is_there()).then_some(refusal)
+    })
 }
 
 /// The path that a call to a tool other than `apply_patch` names, in `env`.
