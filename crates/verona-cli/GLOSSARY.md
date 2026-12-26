@@ -13,7 +13,7 @@ Shared terms, including the config root, and the Types table are in the
 - **Run status**: the `status` field of `verona run --output-format json`, a
   `&str`: `completed`, `incomplete` (a command ended without a validated scope
   result), `interrupted`, `stopped`, `budget_limit`, `iteration_limit` or
-  `failed` (`render_result`, `crates/verona-cli/src/run.rs`). It is derived
+  `failed` (`Ended`, `crates/verona-cli/src/run.rs`). It is derived
   from the [loop stop](../verona-core/GLOSSARY.md), and counts a stop sequence
   as `completed` (#754).
 - **Headless**: `verona run` builds its engine without interactive
