@@ -86,7 +86,7 @@ impl SessionHost for Host {
         })
     }
     async fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
-        Engine::replay(&self.project, request).await
+        Engine::replay(self.project.dir(), request).await
     }
 
     async fn internal_output(

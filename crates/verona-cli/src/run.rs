@@ -5,6 +5,7 @@ use futures::StreamExt;
 use serde_json::json;
 use std::io::{Read, Write};
 use verona_commands::command::CommandName;
+use verona_config::paths::ProjectDataPaths;
 use verona_core::{
     api::{Engine, SessionHandle, SessionReader},
     r#loop::{LoopStop, RunOutcome},
@@ -134,8 +135,8 @@ pub(crate) fn resume(
 pub(super) enum Opening {
     New {
         controls: Vec<Control>,
-        /// The project's data directory, for an error.
-        project: std::path::PathBuf,
+        /// Names the project's data directory in an error.
+        project: ProjectDataPaths,
     },
     Resume(SessionId),
 }
@@ -178,10 +179,10 @@ fn rejection(error: &Rejection) -> anyhow::Error {
 /// The error of a new session that the engine refused. The engine names no file,
 /// because a client can get the same error, so this names the project's data
 /// directory if the storage failed.
-fn refused_start(refused: &Rejection, project: &std::path::Path) -> anyhow::Error {
+fn refused_start(refused: &Rejection, project: &ProjectDataPaths) -> anyhow::Error {
     let error = rejection(refused);
     if refused.error.kind == ErrorKind::Storage {
-        error.context(format!("starting a session in {}", project.display()))
+        error.context(format!("starting a session in {}", project.dir().display()))
     } else {
         error
     }
@@ -619,6 +620,7 @@ mod tests {
         discover::{LocatedCommand, Origin},
         registry::Registry,
     };
+    use verona_config::paths::StorageLayout;
     use verona_core::{
         api::EngineBuilder,
         r#loop::{LoopConfig, LoopSetup},
@@ -659,14 +661,15 @@ mod tests {
         limit: usize,
     ) -> (Exit, Vec<u8>) {
         let root = tempfile::tempdir().unwrap();
+        let paths = project_paths(root.path());
         let provider = Arc::new(ScriptedProvider::new(script));
-        let engine = scripted_engine(root.path(), &provider, limit).build();
+        let engine = scripted_engine(&paths, &provider, limit).build();
         let mut bytes = vec![];
         let driven = drive(
             &engine,
             Opening::New {
                 controls: vec![],
-                project: root.path().to_owned(),
+                project: paths,
             },
             RunInput::Message(vec![InputPart::text("scripted input")]),
             format,
@@ -682,14 +685,20 @@ mod tests {
         (driven.exit.unwrap(), bytes)
     }
 
+    fn project_paths(root: &std::path::Path) -> ProjectDataPaths {
+        StorageLayout::under_home(root)
+            .project_data_by_id("test".into())
+            .unwrap()
+    }
+
     fn scripted_engine(
-        root: &std::path::Path,
+        paths: &ProjectDataPaths,
         provider: &Arc<ScriptedProvider>,
         limit: usize,
     ) -> EngineBuilder {
-        let store = Arc::new(ProjectStore::open(root, Arc::new(ModelIndexer)).unwrap());
+        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer)).unwrap());
         let project = SessionProjectAssigned {
-            project_id: "test".into(),
+            project_id: paths.id().clone(),
             basis: ProjectBasis::Declared,
             working_directory: None,
             source: None,
@@ -747,7 +756,8 @@ mod tests {
             })
             .unwrap();
         let root = tempfile::tempdir().unwrap();
-        let engine = scripted_engine(root.path(), &provider, 1)
+        let paths = project_paths(root.path());
+        let engine = scripted_engine(&paths, &provider, 1)
             .with_commands(commands)
             .build();
         let start = Command::StartSession {

@@ -19,7 +19,10 @@ use std::{
     },
 };
 use tokio::sync::Mutex;
-use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+use verona_config::{
+    paths::{ProjectDataPaths, StorageLayout},
+    personal::ProjectIdentity,
+};
 use verona_core::api::{Engine, SessionHandle};
 use verona_model::id::SessionId;
 use verona_protocol::{
@@ -58,7 +61,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     let host = Arc::new(Host {
-        project: project.dir().to_owned(),
+        project,
         args: RunArgs {
             cwd: Some(cwd.clone().into_path_buf()),
             config: args.config.clone(),
@@ -114,7 +117,7 @@ fn stopped(served: std::io::Result<Exit>, suspended: Result<(), ErrorInfo>) -> R
 }
 
 struct Host {
-    project: PathBuf,
+    project: ProjectDataPaths,
     args: RunArgs,
     logging: LoggingArgs,
     /// Built by the first request that opens a writer. A successful build is
@@ -292,7 +295,7 @@ impl WireEngine for Host {
     ) -> Result<Subscription<Self::Session>, ErrorInfo> {
         match self.engine.get() {
             Some(server) => server.engine.subscribe(request, approvals).await,
-            None => Engine::replay(&self.project, request).await,
+            None => Engine::replay(self.project.dir(), request).await,
         }
     }
 }
