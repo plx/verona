@@ -588,7 +588,7 @@ async fn wait_for_token(token_url: String) -> Waited {
     let (_home, _, account) = fixture("device");
     tokio::task::spawn_blocking(move || {
         let clock = at(1_000);
-        let account = account.with_clock(clock.clone());
+        let account = account.with_clock(Arc::<ManualClock>::clone(&clock));
         let mut told = Vec::new();
         let pauses = Mutex::new(Vec::new());
         let result = OAuthClient::new("app", &token_url)
