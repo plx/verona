@@ -72,6 +72,10 @@ fn ignores_outer_punctuation() {
 // Run once for every non-deprecated ID shipped with Verona. Never allow
 // user catalog overrides, account lists or aliases to inflate the budget.
 fn models() -> Result<Vec<String>, &'static str> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the catalog is part of this build, and its own tests say what is wrong with it"
+    )]
     let catalog =
         verona_catalog::snapshot::bundled().map_err(|_| "cannot read the bundled catalog")?;
     let mut ids = catalog
@@ -201,6 +205,10 @@ async fn measure(client: &AnthropicClient, credentials: &Credentials, ids: &[Str
 
 fn publish(file: &str, contents: &str) -> Result<(), &'static str> {
     if let Some(path) = env::var_os(file) {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the runner's own file, and the test fails with a fixed text"
+        )]
         let mut writer = OpenOptions::new()
             .append(true)
             .open(path)
@@ -221,6 +229,10 @@ async fn scheduled_token_drift() -> Result<(), &'static str> {
         .filter(|s| !s.trim().is_empty())
         .ok_or("missing ANTHROPIC_API_KEY")?;
     let ids = models()?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the test holds a key and its log is public, so it fails with a fixed text"
+    )]
     let http = HttpClient::single_request(HttpConfig {
         proxy: ProxyConfig::Disabled,
         ..HttpConfig::default()

@@ -76,6 +76,10 @@ impl Report {
     /// Human and model readable text for the notice or explicit tool response.
     /// `shown` names the file, the way the host's tools show it to the model.
     #[must_use]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub fn text(&self, shown: &str) -> String {
         use std::fmt::Write;
         let mut text = format!(

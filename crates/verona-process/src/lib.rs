@@ -21,11 +21,6 @@
 //!   once the tree is gone. [`stop_runs`] kills every command that `run` is
 //!   running and refuses to start more, for a harness that is stopping.
 
-#![warn(
-    clippy::map_err_ignore,
-    reason = "on in one crate after another until #791 turns it on for the workspace"
-)]
-
 mod blocking;
 mod running;
 mod tree;

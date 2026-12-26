@@ -179,6 +179,10 @@ impl Writer<'_> {
         }
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn array(&mut self, schema: &Value) -> String {
         let item = if array(schema, "prefixItems").is_empty() {
             self.annotation(&schema["items"])
@@ -200,6 +204,10 @@ impl Writer<'_> {
         format!("{name}[{item}]")
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn dictionary(&mut self, object: &Object<'_>) -> String {
         if object.fields.is_empty() {
             let value = self.annotation(object.additional());

@@ -285,6 +285,10 @@ const STARTUP: &[EnvVarName] = &[
     clippy::disallowed_methods,
     reason = "copies named parent variables into the login shell's cleared environment, which Verona does not interpret"
 )]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 async fn probe(
     local: &LocalEnvironment,
     secrets: &SecretEnvironment,

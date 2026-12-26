@@ -204,6 +204,7 @@ impl SearchPlan {
     ) -> Result<Self, DiscoverError> {
         let cwd = resolve(cwd)?;
         let explicit = root
+            // absent-ok: a root that does not resolve does not contain `cwd`.
             .and_then(|root| std::fs::canonicalize(root).ok())
             .filter(|root| cwd.starts_with(root));
         let root = match explicit {

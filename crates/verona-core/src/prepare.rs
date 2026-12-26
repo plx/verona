@@ -1620,6 +1620,8 @@ pub(crate) fn selected_observations(
                 match crate::controls::read_object::<Document>(session, *capability_ref) {
                     Ok(Document::Tool(tool)) => tool.name.starts_with("mcp__"),
                     Ok(Document::Manual(_)) => false,
+                    // absent-ok: a tool that cannot be read counts as one that
+                    // observes, which is the cautious answer.
                     Err(_) => true,
                 }
             }

@@ -384,6 +384,10 @@ impl Checked {
     /// The text of a note telling the model what was repaired, or `None`
     /// when nothing was.
     #[must_use]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub fn note(&self) -> Option<String> {
         if self.repairs.is_empty() {
             return None;
@@ -538,6 +542,10 @@ impl fmt::Display for ArgumentIssue {
 }
 
 /// What `error` expected, and what it received when that helps.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn describe(error: &ValidationError<'_>) -> String {
     let instance = error.instance();
     match error.kind() {
@@ -638,6 +646,10 @@ fn preview(value: &Value) -> String {
 /// `location` written as the model would write it: `arguments`, then
 /// `.name` for each identifier-like property, `["name"]` for any other
 /// property, and `[index]` for array items.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn display_path(location: &Location) -> String {
     let mut path = String::from("arguments");
     for segment in location.segments() {
@@ -667,6 +679,10 @@ fn is_identifier(name: &str) -> bool {
 }
 
 /// The JSON Pointer for `segments`.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn pointer_of(segments: &[LocationSegment<'_>]) -> String {
     let mut pointer = String::new();
     for segment in segments {

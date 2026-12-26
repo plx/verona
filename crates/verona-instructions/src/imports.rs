@@ -222,6 +222,8 @@ pub(crate) fn read(
         .cloned()
         .enumerate()
         .rev()
+        // absent-ok: `Reader::visit` resolves each file again and records why
+        // it skips one.
         .filter_map(|(i, c)| Some((c.path.canonicalize().ok()?, (i, c))))
         .collect();
     let mut reader = Reader {
@@ -247,7 +249,12 @@ pub(crate) fn read(
         // of the discovered alias, including when its file is a symlink.
         let root = match file.scope {
             InstructionScope::Project => Some(plan.root.clone()),
-            InstructionScope::User => file.path.parent().and_then(|dir| dir.canonicalize().ok()),
+            InstructionScope::User => file
+                .path
+                .parent()
+                // absent-ok: without a root, `Reader::visit` skips each import
+                // that is not allowed by name, and says so.
+                .and_then(|dir| dir.canonicalize().ok()),
         };
         reader.visit(file, i, expand, 0, root.as_deref());
     }

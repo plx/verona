@@ -186,7 +186,10 @@ impl Tree {
 
     /// Wait for the end of [`kill`](Self::kill), up to about a second.
     fn finish_kill(self) {
-        // The harness is stopping, so there is no one to report a failure to.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the harness is stopping, so there is no one to report a failure to"
+        )]
         let _ = finish_kill(self.0);
     }
 }

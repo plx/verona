@@ -192,6 +192,10 @@ impl LocalBackend {
             .transpose()
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn body(
         &self,
         state: &DecisionState,

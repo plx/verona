@@ -216,6 +216,10 @@ impl Tool for ListTool {
         ToolMeta::read_only()
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: ListArgs = parse_args(args)?;
         let depth = self.depth.resolve("depth", args.depth)?;
@@ -843,6 +847,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "walk defaults and ceilings must be positive")]
     fn walk_limits_reject_a_zero_host_default_before_registration() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = ListTool::with_config(ListConfig {
             default_depth: 0,
             ..ListConfig::default()

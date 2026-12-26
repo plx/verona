@@ -87,11 +87,6 @@
 //! for secrets: both derive `Debug`, and both display the value. Use
 //! [`secret::Secret`] for a credential.
 
-#![warn(
-    clippy::map_err_ignore,
-    reason = "on in one crate after another until #791 turns it on for the workspace"
-)]
-
 mod approval;
 pub use approval::ApprovalId;
 

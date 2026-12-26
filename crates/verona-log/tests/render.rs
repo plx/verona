@@ -116,6 +116,10 @@ fn visible_structure_preserves_each_child_policy() {
 }
 
 #[test]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "the hook under test ignores its failed writes"
+)]
 fn a_failed_child_discards_even_an_ignored_partial_write() {
     let broken = visible(|out| {
         out.text("partial")?;
@@ -188,6 +192,10 @@ fn recursion_stops_at_six_levels() {
     assert_eq!(cycle.0.get(), 6);
 }
 
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "repeated attempts after exhaustion must not re-enter a hook"
+)]
 fn repeat(child: &impl Loggable, count: usize, visits: &Cell<usize>) -> impl Loggable {
     visible(move |out| {
         visits.set(visits.get() + 1);

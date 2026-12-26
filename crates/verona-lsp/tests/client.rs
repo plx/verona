@@ -442,6 +442,10 @@ async fn immediate_unversioned_diagnostics_survive_document_updates() {
         .wait_for_diagnostics(&uri, Duration::ZERO)
         .await
         .unwrap();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only what the client says after the disconnection matters"
+    )]
     let _ = client.request::<Probe>(json!("disconnect")).await;
     assert!(client.replace(&uri, "unsent".into()).is_err());
     assert!(client.diagnostics(&uri).is_some());

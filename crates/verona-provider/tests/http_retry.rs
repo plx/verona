@@ -406,6 +406,10 @@ async fn sends_user_agent_and_captures_request_id() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "a client that has closed the connection fails the test itself"
+)]
 async fn stalled_body_hits_idle_timeout() {
     // A server that sends headers and one chunk, then goes quiet.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");

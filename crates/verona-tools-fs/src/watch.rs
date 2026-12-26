@@ -94,6 +94,8 @@ impl DirectoryId {
     async fn at(path: &Path) -> Option<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
+        // absent-ok: a directory that cannot be looked at gets no watch, and
+        // its files are checked by content instead.
         let metadata = tokio::fs::metadata(path).await.ok()?;
         metadata.is_dir().then(|| Self {
             #[cfg(unix)]
@@ -113,6 +115,10 @@ impl Native {
         if self.directories.remove(path).is_some()
             && let Some(watcher) = &mut self.watcher
         {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a watch that is already gone is no failure, and `ensure` covers the gap with a check of the content"
+            )]
             let _ = watcher.unwatch(path);
         }
     }
@@ -278,6 +284,8 @@ impl FileWatch {
                     .any(|dir| gaps.contains(dir));
             let current = match env.metadata(&target).await {
                 Err(EnvError::NotFound { .. }) => Seen::Missing,
+                // absent-ok: nothing is known of the file now, and the next
+                // check looks again.
                 Err(_) => continue,
                 Ok(metadata)
                     if metadata.kind != FileKind::File || metadata.len != observed.snapshot.len =>

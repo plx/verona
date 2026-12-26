@@ -228,6 +228,7 @@ impl ClientHandler for Handler {
         let mut roots = Vec::new();
         for path in &self.options.roots {
             // Never follow a replacement symlink to a newly visible directory.
+            // absent-ok: a root that does not resolve is not offered either.
             if tokio::fs::canonicalize(path).await.as_ref().ok() == Some(path)
                 && tokio::fs::read_dir(path).await.is_ok()
                 && let Ok(uri) = Url::from_directory_path(path)

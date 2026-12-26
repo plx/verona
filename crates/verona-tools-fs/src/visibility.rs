@@ -954,6 +954,7 @@ fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<IgnorePa
                 "it might not exist, but there is no permission to look in its directory".to_owned()
             });
         }
+        // absent-ok: this is no absence, and the text says more than the error.
         Err(_) if fs::symlink_metadata(path).is_ok_and(|found| found.is_symlink()) => {
             return Err("it is a symbolic link that leads to no file".to_owned());
         }
@@ -992,7 +993,8 @@ fn is_absence(error: &io::Error) -> bool {
 fn has_too_many_links(dir: &Path) -> bool {
     let mut walk = LinkWalk::new(dir, None);
     while let Some(entry) = walk.entry() {
-        // An entry that is missing or cannot be read is no link to follow.
+        // absent-ok: an entry that is missing or cannot be read is no link to
+        // follow.
         let target = fs::read_link(entry).ok();
         if let Err(TooManyLinks) = walk.found(target) {
             return true;
@@ -1068,6 +1070,8 @@ impl VisibleWalk {
         let own = own.map(|file| (dir.join(file.as_str()), true));
         let search = search_files.into_iter().map(|path| (path, false));
         own.chain(search).find_map(|(path, hides_paths)| {
+            // absent-ok: what cannot be looked at cannot block the walk, and
+            // the reader of an ignore file reports one that it cannot open.
             let found = fs::metadata(&path).ok()?;
             if !hides_paths && !could_block(&found) {
                 return None;
@@ -1089,6 +1093,7 @@ impl VisibleWalk {
         // The way to it can have `..` in it, which would mislead the filter.
         let real = path
             .parent()
+            // absent-ok: the file then goes by its usual name.
             .and_then(|parent| parent.canonicalize().ok())
             .zip(path.file_name())
             .map(|(parent, name)| parent.join(name));

@@ -5,11 +5,6 @@
 //! Keeping that dependency in its own Cargo workspace also keeps its JSON
 //! ordering feature out of provider requests and the client protocol.
 
-#![warn(
-    clippy::map_err_ignore,
-    reason = "on in one crate after another until #791 turns it on for the workspace"
-)]
-
 pub mod escalation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod proxy;

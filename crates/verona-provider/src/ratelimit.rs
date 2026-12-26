@@ -387,6 +387,10 @@ impl RateLimits {
                     _ = notifications.changed() => {},
                 }
             } else {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the sender lives in `entry`, so the wait ends only with a change"
+                )]
                 let _ = notifications.changed().await;
             }
         }

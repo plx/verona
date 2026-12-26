@@ -85,6 +85,10 @@ impl Drop for Pending {
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             runtime.spawn(async move {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the caller is gone, and a server that cannot be told has ended the call too"
+                )]
                 let _ = call.cancel(Some("MCP tool stopped".into())).await;
             });
         }
