@@ -7,8 +7,9 @@
 //!
 //! The reads are the functions of `std::fs` and `tokio::fs`, `File::open`,
 //! the methods `canonicalize`, `metadata`, `symlink_metadata`, `read_link`,
-//! `read_dir` and `try_exists`, a `get`, `meta` or `exists` of an object
-//! store, `read_object`, `read_stored_object` and `read_existing`, and
+//! `read_dir` and `try_exists`, the methods `read_prefix`, `read_dir_prefix`
+//! and `physical_path` of an `Environment`, a `get`, `meta` or `exists` of an
+//! object store, `read_object`, `read_stored_object` and `read_existing`, and
 //! `git::inspect`. An `.await`, `map`, `map_err`, `and_then`, `as_ref` or
 //! `inspect_err` between the read and the discard does not hide it. An
 //! `Err(_)` arm with a guard counts too.
@@ -28,10 +29,11 @@
 //!
 //! The rule reads names, not types. It does not see a read through a function
 //! that a `use` brings in by its bare name, such as `canonicalize(path)`, or
-//! through a helper of the crate, or an object store under another name than
-//! `store`, `objects` or `.._store`. It does not see other ways to drop an
-//! error: `let Ok(..) else`, `if let Ok(..)`, `is_ok_and`, `unwrap_or_default`
-//! and a `_` arm. Reviewers check those ([REVIEW.md](../../../../../REVIEW.md)).
+//! through a helper of the crate, an object store under another name than
+//! `store`, `objects` or `.._store`, or the `read` and `exists` of an
+//! `Environment`. It does not see other ways to drop an error:
+//! `let Ok(..) else`, `if let Ok(..)`, `is_ok_and`, `unwrap_or_default`,
+//! `unwrap_or_else(|_| ..)` and a `_` arm. Reviewers check those ([REVIEW.md](../../../../../REVIEW.md)).
 
 use crate::rules::Finding;
 use crate::scan::Facts;
@@ -98,6 +100,9 @@ mod tests {
             "path.read_link()",
             "path.read_dir()",
             "path.try_exists()",
+            "env.read_prefix(&target, cap).await",
+            "env.read_dir_prefix(&target, cap).await",
+            "env.physical_path(&target).await",
             "store.get(&digest)",
             "self.env.store.meta(&digest)",
             "session.store().get(&digest)",

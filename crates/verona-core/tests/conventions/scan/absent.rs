@@ -30,14 +30,17 @@ pub(crate) struct Discard {
     pub(crate) marked: bool,
 }
 
-/// Methods of `Path` and `DirEntry` that read the file system. No other type
-/// in the workspace has a method with one of these names whose error may be
-/// dropped without a word.
+/// Methods of `Path`, `DirEntry` and `verona_exec::env::Environment` that read
+/// the file system. No other type in the workspace has a method with one of
+/// these names whose error may be dropped without a word.
 const METHODS: &[&str] = &[
     "canonicalize",
     "metadata",
+    "physical_path",
     "read_dir",
+    "read_dir_prefix",
     "read_link",
+    "read_prefix",
     "symlink_metadata",
     "try_exists",
 ];

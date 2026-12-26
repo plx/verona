@@ -311,6 +311,7 @@ impl FileWatch {
                         }
                         Ok(_) => Seen::Changed,
                         Err(EnvError::NotFound { .. }) => Seen::Missing,
+                        // absent-ok: as above, the next check looks again.
                         Err(_) => continue,
                     }
                 }

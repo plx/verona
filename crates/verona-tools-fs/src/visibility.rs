@@ -1070,8 +1070,9 @@ impl VisibleWalk {
         let own = own.map(|file| (dir.join(file.as_str()), true));
         let search = search_files.into_iter().map(|path| (path, false));
         own.chain(search).find_map(|(path, hides_paths)| {
-            // absent-ok: what cannot be looked at cannot block the walk, and
-            // the reader of an ignore file reports one that it cannot open.
+            // absent-ok: what cannot be looked at cannot block the walk.
+            // `read_patterns` reports a file that hides paths and cannot be
+            // read, and one that only holds search rules then adds none.
             let found = fs::metadata(&path).ok()?;
             if !hides_paths && !could_block(&found) {
                 return None;

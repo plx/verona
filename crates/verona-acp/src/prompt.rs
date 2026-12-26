@@ -259,11 +259,11 @@ impl<H: SessionHost> Project<H> {
 }
 
 /// Waits until the editor cancels the turn.
-#[expect(
-    clippy::let_underscore_must_use,
-    reason = "a sender that is gone stops the turn as well"
-)]
 async fn stopped(cancelled: &mut tokio::sync::watch::Receiver<bool>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a sender that is gone stops the turn as well"
+    )]
     let _ = cancelled.wait_for(|cancel| *cancel).await;
 }
 

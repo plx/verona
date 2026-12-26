@@ -192,15 +192,14 @@ fn recursion_stops_at_six_levels() {
     assert_eq!(cycle.0.get(), 6);
 }
 
-#[expect(
-    clippy::let_underscore_must_use,
-    reason = "repeated attempts after exhaustion must not re-enter a hook"
-)]
 fn repeat(child: &impl Loggable, count: usize, visits: &Cell<usize>) -> impl Loggable {
     visible(move |out| {
         visits.set(visits.get() + 1);
         for _ in 0..count {
-            // Repeated attempts after exhaustion must not re-enter a hook.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "repeated attempts after exhaustion must not re-enter a hook"
+            )]
             let _ = out.child(child);
         }
         Ok(())
