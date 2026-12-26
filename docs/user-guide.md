@@ -924,7 +924,17 @@ file is an ordinary write under the usual permission rules. List
 `.veronaignore` in itself to keep the agent from changing it.
 
 `.gitignore` and `.ignore` rules only keep files out of `glob`, `list` and
-`grep` results. The agent can still read or edit such a file by name.
+`grep` results. The agent can still read or edit such a file by name. If a tool
+cannot open one of these files or Git's `info/exclude`, for example because of
+its permissions, the result can hold files that Git ignores. It then ends with a
+notice:
+
+```text
+[The patterns of `src/.gitignore` do not apply, because it cannot be read: permission denied.]
+```
+
+There is no notice about a file that the agent may not read, such as one that
+`.veronaignore` excludes or one above the workspace.
 
 These tools never open an ignore file that is not a regular file or a link to
 one, because a named pipe in its place would keep them waiting. This also holds
