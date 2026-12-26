@@ -23,9 +23,9 @@
 //! The file's `<key>` is the [`project_key`] of the project's
 //! [`ProjectIdentity`]: the path the project root has in the repository's
 //! main checkout. For a main checkout, or a directory outside any git
-//! repository, that is the canonical root itself, so the key equals the
-//! project's state-directory key. For a linked worktree (`git worktree add`)
-//! it is the matching path in the main checkout, found without running git:
+//! repository, that is the canonical root itself. For a linked worktree
+//! (`git worktree add`) it is the matching path in the main checkout, found
+//! without running git:
 //!
 //! 1. The nearest `.git` entry at or above the root is a regular file that
 //!    reads `gitdir: <admin>`.
@@ -61,6 +61,7 @@ use std::path::{Path, PathBuf};
 
 use verona_types::{ConfigRoot, layout::GIT_MARKER};
 
+use crate::canonical::CanonicalPath;
 use crate::paths::{
     PROJECTS_DIR, PathsError, ProjectKey, READ_GIT, StorageLayout, create_dir, if_exists,
     project_key,
@@ -75,7 +76,7 @@ pub const PERSONAL_FILE: &str = "config.toml";
 /// matching directory of its main checkout. See the module documentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectIdentity {
-    root: PathBuf,
+    root: CanonicalPath,
     path: PathBuf,
     key: ProjectKey,
     linked: bool,
@@ -94,11 +95,13 @@ impl ProjectIdentity {
     /// # Errors
     ///
     /// Returns [`PathsError::Io`] if `root` cannot be canonicalized, for
-    /// example because it does not exist, or as
-    /// [`ProjectIdentity::for_canonical_root`] describes.
+    /// example because it does not exist, or if, while checking for a linked
+    /// worktree, the nearest `.git` entry, its admin directory's `commondir`
+    /// or `gitdir` file, or a path one of them names exists but cannot be read
+    /// or canonicalized.
     pub fn resolve(root: impl AsRef<Path>) -> Result<Self, PathsError> {
         let root = root.as_ref();
-        let canonical = root.canonicalize().map_err(|source| PathsError::Io {
+        let canonical = CanonicalPath::resolve(root).map_err(|source| PathsError::Io {
             action: "canonicalize project root",
             path: root.to_path_buf(),
             source,
@@ -106,23 +109,12 @@ impl ProjectIdentity {
         Self::for_canonical_root(canonical)
     }
 
-    /// The identity of the project whose root is already canonical.
-    ///
-    /// This reads `.git` entries at and above `canonical_root`, but does not
-    /// canonicalize the root itself. Use [`ProjectIdentity::resolve`] when the
-    /// root may be relative or contain symlinks.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathsError::Io`] if, while checking for a linked worktree,
-    /// the nearest `.git` entry, its admin directory's `commondir` or
-    /// `gitdir` file, or a path one of them names exists but cannot be read
-    /// or canonicalized.
-    pub fn for_canonical_root(canonical_root: impl Into<PathBuf>) -> Result<Self, PathsError> {
-        let root = canonical_root.into();
+    /// The identity of the project at `root`. This reads the `.git` entries at
+    /// and above it.
+    fn for_canonical_root(root: CanonicalPath) -> Result<Self, PathsError> {
         let main = main_checkout_path(&root)?;
         let linked = main.is_some();
-        let path = main.unwrap_or_else(|| root.clone());
+        let path = main.unwrap_or_else(|| root.as_path().to_path_buf());
         let key = project_key(&path);
         Ok(Self {
             root,
@@ -149,7 +141,7 @@ impl ProjectIdentity {
     /// The canonical root this identity was resolved from.
     #[must_use]
     pub fn root(&self) -> &Path {
-        &self.root
+        self.root.as_path()
     }
 
     /// The project's path in its main checkout. Equal to [`Self::root`]
@@ -255,7 +247,8 @@ impl StorageLayout {
 
 /// The path `root` has in its repository's main checkout, when `root` is in
 /// a linked worktree that the repository lists. `None` otherwise.
-fn main_checkout_path(root: &Path) -> Result<Option<PathBuf>, PathsError> {
+fn main_checkout_path(root: &CanonicalPath) -> Result<Option<PathBuf>, PathsError> {
+    let root = root.as_path();
     for checkout in root.ancestors() {
         let dot_git = checkout.join(GIT_MARKER);
         // Do not follow a symlink: the back-link check compares against this
@@ -398,15 +391,19 @@ mod tests {
     }
 
     #[test]
-    fn a_main_checkout_keys_like_its_state_directory() {
+    fn a_main_checkout_is_named_by_its_own_path() {
         let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         fs::create_dir_all(main.join(".git")).expect("mkdir");
+        fs::create_dir(main.join("sub")).expect("mkdir sub");
         let identity = ProjectIdentity::resolve(&main).expect("resolves");
         assert_eq!(identity.path(), main);
-        let layout = StorageLayout::under_home(tmp.path().join("vh"));
-        let state = layout.project(&main).expect("state paths");
-        assert_eq!(identity.key(), state.key());
+        assert_eq!(identity.key(), &project_key(&main));
+
+        // Another spelling of the directory is the same project.
+        let roundabout = ProjectIdentity::resolve(main.join("sub/..")).expect("resolves");
+        assert_eq!(roundabout, identity);
+        assert_eq!(roundabout.root(), main);
     }
 
     #[test]
@@ -641,7 +638,8 @@ mod tests {
             matches!(&err, PathsError::Io { path, .. } if *path == commondir),
             "{err}"
         );
-        let err = ProjectIdentity::for_canonical_root(worktree.join("sub"))
+        fs::create_dir(worktree.join("sub")).expect("mkdir sub");
+        let err = ProjectIdentity::resolve(worktree.join("sub"))
             .expect_err("unreadable commondir below the root");
         assert!(matches!(err, PathsError::Io { .. }), "{err}");
 
@@ -681,7 +679,7 @@ mod tests {
         let layout = StorageLayout::under_home("/vh");
         let main = Path::new("/home/ada/src/verona");
         let identity = ProjectIdentity {
-            root: "/w/wt".into(),
+            root: CanonicalPath::resolve(Path::new("/")).expect("the root exists"),
             path: main.into(),
             key: project_key(main),
             linked: true,
@@ -725,7 +723,7 @@ mod tests {
     #[test]
     fn the_header_is_valid_toml_whatever_the_path() {
         let identity = ProjectIdentity {
-            root: "/w/a\nb".into(),
+            root: CanonicalPath::resolve(Path::new("/")).expect("the root exists"),
             path: "/w/a\nb".into(),
             key: project_key(Path::new("/w/a\nb")),
             linked: false,

@@ -9,6 +9,7 @@
 )]
 
 pub mod boundary;
+pub mod canonical;
 pub mod env_snapshot;
 pub mod escape;
 pub mod ignore_files;
