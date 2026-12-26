@@ -254,6 +254,7 @@ pub struct Package {
     directory: CanonicalPath,
     origin: PackageOrigin,
     resources: BTreeMap<ResourceName, Declaration>,
+    assets: BTreeSet<PackageFile>,
     files: BTreeMap<PackageFile, Arc<[u8]>>,
 }
 
@@ -290,6 +291,14 @@ impl Package {
     #[must_use]
     pub const fn files(&self) -> &BTreeMap<PackageFile, Arc<[u8]>> {
         &self.files
+    }
+
+    /// Supporting bytes explicitly named in the asset list. A captured
+    /// manifest or declaration is not implicitly a supporting file.
+    #[must_use]
+    pub fn asset(&self, file: &PackageFile) -> Option<&[u8]> {
+        self.assets.get(file)?;
+        self.files.get(file).map(AsRef::as_ref)
     }
 
     /// The captured source of a target already resolved by the host.
@@ -431,6 +440,7 @@ fn scan(
         directory: boundary.path().clone(),
         origin: source.origin(),
         resources: BTreeMap::new(),
+        assets: BTreeSet::new(),
         files: BTreeMap::new(),
     };
     let mut read =
@@ -439,12 +449,12 @@ fn scan(
     if let Some(bytes) = read(&manifest, MANIFEST_LIMIT)? {
         let declaration = parse_manifest(&bytes)?;
         package.files.insert(manifest, bytes);
-        let mut wanted = BTreeSet::new();
         for file in declaration.assets {
-            if !wanted.insert(file) {
+            if !package.assets.insert(file) {
                 return Err(PackageError::Duplicate);
             }
         }
+        let mut wanted = package.assets.clone();
         wanted.extend(
             declaration
                 .resources

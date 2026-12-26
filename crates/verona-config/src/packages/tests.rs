@@ -314,7 +314,12 @@ assets: [bin/reader]
         deps[0].label.clone().expand(Some(&id.package)).unwrap(),
         label("params")
     );
-    assert_eq!(p.files()["bin/reader"].as_ref(), [0xff, 0x00]);
+    assert_eq!(
+        p.asset(&"bin/reader".parse().unwrap()).unwrap(),
+        [0xff, 0x00]
+    );
+    assert_eq!(p.asset(&MANIFEST.parse().unwrap()), None);
+    assert_eq!(p.asset(&"input.json".parse().unwrap()), None);
     fs::write(
         &manifest,
         text.replace("[bin/reader]", "[bin/reader, bin/reader]"),
