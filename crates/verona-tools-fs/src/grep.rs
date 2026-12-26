@@ -405,7 +405,7 @@ impl Tool for GrepTool {
         };
 
         let roots = env.roots().clone();
-        let mut search = Search::new(&self.config, &args, target, walk, roots)?;
+        let mut search = Search::new(&self.config, &args, target.into_path_buf(), walk, roots)?;
         search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
         let searched = async {

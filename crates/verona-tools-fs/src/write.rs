@@ -33,7 +33,7 @@
 //! - **The client sees a diff.** Each result carries a unified diff of the
 //!   change as its [`ClientRendering`]. The model sees only a short summary.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use similar::TextDiff;
-use verona_exec::env::{EnvError, Environment, FileKind, Roots};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
@@ -347,7 +347,7 @@ pub(crate) fn environment(ctx: &ToolContext) -> Result<&Arc<dyn Environment>, To
 #[derive(Debug)]
 pub(crate) struct Target {
     /// The resolved path, which the environment and the tracker use.
-    pub(crate) path: PathBuf,
+    pub(crate) path: ResolvedPath,
     /// The path to show the model and the client, as
     /// [`Roots::display`](verona_exec::env::Roots::display) renders it.
     pub(crate) display: String,
@@ -518,7 +518,7 @@ pub(crate) fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Fixtures shared by the edit and write tool tests.
+/// Fixtures shared by the edit and write tool tests and the tracker tests.
 #[cfg(test)]
 pub(crate) mod testing {
     use std::path::{Path, PathBuf};
@@ -526,13 +526,20 @@ pub(crate) mod testing {
 
     use serde_json::Value;
     use tokio_util::sync::CancellationToken;
-    use verona_exec::env::Environment;
+    use verona_exec::env::{Environment, ResolvedPath, Roots};
     use verona_exec::local::LocalEnvironment;
     use verona_tools::context::{EnvironmentHandle, ToolContext, test_operation_id};
     use verona_tools::result::ToolResult;
     use verona_tools::tool::Tool;
 
     use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
+
+    /// Resolves `path` against the root `/work`, without a file system.
+    pub(crate) fn resolved(path: &str) -> ResolvedPath {
+        // Windows needs a drive in an absolute path.
+        let root = std::path::absolute("/work").unwrap();
+        Roots::new(root).unwrap().resolve(Path::new(path)).unwrap()
+    }
 
     /// Runs `test` on a runtime with one thread for blocking work.
     pub(crate) fn with_one_blocking_thread(test: impl Future<Output = ()>) {
@@ -684,7 +691,7 @@ mod tests {
     use verona_tools::meta::ConcurrencyClass;
     use verona_types::LineNumber;
 
-    use super::testing::{Workspace, with_one_blocking_thread};
+    use super::testing::{Workspace, resolved, with_one_blocking_thread};
     use super::*;
 
     fn tool(ws: &Workspace) -> WriteTool {
@@ -778,7 +785,7 @@ mod tests {
     #[test]
     fn a_diff_that_a_stopped_runtime_drops_says_the_file_was_written() {
         let target = Target {
-            path: "/work/a.txt".into(),
+            path: resolved("/work/a.txt"),
             display: "a.txt".into(),
         };
         // The runtime stops at the end of this statement. After that it drops

@@ -37,7 +37,7 @@ use ignore::Error;
 use serde::{Deserialize, Deserializer, de};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use verona_exec::env::{EnvError, Environment, FileKind, Roots};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
@@ -573,7 +573,10 @@ pub(crate) fn environment(ctx: &ToolContext) -> Result<Arc<dyn Environment>, Too
 
 /// Resolves the directory a call walks, checking that it is within the
 /// environment's roots and is a directory.
-pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<PathBuf, ToolError> {
+pub(crate) async fn resolve_dir(
+    env: &dyn Environment,
+    path: &str,
+) -> Result<ResolvedPath, ToolError> {
     let fail = |err: EnvError| match err {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
             ToolError::permission_denied(format!(
