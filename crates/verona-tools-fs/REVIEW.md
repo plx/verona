@@ -29,6 +29,13 @@ to `verona-tools-fs`.
   (`an_unreadable_ignore_file_refuses_what_it_could_hide` and
   `a_refusal_names_no_unreadable_file_in_a_hidden_directory`,
   `src/visibility.rs`).
+- A result names each `.gitignore`, `.ignore` or `info/exclude` that the walk
+  could not open, since the `ignore` crate goes on without its patterns and does
+  not report it. It gives only the kind of the error, and is silent about a file
+  that the model may not see under each of its names
+  (`a_result_names_a_file_with_search_rules_that_cannot_be_opened` and
+  `a_result_names_no_unread_file_that_the_model_may_not_see`,
+  `src/ignore.rs`).
 - A walk opens no ignore file that is not a regular file, `.gitignore`,
   `.ignore` and Git's `info/exclude` included, because a named pipe would block
   it. These three may be a directory or `/dev/null`, which cannot block and

@@ -161,7 +161,8 @@ renamed backend, raw record builder or plain-log macro.
 * Direct test stimuli in telemetry's `init.rs`, `init/json_tests.rs`,
   `init/registration_tests.rs` and `span.rs` exercise native filtering,
   first use, writer escaping and redaction. `tests/global_init.rs`
-  checks the bridge. Core, Anthropic, telemetry and facade observers
+  checks the bridge. `init/gate/tests.rs` and `tests/finish.rs` check
+  the end of a log (#1538). Core, Anthropic, telemetry and facade observers
   require dispatch, capture or in-memory export access. Facade benchmarks
   compare a native event with a checked one. Also inspect `log/benches/compile.py`
   and `log/tests/ui/check.py` outside the Rust walk. The generated
