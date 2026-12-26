@@ -1026,6 +1026,7 @@ impl Run<'_> {
         }
         if let Some(walk) = &search.walk {
             notices.extend(walk.notice(stats.excluded));
+            notices.extend(walk.unread_rules_notice());
             notices.extend(walk.unreadable_notice());
         }
         if let Some(error) = &stats.first_error {
