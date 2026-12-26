@@ -1,10 +1,19 @@
-//! The polls of a device sign-in, and what is left of one that fails (#1496).
+//! The polls of a device sign-in, what is left of one that fails (#1496), and
+//! the pause after each (#1514).
 //!
 //! `oauth2` repeats a poll that fails and drops the failure. RFC 8628, section
 //! 3.5, asks a client to go on like that after a timeout. So the failure is
 //! seen here, where the request is made.
+//!
+//! After a failure `oauth2` also cuts a pause of more than 10 seconds to 10.
+//! Its `set_max_backoff_interval` takes one limit before the first poll, so it
+//! cannot follow a pause that `slow_down` answers raise. So the pause is
+//! corrected here, just before the sleep.
 
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 use oauth2::{HttpRequest, HttpResponse, SyncHttpClient};
 
@@ -66,6 +75,40 @@ where
         self.failure.replace(Some(failure));
         // Only its presence counts: `oauth2` drops it and polls again.
         Err(OAuthError::Unavailable)
+    }
+}
+
+/// The pause of a service that states none: RFC 8628, section 3.2.
+const UNSTATED_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The pause between two polls of one sign-in. It never gets shorter.
+pub(super) struct Pace {
+    pause: Cell<Duration>,
+    /// The last pause that `oauth2` chose.
+    chosen: Cell<Duration>,
+}
+
+impl Pace {
+    /// `interval` is the pause that the service asks for. One of zero asks for
+    /// no pause, and counts as unstated.
+    pub(super) fn new(interval: Duration) -> Self {
+        Self {
+            pause: Cell::new(if interval.is_zero() {
+                UNSTATED_INTERVAL
+            } else {
+                interval
+            }),
+            chosen: Cell::new(interval),
+        }
+    }
+
+    /// The pause to make when `oauth2` chooses `chosen`. It takes over each
+    /// raise, after a failure or a `slow_down` answer, and no cut.
+    pub(super) fn next(&self, chosen: Duration) -> Duration {
+        let raise = chosen.saturating_sub(self.chosen.replace(chosen));
+        let pause = self.pause.get().saturating_add(raise);
+        self.pause.set(pause);
+        pause
     }
 }
 

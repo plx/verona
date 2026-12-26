@@ -1,9 +1,10 @@
 //! Native public-client OAuth sign-in and refresh (#199).
 //!
 //! Browser sign-in uses an ephemeral loopback listener, S256 PKCE and state.
-//! Device sign-in delegates polling and pacing to the OAuth client, and
-//! reports each request that gets no usable answer (`device`, #1496). Tokens
-//! and the endpoint that issued them share one native keychain record.
+//! Device sign-in delegates polling to the OAuth client, reports each request
+//! that gets no usable answer, and keeps the pause that the service asked for
+//! (`device`, #1496, #1514). Tokens and the endpoint that issued them share
+//! one native keychain record.
 //!
 //! An account decides whether its token is fresh, and whether a device code
 //! has expired, by the time its [`Clock`] reads
@@ -209,6 +210,9 @@ impl OAuthClient {
     /// gets such a failure at once, so that a host can tell the person who waits. It gets the
     /// next one only if the reason changed or the token endpoint has answered in between.
     ///
+    /// The pause between two polls is never shorter than the one that the service asked for, and
+    /// is 5 seconds if the service asked for none or for zero.
+    ///
     /// # Errors
     /// Reports invalid configuration, a denied or expired grant, transport or storage errors.
     /// If the last poll before the code expired failed, the error is that failure and not
@@ -250,10 +254,11 @@ impl OAuthClient {
         let verification = HttpEndpoint::<OAuthUrl>::new(grant.verification_uri().as_str())?;
         present(verification.as_url(), grant.user_code().secret())?;
         let polls = device::Polls::new(&http, waiting);
+        let pace = device::Pace::new(grant.interval());
         let tokens = client
             .exchange_device_access_token(&grant)
             .set_time_fn(|| system_time(account.clock.now()).into())
-            .request(&polls, sleep, None)
+            .request(&polls, |chosen| sleep(pace.next(chosen)), None)
             .map_err(|error| polls.into_failure().unwrap_or_else(|| device_error(error)))?;
         account.replace(self, &tokens)
     }
