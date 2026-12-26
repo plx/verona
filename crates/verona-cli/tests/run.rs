@@ -34,6 +34,9 @@ mod hooks;
 #[path = "fixtures/hostile.rs"]
 mod hostile;
 #[cfg(unix)]
+#[path = "run/ignored_sigchld.rs"]
+mod ignored_sigchld;
+#[cfg(unix)]
 #[path = "run/interrupted_creation.rs"]
 mod interrupted_creation;
 #[cfg(unix)]
