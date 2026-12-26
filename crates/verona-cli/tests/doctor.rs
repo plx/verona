@@ -163,7 +163,11 @@ fn a_proxy_address_that_cannot_be_read_is_a_failed_check_without_the_value() {
         command
     };
     // An address that can be read adds no check.
-    for proxy in ["", "http://user:synthetic-password@127.0.0.1:1"] {
+    for proxy in [
+        "",
+        "http://user:synthetic-password@127.0.0.1:1",
+        "socks5h://user:synthetic-password@127.0.0.1:1",
+    ] {
         let checks = report(&mut doctor(proxy), 0);
         assert!(checks.iter().all(|check| check["name"] != "proxy"));
     }
@@ -179,7 +183,8 @@ fn a_proxy_address_that_cannot_be_read_is_a_failed_check_without_the_value() {
             "message": "Verona sends no request through a client that uses a proxy: cannot read \
                 a proxy address in `HTTPS_PROXY`; correct the value or unset the variable.",
             "fix": "Use an address such as http://proxy.example:3128, or unset the variable to \
-                connect directly.",
+                connect directly. In a user name or password, percent-encode characters such as \
+                @ and /.",
         })]
     );
     let output = doctor(bad).output().expect("run text doctor");

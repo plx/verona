@@ -78,6 +78,12 @@ const CASES: &[(&[(&str, &str)], Way)] = &[
         &[("HTTPS_PROXY", "http://[synthetic-password")],
         Refused("`HTTPS_PROXY`"),
     ),
+    // The `@` in the password is not percent-encoded (#1504), so `reqwest`
+    // would take the end of the password into the proxy's address.
+    (
+        &[("HTTPS_PROXY", "http://user:password@synthetic@127.0.0.1:1")],
+        Refused("`HTTPS_PROXY`"),
+    ),
     (
         &[("HTTP_PROXY", BAD), ("http_proxy", PROXY)],
         Refused("`HTTP_PROXY`"),

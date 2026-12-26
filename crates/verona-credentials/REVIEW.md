@@ -16,10 +16,11 @@ to `verona-credentials`.
   the chain with an error instead of falling through. A new source adds a
   `KeySource` variant.
 - A key stays in `verona_types::secret::Secret` until a request header or a
-  child's environment. A copy made while trimming is zeroed (`non_blank`).
-  The OAuth `Record` holds both tokens in `Secret`. Only its field
-  serializers expose them to the vault. The OAuth client takes an owned
-  string at refresh.
+  child's environment. `non_blank` wraps an exact copy of what a source gave
+  and zeroes the original: wrapping the original could shrink its buffer and
+  leave the old bytes unwiped. The OAuth `Record` holds both tokens in
+  `Secret`. Only its field serializers expose them to the vault. The OAuth
+  client takes an owned string at refresh.
 - Stored names stay byte-identical, or every stored credential is lost:
   the keychain service `org.verona.credentials.<BLAKE3 of the canonical
   directory>` (`Directory::open`), the `backend` markers `keychain-v1` and
