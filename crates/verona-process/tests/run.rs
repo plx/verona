@@ -384,6 +384,10 @@ fn debug_output_does_not_show_what_the_command_wrote() {
     assert!(!error.to_string().contains("secret-value"));
 }
 
+/// Whether the system keeps the exit status for a host that ignores `SIGCHLD`
+/// only because its launcher does. macOS does. Linux does not.
+const KEEPS_STATUS: bool = cfg!(target_vendor = "apple");
+
 /// Whether this is a host whose launcher ignores `SIGCHLD`. If not, this runs
 /// the test `name` again as that host and checks that it passes. Python starts
 /// it, so that the other tests keep the signal's default.
@@ -465,7 +469,8 @@ fn a_timeout_says_that_the_status_was_lost_if_the_system_reaped_the_command() {
 }
 
 /// A host whose launcher ignores `SIGCHLD` does what the crate documentation
-/// asks for (#1540).
+/// asks for (#1540). Without that, Linux drops the status. macOS keeps it, but
+/// the command starts with the signal ignored.
 #[tokio::test]
 async fn a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignored_it() {
     if !plays_the_host(
@@ -485,7 +490,14 @@ async fn a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignor
             .stdout(Stdio::piped());
         run(command, None)
     };
-    assert_status_lost(&disposition().expect_err("the system keeps no status"));
+    let ignored = disposition();
+    if KEEPS_STATUS {
+        let output = ignored.expect("macOS keeps the status");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"SIG_IGN\n");
+    } else {
+        assert_status_lost(&ignored.expect_err("Linux keeps no status"));
+    }
 
     let child = tokio::signal::unix::SignalKind::child();
     drop(tokio::signal::unix::signal(child).expect("handle SIGCHLD"));

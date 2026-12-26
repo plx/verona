@@ -38,7 +38,7 @@ const START_GRACE: Duration = Duration::from_secs(2);
 /// so a caller that tries several commands in turn does not start the next
 /// one. A command whose `run` has already killed its tree is not signalled, and
 /// neither is one whose main process the system has already reaped, as it can in
-/// [a host that ignores `SIGCHLD`](crate#a-host-whose-launcher-ignores-sigchld).
+/// [a host that ignores `SIGCHLD`](crate#a-host-that-ignores-sigchld).
 /// A command that is being started during this call is killed as well: this
 /// waits up to 2 seconds for it to start. On macOS this returns once the
 /// killed processes are gone, or after about a second for each command with a

@@ -91,7 +91,8 @@ impl std::error::Error for RunError {
 }
 
 /// The main process was reaped before this crate could read its status, as
-/// the system does in a program that ignores `SIGCHLD`.
+/// the system can do in
+/// [a host that ignores `SIGCHLD`](crate#a-host-that-ignores-sigchld).
 #[cfg(unix)]
 #[derive(Debug)]
 struct StatusLost(io::Error);
@@ -160,7 +161,7 @@ impl std::error::Error for StatusLost {
 /// soon as it exits. Then its status is lost, and nothing is killed, because
 /// the ID of its process group can already belong to another group. Background
 /// processes that the command left behind keep running. See
-/// [what such a host does](crate#a-host-whose-launcher-ignores-sigchld).
+/// [when this happens and what such a host does](crate#a-host-that-ignores-sigchld).
 ///
 /// All of this happens on the calling thread. If the harness exits while the
 /// command runs, that thread ends with it, and on Unix the tree is left
@@ -226,9 +227,10 @@ fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result
 /// process is still a child of this process. If it failed, the main process can
 /// have been reaped already. The group is then left alone, and this fails.
 ///
-/// In a host that ignores `SIGCHLD`, nothing holds the main process's ID if it
-/// ends between that look and the kill, as it can when a timeout passes. Only
-/// the host can rule that out, by handling the signal.
+/// If the system reaps the children of a host that ignores `SIGCHLD`, nothing
+/// holds the main process's ID if it ends between that look and the kill, as it
+/// can when a timeout passes. Only the host can rule that out, by handling the
+/// signal.
 fn end(
     mut child: Box<dyn ChildWrapper>,
     running: Running<'_>,
