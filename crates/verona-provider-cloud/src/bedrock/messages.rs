@@ -127,11 +127,16 @@ pub(super) fn frame(
     payload: &[u8],
     request_id: Option<&ProviderRequestId>,
 ) -> Result<Vec<u8>, ProviderError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the model's answer"
+    )]
     let event: Value = serde_json::from_slice(payload).map_err(|_| malformed(request_id))?;
     if event["type"].as_str().is_none() {
         return Err(malformed(request_id));
     }
     let mut data = b"data: ".to_vec();
+    #[expect(clippy::map_err_ignore, reason = "a JSON value always serializes")]
     serde_json::to_writer(&mut data, &event).map_err(|_| malformed(request_id))?;
     data.extend_from_slice(b"\n\n");
     Ok(data)

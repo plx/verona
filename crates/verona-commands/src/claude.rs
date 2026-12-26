@@ -155,6 +155,10 @@ fn unsupported(
     Ok(fields.keys().cloned().collect())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the name's error only states the rule for a name, as Name does"
+)]
 fn command_name(relative: &Path) -> Result<CommandName, ClaudeImportError> {
     let mut parts = Vec::new();
     for component in relative.parent().into_iter().flat_map(Path::components) {
@@ -287,6 +291,10 @@ pub fn agent(
     {
         return Err(ClaudeImportError::Field("name"));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the name was checked against a stricter rule above, so this cannot fail"
+    )]
     let name = AgentName::new(name).map_err(|_| ClaudeImportError::Field("name"))?;
     let description =
         string(&mut fields, "description")?.ok_or(ClaudeImportError::Field("description"))?;

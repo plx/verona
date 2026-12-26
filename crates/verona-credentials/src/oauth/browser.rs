@@ -1,13 +1,13 @@
 //! Browser authorization through a loopback-only callback (#199).
 
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     thread,
     time::{Duration, Instant},
 };
 
-use super::{OAuthClient, OAuthError, http};
+use super::{OAuthClient, OAuthError, http, sign_in_error};
 use oauth2::{
     AuthUrl, AuthorizationCode, CsrfToken, PkceCodeChallenge, RedirectUrl, Scope,
     basic::BasicTokenResponse,
@@ -27,13 +27,13 @@ pub(super) fn authorize(
     let transport = http::Http::new()?;
     let endpoint = AuthUrl::from_url(authorization_url.into_url());
     let listener =
-        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|_| OAuthError::Callback)?;
+        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(OAuthError::Callback)?;
     listener
         .set_nonblocking(true)
-        .map_err(|_| OAuthError::Callback)?;
-    let address = listener.local_addr().map_err(|_| OAuthError::Callback)?;
+        .map_err(OAuthError::Callback)?;
+    let address = listener.local_addr().map_err(OAuthError::Callback)?;
     let callback = RedirectUrl::new(format!("http://{address}{CALLBACK}"))
-        .map_err(|_| OAuthError::Callback)?;
+        .map_err(|error| OAuthError::Callback(io::Error::other(error)))?;
     let client_id = client
         .base()
         .set_auth_uri(endpoint)
@@ -71,9 +71,7 @@ pub(super) fn authorize(
     if let Some(resource) = &client.resource {
         exchange = exchange.add_extra_param("resource", resource);
     }
-    exchange
-        .request(&transport)
-        .map_err(|_| OAuthError::Exchange)
+    exchange.request(&transport).map_err(sign_in_error)
 }
 
 #[expect(
@@ -99,11 +97,11 @@ fn wait(
         }
         let (mut socket, _) = match listener.accept() {
             Ok(stream) => stream,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(15));
                 continue;
             }
-            Err(_) => return Err(OAuthError::Callback),
+            Err(error) => return Err(OAuthError::Callback(error)),
         };
         let _ = socket.set_write_timeout(Some(Duration::from_secs(1)));
         let outcome = parse_callback(&mut socket, address, state, expected_issuer, deadline);
@@ -240,6 +238,24 @@ mod tests {
             write!(browser, "Host: {address}\r\n\r\n").unwrap();
             assert!(received.recv_timeout(Duration::from_secs(5)).unwrap());
         });
+    }
+
+    /// A socket that cannot accept connections stands in for a listener that fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_listener_that_fails_keeps_the_systems_error() {
+        let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let address = socket.local_addr().unwrap();
+        let listener = TcpListener::from(std::os::fd::OwnedFd::from(socket));
+        let system = listener.accept().unwrap_err().to_string();
+        let state = CsrfToken::new("private-state".to_owned());
+        let limit = Duration::from_secs(5);
+        let error = wait(&listener, address, &state, None, limit, &|| true).unwrap_err();
+        assert_eq!(
+            verona_types::error::ErrorChain::new(&error).to_string(),
+            format!("could not receive the OAuth callback on loopback: {system}")
+        );
+        assert!(!format!("{error:?}").contains("private"), "{error:?}");
     }
 
     #[test]
