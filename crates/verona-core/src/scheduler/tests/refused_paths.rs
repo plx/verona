@@ -633,6 +633,41 @@ async fn a_path_below_a_file_that_may_not_be_read_reads_as_one_with_nothing_ther
     }
 }
 
+/// A path that the system never looks up reads the same whatever is there.
+#[tokio::test]
+async fn a_path_that_cannot_be_looked_up_does_not_say_what_is_there() {
+    let long = vec!["n".repeat(200); 25].join("/");
+    let (rules, mode) = (RuleSet::new(), PermissionMode::Default);
+    for (below, expected) in [("a\0b", "NUL byte"), (long.as_str(), "name too long")] {
+        for tool in READING {
+            let ws = Workspace::new();
+            let path = format!(".env/{below}");
+            let nothing = ws.answer(tool, &path, &rules, mode).await;
+            assert!(nothing.contains(expected), "{tool}: {nothing}");
+            put(&ws, &ws.root.join(".env"), "file");
+            assert_eq!(ws.answer(tool, &path, &rules, mode).await, nothing);
+        }
+    }
+}
+
+/// macOS has no such names.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_path_below_a_file_whose_name_is_not_utf8_reads_as_one_with_nothing_there() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let ws = Workspace::new();
+    let raw = std::ffi::OsStr::from_bytes(b"\xff.key");
+    symlink(raw, ws.root.join("link")).unwrap();
+    let nothing = ws.message("read", "link/x").await;
+    assert_eq!(
+        nothing,
+        "read was not run: path does not resolve to a UTF-8 path"
+    );
+    put(&ws, &ws.root.join(raw), "file");
+    assert_eq!(ws.message("read", "link/x").await, nothing);
+}
+
 /// `lsp` looks for the file only when a language server handles its name.
 #[tokio::test]
 async fn a_query_below_a_protected_file_reads_as_one_with_nothing_there() {

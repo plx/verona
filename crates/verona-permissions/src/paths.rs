@@ -550,8 +550,12 @@ impl PathPolicy {
     /// Returns a [`PathViolation`] saying why the access is refused, or why
     /// the path could not be resolved.
     pub fn check(&self, path: &Path, access: Access) -> Result<CheckedPath, PathViolation> {
-        let followed = self.follow(&self.workspace.join(path))?;
-        self.check_followed(followed, access)
+        let path = self.workspace.join(path);
+        let followed = self.follow(&path);
+        if access == Access::Read && !followed.as_ref().is_ok_and(|followed| followed.exists) {
+            check_spelling(&path)?;
+        }
+        self.check_followed(followed?, access)
     }
 
     /// Authorize a target which may become reachable after an earlier unlink.
@@ -635,10 +639,14 @@ impl PathPolicy {
     ///
     /// This is for a caller that words a refusal, as
     /// [`refused_by_name`](Self::refused_by_name) is, and authorizes nothing.
-    /// It is also `None` for a link that leaves the file with `..`.
+    /// It is also `None` for a link that leaves the file with `..`. For a link
+    /// whose own target goes on below the file, the names are the error that
+    /// `check` returns with the file there.
     #[must_use]
     pub fn below_file(&self, path: &Path, access: Access) -> Option<BelowFile> {
         let path = self.workspace.join(path);
+        // `check` refuses such a spelling whatever is there.
+        check_spelling(&path).ok()?;
         let (walk, followed) = walk_links(&path, self.root_of(&path).map(|(root, _)| root));
         if !matches!(&followed, Err(PathViolation::Unresolvable { source, .. })
             if source.kind() == io::ErrorKind::NotADirectory)
@@ -909,6 +917,23 @@ fn stored_name(link: &Path) -> Result<PathBuf, PathViolation> {
     Ok(parent.join(name))
 }
 
+/// Refuses a `path` that the system does not look up at all, because it is too
+/// long or has a NUL byte in it. The walk notices that only where it finds
+/// something on the way, so its answer would show whether something is there.
+fn check_spelling(path: &Path) -> Result<(), PathViolation> {
+    use io::ErrorKind::{InvalidFilename, InvalidInput};
+    match std::fs::symlink_metadata(path) {
+        Err(source) if matches!(source.kind(), InvalidFilename | InvalidInput) => {
+            Err(PathViolation::Unresolvable {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+        // The walk has reported any other error, or the tool will.
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
 /// Walks the symlinks in `path`, an absolute path, from below `root` when that
 /// holds it. Returns the walk up to where it ended, and why it could not go on.
 fn walk_links(path: &Path, root: Option<&Path>) -> (LinkWalk, Result<(), PathViolation>) {
@@ -1097,6 +1122,29 @@ mod tests {
                 ),
                 "{path}: {err}"
             );
+        }
+    }
+
+    /// A read gets the same answer for a path that the system never looks up,
+    /// with and without a file on the way.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_refuses_a_spelling_that_cannot_be_looked_up_whatever_is_there() {
+        let (_tmp, ws, _) = fixture();
+        let long = vec!["n".repeat(200); 25].join("/");
+        for (below, kind) in [
+            ("a\0b", io::ErrorKind::InvalidInput),
+            (long.as_str(), io::ErrorKind::InvalidFilename),
+        ] {
+            for place in ["missing", "src/main.rs"] {
+                let path = Path::new(place).join(below);
+                let err = policy(&ws).check(&path, Access::Read).expect_err(place);
+                assert!(
+                    matches!(&err, PathViolation::Unresolvable { source, .. } if source.kind() == kind),
+                    "{place}: {err}"
+                );
+                assert!(policy(&ws).below_file(&path, Access::Read).is_none());
+            }
         }
     }
 

@@ -218,6 +218,10 @@ fn nothing_there(
         }
     };
     let field = info.path_args.first()?;
+    // `check_argument_path` refuses these next.
+    if names.iter().any(|name| name.to_str().is_none()) {
+        return Some(Refusal::not_utf8(field));
+    }
     let decide = |call: &ToolCallBlock, names: &[PathBuf]| {
         let (canonical, route) = names.split_first()?;
         let canonical = super::with_path(&call.arguments, field, canonical);
