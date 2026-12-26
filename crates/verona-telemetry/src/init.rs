@@ -50,6 +50,12 @@
 //! Every line written to any sink first passes through the configured
 //! [`Redact`] hook, if there is one. [`SecretList`] is a hook that replaces
 //! known secret values, such as API keys resolved at startup.
+//!
+//! # The last line
+//!
+//! A thread can still log while the process exits, which can cut its line.
+//! A program that is about to exit calls [`finish`]. It finishes that line and
+//! ends the log of the subscriber that [`init`] installed.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -57,6 +63,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::Duration;
 
 use tracing::Dispatch;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
@@ -68,6 +75,7 @@ use verona_types::error::ForeignError;
 use verona_types::secret::{Scrubber, Secret};
 use verona_types::{CONTENT_TARGET, LOG_ENV_VAR};
 
+mod gate;
 mod json;
 
 #[cfg(all(debug_assertions, feature = "dev-disclosure"))]
@@ -333,6 +341,11 @@ pub enum InitError {
 
 mod scoped;
 
+use gate::Gate;
+
+/// The gate of the global subscriber, which a process installs only once.
+static GLOBAL: Gate = Gate::new();
+
 type Base = Layered<scoped::ScopedFilter, Registry>;
 type BoxedLayer = Box<dyn Layer<Base> + Send + Sync>;
 
@@ -395,16 +408,20 @@ impl LogConfig {
     /// # Errors
     ///
     /// [`InitError::InvalidFilter`] or [`InitError::OpenFile`].
+    pub fn build(&self) -> Result<Dispatch, InitError> {
+        self.build_process(None)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "verona-telemetry is the one reader of NO_COLOR"
     )]
-    pub fn build(&self) -> Result<Dispatch, InitError> {
+    fn build_process(&self, gate: Option<&'static Gate>) -> Result<Dispatch, InitError> {
         let ansi = self.ansi.unwrap_or_else(|| {
             // This module owns `NO_COLOR`; nothing else in Verona reads it.
             io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
         });
-        self.build_inner(io::stderr, ansi, env_directives().as_deref())
+        self.build_inner(io::stderr, ansi, env_directives().as_deref(), gate)
     }
 
     /// Builds a dispatcher that writes what would go to stderr to `writer`
@@ -418,7 +435,7 @@ impl LogConfig {
     where
         W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
     {
-        self.build_inner(writer, self.ansi.unwrap_or(false), env)
+        self.build_inner(writer, self.ansi.unwrap_or(false), env, None)
     }
 
     fn build_inner<W>(
@@ -426,6 +443,7 @@ impl LogConfig {
         writer: W,
         ansi: bool,
         env: Option<&str>,
+        gate: Option<&'static Gate>,
     ) -> Result<Dispatch, InitError>
     where
         W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
@@ -433,7 +451,7 @@ impl LogConfig {
         let filter = self.env_filter(&self.resolve_filter(env))?;
         let mut layers: Vec<BoxedLayer> = Vec::new();
         if let Some(format) = self.stderr {
-            layers.push(fmt_layer(format, writer, self.redactor.clone(), ansi));
+            layers.push(fmt_layer(format, writer, self.redactor.clone(), ansi, gate));
         }
         if let Some(sink) = &self.file {
             let file = open_log_file(&sink.path)?;
@@ -442,6 +460,7 @@ impl LogConfig {
                 Arc::new(file),
                 self.redactor.clone(),
                 false,
+                gate,
             ));
         }
         Ok(Self::dispatch(filter, layers))
@@ -470,8 +489,25 @@ impl LogConfig {
 /// already occupied. A bridge failure leaves the global subscriber in
 /// place. Installation cannot be retried.
 pub fn init(config: &LogConfig) -> Result<(), InitError> {
-    config.build()?.try_init()?;
+    config.build_process(Some(&GLOBAL))?.try_init()?;
     Ok(())
+}
+
+/// Ends the log of the subscriber that [`init`] or [`init_strict`] installed,
+/// so that the exit of the process cannot cut its last line. A line in
+/// progress is finished, and no other line starts.
+///
+/// Call this only as the last step before the process exits. Later log calls
+/// return at once and write nothing, for the rest of the process. This has no
+/// effect on a subscriber from [`LogConfig::build`] or
+/// [`LogConfig::build_with_writer`].
+///
+/// The wait takes at most `limit`, because a sink can block for ever, such as
+/// a pipe that nobody reads. The line in progress can then still be cut.
+pub fn finish(limit: Duration) {
+    // Nobody can be told that a line did not end, because the log is where to
+    // tell it.
+    let _ = GLOBAL.close(limit);
 }
 
 /// Install strict process privacy before the global subscriber. Hosts that
@@ -571,6 +607,7 @@ fn fmt_layer<W>(
     writer: W,
     redactor: Option<Arc<dyn Redact>>,
     ansi: bool,
+    gate: Option<&'static Gate>,
 ) -> BoxedLayer
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
@@ -579,6 +616,7 @@ where
         inner: writer,
         redactor,
         format,
+        gate,
     };
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
     match format {
@@ -598,6 +636,8 @@ struct Redacting<M> {
     inner: M,
     redactor: Option<Arc<dyn Redact>>,
     format: LogFormat,
+    /// Passed for each line, if the sinks are those of the global subscriber.
+    gate: Option<&'static Gate>,
 }
 
 impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
@@ -608,6 +648,7 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
             inner: self.inner.make_writer(),
             redactor: self.redactor.as_deref(),
             format: self.format,
+            gate: self.gate,
             buf: Vec::new(),
         }
     }
@@ -617,6 +658,7 @@ impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for Redacting<M> {
             inner: self.inner.make_writer_for(meta),
             redactor: self.redactor.as_deref(),
             format: self.format,
+            gate: self.gate,
             buf: Vec::new(),
         }
     }
@@ -627,6 +669,7 @@ struct RedactingWriter<'a, W: Write> {
     inner: W,
     redactor: Option<&'a dyn Redact>,
     format: LogFormat,
+    gate: Option<&'static Gate>,
     buf: Vec<u8>,
 }
 
@@ -637,7 +680,7 @@ impl<W: Write> RedactingWriter<'_, W> {
         }
         let buf = std::mem::take(&mut self.buf);
         let Some(redactor) = self.redactor else {
-            return self.inner.write_all(&buf);
+            return self.write_line(&buf);
         };
         // The formatters only write UTF-8; a lossy decode keeps any stray
         // bytes from bypassing the hook.
@@ -646,7 +689,16 @@ impl<W: Write> RedactingWriter<'_, W> {
             LogFormat::Human => redactor.redact_human(&text),
             LogFormat::Json => json::checked(redactor.redact_json(&text), &text),
         };
-        self.inner.write_all(output.as_bytes())
+        self.write_line(output.as_bytes())
+    }
+
+    fn write_line(&mut self, line: &[u8]) -> io::Result<()> {
+        let _line = match self.gate.map(Gate::enter) {
+            // The process is about to exit, so the log ends without this line.
+            Some(None) => return Ok(()),
+            entered => entered,
+        };
+        self.inner.write_all(line)
     }
 }
 

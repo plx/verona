@@ -43,7 +43,7 @@ mod skills;
 mod trust;
 mod usage;
 
-use std::process::ExitCode;
+use std::{process::ExitCode, time::Duration};
 
 use clap::Parser;
 use verona_types::escape::Escaped;
@@ -140,13 +140,61 @@ where
     })
 }
 
+/// The longest that the end of the process waits for a log line in progress.
+/// A line takes far less, unless nobody reads the pipe that it goes to.
+const LOG_GRACE: Duration = Duration::from_secs(1);
+
 fn main() -> ExitCode {
-    dispatch(std::env::args_os()).into()
+    let exit = dispatch(std::env::args_os());
+    // `runtime::serve` leaves threads behind that can still log, and exiting
+    // while one writes a line can cut the line (#1538).
+    verona_telemetry::init::finish(LOG_GRACE);
+    exit.into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verona_telemetry::init::{FileSink, LogConfig};
+
+    /// Runs again in a process of its own, because a log ends only once.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself, with the path of the log in a private variable"
+    )]
+    fn the_log_ends_before_the_process_does() {
+        const LOG: &str = "VERONA_TEST_LAST_LINE";
+        if let Some(path) = std::env::var_os(LOG) {
+            verona_telemetry::init(&LogConfig {
+                filter: Some("info".into()),
+                stderr: None,
+                file: Some(FileSink::json(path)),
+                ..LogConfig::default()
+            })
+            .unwrap();
+            verona_log::info!("before the end");
+            // The arguments of the test runner are a usage error here.
+            let _ = main();
+            verona_log::info!("after the end");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("events.jsonl");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(LOG, &log)
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let log = std::fs::read_to_string(log).unwrap();
+        let events: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 1, "{log}");
+        assert_eq!(events[0]["fields"]["message"], "before the end");
+    }
 
     #[test]
     fn exit_codes_match_the_table() {
