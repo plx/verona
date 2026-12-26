@@ -1588,6 +1588,8 @@ listed in its package's `assets`, or a resource of kind `schema`
 such as `:input` above.
 An export from another package must be public and listed in the referring
 resource's `dependencies`. A failed binding leaves the operation unavailable.
+Packaged helpers use these input and success checks in the
+[`json-stdio/v1` exchange](../crates/verona-tools/README.md#one-call-to-a-packaged-helper).
 
 Profile v1 uses JSON Schema Draft 2020-12. Declare a `type` or a type plus
 `null`. Write closed records with `additionalProperties: false`, declare

@@ -1102,6 +1102,7 @@ by line, so every row keeps this format:
 | Qualified tool name, as the model calls it | `String` | `crates/verona-tools/src/registry.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` | #767 |
 | Tool definition the registry snapshots at registration | `ToolDefinition` | `crates/verona-tools/src/tool.rs` |  |  |  |
 | Bound native structural contract | `NativeSchema` | `crates/verona-tools/src/validate/native.rs` |  | in memory only |  |
+| One packaged tool request and reply | `Exchange` | `crates/verona-tools/src/exchange.rs` |  | `json-stdio/v1`, a single document per direction |  |
 | Native value being checked | `SchemaBoundary` | `crates/verona-tools/src/validate/native.rs` |  | arguments, parameters, context, success or outcome |  |
 | Native schema registration input | `SchemaSource` | `crates/verona-core/src/prepare/schemas.rs` |  | inline document, captured file or typed reference |  |
 | Tool declared in a canonical request | `ToolDefinition` | `crates/verona-provider/src/request.rs` |  |  |  |
