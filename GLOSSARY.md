@@ -667,6 +667,8 @@ See [Add a diagnostic](docs/logging.md) for the contributor workflow.
   `secrecy::SecretString` zeroes its storage on drop. Read it through
   `ExposeSecret::expose_secret`. It implements neither `Display` nor
   `Serialize`. Its `Debug` prints the shared `REDACTED` marker, `[REDACTED]`.
+- `ProxyConfig::Url` (`crates/verona-provider/src/http.rs`) holds a proxy
+  address as `Secret`, because it can have a user name and password.
 - `CredentialHeader` (`crates/verona-provider/src/http.rs`) builds a sensitive
   header from a nonblank secret, either raw or with the `Bearer ` prefix.
 - The OAuth `Record` (`crates/verona-credentials/src/oauth.rs`) holds

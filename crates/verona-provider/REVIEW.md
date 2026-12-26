@@ -56,7 +56,9 @@ every adapter builds on.
   proxy setting, and no constructor skips them. A client that uses the proxy
   variables of the environment refuses every connection while it cannot read
   one (`src/http/proxy.rs`). Its error, a log and `Debug` name the variable and
-  never show the value, which can hold a password. An adapter or a tool that
+  never show the value, which can hold a password. An address in
+  `ProxyConfig::Url` is a `Secret`, and one that cannot be read gives
+  `HttpError::ProxyAddress`, without a source. An adapter or a tool that
   replaces the text of an `HttpError` keeps the one of `HttpError::Proxy`.
   `HttpClient::new` follows no
   redirect, and a redirect's error hides the target, whose query can hold a
