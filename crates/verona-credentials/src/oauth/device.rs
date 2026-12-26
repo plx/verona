@@ -39,12 +39,16 @@ pub(super) fn poll(
     let polls = Polls::new(http, waiting);
     let pace = Pace::new(terms.interval);
     // `oauth2` counts the lifetime from the first time that it reads. The last
-    // pause has to end by the same count, or one more poll could follow it.
+    // pause ends by the same count.
     let start = OnceLock::<Timestamp>::new();
+    // Set before a pause that ends with the code, and read as the time after
+    // it. The clock can fall behind the sleep or be set back, and a poll would
+    // then follow a pause that is shorter than the service asked for.
+    let ended = OnceLock::<Timestamp>::new();
     client
         .exchange_device_access_token(code)
         .set_time_fn(|| {
-            let now = clock.now();
+            let now = ended.get().copied().unwrap_or_else(|| clock.now());
             start.get_or_init(|| now);
             system_time(now).into()
         })
@@ -56,7 +60,11 @@ pub(super) fn poll(
                 let expired = start
                     .get_or_init(|| now)
                     .saturating_add(terms.lifetime + PAST_THE_END);
-                sleep(pause.min(expired.saturating_duration_since(now)));
+                let left = expired.saturating_duration_since(now);
+                if left <= pause {
+                    ended.get_or_init(|| expired);
+                }
+                sleep(pause.min(left));
             },
             Some(terms.lifetime),
         )
@@ -325,6 +333,37 @@ mod tests {
             assert!(matches!(result, Err(OAuthError::Exchange)));
             assert_eq!(slept.into_inner(), pauses, "{interval}");
         }
+    }
+
+    /// A pause that the end of the code cuts short is shorter than the service
+    /// asked for. The sleep and the clock can disagree, and a poll after it
+    /// would come too soon (#1543).
+    #[test]
+    fn no_poll_follows_the_last_pause_when_the_clock_falls_behind() {
+        let code = code(40, 60);
+        let client = OAuthClient::new("app", "https://issuer.example/token").unwrap();
+        let clock = ManualClock::new(Timestamp::from_unix_secs(1_000));
+        let slept = RefCell::new(Vec::new());
+        let result = poll(
+            &client.base(),
+            &code,
+            &Terms::new(&code).unwrap(),
+            // A second poll finds no result and panics.
+            &Script(RefCell::new(
+                vec![Some(TransportFailure::Refused)].into_iter(),
+            )),
+            &clock,
+            |_| {},
+            |pause| {
+                clock.advance(pause.saturating_sub(Duration::from_millis(2)));
+                slept.borrow_mut().push(pause.as_secs());
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(OAuthError::Transport(TransportFailure::Refused))
+        ));
+        assert_eq!(slept.into_inner(), [40]);
     }
 
     /// Answers each poll with the next result.
