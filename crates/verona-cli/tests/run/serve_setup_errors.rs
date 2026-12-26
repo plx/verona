@@ -220,3 +220,77 @@ pub(super) fn could_not_open(layer: &str) -> Value {
         "reason": REDACTED,
     })
 }
+
+/// A table that lacks a brace is read as the name of a profile.
+#[tokio::test]
+async fn text_that_is_no_profile_name_stays_out_of_every_error() {
+    let table = "{mcp={servers={lab={command='a',env={TOKEN='private-value'}}}}";
+    let left_out = "key `profile`: unknown configuration profile. The value is left out, \
+                    because it can hold more than a name";
+    let named = "key `profiles.fats`: unknown configuration profile";
+    let flag = "command-line overrides (flags layer)";
+    let variable = "environment variable VERONA_PROFILE (env layer)";
+    let fixture = Fixture::new();
+    for (value, in_flag, message, at_doctor) in [
+        (
+            table,
+            true,
+            format!("{flag}: {left_out}"),
+            format!("Invalid value for profile at {flag}."),
+        ),
+        (
+            table,
+            false,
+            format!("{variable}: {left_out}"),
+            format!("Invalid value for profile at {variable}."),
+        ),
+        (
+            "fats",
+            true,
+            named.to_owned(),
+            "Invalid value for profiles.fats.".to_owned(),
+        ),
+    ] {
+        let command = |args: &[&str]| {
+            let mut command = fixture.subcommand("http://127.0.0.1:1", args[0]);
+            command.args(&args[1..]);
+            if in_flag {
+                command.args(["-c", &format!("profile={value}")]);
+            } else {
+                command.env("VERONA_PROFILE", value);
+            }
+            command
+        };
+
+        let (child, mut client) = start_client(&mut command(&["serve", "--log-format=json"]));
+        client.initialize().await;
+        client
+            .send(2, "session/start_session", json!({"command_id":"start"}))
+            .await;
+        let reply = client.reply(2).await;
+        check_public(&fixture, &reply.to_string());
+        assert_eq!(reply["error"]["data"]["error"]["message"], message);
+        drop(client);
+        let output = super::timeout(super::DEADLINE, child.wait_with_output())
+            .await
+            .expect("the server exits")
+            .expect("wait");
+        check_public(&fixture, &String::from_utf8_lossy(&output.stderr));
+
+        for (args, expected) in [
+            (["run", "Hello."].as_slice(), &message),
+            (&["config", "validate"], &message),
+            (&["config", "validate", "--json"], &message),
+            (&["config", "show"], &message),
+            (&["doctor"], &at_doctor),
+            (&["doctor", "--json"], &at_doctor),
+        ] {
+            let output = command(args).output().await.expect("run the command");
+            let shown = [output.stdout, output.stderr].concat();
+            let shown = String::from_utf8_lossy(&shown);
+            assert!(!output.status.success(), "{args:?}: {shown}");
+            assert!(shown.contains(expected), "{args:?}: {shown}");
+            assert!(!shown.contains(PRIVATE), "{args:?}: {shown}");
+        }
+    }
+}
