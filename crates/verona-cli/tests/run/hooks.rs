@@ -428,10 +428,11 @@ async fn validation_ignores_untrusted_settings_and_reports_invalid_granted_comma
     assert!(!error.status.success());
     let report = String::from_utf8_lossy(&error.stderr);
     assert!(
-        report.contains(
-            "cannot import local Claude hooks: invalid hook at \
-             `hooks.PreToolUse[0].hooks[0]`: invalid command or unsupported condition or option"
-        ),
+        report.contains("cannot import local Claude hooks from ")
+            && report.contains(
+                "/.claude/settings.local.json: invalid hook at \
+                 `hooks.PreToolUse[0].hooks[0]`: invalid command or unsupported condition or option"
+            ),
         "{report}"
     );
     assert!(!report.contains("private-label"));

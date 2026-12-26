@@ -45,7 +45,7 @@ impl Host {
         let mut names = self.names.lock().expect("operation names");
         let operation = test_operation_id(u64::try_from(names.len()).expect("a few operations"));
         names.push((operation, name));
-        let host: Arc<dyn QuestionHost> = self.clone();
+        let host: Arc<dyn QuestionHost> = Arc::<Host>::clone(self);
         ToolContext::new(operation).with_environment(EnvironmentHandle::new(host))
     }
 
@@ -142,7 +142,7 @@ async fn concurrent_calls_with_the_same_input_id_cannot_swap_answers_or_state() 
     let host = Arc::new(Host::default());
     let call = |name: &'static str| {
         let ctx = host.context(name);
-        let source = source.clone();
+        let source = Arc::clone(&source);
         async move {
             source
                 .call("confirm", &ctx, json!({"name":name}))

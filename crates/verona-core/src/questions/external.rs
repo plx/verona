@@ -131,7 +131,7 @@ impl External {
         let parent = self.parent;
         let cause = self.cause;
         let revision = self.control_revision;
-        let broker = self.host.broker.clone();
+        let broker = Arc::clone(&self.host.broker);
         self.host
             .writer
             .with_writer(move |session| {
@@ -205,7 +205,7 @@ impl QuestionHost for External {
         }
         let question = self.visible(question)?;
         let (waiting, deadline) = self.request().await?;
-        let secrets = self.host.secrets.clone();
+        let secrets = Arc::clone(&self.host.secrets);
         let safe: AnswerCheck = Arc::new(move |answer| {
             if let Answer::Text { text } = answer
                 && secrets.redact(text).as_ref() != text
@@ -219,7 +219,7 @@ impl QuestionHost for External {
             .await
             .map_err(|_| ToolError::timeout(deadline))?
             .map_err(|_| ToolError::Cancelled)?;
-        let broker = self.host.broker.clone();
+        let broker = Arc::clone(&self.host.broker);
         let revision = self.control_revision;
         // Record the command receipt before releasing the answer. Neither
         // server-provided text nor private form values are user messages.

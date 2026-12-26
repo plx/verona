@@ -161,11 +161,11 @@ Doctor also reads each setting that a session reads when it starts. A setting th
   Run verona config validate for the reason, then correct the setting.
 ```
 
-One report covers all sections. A check stops at the first invalid value that it finds, so correct that one and run doctor again. `[roles]` and `[providers]` share one check. The check for an MCP server names the server, not the key or the file. With an invalid `[instructions]` setting, doctor cannot check the instruction files, the agent files and the MCP servers, so correct that one first.
+One report covers all sections. A check stops at the first invalid value that it finds, so correct that one and run doctor again. `[roles]` and `[providers]` share one check. An invalid MCP server fails the check `server.<name>`, which names the key and where it is set. For a server in `.mcp.json` or `~/.claude.json`, it names the file without the line. With an invalid `[instructions]` setting, doctor cannot check the instruction files, the agent files and the MCP servers, so correct that one first.
 
 `verona config validate` stops at the first invalid setting. It gives the reason, which can quote the value. It also checks `checkpoints.ignore_files` and the parts of `[decision]` that a session does not need when it starts. Doctor does not report those.
 
-The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning. Session startup connects enabled servers.
+The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. So is an [entry under `mcp.servers`](configuration.md#mcp-servers) that has only flags or filters and belongs to no server. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning, also if its declaration is invalid, because no session uses it yet. So does a checkout that would make one of your own servers invalid once you approve it. The same holds for a `.mcp.json` that Verona cannot read. A `~/.claude.json` that stops a session fails the check `servers.claude`. Session startup connects enabled servers.
 
 ## Run a prompt
 
@@ -230,7 +230,7 @@ Verona removes its built-in provider credential variables and configured credent
 
 When a tool result is too long, Verona saves the full text and shows the model the beginning, the end and a `spill:` handle. The model can use `read_spill` with a handle from this session, a byte offset starting at zero and a positive byte length. Pages contain whole UTF-8 characters and at most 32 KiB. If the offset falls inside a character, the error gives the byte offset to retry. To continue, add the number of bytes returned to the offset. An offset at or beyond the end returns an empty page.
 
-A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result. The exit code is the same if nobody reads standard error any more, for example because the program that read it has ended.
+A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result. The exit code is the same if nobody reads standard error any more, for example because the program that read it has ended. If the run cannot write to standard output, it exits with code 1, and the error names the session that it saved, which you can [resume](#find-and-resume-a-session). If the turn had failed too, a line before that error says why. With `-o stream-json`, this also interrupts a turn that is still active.
 
 Ctrl-C before the turn starts also exits with code 130, and prints no result. Verona first stops a running credential helper, the sandbox check and the MCP servers it has started. While it resolves credentials, it waits up to 30 seconds for a step that it cannot stop, such as an OAuth token refresh. Press Ctrl-C again to end that wait. Other work can delay the exit by at most 5 seconds. `verona doctor`, `verona models roles` and `verona models resolve` treat Ctrl-C the same way.
 
@@ -296,7 +296,7 @@ The epoch stores the registered alternatives. Each invocation’s `model_config_
 
 Verona checks each tool call’s arguments against the input schema that invocation presented, including any model-specific variant, before hooks, permission rules or the tool see them. It repairs strings that hold a JSON object or array, a number, or `true` or `false`, and it drops `null` from optional properties. A repair is kept only when the repaired arguments then pass. The tool runs with the repaired arguments, the model reads a note about the repairs ahead of the tool’s output, and the operation’s authorization lists each repair in `argument_repairs`. Each entry gives the repaired location as a JSON Pointer in `pointer` and the fix in `kind`: `parsed_json_string`, `number_from_string`, `boolean_from_string` or `dropped_null`. The list records no argument values. Verona refuses arguments that still fail without running the tool. The model reads `<tool> was not run:` followed by the reason: where each problem is and what was expected there. A `before_tool` hook that rewrites the arguments is checked again without repairs. An invalid rewrite refuses the call the same way, and the reason names the hook. Scope tools check their own arguments. When an MCP server sends a schema that Verona cannot compile, the call runs unchecked and the authorization records why in `argument_validation_skipped`.
 
-The wording of a call that Verona refuses before it runs depends on the cause. A call refused by a permission decision reads `Permission denied for <tool>: <reason>`. Permission decisions are a deny rule, the permission mode, a declined or interrupted approval, and a change to the permission mode or session controls while a call awaits approval or dispatch. They also include shell network rules and approvals, plan approval, a parent session’s restriction, and a path outside the workspace roots, in a read-only root, matching a protected path or refused by the execution environment. That holds for [every hop of a chain of symbolic links](#where-the-file-tools-may-go). A path that [an ignore file keeps from the agent](#keep-the-agent-away-from-files) is refused this way too. A diagnostic report on a workspace file that the read rules or path policy withhold is one too. Any other refusal reads `<tool> was not run: <reason>`, because no permission would let the call run. Such refusals include an unknown tool and a tool this epoch, invocation or script does not offer. They also include an MCP tool that was removed or changed, a deferred tool that was not loaded, and arguments that do not match the schema. A `before_tool` hook’s refusal, a path or patch that cannot be resolved or parsed, and calls in a response in an order Verona cannot run are refused this way as well. So is an allowed call whose remembered approval could not be saved. In both cases the operation’s authorization and its result record only the reason, in `denial`. Scope tools word their own refusals.
+The wording of a call that Verona refuses before it runs depends on the cause. A call refused by a permission decision reads `Permission denied for <tool>: <reason>`. Permission decisions are a deny rule, the permission mode, a declined or interrupted approval, and a change to the permission mode or session controls while a call awaits approval or dispatch. They also include shell network rules and approvals, plan approval, a parent session’s restriction, and a path outside the workspace roots, in a read-only root, matching a protected path or refused by the execution environment. That holds for [every hop of a chain of symbolic links](#where-the-file-tools-may-go). A path that [an ignore file keeps from the agent](#keep-the-agent-away-from-files) is refused this way too. A diagnostic report on a workspace file that the read rules or path policy withhold is one too. Any other refusal reads `<tool> was not run: <reason>`, because no permission would let the call run. Such refusals include an unknown tool and a tool this epoch, invocation or script does not offer. They also include an MCP tool that was removed or changed, a deferred tool that was not loaded, and arguments that do not match the schema. A `before_tool` hook’s refusal, a path or patch that cannot be resolved or parsed, and calls in a response in an order Verona cannot run are refused this way as well. So is an allowed call whose remembered approval could not be saved. In both cases the operation’s authorization and its result record only the reason, in `denial`. For a path that reason has the absolute path, while the agent and clients read the path as the file tools show it. Scope tools word their own refusals.
 
 ## Read a web page
 
@@ -802,8 +802,11 @@ So does a workspace that you open through a link, and an absolute link that
 uses another name for the workspace. On macOS, for example, `/var/folders`
 and `/private/var/folders` are the same directory.
 
-The refusal names the path that is off limits, which can be one on the way
-rather than the one the agent asked for. If you want the agent to use the
+The refusal names the path that the agent asked for, and says when a link on
+the way is the reason. It does not say where the link leads, so it does not
+tell the agent about a file that is protected or
+[hidden](#keep-the-agent-away-from-files). The `denial` in the session's record
+of the call names the path that is off limits. If you want the agent to use the
 file, make the link point straight at it or have the agent use its real path.
 Some build tools keep a tree of links outside the workspace that lead back to
 its source files. Name the source files themselves instead.
@@ -876,8 +879,11 @@ does not matter for `.veronaignore`, `glob`, `list` and `grep` also ignore the
 case of the patterns in `.gitignore` and `.ignore`.
 
 A path that goes through more than 40 links, such as a loop of links, is
-refused because it cannot be checked. The check happens before the tool opens
-the file, so it does not see a link that changes in the meantime.
+refused because it cannot be checked. If a name up to that point is excluded,
+Verona refuses the path as it refuses any other excluded one, and the error does
+not mention the links. This also holds for a call that Verona refuses before it
+asks for approval. The check happens before the tool opens the file, so it does
+not see a link that changes in the meantime.
 
 Verona refuses a call that names an excluded path before it asks for approval,
 so nobody has to answer a question that changes nothing. The file tools and
@@ -1246,7 +1252,7 @@ For example, an editor can send this `mcpServers` value to make a notes server's
 [{"name":"notes","command":"/path/to/notes-server","args":["--stdio"],"env":[]}]
 ```
 
-Use an absolute executable path, separate arguments and an array of environment entries with `name` and `value` fields. Verona strips host provider credential variables, including configured aliases. Server names must be unique and must not conflict with configured servers. The normal tool permission rules apply. HTTP and SSE transports are unavailable over ACP.
+Use an absolute executable path, separate arguments and an array of environment entries with `name` and `value` fields. Verona strips host provider credential variables, including configured aliases. Server names must be unique and must not conflict with configured servers. An entry under `mcp.servers` that has only flags or filters counts as one, because the editor's server would run without them. The normal tool permission rules apply. HTTP and SSE transports are unavailable over ACP.
 
 The server runs only for the session that requested it. Verona saves the tool definitions in the session's fixed preamble and keeps launch arguments and environment values out of the journal. On a fresh connection, supply the servers again with the same tool definitions to resume the session. Start a new session to change the tool set.
 

@@ -27,7 +27,7 @@ use verona_exec::{env::EnvError, process::ProcessError};
 use verona_hooks::config::HookSettingsError;
 use verona_instructions::{DiscoverError, LoadError as DiscoveryError};
 use verona_lsp::{manager::ManagerError, registry::RegistryError};
-use verona_mcp::config::ServersError;
+use verona_mcp::config::{DeclaredAt, InvalidServer, ServersError};
 use verona_permissions::{claude::ImportError, matcher::MatcherError, paths::PathPolicyError};
 use verona_roles::config::RolesConfigError;
 use verona_skills::grants::SkillGrantsError;
@@ -166,7 +166,11 @@ impl Link {
                 HookSettingsError::Handler { at, .. } => {
                     Self::placed(&error.to_string(), at.as_ref())
                 }
-                HookSettingsError::Claude { .. } => Self::new(error.to_string()),
+                HookSettingsError::Claude { layer, path, .. } => Self::new(format!(
+                    "cannot import {layer} Claude hooks from {}",
+                    name(path)
+                ))
+                .hiding(path),
             });
         }
         error
@@ -252,10 +256,8 @@ impl Link {
                 ServersError::Manifest { path, .. } => {
                     Self::new(format!("reading MCP manifest {}", name(path))).hiding(path)
                 }
-                ServersError::Merge(_)
-                | ServersError::Url { .. }
-                | ServersError::Server { .. }
-                | ServersError::Start { .. }
+                ServersError::Server(error) => Self::server(error),
+                ServersError::Start { .. }
                 | ServersError::Catalogue { .. }
                 | ServersError::TimedOut { .. } => Self::new(error.to_string()),
             });
@@ -336,6 +338,17 @@ impl Link {
             ConfigError::InvalidOverride { .. } | ConfigError::InvalidKey { .. } => None,
         };
         link
+    }
+
+    fn server(error: &InvalidServer) -> Self {
+        let whole = error.to_string();
+        match &error.at {
+            Some(DeclaredAt::Settings(at)) => Self::placed(&whole, Some(at)),
+            Some(at @ DeclaredAt::Manifest(path)) => {
+                Self::new(whole.replace(&at.to_string(), &name(path))).hiding(path)
+            }
+            None => Self::new(whole),
+        }
     }
 
     fn roles(error: &RolesConfigError) -> Self {

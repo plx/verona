@@ -371,6 +371,10 @@ impl Found {
                 object: *capability_ref,
             }],
             EntryBody::Content { source_refs, .. } => source_refs.clone(),
+            #[expect(
+                clippy::unreachable,
+                reason = "`material` leaves the markers out, and every other entry shown is a manual or a message"
+            )]
             EntryBody::ScopeOpen { .. }
             | EntryBody::ScopeSuccession { .. }
             | EntryBody::ScopeResult { .. } => unreachable!("markers are not shown"),
@@ -549,6 +553,10 @@ fn shown(s: &Session, entry: &NewEntry) -> Result<Item, LoopError> {
         } => crate::capabilities::materialize(s.store(), entry.id, *action, *capability_ref)
             .map(|request| request.item),
         EntryBody::Content { content_ref, .. } => load_item(s.store(), content_ref),
+        #[expect(
+            clippy::unreachable,
+            reason = "`material` leaves the markers out, and every other entry shown is a manual or a message"
+        )]
         EntryBody::ScopeOpen { .. }
         | EntryBody::ScopeSuccession { .. }
         | EntryBody::ScopeResult { .. } => unreachable!("markers are not shown"),
@@ -577,6 +585,10 @@ fn too_large(s: &Session, entry: &NewEntry) -> Result<(Kind, String), LoopError>
             Kind::Contract,
             "The JSON Schema for the structured result of an open scope is too large to show again in this context. scope_finish still checks the result against it.".to_owned(),
         ),
+        #[expect(
+            clippy::unreachable,
+            reason = "`material` leaves the markers out, and every other entry shown is a manual or a message"
+        )]
         EntryBody::ScopeOpen { .. }
         | EntryBody::ScopeSuccession { .. }
         | EntryBody::ScopeResult { .. } => unreachable!("markers are not shown"),

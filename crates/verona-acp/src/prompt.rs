@@ -125,7 +125,7 @@ impl<H: SessionHost> Project<H> {
         }
         *active = Some(signal);
         drop(active);
-        let guard = PromptLease(session.active_prompt.clone());
+        let guard = PromptLease(std::sync::Arc::clone(&session.active_prompt));
         let parts = request
             .prompt
             .into_iter()

@@ -33,7 +33,7 @@
 //! - **The client sees a diff.** Each result carries a unified diff of the
 //!   change as its [`ClientRendering`]. The model sees only a short summary.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,12 +42,12 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use similar::TextDiff;
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, error::ErrorChain};
+use verona_types::ByteSize;
 
 use crate::detect::FileLimits;
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange, StaleFile, WriteCheck};
@@ -184,10 +184,11 @@ impl Tool for WriteTool {
         let target = Target::resolve(env, &args.path, &self.visibility).await?;
         let existing = load(env, &target, self.limits).await?;
 
-        match self
-            .files
-            .check_write(&target.path, existing.as_ref().map(|file| &file.snapshot))
-        {
+        match self.files.check_write(
+            &target.path,
+            &target.display,
+            existing.as_ref().map(|file| &file.snapshot),
+        ) {
             Ok(WriteCheck::NewFile) => {}
             Ok(WriteCheck::Unchanged(record)) if record.range.is_full() => {}
             Ok(WriteCheck::Unchanged(_)) => {
@@ -196,16 +197,15 @@ impl Tool for WriteTool {
                     target.display
                 )));
             }
-            Err(StaleFile::Deleted { .. }) => {
+            Err(error @ StaleFile::Deleted { .. }) => {
                 // Forget the old file, so that a second call creates a new
                 // one. The first call tells the model the file went away.
                 self.files.forget(&target.path);
                 return Err(ToolError::failed(format!(
-                    "{} was deleted after it was last read. Call write again if you still mean to create it.",
-                    target.display
+                    "{error} Call write again if you still mean to create it."
                 )));
             }
-            Err(error) => return Err(stale_error(&target, &error)),
+            Err(error) => return Err(ToolError::failed(error.to_string())),
         }
 
         let new_text = normalize_line_endings(&args.content);
@@ -347,7 +347,7 @@ pub(crate) fn environment(ctx: &ToolContext) -> Result<&Arc<dyn Environment>, To
 #[derive(Debug)]
 pub(crate) struct Target {
     /// The resolved path, which the environment and the tracker use.
-    pub(crate) path: PathBuf,
+    pub(crate) path: ResolvedPath,
     /// The path to show the model and the client, as
     /// [`Roots::display`](verona_exec::env::Roots::display) renders it.
     pub(crate) display: String,
@@ -363,7 +363,7 @@ impl Target {
     ) -> Result<Self, ToolError> {
         let resolved = env
             .resolve(Path::new(path))
-            .map_err(|error| env_error("resolve", path, error))?;
+            .map_err(|error| env_error(env.roots(), "resolve", path, error))?;
         let display = env.roots().display(&resolved);
         visibility
             .refuse(env, &resolved, false, &display, AgentAccess::Write)
@@ -394,7 +394,7 @@ pub(crate) async fn load(
     let metadata = match env.metadata(&target.path).await {
         Ok(metadata) => metadata,
         Err(error) if error.is_not_found() => return Ok(None),
-        Err(error) => return Err(env_error("read", &target.display, error)),
+        Err(error) => return Err(env_error(env.roots(), "read", &target.display, error)),
     };
     match metadata.kind {
         FileKind::File => {}
@@ -417,7 +417,7 @@ pub(crate) async fn load(
     let bytes = env
         .read(&target.path)
         .await
-        .map_err(|error| env_error("read", &target.display, error))?;
+        .map_err(|error| env_error(env.roots(), "read", &target.display, error))?;
     let snapshot = FileSnapshot::new(&bytes, metadata.modified);
     Ok(Some(Existing { bytes, snapshot }))
 }
@@ -439,7 +439,7 @@ pub(crate) async fn commit(
 ) -> Result<(), ToolError> {
     env.write_atomic(&target.path, bytes)
         .await
-        .map_err(|error| env_error("write", &target.display, error))?;
+        .map_err(|error| env_error(env.roots(), "write", &target.display, error))?;
     // Without a modification time the record still holds the digest, which
     // is what write checks compare.
     let modified = env
@@ -456,37 +456,24 @@ pub(crate) async fn commit(
     Ok(())
 }
 
-/// The error for a file the agent may not change, naming it the way the
-/// model does.
-pub(crate) fn stale_error(target: &Target, error: &StaleFile) -> ToolError {
-    let path = &target.display;
-    ToolError::failed(match error {
-        StaleFile::NotRead { .. } => {
-            format!("{path} has not been read yet. Read it before changing it.")
-        }
-        StaleFile::Modified { .. } => format!(
-            "{path} has changed since it was last read, by the user or another process. Read it again before changing it."
-        ),
-        StaleFile::Deleted { .. } => format!("{path} was deleted after it was last read."),
-    })
-}
-
 /// The error for text the file's encoding cannot hold.
 pub(crate) fn encode_error(target: &Target, error: &text::EncodeError) -> ToolError {
     ToolError::failed(text::encode_refusal(&target.display, error))
 }
 
 /// Lowers an environment error to a tool error. `action` is what the tool
-/// was doing, such as `read`, and `path` names the file for the model.
-pub(crate) fn env_error(action: &str, path: &str, error: EnvError) -> ToolError {
+/// was doing, such as `read`, and `path` names the file for the model. A path
+/// in `error` is shown as `roots` display it.
+pub(crate) fn env_error(roots: &Roots, action: &str, path: &str, error: EnvError) -> ToolError {
     match error {
         EnvError::OutsideRoots { path } => {
-            ToolError::permission_denied(format!("{} is outside the workspace.", path.display()))
+            let path = roots.display(&path);
+            ToolError::permission_denied(format!("{path} is outside the workspace."))
         }
         EnvError::EscapesRoots { path, target } => ToolError::permission_denied(format!(
             "{} leads to {}, outside the workspace.",
-            path.display(),
-            target.display()
+            roots.display(&path),
+            roots.display(&target)
         )),
         EnvError::InvalidPath { reason, .. } => {
             ToolError::invalid_arguments(format!("`path` is not usable: {reason}."))
@@ -506,7 +493,7 @@ pub(crate) fn env_error(action: &str, path: &str, error: EnvError) -> ToolError 
         | EnvError::Backend(_)
         | EnvError::Process(_)) => ToolError::failed(format!(
             "Could not {action} {path}: {}.",
-            ErrorChain::new(&other)
+            other.describe(roots)
         )),
     }
 }
@@ -531,7 +518,7 @@ pub(crate) fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Fixtures shared by the edit and write tool tests.
+/// Fixtures shared by the edit and write tool tests and the tracker tests.
 #[cfg(test)]
 pub(crate) mod testing {
     use std::path::{Path, PathBuf};
@@ -539,13 +526,20 @@ pub(crate) mod testing {
 
     use serde_json::Value;
     use tokio_util::sync::CancellationToken;
-    use verona_exec::env::Environment;
+    use verona_exec::env::{Environment, ResolvedPath, Roots};
     use verona_exec::local::LocalEnvironment;
     use verona_tools::context::{EnvironmentHandle, ToolContext, test_operation_id};
     use verona_tools::result::ToolResult;
     use verona_tools::tool::Tool;
 
     use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
+
+    /// Resolves `path` against the root `/work`, without a file system.
+    pub(crate) fn resolved(path: &str) -> ResolvedPath {
+        // Windows needs a drive in an absolute path.
+        let root = std::path::absolute("/work").unwrap();
+        Roots::new(root).unwrap().resolve(Path::new(path)).unwrap()
+    }
 
     /// Runs `test` on a runtime with one thread for blocking work.
     pub(crate) fn with_one_blocking_thread(test: impl Future<Output = ()>) {
@@ -697,7 +691,7 @@ mod tests {
     use verona_tools::meta::ConcurrencyClass;
     use verona_types::LineNumber;
 
-    use super::testing::{Workspace, with_one_blocking_thread};
+    use super::testing::{Workspace, resolved, with_one_blocking_thread};
     use super::*;
 
     fn tool(ws: &Workspace) -> WriteTool {
@@ -791,7 +785,7 @@ mod tests {
     #[test]
     fn a_diff_that_a_stopped_runtime_drops_says_the_file_was_written() {
         let target = Target {
-            path: "/work/a.txt".into(),
+            path: resolved("/work/a.txt"),
             display: "a.txt".into(),
         };
         // The runtime stops at the end of this statement. After that it drops
@@ -989,6 +983,37 @@ mod tests {
         assert!(
             matches!(error, ToolError::InvalidArguments { .. }),
             "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_out_of_the_workspace_is_refused_by_its_display_path() {
+        let ws = Workspace::new();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().canonicalize().unwrap().join("x.txt");
+        std::os::unix::fs::symlink(&target, ws.path("out.txt")).unwrap();
+        let error = write(&ws, "out.txt", "x").await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Permission denied: out.txt leads to {}, outside the workspace.",
+                target.display()
+            )
+        );
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn an_environment_error_names_the_file_by_its_display_path() {
+        let ws = Workspace::new();
+        let env = environment(&ws.ctx).unwrap();
+        let path = env.roots().primary().join("src").join("a.txt");
+        let source = std::io::Error::other("the disk is full");
+        let error = EnvError::from_io("write", &path, source);
+        assert_eq!(
+            env_error(env.roots(), "write", "src/a.txt", error).to_string(),
+            "Could not write src/a.txt: write `src/a.txt` failed: the disk is full."
         );
     }
 

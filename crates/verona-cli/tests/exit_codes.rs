@@ -1,4 +1,4 @@
-//! Command exit status and output streams through the real binary (#643, #1479, #1489).
+//! Command exit status and output streams through the real binary (#643, #1479, #1489, #1498).
 
 #![cfg(test)]
 #![expect(
@@ -151,26 +151,20 @@ fn invalid_otel_traces_endpoint_exits_usage_without_echoing_it() {
     }
 }
 
+#[cfg(unix)]
+#[path = "fixtures/closed_output.rs"]
+mod closed_output;
+
 /// Commands with nobody at the other end of an output (#1479).
 #[cfg(unix)]
 mod closed {
     use std::{
         fs,
-        io::Write,
-        net::Shutdown,
-        os::{fd::OwnedFd, unix::net::UnixStream},
         path::PathBuf,
         process::{Command, Output, Stdio},
     };
 
-    /// An output on which each write fails as on a pipe that nobody reads. A
-    /// pipe would work until the last copy of its other end is closed, and a
-    /// child of another test can inherit one.
-    fn closed() -> Stdio {
-        let (writer, _reader) = UnixStream::pair().expect("socket pair");
-        writer.shutdown(Shutdown::Write).expect("stop writing");
-        OwnedFd::from(writer).into()
-    }
+    use super::closed_output::{cause, closed};
 
     struct Fixture {
         root: PathBuf,
@@ -295,11 +289,7 @@ mod closed {
                 .output()
                 .expect("run verona")
         };
-        let cause = {
-            let (mut writer, _reader) = UnixStream::pair().expect("socket pair");
-            writer.shutdown(Shutdown::Write).expect("stop writing");
-            writer.write_all(b"answer").expect_err("a closed output")
-        };
+        let cause = cause();
         let saved = "saved the trust decision, but could not show it: ";
         for (args, answer, message, status) in [
             (
@@ -326,6 +316,117 @@ mod closed {
                 shown.ends_with(&format!("\" is {status}.\n")),
                 "{args:?}: {shown}"
             );
+        }
+    }
+
+    /// The message of a command that had made `change` when it could not show
+    /// its answer.
+    fn unshown(output: &Output, change: &str, answer: &str) {
+        assert_eq!(output.status.code(), Some(1), "{change}: {output:?}");
+        let error = String::from_utf8(output.stderr.clone()).unwrap();
+        let expected = format!(": {change}, but could not show {answer}: {}\n", cause());
+        assert!(error.ends_with(&expected), "{change}: {error}");
+    }
+
+    // Only the store of a headless Linux host is a file in the test's directory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn credentials_says_what_it_changed_when_it_cannot_show_its_answer() {
+        let fixture = Fixture::new();
+        let key = "a-synthetic-test-credential";
+        let file = fixture.root.join("key");
+        fs::write(&file, key).expect("synthetic key");
+        let bus = format!("unix:path={}", fixture.root.join("absent-bus").display());
+        let run = |action: &[&str], stdout: Stdio| {
+            let output = fixture
+                .command("project", &["credentials"])
+                .args(action)
+                .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+                .stdin(fs::File::open(&file).expect("synthetic key"))
+                .stdout(stdout)
+                .output()
+                .expect("run verona");
+            assert!(!format!("{output:?}").contains(key), "{action:?}");
+            output
+        };
+        for (action, change, stored) in [
+            ("add", "saved the credential", "fixture\n"),
+            ("remove", "removed the credential", ""),
+        ] {
+            unshown(&run(&[action, "fixture"], closed()), change, "the answer");
+            let list = run(&["list"], Stdio::piped());
+            assert_eq!(String::from_utf8(list.stdout).unwrap(), stored, "{action}");
+        }
+        // Nothing was removed this time.
+        let error = run(&["remove", "fixture"], closed()).stderr;
+        let error = String::from_utf8(error).unwrap();
+        assert_eq!(error, "verona credentials: credential was not found\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refresh_says_whether_it_saved_a_catalog_that_it_cannot_show() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let fixture = Fixture::new();
+        let server = MockServer::start().await;
+        let feed = serde_json::json!({"demo":{"models":{"new-model":{
+            "limit":{"context":9000,"output":500},"cost":{"input":3,"output":7}
+        }}}});
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let source = server.uri();
+        let refresh = ["models", "refresh", "--source", &source];
+        let run = |args: &[&str]| {
+            let mut command = fixture.command("project", &refresh);
+            let command = command.args(args).stdout(closed());
+            command.output().expect("run verona")
+        };
+        for args in [&[][..], &["--json"]] {
+            unshown(&run(args), "saved the model catalog", "the answer");
+        }
+        let list = fixture.command("project", &["models", "list"]).output();
+        let list = String::from_utf8(list.expect("run verona").stdout).unwrap();
+        assert!(list.starts_with("demo/new-model "), "{list}");
+
+        // The saved catalog is fresh, so this refresh saves nothing.
+        let fresh = run(&["--if-older-than", "86400"]);
+        assert_eq!(fresh.status.code(), Some(1), "{fresh:?}");
+        let error = String::from_utf8(fresh.stderr).unwrap();
+        assert_eq!(error, format!("verona models: {}\n", cause()));
+    }
+
+    #[test]
+    fn an_evaluation_says_whether_it_logged_results_that_it_cannot_show() {
+        let fixture = Fixture::new();
+        let evaluation = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../verona-testkit/tests/decision-evaluation"
+        );
+        let [corpus, plan] =
+            ["seed-v1.json", "smoke-plan.json"].map(|file| format!("{evaluation}/{file}"));
+        let run = |mode: &str| {
+            let mut command = fixture.command("project", &["decision-eval", mode]);
+            command.args(["--corpus", &corpus, "--plan", &plan, "--log", "run.jsonl"]);
+            command.stdout(closed()).output().expect("run verona")
+        };
+        let log = || fs::read_to_string(fixture.root.join("project/run.jsonl")).expect("log");
+        unshown(
+            &run("scripted"),
+            "saved the results in the log",
+            "the report",
+        );
+        let saved = log();
+        assert!(saved.contains(r#""record":"observed""#), "{saved}");
+
+        // Every result is in the log now, so neither command adds one.
+        for mode in ["scripted", "replay"] {
+            let output = run(mode);
+            assert_eq!(output.status.code(), Some(1), "{mode}: {output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(error, format!("verona decision-eval: {}\n", cause()));
+            assert_eq!(log(), saved, "{mode}");
         }
     }
 }

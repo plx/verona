@@ -101,7 +101,7 @@ impl LoopSetup {
     pub fn with_scope_tools(mut self) -> Result<Self, RegistryError> {
         let registry = Arc::make_mut(&mut self.tools);
         for (_, tool) in TOOLS.iter() {
-            registry.register(ToolOrigin::Builtin, tool.clone())?;
+            registry.register(ToolOrigin::Builtin, Arc::clone(tool))?;
         }
         self.preamble.declare_scope_tools();
         Ok(self)

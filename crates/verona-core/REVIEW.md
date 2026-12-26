@@ -69,6 +69,16 @@ conversions to the client protocol.
   answer. A new check goes into the path that both share.
   ([#873](https://github.com/plx/verona/issues/873),
   [#1453](https://github.com/plx/verona/issues/1453))
+- The model reads a refused path as the tools show it, and never where a link
+  on the way leads. The words are those for a path with nothing there: a name
+  that is refused whatever is behind it decides (`PathPolicy::refused_by_name`),
+  in a patch before any other path. `checked_arguments` asks
+  `SchedulerConfig::visibility` when the refusal depends on what is there
+  (`Refusal::tells_what_is_there`, `src/scheduler/refusal.rs`), also for a
+  loop of links. If the filter finds only the loop and no hidden name, the
+  policy's words stay (`a_visible_loop_keeps_the_words_of_the_policy`, #1523).
+  The record's `denial` keeps the policy's own reason, with the absolute path.
+  (`a_refusal_does_not_say_whether_a_hidden_or_protected_file_exists`, #1508)
 - Each approval request has an id of its own. `Approvals::answer`
   (`src/api/approvals.rs`) settles a request by its id alone, so with a shared
   id a late answer to one request settles another, which the person may not
@@ -110,6 +120,13 @@ conversions to the client protocol.
   mutex. A subscription reads in bounded batches on the blocking pool, and
   other reads from async code go through `SessionReader::offload`
   (`src/api.rs`). A debug build panics on a replay that runs on a worker.
+- The model that a client chooses is recorded by its id, and a child inherits
+  the choice by the id that it has in its parent's catalog. The parent keeps
+  its catalog and the child gets the current one, where an alias can be another
+  model's. A new way to choose or inherit a model goes through `use_model_id`
+  (`src/roles.rs`) with the catalog of the session that made the choice.
+  (`a_child_of_a_resumed_session_runs_on_the_model_that_its_parent_chose_by_alias`,
+  [#1490](https://github.com/plx/verona/issues/1490))
 - Adapter behavior is chosen from what the adapter declares, such as
   `ProviderAdapter::dialect`, not by comparing its id with a string. Replay,
   compaction and scope cost take a recorded invocation's dialect from

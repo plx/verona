@@ -109,7 +109,7 @@ impl Fixture {
     fn create(&self, store: &ProjectStore, id: SessionId) -> PathBuf {
         let state = create_session(store, &self.checkout, id, self.start())
             .expect("create worktree session");
-        assert_eq!(state.session.project_id(), Some("fixture"));
+        assert_eq!(state.session.project_id(), Some(&"fixture".into()));
         assert_eq!(state.session.title.as_deref(), Some("Independent edit"));
         path(&state)
     }

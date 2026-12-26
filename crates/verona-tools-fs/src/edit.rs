@@ -899,25 +899,23 @@ async fn edit_file(
     let env = write::environment(ctx)?.as_ref();
     let target = Target::resolve(env, path, visibility).await?;
     let Some(existing) = write::load(env, &target, limits).await? else {
-        return Err(ToolError::failed(if files.get(&target.path).is_some() {
-            format!("{} was deleted after it was last read.", target.display)
-        } else {
-            format!(
+        let missing = files.check_write(&target.path, &target.display, None);
+        return Err(ToolError::failed(match missing {
+            Err(deleted) => deleted.to_string(),
+            Ok(_) => format!(
                 "{} does not exist. Check the path, or use write to create a new file.",
                 target.display
-            )
+            ),
         }));
     };
-    let seen = match files.check_write(&target.path, Some(&existing.snapshot)) {
+    let seen = match files.check_write(&target.path, &target.display, Some(&existing.snapshot)) {
         Ok(WriteCheck::Unchanged(record)) => record.range,
         // Only a missing file counts as new, and this one exists.
         Ok(WriteCheck::NewFile) => {
-            let error = StaleFile::NotRead {
-                path: target.path.clone(),
-            };
-            return Err(write::stale_error(&target, &error));
+            let shown = target.display;
+            return Err(ToolError::failed(StaleFile::NotRead { shown }.to_string()));
         }
-        Err(error) => return Err(write::stale_error(&target, &error)),
+        Err(error) => return Err(ToolError::failed(error.to_string())),
     };
 
     let decoded = text::decode_for_edit(&target.display, &existing.bytes)

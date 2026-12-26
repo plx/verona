@@ -1,13 +1,10 @@
 //! Paged PDF and Jupyter notebook reads through the filesystem tool (#227).
 
-use std::{
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{path::Path, time::SystemTime};
 
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use verona_exec::env::{EnvError, Environment};
+use verona_exec::env::{EnvError, Environment, ResolvedPath};
 use verona_tools::{
     context::ToolContext,
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
@@ -20,7 +17,6 @@ mod notebook;
 mod pdf;
 
 pub use pdf::{extract_pdf_text, pdf_page_count, pdf_text_matches};
-use verona_types::error::ErrorChain;
 
 const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
 static WORKERS: Semaphore = Semaphore::const_new(2);
@@ -73,7 +69,7 @@ pub(crate) async fn read_bytes(
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         other => other,
     }
-    .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
+    .map_err(|e| ToolError::failed(e.describe(env.roots())))?;
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(too_large());
     }
@@ -82,7 +78,9 @@ pub(crate) async fn read_bytes(
 
 pub(crate) struct Input {
     pub kind: Kind,
-    pub path: PathBuf,
+    pub path: ResolvedPath,
+    /// The display path of `path`, for the client.
+    pub shown: String,
     pub bytes: Vec<u8>,
     pub modified: Option<SystemTime>,
 }
@@ -138,7 +136,7 @@ impl Input {
         let last = offset.saturating_sub(1) + view.returned;
         let summary = format!(
             "{} ({} {} of {}, starting at {})",
-            path.display(),
+            self.shown,
             view.returned,
             if matches!(kind, Kind::Pdf) {
                 "pages"
@@ -149,7 +147,7 @@ impl Input {
             offset
         );
         let result = ToolResult::new(view.content)
-            .with_structured(json!({"path":path,"format":kind.name(),"first":offset,"returned":view.returned,"total":view.total,"truncated":view.truncated || offset > 1 || last < view.total}))
+            .with_structured(json!({"path":path.as_path(),"format":kind.name(),"first":offset,"returned":view.returned,"total":view.total,"truncated":view.truncated || offset > 1 || last < view.total}))
             .with_rendering(ClientRendering::Text { text: summary });
         // A rendered notebook omits metadata and a sliced PDF omits pages.
         tracker.record_read(&path, snapshot, ReadRange::DocumentView);

@@ -55,7 +55,7 @@ use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::command::ClientCommandId;
 use verona_store::journal::{Journal, JournalError};
 use verona_store::layout::ProjectStore;
-use verona_store::objects::{ObjectError, ObjectStore};
+use verona_store::objects::{FsObjectStore, ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
 use verona_types::MediaType;
 use verona_types::time::{Clock, SystemClock};
@@ -95,10 +95,10 @@ impl SessionEnv {
     #[must_use]
     pub fn for_project(project: &Arc<ProjectStore>) -> Self {
         Self {
-            journal: project.clone(),
-            store: project.objects().clone(),
-            ids: project.ids().clone(),
-            clock: project.clock().clone(),
+            journal: Arc::<ProjectStore>::clone(project),
+            store: Arc::<FsObjectStore>::clone(project.objects()),
+            ids: Arc::clone(project.ids()),
+            clock: Arc::clone(project.clock()),
         }
     }
 
@@ -1070,7 +1070,7 @@ mod tests {
                 .with_simple_exporter(memory.clone())
                 .build(),
         );
-        let count = writes.clone();
+        let count = Arc::clone(&writes);
         let dispatch = LogConfig {
             filter: Some("verona_telemetry::span=info".into()),
             ..LogConfig::default()

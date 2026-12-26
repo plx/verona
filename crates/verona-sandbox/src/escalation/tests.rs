@@ -62,7 +62,7 @@ fn reject_fallbacks_mismatched_questions_retries_and_replaced_directories() {
     let (operation, other) = (test_operation_id(1), test_operation_id(2));
     let approved = answer(operation, ApprovalSource::Approver);
     for mode in PermissionMode::ALL {
-        let initial = sandbox.bind(env.clone(), mode);
+        let initial = sandbox.bind(Arc::<LocalEnvironment>::clone(&env), mode);
         assert_eq!(initial.shell.args.len(), 4);
         let grant = sandbox.approved_retry(&initial, mode, operation, &approved);
         if mode == PermissionMode::Plan {

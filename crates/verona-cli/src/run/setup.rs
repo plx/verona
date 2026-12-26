@@ -55,7 +55,7 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::JournalError,
     layout::{LayoutError, ProjectStore, catalog_file},
-    objects::ObjectStore,
+    objects::{FsObjectStore, ObjectStore},
 };
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
 use verona_tools::{
@@ -347,7 +347,8 @@ impl Checkout {
     }
 
     fn providers(self) -> Result<Loaded> {
-        let paths = self.layout.project_data(&self.project)?;
+        let source = ProjectSource::infer(&self.project)?;
+        let paths = self.layout.project_data_for(&source);
         let recorded = self
             .existing
             .map(|id| Recorded::open(id, &paths, self.launch))
@@ -367,6 +368,7 @@ impl Checkout {
         let providers = settings::providers::HeadlessProviders::load(&self.host, current, &chat)?;
         Ok(Loaded {
             checkout: self,
+            source,
             paths,
             recorded,
             chat,
@@ -379,6 +381,7 @@ impl Checkout {
 /// The checkout with its providers, before a model is selected.
 struct Loaded {
     checkout: Checkout,
+    source: ProjectSource,
     paths: ProjectDataPaths,
     recorded: Option<Recorded>,
     chat: settings::providers::chat::Clients,
@@ -444,6 +447,7 @@ impl Loaded {
     fn configured(self, selection: Resolution) -> Result<Configured> {
         let Self {
             checkout,
+            source,
             paths,
             recorded,
             chat,
@@ -466,6 +470,7 @@ impl Loaded {
         report_config_warnings(&checkout.config);
         Ok(Configured {
             checkout,
+            source,
             paths,
             recorded,
             chat,
@@ -483,6 +488,7 @@ impl Loaded {
 /// credentials and logging.
 pub(super) struct Configured {
     checkout: Checkout,
+    source: ProjectSource,
     paths: ProjectDataPaths,
     recorded: Option<Recorded>,
     chat: settings::providers::chat::Clients,
@@ -570,6 +576,7 @@ fn assemble(
                 rules,
                 ..
             },
+        source,
         paths,
         recorded,
         chat,
@@ -589,7 +596,7 @@ fn assemble(
     } = tooling;
     let claude = instructions.sources.claude;
     let store = match &recorded {
-        Some(recorded) => recorded.store.clone(),
+        Some(recorded) => Arc::clone(&recorded.store),
         None => open_store(&paths, launch)?,
     };
     let mut scheduler = SchedulerConfig {
@@ -617,21 +624,21 @@ fn assemble(
         &config,
         tools,
         instructions,
-        store.clone(),
+        Arc::clone(&store),
         registration,
     )?;
     let setup = LoopSetup {
         adapter: selected.adapter,
         credentials: selected.credentials,
         preamble: prompts.preamble(PromptModel::new(&selection, &chat), None)?,
-        tools: prompts.tools.clone(),
+        tools: Arc::clone(&prompts.tools),
         environment: Some(EnvironmentHandle::new(environment)),
         config: LoopConfig::new(ModelConfig::new(selection.model.clone())),
     }
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
-    let assignment = assignment(&paths, &cwd)?;
-    let (opening, structured) = opening(recorded, &args, &selection, paths.dir());
+    let assignment = assignment(&source, &paths, &cwd)?;
+    let (opening, structured) = opening(recorded, &args, &selection, paths);
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
         let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude)?;
@@ -730,7 +737,7 @@ fn opening(
     recorded: Option<Recorded>,
     args: &RunArgs,
     selection: &Resolution,
-    project: &Path,
+    project: ProjectDataPaths,
 ) -> (super::Opening, bool) {
     if let Some(recorded) = recorded {
         let structured = recorded
@@ -742,21 +749,25 @@ fn opening(
         (
             super::Opening::New {
                 controls: controls(args, selection),
-                project: project.to_owned(),
+                project,
             },
             args.output_schema.is_some(),
         )
     }
 }
 
-fn assignment(paths: &ProjectDataPaths, cwd: &AbsolutePath) -> Result<SessionProjectAssigned> {
-    let basis = match paths.source() {
+fn assignment(
+    source: &ProjectSource,
+    paths: &ProjectDataPaths,
+    cwd: &AbsolutePath,
+) -> Result<SessionProjectAssigned> {
+    let basis = match source {
         ProjectSource::Origin(_) => ProjectBasis::OriginUrl,
         ProjectSource::RepositoryRoot(_) => ProjectBasis::RepositoryRoot,
         ProjectSource::WorkingDirectory(_) => ProjectBasis::WorkingDirectory,
     };
     Ok(SessionProjectAssigned {
-        project_id: paths.source().project_id(),
+        project_id: paths.id().clone(),
         basis,
         working_directory: Some(cwd.clone().try_into()?),
         source: None,
@@ -827,8 +838,8 @@ fn process_logging(
     let secrets = installed.clone().unwrap_or_default();
     register(&secrets);
     if installed.is_none() {
-        install_logging(logging, secrets.clone(), launch)?;
-        *installed = Some(secrets.clone());
+        install_logging(logging, Arc::clone(&secrets), launch)?;
+        *installed = Some(Arc::clone(&secrets));
         drop(installed);
         if let Some(warning) = verona_log::take_correlation_warning() {
             verona_log::warn!(
@@ -1015,7 +1026,10 @@ impl Recorded {
             })?;
         anyhow::ensure!(exists, Unusable::NotFound(id));
         let store = open_store(paths, launch)?;
-        let env = verona_core::session::SessionEnv::new(store.clone(), store.objects().clone());
+        let env = verona_core::session::SessionEnv::new(
+            Arc::<ProjectStore>::clone(&store),
+            Arc::<FsObjectStore>::clone(store.objects()),
+        );
         let session = verona_core::session::Session::open(env, id).map_err(|e| match e {
             SessionError::NotFound(id) => Unusable::NoEvents(id),
             source => Unusable::Unreadable { id, source },
@@ -1023,7 +1037,7 @@ impl Recorded {
         anyhow::ensure!(!session.state().session.is_sealed(), Unusable::Sealed(id));
         if let Some(assignment) = &session.state().session.project {
             anyhow::ensure!(
-                assignment.assigned.project_id == paths.source().project_id(),
+                assignment.assigned.project_id == *paths.id(),
                 Unusable::OtherProject(id)
             );
         }
@@ -1053,7 +1067,7 @@ impl Recorded {
         self.settings.loop_config().ok()?;
         Some(match &self.catalog {
             Some(catalog) => providers
-                .with_recorded(catalog.clone())
+                .with_recorded(Arc::clone(catalog))
                 .resume(&self.settings),
             None => providers.resume(&self.settings),
         })
@@ -1120,13 +1134,14 @@ fn tools(
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadTool::new(files.clone()).with_visibility(visibility())),
-        Arc::new(ViewImageTool::new(files.clone()).with_visibility(visibility())),
-        Arc::new(EditTool::new(files.clone()).with_visibility(visibility())),
-        Arc::new(MultiEditTool::new(files.clone()).with_visibility(visibility())),
-        Arc::new(WriteTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(ReadTool::new(Arc::clone(&files)).with_visibility(visibility())),
+        Arc::new(ViewImageTool::new(Arc::clone(&files)).with_visibility(visibility())),
+        Arc::new(EditTool::new(Arc::clone(&files)).with_visibility(visibility())),
+        Arc::new(MultiEditTool::new(Arc::clone(&files)).with_visibility(visibility())),
+        Arc::new(WriteTool::new(Arc::clone(&files)).with_visibility(visibility())),
         Arc::new(
-            verona_tools_patch::tool::PatchTool::new(files.clone()).with_visibility(visibility()),
+            verona_tools_patch::tool::PatchTool::new(Arc::clone(&files))
+                .with_visibility(visibility()),
         ),
         Arc::new(GlobTool::with_config(GlobConfig {
             visibility: visibility(),
@@ -1362,7 +1377,7 @@ impl Prompts {
             &self.skills,
             verona_skills::snapshot::DEFAULT_LISTING_BYTES,
         )?;
-        preamble.set_instructions(self.instructions.clone());
+        preamble.set_instructions(Arc::clone(&self.instructions));
         preamble.set_editing(Some(self.editing.clone()));
         preamble.set_web_search(self.web_search);
         Ok(preamble)
@@ -1442,6 +1457,38 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_session_records_the_id_of_its_data_directory_and_what_gave_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = StorageLayout::under_home(dir.path());
+        let cwd = settings::working_directory(Some(dir.path())).unwrap();
+        for (source, basis) in [
+            (
+                ProjectSource::Origin("github.com/plx/verona".into()),
+                "origin_url",
+            ),
+            (
+                ProjectSource::RepositoryRoot("/work/verona".into()),
+                "repository_root",
+            ),
+            (
+                ProjectSource::WorkingDirectory("/work/verona".into()),
+                "working_directory",
+            ),
+        ] {
+            let paths = layout.project_data_for(&source);
+            let recorded = assignment(&source, &paths, &cwd).unwrap();
+            assert_eq!(
+                serde_json::to_value(&recorded).unwrap(),
+                json!({
+                    "project_id": paths.dir().file_name().unwrap().to_str().unwrap(),
+                    "basis": basis,
+                    "working_directory": cwd.as_path().to_str().unwrap(),
+                })
+            );
+        }
+    }
+
     /// Each file tool checks a path by itself too, for what changes after the
     /// scheduler looked, and with the same filter.
     #[tokio::test]
@@ -1473,9 +1520,9 @@ mod tests {
             let handle = if tool == "apply_patch" {
                 let key = env.roots().primary().join("vault/key");
                 let allowed = [("vault/key".into(), key)].into();
-                EnvironmentHandle::new(PatchAccess::new(env.clone(), allowed))
+                EnvironmentHandle::new(PatchAccess::new(Arc::clone(&env), allowed))
             } else {
-                EnvironmentHandle::new(env.clone())
+                EnvironmentHandle::new(Arc::clone(&env))
             };
             let context = ToolContext::new(SystemIdGen.next_id()).with_environment(handle);
             let result = tools.call(tool, &context, arguments).await;

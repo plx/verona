@@ -166,7 +166,7 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
             .unwrap();
         assert_eq!(browser.unwrap().join().unwrap(), 200);
         let clock = Arc::new(ManualClock::default());
-        let reopened = TokenStore::new(&native).with_clock(clock.clone());
+        let reopened = TokenStore::new(&native).with_clock(Arc::<ManualClock>::clone(&clock));
         assert_eq!(
             reopened
                 .access_token(&alias)

@@ -73,6 +73,8 @@
 //! - [`PolicyId`] names a policy and its version, such as
 //!   `pol_review.default@3`. Policies are code or prompt text outside the
 //!   data model, so their ids are chosen names, not generated values.
+//! - [`ProjectId`] names a project (spec 3.7). It is a name such as
+//!   `verona-` and 16 hex digits, and a recorded one can be any text.
 //! - [`ObjectRef`] is the BLAKE3 digest of an immutable content object,
 //!   written `blake3:` followed by 64 lowercase hex digits. It wraps the
 //!   shared [`Blake3Digest`].
@@ -85,6 +87,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 use verona_types::{ApprovalId, Blake3Digest};
+
+// The id of a project (spec 2). It is defined in `verona_types` so that
+// `verona-config`, which makes the ids, can reach it, and re-exported here so
+// that spec-facing code names it at this path.
+#[doc(inline)]
+pub use verona_types::ProjectId;
 
 /// Why a string did not parse as an id, policy id, or object reference.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

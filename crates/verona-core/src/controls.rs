@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use verona_catalog::model::Catalog;
 use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
 use verona_config::schema::{
@@ -35,6 +36,7 @@ use verona_store::objects::{ObjectError, ObjectStore};
 use verona_types::{ModelId, PermissionMode, ProviderId, RoleId};
 
 use crate::r#loop::LoopConfig;
+use crate::roles::use_model_id;
 use crate::session::{EventDraft, Session, SessionError};
 
 /// Why a configuration snapshot could not be recorded or used.
@@ -146,6 +148,18 @@ pub struct ModelOverride {
     pub model: ModelId,
     /// A reasoning effort explicitly chosen by the client.
     pub effort: Option<Effort>,
+}
+
+/// `control` with the id of the model that a client chose, if the client named
+/// it by an alias of `catalog`.
+pub(crate) fn with_model_id(mut control: Control, catalog: &Catalog) -> Control {
+    if let Control::ModelOverride {
+        provider, model, ..
+    } = &mut control
+    {
+        use_model_id(catalog, provider, model);
+    }
+    control
 }
 
 /// Authority that supplied a recorded after-edit command.
@@ -722,6 +736,9 @@ impl Session {
     /// Commits a user's change to the role, model override, or permission
     /// mode. Later invocations observe it through the reducer.
     ///
+    /// This records a model by the name that `control` has. The engine puts
+    /// the model's id there first, if a client chose the model by an alias.
+    ///
     /// # Errors
     ///
     /// When the control is unsupported or the event cannot be committed.
@@ -1235,7 +1252,7 @@ mod tests {
         providers.register("fixture", scripted("startup"), Credentials::None);
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         providers.bind_catalog("fixture", {
-            let seen = seen.clone();
+            let seen = Arc::clone(&seen);
             move |catalog| {
                 seen.lock().unwrap().push(catalog);
                 scripted("rebuilt")
@@ -1268,7 +1285,7 @@ mod tests {
         ));
         let mut agent = AgentLoop::start_configured(
             session,
-            setup(provider.clone(), "original"),
+            setup(Arc::clone(&provider), "original"),
             Some(&config("plan")),
         )
         .expect("start");
@@ -1289,7 +1306,7 @@ mod tests {
 
         let reopened = Session::open(env, id).expect("replay");
         assert_eq!(reopened.state(), original.state());
-        let mut next_setup = setup(provider.clone(), "ambient");
+        let mut next_setup = setup(Arc::clone(&provider), "ambient");
         next_setup.config.max_iterations = NonZeroUsize::MAX;
         let mut agent = AgentLoop::start_configured(reopened, next_setup, Some(&config("bypass")))
             .expect("resume");

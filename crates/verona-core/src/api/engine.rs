@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1328, #1329).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1328, #1329, #1490).
 
 pub(crate) mod blocking;
 mod child_tools;
@@ -16,10 +16,11 @@ pub use preamble::NewSession;
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
 use crate::{
+    controls::with_model_id,
     interrupt::{Steering, SteeringError},
     r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome, Starting},
     prepare::RequestPreamble,
-    roles::RoleProviders,
+    roles::{RoleError, RoleProviders},
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
     structured::OutputContract,
@@ -35,6 +36,7 @@ use std::{
     },
 };
 use tokio::sync::{oneshot, watch};
+use verona_catalog::model::Catalog;
 use verona_config::{load::Config, lock::FileLock};
 use verona_context::{archive::ArchiveTools, tool_search};
 use verona_exec::env::Environment;
@@ -47,7 +49,7 @@ use verona_model::{
 use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
 use verona_prompt::notices::Notice;
 use verona_protocol::{
-    command::{ClientCommand, ClientCommandId, Command},
+    command::{ClientCommand, ClientCommandId, Command, Control},
     event::{ErrorInfo, ErrorKind, Rejection},
 };
 use verona_store::{
@@ -372,9 +374,9 @@ impl EngineBuilder {
         }
         Engine {
             builder: Arc::new(self),
-            sessions: previous.sessions.clone(),
-            opening: previous.opening.clone(),
-            stopping: previous.stopping.clone(),
+            sessions: Arc::clone(&previous.sessions),
+            opening: Arc::clone(&previous.opening),
+            stopping: Arc::clone(&previous.stopping),
         }
     }
 }
@@ -632,6 +634,7 @@ impl Engine {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
         };
+        let controls = self.starting_controls(controls)?;
         let project = self.builder.project.clone();
         if let Some(cwd) = cwd {
             // The execution environment is configured for this one project.
@@ -646,7 +649,7 @@ impl Engine {
         // a single append prevents a partially initialized session on failure.
         let staging = Arc::new(SqliteJournal::open_in_memory().map_err(storage)?);
         let mut staged = env.clone();
-        staged.journal = staging.clone();
+        staged.journal = Arc::<SqliteJournal>::clone(&staging);
         let id = child.map_or_else(
             || SessionId::from_uuid(env.ids.next_uuid()),
             |r| r.task.sent.target_session_id,
@@ -677,7 +680,7 @@ impl Engine {
             ));
             session.commit(startup).map_err(storage)?;
             for control in controls {
-                session.set_control(control.clone()).map_err(storage)?;
+                session.set_control(control).map_err(storage)?;
             }
             Ok(())
         };
@@ -709,8 +712,32 @@ impl Engine {
         env.journal
             .append_events(&id, Seq::ZERO, &rows)
             .map_err(storage)?;
-        agent.session_mut().set_journal(env.journal.clone());
+        agent.session_mut().set_journal(Arc::clone(&env.journal));
         Ok((agent, lease))
+    }
+
+    /// The controls of a start command as the session records them. The session
+    /// has no catalog yet, so this uses the one that it is about to record.
+    fn starting_controls(&self, controls: &[Control]) -> Result<Vec<Control>, ErrorInfo> {
+        let mut controls = controls.to_vec();
+        if controls
+            .iter()
+            .any(|control| matches!(control, Control::ModelOverride { .. }))
+        {
+            let catalog = match &self.builder.roles {
+                Some(providers) => Arc::clone(&providers.catalog),
+                // As in `Starting::configured`.
+                None => Arc::new(
+                    verona_catalog::snapshot::bundled()
+                        .map_err(|error| run_error(RoleError::from(error).into()))?,
+                ),
+            };
+            controls = controls
+                .into_iter()
+                .map(|control| with_model_id(control, &catalog))
+                .collect();
+        }
+        Ok(controls)
     }
 
     fn start(
@@ -721,14 +748,14 @@ impl Engine {
     ) -> Result<AgentLoop, ErrorInfo> {
         if self.builder.archive {
             session.archive = Some(ArchiveTools::new(
-                self.builder.store.clone(),
+                Arc::clone(&self.builder.store),
                 self.builder.project.project_id.clone(),
                 session.id(),
             ));
         }
         let mut setup = self.builder.setup.clone();
         if let Some(client) = client {
-            setup.tools = client.tools.clone();
+            setup.tools = Arc::clone(&client.tools);
         }
         if let Some(contract) = &self.builder.output_contract
             && session.state().session.parent.is_none()
@@ -751,7 +778,7 @@ impl Engine {
         if let Some(client) = client {
             client.declare(&mut setup.preamble);
         }
-        let host = setup.tools.clone();
+        let host = Arc::clone(&setup.tools);
         if self.builder.child_profiles.is_some() {
             child_tools::install(self, &starting.session, &mut setup)?;
         }
@@ -779,8 +806,10 @@ impl Engine {
         let approvals = Arc::new(Approvals::default());
         let mut scheduler = self.builder.permissions.clone();
         if self.builder.interactive {
-            scheduler.approvals =
-                ApprovalFlow::interactive(*scheduler.approvals.config(), approvals.clone());
+            scheduler.approvals = ApprovalFlow::interactive(
+                *scheduler.approvals.config(),
+                Arc::<Approvals>::clone(&approvals),
+            );
         }
         agent.set_scheduler(scheduler);
         if let Some(mut trace) = Writer::for_session(
@@ -800,15 +829,16 @@ impl Engine {
         }
         let reader = agent.session().reader();
         let inner = Arc::new(Active {
-            stopping: self.stopping.clone(),
-            commands: self.builder.commands.clone(),
+            stopping: Arc::clone(&self.stopping),
+            commands: Arc::clone(&self.builder.commands),
             environment: agent
                 .setup
                 .environment
                 .as_ref()
                 .and_then(|h| h.downcast_ref::<Arc<dyn Environment>>())
                 .cloned(),
-            questions: agent.questions.clone(),
+            questions: Arc::clone(&agent.questions),
+            catalog: SessionCatalog(Arc::clone(&agent.providers.catalog)),
             writer: tokio::sync::Mutex::new(Some(agent)),
             reader,
             approvals,
@@ -911,6 +941,20 @@ fn an_inherited_descriptor_cannot_delay_or_release_the_next_writer() {
     store.try_session_writer(id).unwrap();
 }
 
+/// The catalog that a session recorded, which never changes. A session from
+/// before sessions recorded a catalog uses the engine's.
+struct SessionCatalog(Arc<Catalog>);
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl std::fmt::Debug for SessionCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionCatalog")
+            .field("models", &self.0.len())
+            .field("snapshot_date", &self.0.snapshot_date())
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 struct Active {
     stopping: Arc<AtomicBool>,
@@ -922,6 +966,7 @@ struct Active {
     writer: tokio::sync::Mutex<Option<AgentLoop>>,
     approvals: Arc<Approvals>,
     questions: Arc<crate::questions::Broker>,
+    catalog: SessionCatalog,
     phase: watch::Sender<RunState>,
     submissions: Arc<Submissions>,
     // The order in which commands from every client apply.
@@ -1093,7 +1138,7 @@ impl SessionHandle {
             // The driver owns the dispatch once submitted. A disconnected
             // client can retry the ID and obtain the same receipt. The guard
             // answers every waiter however the driver ends.
-            let guard = SubmitGuard::new(self.inner.submissions.clone(), command.id.clone());
+            let guard = SubmitGuard::new(Arc::clone(&self.inner.submissions), command.id.clone());
             let handle = self.clone();
             let driver = async move {
                 let result = handle.apply(command, &place).await;
@@ -1173,7 +1218,9 @@ impl SessionHandle {
             Command::SendMessage { content, .. } => Action::Message(Arc::new(
                 Incoming::user(content, self.inner.environment.as_ref()).await?,
             )),
-            Command::SetControl { control, .. } => Action::Control(control),
+            Command::SetControl { control, .. } => {
+                Action::Control(with_model_id(control, &self.inner.catalog.0))
+            }
             Command::Interrupt { .. } => return self.interrupt(command.id, place).await,
             Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
             _ => return Err(invalid("unsupported session command")),
@@ -1281,7 +1328,9 @@ impl SessionHandle {
                         .map_err(|_| invalid("writer closed"))?;
                     continue;
                 }
-                Action::Message(item) => steering.send_input(item.clone(), id).await.map(|_| ()),
+                Action::Message(item) => {
+                    steering.send_input(Arc::clone(item), id).await.map(|_| ())
+                }
                 Action::Control(control) => {
                     steering.set_control(control.clone(), id).await.map(|_| ())
                 }
@@ -1335,7 +1384,7 @@ impl SessionHandle {
         };
         // Capture the submitting worker's scope before crossing the task boundary.
         let turn = blocking::off_workers(turn);
-        let inner = self.inner.clone();
+        let inner = Arc::clone(&self.inner);
         #[expect(
             clippy::disallowed_methods,
             reason = "the turn outlives the command that starts it, and the task reports how it ended through `phase`"
@@ -1506,7 +1555,7 @@ impl Drop for SubmitGuard {
 enum Action {
     Command(Box<crate::commands::Prepared>),
     Message(Arc<Incoming>),
-    Control(verona_protocol::command::Control),
+    Control(Control),
 }
 
 #[cfg(test)]
@@ -1540,7 +1589,7 @@ mod submit_guard_tests {
         let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
-        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let guard = SubmitGuard::new(Arc::clone(&submissions), id.clone());
         let (retry, mut retry_rx) = oneshot::channel();
         assert!(
             !submissions.wait(&id, retry),
@@ -1564,7 +1613,7 @@ mod submit_guard_tests {
         let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
-        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let guard = SubmitGuard::new(Arc::clone(&submissions), id.clone());
         let (retry, mut retry_rx) = oneshot::channel();
         assert!(!submissions.wait(&id, retry));
 

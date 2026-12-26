@@ -1,5 +1,7 @@
 //! Check declarations, generic proofs and the privacy matrix (#1055).
 
+#![cfg(test)]
+
 use verona_log::{
     CorrelationInput, CorrelationWriter, Loggable, Placeholder, RenderResult, Visible,
     policy::{

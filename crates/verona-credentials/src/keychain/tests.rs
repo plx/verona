@@ -25,7 +25,7 @@ fn strings(names: Vec<CredentialName>) -> Vec<String> {
 fn store(temp: &TempDir, native: &Arc<Memory>, files: bool) -> CredentialStore {
     CredentialStore {
         directory: temp.path().join("credentials"),
-        native: native.clone(),
+        native: Arc::<Memory>::clone(native),
         platform: if files {
             native.service_absent.store(true, Ordering::SeqCst);
             Platform::LinuxHeadless

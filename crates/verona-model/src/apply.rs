@@ -1156,7 +1156,7 @@ mod tests {
 
     fn assigned(project: &str, working_directory: Option<&str>) -> Payload {
         Payload::SessionProjectAssigned(SessionProjectAssigned {
-            project_id: project.to_owned(),
+            project_id: project.into(),
             basis: ProjectBasis::OriginUrl,
             working_directory: serde_json::from_value(json!(working_directory)).unwrap(),
             source: None,
@@ -1844,7 +1844,10 @@ mod tests {
         journal.push(Payload::SessionContinuedFrom(continued_from()));
         journal.push(Payload::SessionResumed(SessionResumed {}));
         let state = journal.replay();
-        assert_eq!(state.session.project_id(), Some("github.com/plx/verona"));
+        assert_eq!(
+            state.session.project_id(),
+            Some(&"github.com/plx/verona".into())
+        );
         assert_eq!(
             state.session.working_directory().unwrap().as_path(),
             Path::new("/work/verona/crates")
@@ -1997,7 +2000,7 @@ mod tests {
                 Payload::OperationCancelled(e)
                 | Payload::OperationFailed(e)
                 | Payload::OperationCompleted(e) => e.operation_id,
-                _ => unreachable!(),
+                _ => panic!("the cases have no other event"),
             };
             assert_eq!(
                 state.apply(&typed(next, refused)),

@@ -67,7 +67,7 @@ fn builder_with_roles(
 /// of its session.
 fn recording(builder: EngineBuilder) -> (EngineBuilder, Built) {
     let built = Built::default();
-    let log = built.clone();
+    let log = Arc::clone(&built);
     let builder = builder.preambles(move |session: NewSession<'_>| {
         let model = session.model.model.to_string();
         log.lock()
@@ -92,7 +92,7 @@ async fn preambles(handle: &SessionHandle) -> Vec<ObjectRef> {
     records.map(|record| record.input.preamble_ref).collect()
 }
 
-async fn resume(engine: &Engine, session: SessionId) -> SessionHandle {
+pub(super) async fn resume(engine: &Engine, session: SessionId) -> SessionHandle {
     let command = Command::ResumeSession { session };
     let command = ClientCommand::new(format!("resume/{session}"), command);
     engine.open(command).await.expect("resume the session")
@@ -398,14 +398,14 @@ async fn a_child_that_may_not_load_tools_starts_with_all_of_its_tools() {
     }
 }
 
-fn start_with(controls: Vec<Control>) -> ClientCommand {
+pub(super) fn start_with(controls: Vec<Control>) -> ClientCommand {
     let id = format!("start/{controls:?}");
     let cwd = None;
     ClientCommand::new(id, Command::StartSession { cwd, controls })
 }
 
 /// Has `session` answer its message number `count`.
-async fn ask(session: &SessionHandle, count: usize) {
+pub(super) async fn ask(session: &SessionHandle, count: usize) {
     let mut message = message(session);
     message.id = format!("ask/{count}").into();
     session.submit(message).await.expect("send a message");

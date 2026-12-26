@@ -189,9 +189,7 @@ impl WebFetch {
             clippy::map_err_ignore,
             reason = "a semaphore's error says only that it is closed, and nothing closes this one"
         )]
-        let permit = self
-            .conversions
-            .clone()
+        let permit = Arc::clone(&self.conversions)
             .acquire_owned()
             .await
             .map_err(|_| conversion_error())?;

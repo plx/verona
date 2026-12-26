@@ -68,7 +68,7 @@ fn manual(questions: Questions) -> (AgentLoop, Arc<ScriptedProvider>, Arc<Person
     }
     let person = Arc::new(Person::default());
     agent.scheduler.approvals =
-        ApprovalFlow::interactive(ApprovalConfig::default(), person.clone());
+        ApprovalFlow::interactive(ApprovalConfig::default(), Arc::<Person>::clone(&person));
     (agent, p, person)
 }
 

@@ -191,7 +191,7 @@ fn json_hooks_see_one_complete_record_per_sink_and_invalid_replacements_fail_clo
             output,
             calls: AtomicUsize::new(0),
         });
-        let records = json_sinks(hook.clone(), emit_original);
+        let records = json_sinks(Arc::<ReplaceLine>::clone(&hook), emit_original);
         assert_eq!(hook.calls.load(Ordering::Relaxed), 2);
         let message = if valid.contains(&output) {
             "changed"
@@ -256,7 +256,7 @@ fn human_hooks_can_still_replace_the_whole_line_with_plain_text() {
         calls: AtomicUsize::new(0),
     });
     let config = LogConfig {
-        redactor: Some(hook.clone()),
+        redactor: Some(Arc::<ReplaceLine>::clone(&hook)),
         ..LogConfig::default()
     };
     assert_eq!(capture(&config, None, emit_original), hook.output);

@@ -8,13 +8,13 @@ use std::{
     sync::Arc,
 };
 use verona_content::block::ToolCallBlock;
-use verona_exec::shell_tool::SharedEnvironment;
+use verona_exec::{env::ResolvedPath, shell_tool::SharedEnvironment};
 use verona_permissions::{
     matcher::{Decision, Matcher, ToolInfo},
     paths::{Access, CheckedPath, PathPolicy},
 };
 use verona_tools::result::ToolResult;
-use verona_tools_fs::visibility::AgentAccess;
+use verona_tools_fs::visibility::{AgentAccess, AgentExclusion};
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
 use super::{AgentLoop, Refusal, stricter};
@@ -37,7 +37,7 @@ pub(super) struct Arguments {
 /// A path that a call names, to ask whether the model may see it.
 struct NamedPath {
     /// The path resolved lexically inside the environment's roots.
-    absolute: PathBuf,
+    absolute: ResolvedPath,
     /// The path as the call's tool shows it in a refusal.
     shown: String,
 }
@@ -48,7 +48,7 @@ struct CheckedTarget {
     /// The path as the patch spells it.
     given: PathBuf,
     /// The path resolved lexically inside the environment's roots.
-    absolute: PathBuf,
+    absolute: ResolvedPath,
     /// The canonical path that the path policy allowed, and the names the
     /// path had on the way there.
     checked: CheckedPath,
@@ -62,7 +62,8 @@ fn evaluate(
     env: Option<&SharedEnvironment>,
     mode: PermissionMode,
 ) -> (Arguments, Vec<NamedPath>) {
-    let checked = || -> Result<_, Refusal> {
+    let mut named = Vec::new();
+    let mut checked = || -> Result<_, Refusal> {
         let env =
             env.ok_or_else(|| Refusal::other("patch requires a configured execution environment"))?;
         let paths =
@@ -74,16 +75,25 @@ fn evaluate(
         )
         .map_err(|e| Refusal::other(e.to_string()))?;
         let mut targets = Vec::new();
-        for planned in patch
+        let planned = patch
             .plan_paths(env.as_ref())
-            .map_err(|e| Refusal::environment(&e))?
-        {
+            .map_err(|e| Refusal::environment(e, env.roots()))?;
+        named = planned
+            .iter()
+            .map(|planned| NamedPath {
+                shown: planned.given.display().to_string(),
+                absolute: planned.absolute.clone(),
+            })
+            .collect();
+        for planned in planned {
             let target = &planned.absolute;
             let checked = match planned.removed_ancestor.as_deref() {
                 Some(removed) => paths.check_after_unlink(target, removed, Access::Write),
                 None => paths.check(target, Access::Write),
             };
-            let checked = checked.map_err(|e| Refusal::path(&e))?;
+            let checked = checked.map_err(|violation| {
+                Refusal::path(violation, target, Access::Write, paths, Some(env.roots()))
+            })?;
             super::require_utf8("patch", &checked)?;
             targets.push(CheckedTarget {
                 given: planned.given.to_owned(),
@@ -95,9 +105,10 @@ fn evaluate(
             .iter()
             .map(|t| (t.given.clone(), t.checked.canonical().to_path_buf()))
             .collect::<BTreeMap<_, _>>();
-        Ok((PatchAccess::new(env.clone(), allowed), targets))
+        Ok((PatchAccess::new(Arc::clone(env), allowed), targets))
     };
-    match checked() {
+    let checked = checked();
+    let arguments = match checked {
         Ok((access, targets)) => {
             // Allow rules must cover every path. A deny on either spelling or
             // either of the underlying file editing tools applies to the call.
@@ -134,30 +145,45 @@ fn evaluate(
                     }
                 }
             }
-            let checked = Arguments {
+            Arguments {
                 args,
                 decision,
                 denied: None,
                 access: Some(access),
                 path: None,
-            };
-            let named = targets.into_iter().map(|target| NamedPath {
-                shown: target.given.display().to_string(),
-                absolute: target.absolute,
-            });
-            (checked, named.collect())
+            }
         }
-        Err(reason) => {
-            let refused = Arguments {
-                args: call.arguments.clone(),
-                decision: matcher.decide(info, &call.arguments, mode),
-                denied: Some(reason),
-                access: None,
-                path: None,
-            };
-            (refused, Vec::new())
-        }
-    }
+        Err(refusal) => Arguments {
+            args: call.arguments.clone(),
+            decision: matcher.decide(info, &call.arguments, mode),
+            denied: Some(match refused_by_name(&named, paths, env) {
+                Some(model) => refusal.worded_as(model),
+                None => refusal,
+            }),
+            access: None,
+            path: None,
+        },
+    };
+    (arguments, named)
+}
+
+/// The refusal of the first path in a patch that is refused whatever is there.
+///
+/// The model reads it for a patch that the path policy refuses. The policy
+/// stops at the first path that it refuses, which can be a hidden link before
+/// this one, and with nothing there it stops here.
+fn refused_by_name(
+    named: &[NamedPath],
+    paths: Option<&Arc<PathPolicy>>,
+    env: Option<&SharedEnvironment>,
+) -> Option<Refusal> {
+    let (paths, roots) = (paths?, env?.roots());
+    named.iter().find_map(|NamedPath { absolute, .. }| {
+        let violation = paths.refused_by_name(absolute, Access::Write)?;
+        let refusal = Refusal::path(violation, absolute, Access::Write, paths, Some(roots));
+        // A protected name behind a link can come after a hidden one.
+        (!refusal.tells_what_is_there()).then_some(refusal)
+    })
 }
 
 /// The path that a call to a tool other than `apply_patch` names, in `env`.
@@ -205,6 +231,11 @@ impl AgentLoop {
     /// asked to approve a call that its tool then refuses. The file tools and
     /// `lsp` ask the filter again when they run, since the files can change in
     /// between.
+    ///
+    /// The path policy speaks first, and what it finds behind a link can tell
+    /// that a hidden link is there. So the model reads the filter's answer for
+    /// such a path, which is the one for a hidden path with nothing there. If
+    /// the filter finds no more than a loop of links, the policy's words stay.
     pub(super) async fn checked_arguments(
         &self,
         info: &ToolInfo,
@@ -215,13 +246,21 @@ impl AgentLoop {
         mode: PermissionMode,
     ) -> Arguments {
         let (mut checked, named) = self.ruled_arguments(info, call, matcher, paths, env, mode);
-        // There is no path to ask about unless the path policy allowed it. The
-        // caller gives no policy for a call that it refuses already.
-        if checked.denied.is_none()
-            && let Some(env) = env
-        {
-            checked.denied = self.hidden_path(info, &named, env).await;
-        }
+        // There is no path to ask about unless the path policy looked at it.
+        // The caller gives no policy for a call that it refuses already.
+        let Some(env) = env else {
+            return checked;
+        };
+        checked.denied = match checked.denied {
+            None => self.hidden_path(info, &named, env, false).await,
+            Some(refusal) if refusal.tells_what_is_there() => {
+                match self.hidden_path(info, &named, env, true).await {
+                    None => Some(refusal),
+                    Some(hidden) => Some(refusal.worded_as(hidden)),
+                }
+            }
+            denied => denied,
+        };
         checked
     }
 
@@ -229,11 +268,17 @@ impl AgentLoop {
     ///
     /// The filter follows the links in a path itself, and also looks at the
     /// spelling that the disk has for each name.
+    ///
+    /// `is_refused` says that the path policy refuses the call already, and
+    /// only the words are open. Then a path that is a loop of links and has no
+    /// hidden name is passed over. Otherwise it is refused like a hidden one,
+    /// since its names cannot all be checked.
     async fn hidden_path(
         &self,
         info: &ToolInfo,
         named: &[NamedPath],
         env: &SharedEnvironment,
+        is_refused: bool,
     ) -> Option<Refusal> {
         let visibility = &self.scheduler.visibility;
         let access = if info.edits_files {
@@ -242,6 +287,12 @@ impl AgentLoop {
             AgentAccess::Read
         };
         for path in named {
+            if is_refused {
+                let exclusion = visibility.exclusion(env.as_ref(), &path.absolute, false);
+                if exclusion.await == Some(AgentExclusion::TooManyLinks) {
+                    continue;
+                }
+            }
             let reason = visibility
                 .reason_to_refuse(env.as_ref(), &path.absolute, &path.shown, access)
                 .await;
@@ -281,7 +332,7 @@ impl AgentLoop {
             };
         let decision = super::call_decision(matcher, info, call, &args, path.as_ref(), mode);
         let named = env
-            .filter(|_| path.is_some())
+            .filter(|_| path.is_some() || denied.is_some())
             .and_then(|env| named_path(info, call, env));
         let checked = Arguments {
             args,

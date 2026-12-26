@@ -1,8 +1,8 @@
 //! Read cache evidence from completed Messages requests in the selected session (#244).
 
 use super::{
-    FrozenModelConfig, InvocationId, Path, Result, SessionId, Write, object, read_events,
-    write_json,
+    FrozenModelConfig, InvocationId, ProjectDataPaths, Result, SessionId, Write, labels, object,
+    read_events, write_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,9 +35,8 @@ fn speaks_messages(input: &InvocationInput) -> bool {
 pub(super) fn show(
     out: &mut impl Write,
     as_json: bool,
-    project: &Path,
+    project: &ProjectDataPaths,
     session: SessionId,
-    objects: &Path,
 ) -> Result<()> {
     let events = read_events(project, session)?;
     let mut requests = BTreeMap::<InvocationId, (InvocationInput, Timestamp)>::new();
@@ -69,13 +68,13 @@ pub(super) fn show(
                     continue;
                 };
                 let mut body: Value =
-                    serde_json::from_slice(&object(objects, input.request_ref)?.bytes)?;
-                let response: Output = serde_json::from_slice(&object(objects, output_ref)?.bytes)?;
+                    serde_json::from_slice(&object(project, input.request_ref)?.bytes)?;
+                let response: Output = serde_json::from_slice(&object(project, output_ref)?.bytes)?;
                 let frozen: FrozenModelConfig =
-                    serde_json::from_slice(&object(objects, input.model_config_ref)?.bytes)?;
+                    serde_json::from_slice(&object(project, input.model_config_ref)?.bytes)?;
                 let provider = if let Some(reference) = frozen.role_resolution_ref {
                     let resolved: verona_core::roles::RecordedResolution =
-                        serde_json::from_slice(&object(objects, reference)?.bytes)?;
+                        serde_json::from_slice(&object(project, reference)?.bytes)?;
                     resolved.provider
                 } else {
                     verona_core::roles::primary_provider(&input.adapter_id)
@@ -98,9 +97,9 @@ pub(super) fn show(
                 } else {
                     writeln!(
                         out,
-                        "{} {:?}   read {}   created {}",
+                        "{} {}   read {}   created {}",
                         step.invocation_id,
-                        report.status,
+                        labels::cache(report.status),
                         report
                             .read_tokens
                             .map_or_else(|| "unknown".into(), |n| n.to_string()),

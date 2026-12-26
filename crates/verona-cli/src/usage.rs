@@ -13,15 +13,18 @@ use verona_catalog::{
     model::Catalog,
     usage::{SessionUsage, UsageTotals},
 };
-use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+use verona_config::{
+    paths::{ProjectDataPaths, StorageLayout},
+    personal::ProjectIdentity,
+};
 use verona_core::{
     api::{ApiError, SessionReader},
     session::SessionEnv,
 };
-use verona_model::id::{ObjectRef, SessionId};
+use verona_model::id::{ObjectRef, ProjectId, SessionId};
 use verona_store::{
     journal::SqliteJournal,
-    layout::{OBJECTS_DIR, ProjectStore, session_file, sessions_dir},
+    layout::{ProjectStore, objects_dir, session_file, sessions_dir},
     objects::{FsObjectStore, ObjectStore},
     schema::StoreOptions,
 };
@@ -74,30 +77,29 @@ pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
                 for entry in entries {
                     let entry = entry?;
                     if entry.file_type()?.is_dir() {
-                        let id = entry.file_name().into_string().map_err(|_| {
-                            anyhow::anyhow!("invalid project directory name in {}", root.display())
-                        })?;
-                        projects.push((id, entry.path()));
+                        // `into_string` returns the name as its error, which
+                        // has no cause to keep. The error below covers it.
+                        let name = entry.file_name().into_string().ok();
+                        let project = name
+                            .and_then(|id| layout.project_data_by_id(ProjectId::new(id)))
+                            .with_context(|| {
+                                format!("invalid project directory name in {}", root.display())
+                            })?;
+                        projects.push(project);
                     }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error).with_context(|| format!("reading {}", root.display())),
         }
-        projects.sort();
-        for (id, path) in projects {
-            add_project(&mut report, &mut current, &id, &path, None)?;
+        projects.sort_by(|a, b| a.id().cmp(b.id()));
+        for project in projects {
+            add_project(&mut report, &mut current, &project, None)?;
         }
     } else {
         let identity = ProjectIdentity::resolve(cwd)?;
         let project = layout.project_data(&identity)?;
-        add_project(
-            &mut report,
-            &mut current,
-            project.id(),
-            project.dir(),
-            args.session,
-        )?;
+        add_project(&mut report, &mut current, &project, args.session)?;
     }
     if args.json {
         write_json(out, &report)?;
@@ -135,36 +137,36 @@ impl CurrentCatalog<'_> {
 fn add_project(
     report: &mut UsageReport,
     current: &mut CurrentCatalog<'_>,
-    project: &str,
-    path: &Path,
+    project: &ProjectDataPaths,
     selected: Option<SessionId>,
 ) -> Result<()> {
-    let dir = sessions_dir(path);
+    let dir = sessions_dir(project.dir());
     let listing = || format!("reading {}", dir.display());
     let sessions = if let Some(id) = selected {
-        let exists = path.join(session_file(&id)).try_exists();
+        let exists = project.dir().join(session_file(&id)).try_exists();
         ensure!(
-            exists.with_context(|| reading(path, id))?,
-            "session {id} was not found in project {project}"
+            exists.with_context(|| reading(project, id))?,
+            "session {id} was not found in project {}",
+            project.id()
         );
         vec![id]
     } else if dir.try_exists().with_context(listing)? {
-        ProjectStore::session_ids_in(path).with_context(listing)?
+        ProjectStore::session_ids_in(project.dir()).with_context(listing)?
     } else {
         return Ok(());
     };
-    let objects = Arc::new(FsObjectStore::existing(path.join(OBJECTS_DIR)));
+    let objects = Arc::new(FsObjectStore::existing(objects_dir(project.dir())));
     let mut last_catalog: Option<(ObjectRef, Catalog)> = None;
     let unpriced = Catalog::default();
     for id in sessions {
-        let result = read_session(path, id, &objects);
+        let result = read_session(project, id, &objects);
         // A writer creates and initializes the database before its
         // session-created transaction commits. Until then, or if it was
         // killed on the way, there is no session to aggregate.
         if matches!(result, Err(ApiError::Missing(_))) && selected.is_none() {
             continue;
         }
-        let (usage, version) = result.with_context(|| reading(path, id))?;
+        let (usage, version) = result.with_context(|| reading(project, id))?;
         let prices = if let Some(version) = version {
             let cached = match last_catalog.take() {
                 Some(cached) if cached.0 == version => cached,
@@ -185,20 +187,22 @@ fn add_project(
         } else {
             current.get()?
         };
-        report.add_session(project, id, &usage, prices)?;
+        report.add_session(project.id(), id, &usage, prices)?;
     }
     Ok(())
 }
 
 fn read_session(
-    path: &Path,
+    project: &ProjectDataPaths,
     id: SessionId,
     objects: &Arc<FsObjectStore>,
 ) -> Result<(SessionUsage, Option<ObjectRef>), ApiError> {
-    let db =
-        SqliteJournal::open_if_created(&path.join(session_file(&id)), &StoreOptions::default())?
-            .ok_or(ApiError::Missing(id))?;
-    let env = SessionEnv::new(Arc::new(db), objects.clone());
+    let db = SqliteJournal::open_if_created(
+        &project.dir().join(session_file(&id)),
+        &StoreOptions::default(),
+    )?
+    .ok_or(ApiError::Missing(id))?;
+    let env = SessionEnv::new(Arc::new(db), Arc::<FsObjectStore>::clone(objects));
     SessionReader::open(&env, id)?.usage_and_catalog_version()
 }
 

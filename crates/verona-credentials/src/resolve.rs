@@ -41,6 +41,7 @@ use crate::keychain::{CredentialName, CredentialStore, StoreError};
 use crate::oauth::OAuthError;
 use verona_config::paths::{PathsError, StorageLayout, home_dir};
 use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
+use verona_process::RunError;
 use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::time::{Clock, SystemClock};
 use verona_types::{EnvVarName, ProviderId, Secs};
@@ -291,9 +292,22 @@ pub enum CredentialError {
         provider: ProviderId,
     },
 
-    /// The helper command could not be started or waited on.
+    /// The helper command could not be started.
     #[error("cannot run helper `{program}` for provider `{provider}`")]
     HelperIo {
+        /// The provider's registration key.
+        provider: ProviderId,
+        /// The helper's program name.
+        program: String,
+        /// The underlying error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// The helper command started, but waiting for it, ending its process
+    /// tree or reading from it failed.
+    #[error("helper `{program}` for provider `{provider}` started, but running it failed")]
+    HelperRun {
         /// The provider's registration key.
         provider: ProviderId,
         /// The helper's program name.
@@ -377,6 +391,15 @@ impl CredentialError {
                 source,
             } => format!(
                 "cannot run helper `{}` for provider `{provider}`: {}",
+                program_name(program),
+                source.kind()
+            ),
+            Self::HelperRun {
+                provider,
+                program,
+                source,
+            } => format!(
+                "helper `{}` for provider `{provider}` started, but running it failed: {}",
                 program_name(program),
                 source.kind()
             ),
@@ -754,12 +777,6 @@ fn run_helper(
     timeout: Duration,
     environment: &crate::environment::SecretEnvironment,
 ) -> Result<String, CredentialError> {
-    let io_err = |source| CredentialError::HelperIo {
-        provider: provider.clone(),
-        program: program.to_owned(),
-        source,
-    };
-
     let mut cmd = Command::new(program);
     environment.scrub(&mut cmd);
     cmd.args(args)
@@ -767,22 +784,14 @@ fn run_helper(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let output = match verona_process::run(cmd, Some(timeout)) {
-        Ok(output) => output,
-        Err(verona_process::RunError::Spawn(source) | verona_process::RunError::Io(source)) => {
-            return Err(io_err(source));
-        }
-        Err(verona_process::RunError::TimedOut { mut output, .. }) => {
-            output.stdout.zeroize();
-            return Err(CredentialError::HelperTimeout {
-                provider: provider.clone(),
-                program: program.to_owned(),
-                timeout,
-            });
-        }
-    };
+    let output = verona_process::run(cmd, Some(timeout))
+        .map_err(|error| helper_error(provider, program, error))?;
 
     if !output.status.success() {
+        #[expect(
+            clippy::collection_is_never_read,
+            reason = "wipes the helper's output, which can hold the key"
+        )]
         let mut stdout = output.stdout;
         stdout.zeroize();
         return Err(CredentialError::HelperFailed {
@@ -793,6 +802,10 @@ fn run_helper(
     }
 
     String::from_utf8(output.stdout).map_err(|err| {
+        #[expect(
+            clippy::collection_is_never_read,
+            reason = "wipes the helper's output, which can hold the key"
+        )]
         let mut bytes = err.into_bytes();
         bytes.zeroize();
         CredentialError::HelperOutput {
@@ -800,6 +813,36 @@ fn run_helper(
             program: program.to_owned(),
         }
     })
+}
+
+/// Why `program` returned no output. Only a helper that did not start points
+/// at its program.
+fn helper_error(provider: &ProviderId, program: &str, error: RunError) -> CredentialError {
+    let provider = provider.clone();
+    let program = program.to_owned();
+    match error {
+        RunError::Spawn(source) => CredentialError::HelperIo {
+            provider,
+            program,
+            source,
+        },
+        RunError::Io(source) => CredentialError::HelperRun {
+            provider,
+            program,
+            source,
+        },
+        RunError::TimedOut {
+            timeout,
+            mut output,
+        } => {
+            output.stdout.zeroize();
+            CredentialError::HelperTimeout {
+                provider,
+                program,
+                timeout,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -874,6 +917,15 @@ mod tests {
                     source: io(),
                 },
                 "cannot run helper `get-key` for provider `acme`: permission denied",
+            ),
+            (
+                CredentialError::HelperRun {
+                    provider: provider(),
+                    program: program(),
+                    source: io(),
+                },
+                "helper `get-key` for provider `acme` started, but running it failed: \
+                 permission denied",
             ),
             (
                 CredentialError::HelperFailed {
@@ -1418,6 +1470,18 @@ mod tests {
             resolver.resolve(&"anthropic".into()),
             Err(CredentialError::HelperIo { .. })
         ));
+    }
+
+    #[test]
+    fn a_helper_that_fails_after_its_start_is_not_reported_as_one_that_cannot_run() {
+        // A real process gives this error only if a system call fails, so
+        // the test builds the error itself.
+        let error = RunError::Io(io::Error::other("cannot kill it"));
+        let error = helper_error(&"acme".into(), "get-key", error);
+        assert_eq!(
+            verona_types::error::ErrorChain::new(&error).to_string(),
+            "helper `get-key` for provider `acme` started, but running it failed: cannot kill it"
+        );
     }
 
     #[test]

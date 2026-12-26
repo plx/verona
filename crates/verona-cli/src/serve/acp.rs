@@ -35,6 +35,8 @@ impl Host {
             .values()
             .get(MCP.name)
             .and_then(|mcp| mcp.get("servers"));
+        // An entry with only filters counts too. The editor's server would run
+        // without them, and they can keep a tool away from the model.
         anyhow::ensure!(
             !servers
                 .names()
@@ -84,7 +86,7 @@ impl SessionHost for Host {
         })
     }
     async fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
-        Engine::replay(&self.project, request).await
+        Engine::replay(self.project.dir(), request).await
     }
 
     async fn internal_output(

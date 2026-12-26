@@ -576,6 +576,21 @@ impl ProviderAvailability for RemainingProviders<'_> {
     }
 }
 
+/// See [`ModelCatalog::model_id`].
+fn model_id(catalog: &Catalog, provider: &ProviderId, name: &ModelId) -> Option<ModelId> {
+    catalog.get(provider, name).map(|found| found.id.clone())
+}
+
+/// Replaces the name that a client or a parent session chose a model by with
+/// the model's id, before a session records it. Another session can look the
+/// choice up in a later catalog, where an alias can be another model's (#1490).
+/// A name that `catalog` does not know stays, because it can still be an id.
+pub(crate) fn use_model_id(catalog: &Catalog, provider: &ProviderId, name: &mut ModelId) {
+    if let Some(id) = model_id(catalog, provider, name) {
+        *name = id;
+    }
+}
+
 impl ModelCatalog for RoleProviders {
     fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
         let found = self.catalog.get(provider, model)?;
@@ -589,9 +604,7 @@ impl ModelCatalog for RoleProviders {
     }
 
     fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
-        self.catalog
-            .get(provider, model)
-            .map(|found| found.id.clone())
+        model_id(&self.catalog, provider, model)
     }
 
     fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {
@@ -862,15 +875,23 @@ mod tests {
         let alpha = scripted("adapter-a");
         let beta = scripted("adapter-b");
         let mut providers = RoleProviders::new(Catalog::default());
-        providers.register("alpha", alpha.clone(), Credentials::None);
-        providers.register("beta", beta.clone(), Credentials::None);
+        providers.register(
+            "alpha",
+            Arc::<ScriptedProvider>::clone(&alpha),
+            Credentials::None,
+        );
+        providers.register(
+            "beta",
+            Arc::<ScriptedProvider>::clone(&beta),
+            Credentials::None,
+        );
         let session = Session::create(SessionEnv::new(
             Arc::new(SqliteJournal::open_in_memory().expect("journal")),
             Arc::new(MemoryObjectStore::new()),
         ))
         .expect("session");
         let setup = LoopSetup {
-            adapter: alpha.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&alpha),
             credentials: Credentials::None,
             preamble: RequestPreamble::default(),
             tools: Arc::new(ToolRegistry::new()),
@@ -978,9 +999,11 @@ mod tests {
                     .dialect(dialect)
                     .turn(Turn::new().text("done")),
             ));
-            h.agent
-                .providers
-                .register("beta", adapter.clone(), Credentials::None);
+            h.agent.providers.register(
+                "beta",
+                Arc::<ScriptedProvider>::clone(&adapter),
+                Credentials::None,
+            );
             invoke(&mut h.agent).await;
             let request = &adapter.canonical_requests()[0];
             let ttls: Vec<_> = request
@@ -1010,7 +1033,11 @@ mod tests {
         let missing = CredentialResolver::with_env(config, BTreeMap::new(), None);
         assert!(
             providers
-                .register_api_key("anthropic", adapter.clone(), &available)
+                .register_api_key(
+                    "anthropic",
+                    Arc::<ScriptedProvider>::clone(&adapter),
+                    &available
+                )
                 .expect("available")
         );
         assert!(
@@ -1157,7 +1184,7 @@ mod tests {
         let id = ProviderId::from("alpha");
         run.agent.providers.register_resolved(
             id.clone(),
-            run.alpha.clone(),
+            Arc::<ScriptedProvider>::clone(&run.alpha),
             ResolvedKey {
                 key: Secret::new("synthetic-stale-token"),
                 source: KeySource::OAuth(account.clone()),
@@ -1185,9 +1212,11 @@ mod tests {
         ));
         assert_eq!(run.alpha.remaining(), 4);
 
-        run.agent
-            .providers
-            .register(id.clone(), run.alpha.clone(), Credentials::None);
+        run.agent.providers.register(
+            id.clone(),
+            Arc::<ScriptedProvider>::clone(&run.alpha),
+            Credentials::None,
+        );
         assert_eq!(run.agent.providers.oauth_account(&id), None);
         invoke(&mut run.agent).await;
         assert_eq!(run.alpha.requests().len(), 1);

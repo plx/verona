@@ -74,12 +74,12 @@ pub struct Report {
 
 impl Report {
     /// Human and model readable text for the notice or explicit tool response.
+    /// `shown` names the file, the way the host's tools show it to the model.
     #[must_use]
-    pub fn text(&self) -> String {
+    pub fn text(&self, shown: &str) -> String {
         use std::fmt::Write;
         let mut text = format!(
-            "New language-server diagnostics for {}:\n{}",
-            self.path.display(),
+            "New language-server diagnostics for {shown}:\n{}",
             self.messages.join("\n")
         );
         if self.omitted > 0 {

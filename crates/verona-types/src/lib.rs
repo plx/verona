@@ -6,7 +6,8 @@
 //! dependencies that `crates/verona-core/tests/workspace_layout.rs` allows,
 //! so every crate may depend on it. Shared vocabulary that the data-model
 //! spec does not name belongs here; the ids the spec names stay in
-//! `verona_model::id`. See `AGENTS.md` at the repository root.
+//! `verona_model::id`, except [`ProjectId`], which that module re-exports.
+//! See `AGENTS.md` at the repository root.
 //!
 //! Each module's doc comment says what the module owns and any rules of
 //! its own, and the Types table in the root `GLOSSARY.md` names the file
@@ -156,6 +157,9 @@ pub use path::{AbsolutePath, ConfigRoot, NormalizedPath, NotAbsolute};
 
 mod permission;
 pub use permission::{ParsePermissionModeError, PermissionMode};
+
+mod project;
+pub use project::ProjectId;
 
 mod provider;
 pub use provider::{

@@ -195,7 +195,7 @@ struct NoProtocolGroups;
 
 impl ProtocolRules for NoProtocolGroups {
     fn group_complete(&self, _: ProtocolGroupId, _: &[&ContextEntry]) -> bool {
-        unreachable!("the scripted turn calls no tools")
+        panic!("the scripted turn calls no tools")
     }
 }
 
@@ -271,7 +271,8 @@ fn finish_outcome(session: &mut Session, outcome: Outcome) {
 async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     let fixture = Fixture::new();
     let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let objects = Arc::clone(store.objects());
+    let env = SessionEnv::new(Arc::<ProjectStore>::clone(&store), objects);
     let session = Session::create(env.clone()).unwrap();
     let provider = Arc::new(ScriptedProvider::new(
         Script::new().turn(Turn::new().text("Checked.").tokens(2241, 3)),
@@ -279,7 +280,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     let mut agent = AgentLoop::start(
         session,
         LoopSetup {
-            adapter: provider.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&provider),
             credentials: Credentials::None,
             tools: Arc::new(ToolRegistry::new()),
             preamble: RequestPreamble::default(),
@@ -419,7 +420,8 @@ async fn host_literals_that_look_like_scope_records_keep_their_quotes_and_wrappe
 
     let fixture = Fixture::new();
     let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let objects = Arc::clone(store.objects());
+    let env = SessionEnv::new(Arc::<ProjectStore>::clone(&store), objects);
     let mut writer = Session::create(env.clone()).unwrap();
     writer.start_epoch(&RequestPreamble::default()).unwrap();
     writer

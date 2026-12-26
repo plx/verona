@@ -20,12 +20,15 @@ fn a_single_declared_editing_interface_survives_model_selection() {
     let files = Arc::new(FileStateTracker::default());
     let mut tools = ToolRegistry::new();
     tools
-        .register(ToolOrigin::Builtin, Arc::new(EditTool::new(files.clone())))
+        .register(
+            ToolOrigin::Builtin,
+            Arc::new(EditTool::new(Arc::clone(&files))),
+        )
         .unwrap();
     tools
         .register(
             ToolOrigin::Builtin,
-            Arc::new(MultiEditTool::new(files.clone())),
+            Arc::new(MultiEditTool::new(Arc::clone(&files))),
         )
         .unwrap();
     tools
@@ -70,7 +73,10 @@ fn catalog(servers: impl IntoIterator<Item = u8>) -> RequestPreamble {
     let tool = Arc::new(variants::Echo::default());
     for server in servers {
         tools
-            .register(ToolOrigin::mcp(format!("s{server}")), tool.clone())
+            .register(
+                ToolOrigin::mcp(format!("s{server}")),
+                Arc::<variants::Echo>::clone(&tool),
+            )
             .unwrap();
     }
     tools.register(ToolOrigin::Builtin, tool).unwrap();

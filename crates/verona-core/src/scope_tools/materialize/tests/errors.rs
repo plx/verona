@@ -59,7 +59,7 @@ impl ObjectStore for Damaged {
 fn damage(s: &Session, object: ObjectRef, good_reads: usize) -> Session {
     let env = s.env().clone();
     let store = Arc::new(Damaged {
-        inner: env.store.clone(),
+        inner: Arc::clone(&env.store),
         object,
         good_reads: AtomicUsize::new(good_reads),
     });

@@ -367,6 +367,10 @@ async fn reconnect_during_approval() {
         .expect("reattach to waiting writer");
     let handle = subscribed.active.expect("active writer");
     assert_eq!(handle.reader().head().expect("journal head"), head);
+    #[expect(
+        clippy::panic,
+        reason = "another answer fails this test process, which clippy does not see as a test"
+    )]
     let Some(Ok(FeedItem::Approvals(snapshot))) = subscribed.feed.next().await else {
         panic!("reconnected client should receive the already pending question");
     };

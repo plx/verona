@@ -7,7 +7,7 @@ use crate::settings::{
 use crate::{
     Exit,
     args::{ConfigOverride, EndpointParser, OverrideParser},
-    output::{tell, write_json_pretty},
+    output::{shown_after, tell, write_json_pretty},
     settings,
 };
 use anyhow::Result;
@@ -15,7 +15,10 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
-use verona_catalog::{model::Catalog, refresh::CatalogCache};
+use verona_catalog::{
+    model::Catalog,
+    refresh::{self, CatalogCache},
+};
 use verona_config::{
     layer::KeyPath,
     load::Config,
@@ -272,6 +275,10 @@ fn discover(
         write_json_pretty(out, &json!({"profile":server,"models":models}))?;
     } else {
         for model in models {
+            #[expect(
+                clippy::use_debug,
+                reason = "the ID is a server's text, and `Debug` quotes and escapes it"
+            )]
             match (model.context_window, model.suggested_output_limit) {
                 (Some(window), Some(limit)) => writeln!(
                     out,
@@ -304,6 +311,21 @@ fn refresh(
         source,
         if_older_than.map(std::time::Duration::from_secs),
     ))??;
+    let shown = write_refreshed(&loaded, json_output, out);
+    if loaded.source == refresh::Source::Fetched {
+        shown_after("saved the model catalog", "the answer", shown)?;
+    } else {
+        // The saved catalog was fresh, so nothing has changed.
+        shown?;
+    }
+    Ok(Exit::Success)
+}
+
+fn write_refreshed(
+    loaded: &refresh::Loaded,
+    json_output: bool,
+    out: &mut impl Write,
+) -> Result<()> {
     let version = loaded.version()?;
     if json_output {
         write_json_pretty(
@@ -313,7 +335,7 @@ fn refresh(
     } else {
         writeln!(out, "{} models, catalog {version}", loaded.catalog.len())?;
     }
-    Ok(Exit::Success)
+    Ok(())
 }
 
 /// What every view of the catalog in use needs.

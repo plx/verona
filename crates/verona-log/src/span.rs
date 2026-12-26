@@ -166,6 +166,10 @@ impl<F: Future> Future for Scoped<F> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         // Only the destructor removes the future.
+        #[expect(
+            clippy::unreachable,
+            reason = "nothing can poll a value after its destructor has run"
+        )]
         let Some(future) = this.future.as_pin_mut() else {
             unreachable!("polled a dropped span future")
         };

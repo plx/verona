@@ -273,7 +273,7 @@ type SessionCreated = {};          // session.created. The envelope's session_id
                                    // Nothing else: no configuration and no ambient state (3.1).
 
 type SessionProjectAssigned = {    // session.project_assigned (3.7)
-  project_id: string;              // The project's key.
+  project_id: string;              // The project ID. Names the data directory (3.7).
   basis: "origin_url" | "repository_root" | "working_directory" | "declared";
   working_directory?: string;      // Absolute path the session works in.
   source?: SourceRef;              // What the inference read, such as the origin URL.

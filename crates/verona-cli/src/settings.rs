@@ -244,6 +244,40 @@ pub(crate) fn mcp_servers(
     )?)
 }
 
+/// Whether each kind of Claude file can declare MCP servers here.
+pub(crate) struct ClaudeServers {
+    /// The checkout's `.mcp.json`, once the checkout is approved.
+    pub(crate) manifest: bool,
+    /// The user's Claude state file.
+    pub(crate) state: Option<PathBuf>,
+}
+
+/// Inspects the MCP servers of a session and those that await approval, for
+/// `doctor` and `config validate`. Nothing is started.
+pub(crate) fn inspect_mcp_servers(
+    config: &Config,
+    host: &Config,
+    layout: &StorageLayout,
+    cwd: &AbsolutePath,
+) -> Result<(ClaudeServers, verona_mcp::config::Inspection)> {
+    let enabled = claude_execution(config, host)?;
+    let claude = ClaudeServers {
+        // No session reads the `.mcp.json` of a checkout whose settings turn it
+        // off. Before the approval the file does not count, and after it the
+        // switch does.
+        manifest: enabled && instruction_settings(config, host)?.sources.claude,
+        state: harness_homes().claude_state.filter(|_| enabled),
+    };
+    let inspection = verona_mcp::config::Servers::inspect(
+        config,
+        &config_root(cwd)?,
+        layout.config_dir(),
+        claude.manifest,
+        claude.state.as_deref(),
+    )?;
+    Ok((claude, inspection))
+}
+
 pub(crate) fn hooks(
     config: &Config,
     host: &Config,

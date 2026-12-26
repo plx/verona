@@ -119,7 +119,9 @@ async fn two_turns(
             Point::Stop,
             Point::SessionEnd,
         ] {
-            hooks.register(point, "report", handler.clone()).unwrap();
+            hooks
+                .register(point, "report", Arc::clone(&handler))
+                .unwrap();
         }
         hooks
     };
@@ -132,7 +134,7 @@ async fn two_turns(
     ));
     let setup = || {
         let mut setup = setup(&trace, Script::new());
-        setup.adapter = provider.clone();
+        setup.adapter = Arc::<ScriptedProvider>::clone(&provider);
         setup
     };
     let env = SessionEnv::new(
@@ -151,7 +153,10 @@ async fn two_turns(
         let reopened = Session::open(env.clone(), id).unwrap();
         assert_eq!(before.state(), reopened.state());
         agent = AgentLoop::start(reopened, setup()).unwrap();
-        agent.install_hooks(hooks(second.clone())).await.unwrap();
+        agent
+            .install_hooks(hooks(Arc::clone(&second)))
+            .await
+            .unwrap();
     }
     agent.end_session().await.unwrap();
     assert_eq!(*trace.calls.lock().unwrap(), [json!({"label":"original"})]);
@@ -190,8 +195,8 @@ async fn a_failed_observer_changes_neither_the_turn_nor_how_an_old_session_resum
         )
         .unwrap(),
     );
-    let (old, expected) = two_turns(Arc::new(Trace::default()), failing.clone()).await;
-    let (new, requests) = two_turns(failing.clone(), failing).await;
+    let (old, expected) = two_turns(Arc::new(Trace::default()), Arc::clone(&failing)).await;
+    let (new, requests) = two_turns(Arc::clone(&failing), failing).await;
     // The first turn has a hook run at the start, the message, the tool and
     // the stop. The second has the message and the stop, and then the end.
     let (completed, failed) = (OperationState::Completed, OperationState::Failed);

@@ -37,7 +37,7 @@ fn after(state: OperationState, result: Option<ToolResult>) -> Event {
         call,
     } = before()
     else {
-        unreachable!()
+        panic!("`before` gives a `BeforeTool` event")
     };
     Event::AfterTool {
         invocation_id,

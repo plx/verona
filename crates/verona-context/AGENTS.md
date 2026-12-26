@@ -33,7 +33,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Use `verona_types::SpillHandle` and `Blake3Digest`, and `ObjectRef`;
   convert between them with `From`, never by copying bytes. The archive
-  tools' project is a `String` until #784.
+  tools' project is a `ProjectId`.
 - Line numbers are `LineNumber`. Keep the spill JSON: an empty `SpillPage`
   has `None` lines and writes 0, a `ReadWindow` start of 0 reads as line 1,
   and `ElidedLines::Empty` writes a last line one below its first.
