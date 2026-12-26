@@ -194,6 +194,10 @@ struct Payload {
 }
 
 pub(super) fn project(input: &[u8]) -> Result<Vec<u8>> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the tool's input, and capture shows no error at all"
+    )]
     let mut hook: Payload =
         serde_json::from_slice(input).map_err(|_| anyhow!("unsupported hook"))?;
     // Member order can differ between hooks or with serde_json/preserve_order.
