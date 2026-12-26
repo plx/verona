@@ -245,6 +245,10 @@ impl Tool for GlobTool {
         ToolMeta::read_only()
     }
 
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(missing(given))
+    }
+
     #[expect(
         clippy::let_underscore_must_use,
         reason = "fmt::Write for String cannot fail"
@@ -577,6 +581,11 @@ pub(crate) fn environment(ctx: &ToolContext) -> Result<Arc<dyn Environment>, Too
     Ok(Arc::clone(env))
 }
 
+/// What `glob`, `list` and `grep` say about a path with nothing there.
+pub(crate) fn missing(shown: &str) -> String {
+    format!("`{shown}` does not exist.")
+}
+
 /// Resolves the directory a call walks, checking that it is within the
 /// environment's roots and is a directory.
 pub(crate) async fn resolve_dir(
@@ -590,7 +599,7 @@ pub(crate) async fn resolve_dir(
                 err.describe(env.roots())
             ))
         }
-        EnvError::NotFound { .. } => ToolError::failed(format!("`{path}` does not exist.")),
+        EnvError::NotFound { .. } => ToolError::failed(missing(path)),
         EnvError::InvalidPath { reason, .. } => {
             ToolError::invalid_arguments(format!("`path` is invalid: {reason}"))
         }

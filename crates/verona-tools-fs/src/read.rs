@@ -318,6 +318,10 @@ impl Tool for ReadTool {
         ToolMeta::read_only()
     }
 
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(missing(given))
+    }
+
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
         let args: ReadArgs = serde_json::from_value(args)
@@ -842,6 +846,11 @@ fn is_a_directory(shown: &str) -> ToolResult {
     ))
 }
 
+/// What `read` and `view_image` say about a path with nothing there.
+pub(crate) fn missing(shown: &str) -> String {
+    format!("{shown} does not exist.")
+}
+
 /// The result for a missing file, with a suggestion when a sibling has a
 /// similar name. Siblings the model may not see are not suggested.
 #[expect(
@@ -855,7 +864,7 @@ async fn not_found(
     shown: &str,
     path: &Path,
 ) -> ToolResult {
-    let mut message = format!("{shown} does not exist.");
+    let mut message = missing(shown);
     let mut suggestions = Vec::new();
     for sibling in similar_siblings(env, path).await {
         if suggestions.len() == MAX_SUGGESTIONS {

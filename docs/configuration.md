@@ -52,6 +52,17 @@ If a sign-in cannot reach the service, the error ends with the reason, such
 as `connection refused`. A device sign-in that you declined or that expired
 says so. The error leaves out the endpoint's URL and the service's answer.
 
+While a device sign-in waits for you, Verona asks the `--token-url` endpoint
+for the grant. If that endpoint cannot be reached or is busy, Verona says why
+on standard error and asks again until the code expires, because a short
+failure can pass. If the last request before the code expired failed, the
+error gives that reason and does not mention the expiry. If the service sends
+too large a response, the sign-in ends at once. Between two requests, Verona
+never waits less than the service asks for. If the service states no pause, or
+a pause of 0, Verona waits at least 5 seconds. After each request that times
+out, it waits longer than before. When the code expires, the sign-in ends,
+even in the middle of a pause.
+
 Embedded hosts can also authorize a remote MCP server with its approved OAuth issuer and resource. Verona reuses the resource’s native-keychain grant across connections and invokes the host’s browser presenter when the server requests sign-in. [Connecting a remote MCP server with OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth)
 
 ## Inspecting configuration
@@ -121,7 +132,7 @@ effort = "medium"
 effort = "high"
 ```
 
-Select a profile for a command with `-c profile=careful`, or set `VERONA_PROFILE=careful` for the commands in a shell. The flag takes precedence. An unknown profile produces an error. Profile names match exactly. A TOML quoted key lets a name contain a dot. Unselected declarations stay outside effective values and session configuration snapshots.
+Select a profile for a command with `-c profile=careful`, or set `VERONA_PROFILE=careful` for the commands in a shell. The flag takes precedence. An unknown profile produces an error. The error names the profile if the name has only letters, digits, spaces, `-`, `_` and `.`. Any other value can be a table with a missing brace, so the error says where it was set and leaves it out. Profile names match exactly. A TOML quoted key lets a name contain a dot. Unselected declarations stay outside effective values and session configuration snapshots.
 
 ```sh
 verona config explain providers.anthropic.roles.main.effort -c profile=careful

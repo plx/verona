@@ -27,7 +27,8 @@ use verona_provider::event::{ProviderEvent, ResponseAccumulator};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{CanonicalRequest, RequestItem};
 use verona_provider::retry::RetryPolicy;
-use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
+use verona_provider_anthropic::client::{AnthropicClient, ClientError, resolve_credentials};
+use verona_types::error::ErrorChain;
 use verona_types::secret::Secret;
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -149,6 +150,52 @@ impl io::Write for Captured {
     }
 }
 
+/// The password of a proxy. The second form is the one in a header.
+const PROXY_PASSWORD: [&str; 2] = ["fixture-proxy-password", "maXh0dXJlLXByb3h5LXBhc3N3b3Jk"];
+
+/// Sends a request through a proxy with a password, and builds clients with
+/// addresses that cannot be read. Returns every text that this gives.
+async fn proxy_texts() -> String {
+    let build = |address: String| -> Result<AnthropicClient, ClientError> {
+        let config = HttpConfig {
+            proxy: ProxyConfig::Url(address.into()),
+            ..HttpConfig::default()
+        };
+        Ok(AnthropicClient::with_http(HttpClient::new(config)?))
+    };
+    let proxy = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&proxy)
+        .await;
+    let [password, encoded] = PROXY_PASSWORD;
+    let client = build(format!("http://user:{password}@{}", proxy.address()))
+        .expect("a client")
+        .with_base_url("http://verona.invalid")
+        .expect("valid base URL");
+    let request = client
+        .lower(&CanonicalRequest::new(MODEL))
+        .expect("request lowers");
+    let answer = collect(&client, request, Credentials::ApiKey(Secret::new(SECRET))).await;
+    let requests = proxy.received_requests().await.expect("recorded");
+    // The password is really there, so the checks are not vacuous.
+    let login = requests[0].headers["proxy-authorization"].to_str();
+    assert!(login.expect("ASCII").contains(encoded));
+
+    let refused = [
+        format!("user:{password}@127.0.0.1:99999"),
+        format!("user:{password}/@127.0.0.1:1"),
+        format!("http://user:1/{password}@127.0.0.1:1"),
+        format!("http://{password}/@127.0.0.1:1"),
+        format!("socks9://user:{password}@127.0.0.1:1"),
+    ]
+    .map(|address| match build(address) {
+        Ok(client) => format!("{client:?}"),
+        Err(error) => format!("{} {error:?}", ErrorChain::new(&error)),
+    });
+    format!("{client:?}\n{answer:?}\n{}", refused.join("\n"))
+}
+
 #[tokio::test]
 async fn secrets_stay_out_of_debug_output_and_logs() {
     verona_log::install_strict().expect("dedicated test process");
@@ -244,6 +291,22 @@ async fn secrets_stay_out_of_debug_output_and_logs() {
     let logs = captured.text();
     assert!(!logs.contains(SECRET), "a secret reached the logs:\n{logs}");
     check_diagnostics(&logs);
+
+    let shown = proxy_texts().await;
+    let logs = captured.text();
+    // The log has the line of the HTTP client about the proxy.
+    assert!(logs.contains("proxy(http://127.0.0.1:"), "{logs}");
+    for part in PROXY_PASSWORD {
+        assert!(
+            !shown.contains(part),
+            "the proxy's password is in a text:\n{shown}"
+        );
+        assert!(
+            !logs.contains(part),
+            "the proxy's password is in the logs:\n{logs}"
+        );
+    }
+    assert_eq!(shown.matches("cannot read the proxy address").count(), 5);
 }
 
 fn tag(event: &Value) -> &str {

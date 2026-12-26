@@ -64,6 +64,9 @@ to `verona-tools-fs`.
   into each list that applies to it, or it silently loses that check. `read`,
   `view_image`, `glob`, `list` and `grep` declare `ToolMeta::read_only()`, so
   they run without approval and in plan mode. (#765, #766)
+- A tool that reads a path has a `Tool::missing_path_text` and answers with the
+  same text for a missing path. Without it, the refusal of a path below a
+  protected file shows that the file is there.
 - Edits keep bytes nobody edited. They match on a normalized view and splice
   into `Decoded.text` (`src/edit.rs`). Edits and patch updates refuse a
   `lossy` decode, use `LineEndingCounts::dominant` for new line breaks and

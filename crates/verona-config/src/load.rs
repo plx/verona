@@ -678,15 +678,18 @@ impl Loader {
             }
         }
         let flag_profile = flags.take_profile_selector()?;
+        let source = |layer, origin| Some(Source { layer, origin });
         let selected = flag_profile
             .as_deref()
-            .or(self.profile.as_deref())
+            .map(|name| {
+                let text = String::new();
+                (name, source(Layer::Flags, Origin::Flag { text }))
+            })
+            .or_else(|| self.profile.as_deref().map(|name| (name, None)))
             .or_else(|| {
-                self.env
-                    .iter()
-                    .rev()
-                    .find(|(key, _)| key == PROFILE_ENV)
-                    .map(|(_, value)| value.as_str())
+                let (var, name) = self.env.iter().rev().find(|(key, _)| key == PROFILE_ENV)?;
+                let var = var.clone();
+                Some((name, source(Layer::Env, Origin::Env { var })))
             });
         // The environment can itself name a provider's key variable, so
         // read it once for the names and again without those variables.
@@ -742,8 +745,9 @@ impl Config {
     fn from_profile_layers(
         schema: Schema,
         raw: Vec<LayerData>,
-        selected: Option<&str>,
+        selected: Option<(&str, Option<Source>)>,
     ) -> Result<Self, ConfigError> {
+        let (selected, selected_at) = selected.unzip();
         let mut raw = raw;
         raw.sort_by_key(LayerData::layer);
         let mut found = false;
@@ -796,12 +800,7 @@ impl Config {
         if let Some(name) = selected
             && !found
         {
-            return Err(ConfigError::Invalid {
-                key: KeyPath::new(["profiles", name]),
-                at: None,
-                message: "unknown configuration profile".into(),
-                quotes_value: false,
-            });
+            return Err(unknown_profile(name, selected_at.flatten()));
         }
         let config = Self {
             workspace_trusted: false,
@@ -1067,6 +1066,30 @@ impl Config {
             message: message.into(),
             quotes_value: true,
         })
+    }
+}
+
+/// The error for a selected profile that no layer defines. It quotes `name`
+/// only if it looks like one. Other text can be a table that lacks a brace,
+/// with a secret in it, so the error then says where it was set, `at`. A
+/// profile that is defined can have any name.
+fn unknown_profile(name: &str, at: Option<Source>) -> ConfigError {
+    let looks_like_a_name = name
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
+    let (key, at, message) = if looks_like_a_name {
+        let key = KeyPath::new(["profiles", name]);
+        (key, None, "unknown configuration profile")
+    } else {
+        let message = "unknown configuration profile. The value is left out, \
+                       because it can hold more than a name";
+        (KeyPath::new(["profile"]), at, message)
+    };
+    ConfigError::Invalid {
+        key,
+        at,
+        message: message.into(),
+        quotes_value: false,
     }
 }
 

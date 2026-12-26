@@ -133,6 +133,18 @@ pub trait Tool: Send + Sync {
     /// Behavior hints for permissions and scheduling.
     fn meta(&self) -> ToolMeta;
 
+    /// What the model reads from this tool when nothing is at the path that a
+    /// call names. `None` for a tool that has no such text.
+    ///
+    /// The path comes in two spellings: `_given` is the text of the argument,
+    /// and `_displayed` is the path from the workspace root.
+    ///
+    /// The scheduler can refuse a call with this text, so that the model does
+    /// not learn that a file is there. The tool's own answer must be the same.
+    fn missing_path_text(&self, _given: &str, _displayed: &str) -> Option<String> {
+        None
+    }
+
     /// Runs the tool.
     ///
     /// # Errors

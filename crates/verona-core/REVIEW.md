@@ -80,7 +80,8 @@ conversions to the client protocol.
   The record's `denial` keeps the policy's own reason, with the absolute path.
   (`a_refusal_does_not_say_whether_a_hidden_or_protected_file_exists`, #1508)
   A read of a path below a file that the tool may not read, such as `.env/x`,
-  gets the words that the tool has for a missing path (`nothing_there`,
+  gets the words that the registered tool has for a missing path
+  (`Tool::missing_path_text`, asked by `nothing_there` in
   `src/scheduler/patch.rs`). A write still says "Not a directory" there.
   (`a_path_below_a_file_that_may_not_be_read_reads_as_one_with_nothing_there`)
 - Each approval request has an id of its own. `Approvals::answer`

@@ -187,11 +187,16 @@ async fn device_code_prompts_without_disclosing_the_device_secret_and_observes_p
         let client = OAuthClient::new("public-app", &format!("{base}/token")).unwrap();
         let start = std::time::Instant::now();
         client
-            .sign_in_device(&account, &format!("{base}/device"), |url, code| {
-                assert_eq!(url.as_str(), verify);
-                assert_eq!(code, "USER-123");
-                Ok(())
-            })
+            .sign_in_device(
+                &account,
+                &format!("{base}/device"),
+                |url, code| {
+                    assert_eq!(url.as_str(), verify);
+                    assert_eq!(code, "USER-123");
+                    Ok(())
+                },
+                |failure| panic!("{failure:?}"),
+            )
             .unwrap();
         assert!(start.elapsed() >= Duration::from_secs(1));
         assert_eq!(
@@ -497,7 +502,8 @@ async fn a_device_sign_in_that_fails_says_why_without_the_servers_text() {
         let base = server.uri();
         let shown = tokio::task::spawn_blocking(move || {
             let client = OAuthClient::new("app", &format!("{base}/token")).unwrap();
-            let result = client.sign_in_device(&account, &format!("{base}/device"), |_, _| Ok(()));
+            let device = format!("{base}/device");
+            let result = client.sign_in_device(&account, &device, |_, _| Ok(()), |_| ());
             refused(&account, result)
         })
         .await
@@ -528,7 +534,7 @@ async fn a_sign_in_names_an_endpoint_that_fails_before_it_answers() {
         let (device, browser) = tokio::task::spawn_blocking(move || {
             let endpoint = format!("{base}/private");
             let client = OAuthClient::new("app", &endpoint).unwrap();
-            let device = client.sign_in_device(&account, &endpoint, |_, _| Ok(()));
+            let device = client.sign_in_device(&account, &endpoint, |_, _| Ok(()), |_| ());
             let device = refused(&account, device);
             let mut callback = None;
             let browser = client.sign_in_browser(&account, &endpoint, |url| {
@@ -550,6 +556,248 @@ async fn a_sign_in_names_an_endpoint_that_fails_before_it_answers() {
         .unwrap();
         assert_eq!([device.as_str(), browser.as_str()], [reason, reason]);
     }
+}
+
+/// What a device sign-in did while nobody waited in real time.
+#[derive(Debug, PartialEq)]
+struct Waited {
+    /// The error, if no grant was stored.
+    error: Option<String>,
+    /// What the person was told while the sign-in went on.
+    told: Vec<String>,
+    /// The pause after each poll, in seconds.
+    pauses: Vec<u64>,
+}
+
+/// Signs in with a code that lives for `lifetime` seconds and that the service
+/// lets a client poll every `interval` seconds. A pause takes no time, and
+/// moves the clock that the sign-in reads. No pause may go past the end of the
+/// code, which is one millisecond after its lifetime (#1543).
+async fn wait_for_token(token_url: String, lifetime: u64, interval: u64) -> Waited {
+    let server = MockServer::start().await;
+    Mock::given(path("/device"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "device_code": "private-device",
+            "user_code": "USER-123",
+            "verification_uri": format!("{}/verify", server.uri()),
+            "expires_in": lifetime,
+            "interval": interval
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let device_url = HttpEndpoint::new(&format!("{}/device", server.uri())).unwrap();
+    let (_home, _, account) = fixture("device");
+    tokio::task::spawn_blocking(move || {
+        let clock = at(1_000);
+        let account = account.with_clock(Arc::<ManualClock>::clone(&clock));
+        let mut told = Vec::new();
+        let pauses = Mutex::new(Vec::new());
+        let result = OAuthClient::new("app", &token_url)
+            .unwrap()
+            .sign_in_device_with(
+                &account,
+                device_url,
+                |_, _| Ok(()),
+                |failure| {
+                    let debug = format!("{failure:?}");
+                    assert!(!debug.contains("private"), "{debug}");
+                    told.push(ErrorChain::new(failure).to_string());
+                },
+                |pause| {
+                    clock.advance(pause);
+                    let end = Timestamp::from_unix_secs(1_000)
+                        .saturating_add(Duration::from_secs(lifetime))
+                        .saturating_add(Duration::from_millis(1));
+                    assert!(clock.now() <= end, "{pause:?} goes past the end");
+                    pauses.lock().unwrap().push(pause.as_secs());
+                },
+            );
+        let error = match result {
+            Ok(()) => {
+                let token = account.access_token().unwrap().unwrap();
+                assert_eq!(token.expose_secret(), "device-access");
+                None
+            }
+            failed => Some(refused(&account, failed)),
+        };
+        Waited {
+            error,
+            told,
+            pauses: pauses.into_inner().unwrap(),
+        }
+    })
+    .await
+    .unwrap()
+}
+
+/// [`wait_for_token`] with a token endpoint that gives `answers` in turn, and
+/// then repeats the last one.
+async fn wait_for_answers(answers: Vec<ResponseTemplate>, lifetime: u64, interval: u64) -> Waited {
+    let server = MockServer::start().await;
+    let polls = AtomicUsize::new(0);
+    Mock::given(path("/private"))
+        .respond_with(move |_: &Request| {
+            let poll = polls.fetch_add(1, Ordering::SeqCst);
+            answers[poll.min(answers.len() - 1)].clone()
+        })
+        .mount(&server)
+        .await;
+    wait_for_token(format!("{}/private", server.uri()), lifetime, interval).await
+}
+
+fn busy() -> ResponseTemplate {
+    ResponseTemplate::new(503).set_body_string("private")
+}
+
+fn pending() -> ResponseTemplate {
+    ResponseTemplate::new(400).set_body_json(json!({"error": "authorization_pending"}))
+}
+
+fn slow_down() -> ResponseTemplate {
+    ResponseTemplate::new(400).set_body_json(json!({"error": "slow_down"}))
+}
+
+fn token() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"access_token": "device-access", "token_type": "bearer"}))
+}
+
+/// It said only "OAuth sign-in timed out", and nothing before that (#1496).
+#[tokio::test]
+async fn a_device_sign_in_tells_who_waits_that_the_token_endpoint_is_unreachable() {
+    let reason = "the request to the OAuth endpoint failed: connection refused";
+    let waited = wait_for_token(format!("{}/private?private", closed_port()), 40, 5).await;
+    assert_eq!(
+        waited,
+        Waited {
+            error: Some(reason.to_owned()),
+            told: vec![reason.to_owned()],
+            pauses: vec![10, 10, 10, 10, 0],
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_device_sign_in_outlives_failed_polls_and_ends_with_the_last_result() {
+    let large = || ResponseTemplate::new(200).set_body_string("private ".repeat(150_000));
+    let unavailable = "the OAuth service is temporarily unavailable";
+    let too_large = "the request to the OAuth endpoint failed: the response is too large";
+    for (answers, error, told, pauses) in [
+        // A failure that passes, twice.
+        (
+            vec![busy(), busy(), pending(), busy(), token()],
+            None,
+            vec![unavailable; 2],
+            vec![10; 4],
+        ),
+        // The code expires while the endpoint answers.
+        (
+            vec![busy(), pending()],
+            Some("OAuth sign-in timed out"),
+            vec![unavailable],
+            vec![10, 10, 10, 10, 0],
+        ),
+        // The code expires while the endpoint fails.
+        (
+            vec![pending(), busy()],
+            Some(unavailable),
+            vec![unavailable],
+            vec![5, 10, 10, 10, 5],
+        ),
+        // A failure that cannot pass.
+        (vec![large()], Some(too_large), vec![], vec![]),
+        (
+            vec![busy(), large()],
+            Some(too_large),
+            vec![unavailable],
+            vec![10],
+        ),
+    ] {
+        let waited = wait_for_answers(answers, 40, 5).await;
+        assert_eq!(
+            waited,
+            Waited {
+                error: error.map(str::to_owned),
+                told: told.into_iter().map(str::to_owned).collect(),
+                pauses,
+            }
+        );
+    }
+}
+
+/// One failed poll cut the pause to 10 s, and an interval of 0 gave none (#1514).
+#[tokio::test]
+async fn a_device_sign_in_never_polls_sooner_than_the_service_allows() {
+    for (interval, answers, pauses) in [
+        // A long interval, then raised.
+        (
+            30,
+            vec![busy(), pending(), slow_down(), busy(), token()],
+            vec![30, 30, 35, 35],
+        ),
+        // `slow_down` raises the pause past the limit of `oauth2`.
+        (
+            5,
+            vec![
+                slow_down(),
+                slow_down(),
+                slow_down(),
+                busy(),
+                pending(),
+                slow_down(),
+                token(),
+            ],
+            vec![10, 15, 20, 20, 20, 25],
+        ),
+        // `slow_down` raises a pause that a failure had raised already.
+        (
+            5,
+            vec![busy(), slow_down(), busy(), token()],
+            vec![10, 15, 15],
+        ),
+        // No interval to speak of.
+        (
+            0,
+            vec![pending(), busy(), busy(), slow_down(), token()],
+            vec![5, 5, 5, 10],
+        ),
+        // A short interval is still the service's choice.
+        (1, vec![pending(), busy(), token()], vec![1, 2]),
+    ] {
+        let waited = wait_for_answers(answers, 600, interval).await;
+        assert_eq!((waited.error, waited.pauses), (None, pauses), "{interval}");
+    }
+}
+
+/// The whole pause was slept, however long, before the sign-in said that the
+/// code had expired. A `slow_down` answer to the largest one panicked (#1543).
+#[tokio::test]
+async fn a_device_sign_in_ends_with_its_code_whatever_pause_the_service_asks_for() {
+    let expired = Some("OAuth sign-in timed out".to_owned());
+    let refused = Some("the OAuth token exchange failed".to_owned());
+    for (lifetime, interval, answer, error, pauses) in [
+        // The first pause is longer than the code lives.
+        (40, 1_000_000, pending(), expired.clone(), vec![40]),
+        (40, 1_000_000, slow_down(), expired.clone(), vec![40]),
+        // A later one goes past the end.
+        (40, 15, pending(), expired.clone(), vec![15, 15, 10]),
+        (40, 15, slow_down(), expired.clone(), vec![20, 20]),
+        (0, 5, pending(), expired, vec![0]),
+        // The numbers that `oauth2` cannot count with.
+        (40, u64::MAX, slow_down(), refused.clone(), vec![]),
+        (u64::MAX, u64::MAX, slow_down(), refused, vec![]),
+    ] {
+        let waited = wait_for_answers(vec![answer], lifetime, interval).await;
+        assert_eq!(
+            (waited.error, waited.pauses),
+            (error, pauses),
+            "{lifetime} {interval}"
+        );
+    }
+    // A code that lives for longer than a clock can count still gives a grant.
+    let waited = wait_for_answers(vec![pending(), token()], u64::MAX, 5).await;
+    assert_eq!((waited.error, waited.pauses), (None, vec![5]));
 }
 
 #[test]
