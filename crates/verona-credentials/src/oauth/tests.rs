@@ -571,7 +571,8 @@ struct Waited {
 
 /// Signs in with a code that lives for `lifetime` seconds and that the service
 /// lets a client poll every `interval` seconds. A pause takes no time, and
-/// moves the clock that the sign-in reads.
+/// moves the clock that the sign-in reads. No pause may go past the end of the
+/// code, which is one millisecond after its lifetime (#1543).
 async fn wait_for_token(token_url: String, lifetime: u64, interval: u64) -> Waited {
     let server = MockServer::start().await;
     Mock::given(path("/device"))
@@ -605,6 +606,10 @@ async fn wait_for_token(token_url: String, lifetime: u64, interval: u64) -> Wait
                 },
                 |pause| {
                     clock.advance(pause);
+                    let end = Timestamp::from_unix_secs(1_000)
+                        .saturating_add(Duration::from_secs(lifetime))
+                        .saturating_add(Duration::from_millis(1));
+                    assert!(clock.now() <= end, "{pause:?} goes past the end");
                     pauses.lock().unwrap().push(pause.as_secs());
                 },
             );
@@ -668,7 +673,7 @@ async fn a_device_sign_in_tells_who_waits_that_the_token_endpoint_is_unreachable
         Waited {
             error: Some(reason.to_owned()),
             told: vec![reason.to_owned()],
-            pauses: vec![10; 5],
+            pauses: vec![10, 10, 10, 10, 0],
         }
     );
 }
@@ -691,14 +696,14 @@ async fn a_device_sign_in_outlives_failed_polls_and_ends_with_the_last_result() 
             vec![busy(), pending()],
             Some("OAuth sign-in timed out"),
             vec![unavailable],
-            vec![10; 5],
+            vec![10, 10, 10, 10, 0],
         ),
         // The code expires while the endpoint fails.
         (
             vec![pending(), busy()],
             Some(unavailable),
             vec![unavailable],
-            vec![5, 10, 10, 10, 10],
+            vec![5, 10, 10, 10, 5],
         ),
         // A failure that cannot pass.
         (vec![large()], Some(too_large), vec![], vec![]),
@@ -763,6 +768,36 @@ async fn a_device_sign_in_never_polls_sooner_than_the_service_allows() {
         let waited = wait_for_answers(answers, 600, interval).await;
         assert_eq!((waited.error, waited.pauses), (None, pauses), "{interval}");
     }
+}
+
+/// The whole pause was slept, however long, before the sign-in said that the
+/// code had expired. A `slow_down` answer to the largest one panicked (#1543).
+#[tokio::test]
+async fn a_device_sign_in_ends_with_its_code_whatever_pause_the_service_asks_for() {
+    let expired = Some("OAuth sign-in timed out".to_owned());
+    let refused = Some("the OAuth token exchange failed".to_owned());
+    for (lifetime, interval, answer, error, pauses) in [
+        // The first pause is longer than the code lives.
+        (40, 1_000_000, pending(), expired.clone(), vec![40]),
+        (40, 1_000_000, slow_down(), expired.clone(), vec![40]),
+        // A later one goes past the end.
+        (40, 15, pending(), expired.clone(), vec![15, 15, 10]),
+        (40, 15, slow_down(), expired.clone(), vec![20, 20]),
+        (0, 5, pending(), expired, vec![0]),
+        // The numbers that `oauth2` cannot count with.
+        (40, u64::MAX, slow_down(), refused.clone(), vec![]),
+        (u64::MAX, u64::MAX, slow_down(), refused, vec![]),
+    ] {
+        let waited = wait_for_answers(vec![answer], lifetime, interval).await;
+        assert_eq!(
+            (waited.error, waited.pauses),
+            (error, pauses),
+            "{lifetime} {interval}"
+        );
+    }
+    // A code that lives for longer than a clock can count still gives a grant.
+    let waited = wait_for_answers(vec![pending(), token()], u64::MAX, 5).await;
+    assert_eq!((waited.error, waited.pauses), (None, vec![5]));
 }
 
 #[test]
