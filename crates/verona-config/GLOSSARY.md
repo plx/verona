@@ -7,7 +7,9 @@ Shared terms and the Types table are in the
 
 - **Package inventory** holds the exact files read at registration, under
   logical package names. `PackageInventory` (`crates/verona-config/src/packages.rs`)
-  keeps the original directory separately for provenance.
+  keeps the original directory separately for provenance. Each root's
+  `PackageProvenance` records the selected boundary, candidates and policy.
+  Restoration checks the same manifest rules against stored bytes.
 - **Resource binding** gives a native alias one public target of the
   requested kind. `ResourceBindings` (`crates/verona-config/src/resources.rs`)
   extends the selected parent's aliases with fresh names. Only references

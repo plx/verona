@@ -15,9 +15,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Rules
 
-- Commit journal changes only through `Session::commit`. Return
-  `SessionError::HeadMoved`; never retry it. Journal a frozen request
-  before sending it.
+- Journal only via `Session::commit`. Return `SessionError::HeadMoved`
+  without retry. Journal a frozen request before sending it.
 - Take a command's `Place` (`crates/verona-core/src/api/engine/order.rs`)
   before any await. Let answers and interrupts pass waiting commands.
 - Choose a request's edit tools and search only in `select_tools`.
@@ -25,30 +24,29 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `std::sync::Mutex` guards. Use `SessionReader::offload` in async code.
 - Check project definitions with `SchedulerConfig::discovery_gate`, also in
   `PackagePlan` (`crates/verona-core/src/prepare/packages.rs`).
-- Take the times and ids the journal records from `SessionEnv`. Today
+- Take journal times and ids from `SessionEnv`. Today
   `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).
-- Choose behavior by declarations such as
-  `ProviderAdapter::dialect`, never by adapter id. Take a recorded
-  invocation's dialect from `recorded_dialect`.
+- Use `ProviderAdapter::dialect` for live requests and `recorded_dialect`
+  for past ones. Never infer behavior from adapter ids.
 - Recognize a tool by its registered instance or metadata, never by name
   alone. Today `tool_info`, `changed_file` and
   `AgentLoop::observe_local_file` match `BuiltinTool` names (#766).
-- Pass every `ToolResult` through `redact::result` before the journal or
-  the spill store sees it.
-- Decide whether a run completed in one place: `StopReason::ends_turn`.
+- Apply `redact::result` to every `ToolResult` before journaling or spilling.
+- Use only `StopReason::ends_turn` for completion.
 - Log edit, capture, compare, hook, login and symbol-query failure kinds,
   without paths or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
-- Read a frozen object with `controls::read_object` and return its error.
+- Read frozen objects with `controls::read_object` or `read_stored_object`.
+  Return errors. Load packages from the generating invocation via
+  `FrozenPackages::for_invocation`.
 
 ## Types
 
 - Use `hook_actor` and `actor_handler` (`crates/verona-core/src/hooks.rs`)
   for `verona_hooks::HandlerName`. Other external actors keep arbitrary names.
 - `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
-  An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
-  ids (`SessionEnv::for_project`).
+  Share the `ProjectStore` clock and ids via `SessionEnv::for_project`.
 - Use `verona_protocol::command::ClientCommandId` and give each approval its own
   `verona_model::id::ApprovalId`, never from text.
 - Use `BilledTokens` and `Millis` in `Quota`.

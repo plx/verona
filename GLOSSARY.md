@@ -1180,6 +1180,9 @@ by line, so every row keeps this format:
 | Declared resource kind | `ResourceKind` | `crates/verona-types/src/resource.rs` |  | `tool`, `manual`, `command`, `schema` or `view` |  |
 | Alias in a resource namespace | `ResourceAlias` | `crates/verona-config/src/resources.rs` |  | kind and name |  |
 | Package-relative filename | `PackageFile` | `crates/verona-config/src/packages.rs` |  | plain slash-separated components, such as `sections/windows.md` |  |
+| Native source decision | `PackageProvenance` | `crates/verona-config/src/packages.rs` |  | boundary, origin and candidate selection |  |
+| Selected native tool implementation | `PackageImplementation` | `crates/verona-core/src/prepare/packages/snapshot.rs` |  | built-in build or selected executable and runtime |  |
+| Package registration pinned for an invocation | `FrozenPackages` | `crates/verona-core/src/prepare/packages/snapshot.rs` |  | package index in the epoch preamble and referenced objects |  |
 | Captured package declarations and files | `PackageInventory` | `crates/verona-config/src/packages.rs` |  | in memory only |  |
 | Native resource lookup in one scope | `ResourceBindings` | `crates/verona-config/src/resources.rs` |  | in memory only |  |
 | Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |

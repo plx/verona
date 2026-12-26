@@ -184,6 +184,10 @@ pub struct RequestPreamble {
     /// only the corresponding metadata block in the base preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) skill_catalog_ref: Option<ObjectRef>,
+    /// Immutable host package index for this epoch. Its objects never
+    /// become provider content simply by being registered (#1580).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) package_index_ref: Option<ObjectRef>,
     /// Snapshotted outside the provider-visible base preamble (#246).
     #[serde(default, skip_serializing_if = "DeferredTools::is_empty")]
     deferred_tools: DeferredTools,
@@ -217,6 +221,7 @@ impl From<Preamble> for RequestPreamble {
             editing: None,
             web_search: None,
             skill_catalog_ref: None,
+            package_index_ref: None,
             deferred_tools: DeferredTools::default(),
             mcp_descriptions: BTreeMap::new(),
             label_tool_results: true,
@@ -300,6 +305,7 @@ impl RequestPreamble {
             editing,
             web_search: None,
             skill_catalog_ref: None,
+            package_index_ref: None,
             deferred_tools,
             mcp_descriptions,
             label_tool_results: true,

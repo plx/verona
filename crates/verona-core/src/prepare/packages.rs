@@ -3,6 +3,13 @@
 //! Only the embedding host enables a source. The project selection is
 //! relative to its config root and always uses the scheduler's read policy.
 
+mod graph;
+mod snapshot;
+
+use graph::Graph;
+pub use graph::GraphError;
+pub use snapshot::{FreezeError, FrozenPackages, PackageImplementation};
+
 use verona_config::{
     packages::{Candidates, PackageError, PackageFile, PackageInventory, PackageSource},
     resources::{BindingError, ResourceAlias, ResourceBindings},
@@ -18,6 +25,9 @@ use crate::scheduler::{InstructionError, SchedulerConfig};
 /// The host could not prepare the requested set of packages.
 #[derive(Debug, thiserror::Error)]
 pub enum RegistrationError {
+    /// Declared dependencies did not form a valid graph.
+    #[error(transparent)]
+    Graph(#[from] GraphError),
     /// The project read policy could not be prepared.
     #[error("cannot check project package visibility")]
     Policy(#[from] InstructionError),
@@ -76,9 +86,11 @@ impl PackagePlan {
         let bindings = inventory
             .bindings(self.protected.iter().cloned())?
             .with_aliases(self.aliases.iter().cloned())?;
+        let graph = Graph::resolve(&inventory, &bindings)?;
         Ok(PreparedPackages {
             inventory,
             bindings,
+            graph,
         })
     }
 }
@@ -88,6 +100,7 @@ impl PackagePlan {
 pub struct PreparedPackages {
     inventory: PackageInventory,
     bindings: ResourceBindings,
+    graph: Graph,
 }
 
 impl PreparedPackages {

@@ -2,6 +2,7 @@
 
 #![cfg(unix)]
 use super::*;
+use crate::canonical::CanonicalPath;
 use std::path::{Path, PathBuf};
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
