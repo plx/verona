@@ -5,6 +5,11 @@ Shared terms and the Types table are in the
 
 ## Terms
 
+- **Resource binding** gives a native alias one public target of the
+  requested kind. `ResourceBindings` (`crates/verona-config/src/resources.rs`)
+  extends the selected parent's aliases with fresh names. Only references
+  from a declaration in the same package can reach its private exports.
+
 - **Layer**: one source of configuration, `Layer`
   (`crates/verona-config/src/layer.rs`), lowest precedence first: `default`,
   `user`, `project`, `personal`, `local`, `env` and `flags`. The personal

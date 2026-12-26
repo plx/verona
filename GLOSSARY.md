@@ -220,6 +220,15 @@ The spec defines these. Their ids are in `verona_model::id`.
   user turn, a model invocation, a tool loop, a scope attempt and a context
   revision are different things. Name the one you mean.
 
+### Native resources
+
+An absolute **resource label** such as `@builtin//read:tool` identifies a
+named target in a package under a logical root. A **resource reference**
+may omit the root or both the root and package. Expand it in the declaring
+package before comparing identities. The declaration gives the target its
+kind. A **resource alias** such as `read` selects a public label in one
+kind's namespace. Command syntax and tool modes stay outside the label.
+
 ### Tool names
 
 - **Tool name**: the name a tool gives itself, `Tool::name`
@@ -1157,6 +1166,15 @@ by line, so every row keeps this format:
 | Credential header scheme | `CredentialHeader` | `crates/verona-provider/src/http.rs` |  |  |  |
 | Name a stored credential or OAuth grant is filed under | `CredentialName` | `crates/verona-credentials/src/keychain.rs` |  | 1 to 120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit, such as `openai` |  |
 | Hook handler name | `HandlerName` | `crates/verona-hooks/src/handler.rs` |  | any nonblank string, preserved exactly and unique per hook point |  |
+| Logical resource root | `ResourceRoot` | `crates/verona-types/src/resource.rs` |  | a name such as `builtin` |  |
+| Logical package path | `PackagePath` | `crates/verona-types/src/resource.rs` |  | slash-separated names |  |
+| Package under a named root | `ResourcePackage` | `crates/verona-types/src/resource.rs` |  | `@root//package` |  |
+| Native target or alias name | `ResourceName` | `crates/verona-types/src/resource.rs` |  | `[a-z][a-z0-9_-]*` |  |
+| Absolute resource label | `ResourceLabel` | `crates/verona-types/src/resource.rs` |  | `@root//package:name` |  |
+| Declared resource reference | `ResourceRef` | `crates/verona-types/src/resource.rs` |  | absolute label, `//package:name` or `:name` |  |
+| Declared resource kind | `ResourceKind` | `crates/verona-types/src/resource.rs` |  | `tool`, `manual`, `command`, `schema` or `view` |  |
+| Alias in a resource namespace | `ResourceAlias` | `crates/verona-config/src/resources.rs` |  | kind and name |  |
+| Native resource lookup in one scope | `ResourceBindings` | `crates/verona-config/src/resources.rs` |  | in memory only |  |
 | Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |
 | Slash command name, without the leading slash | `CommandName` | `crates/verona-commands/src/command.rs` |  | not empty, with no `/`, `\`, whitespace or control characters, such as `review` or `maintenance:describe` |  |
 | Name that selects a child agent profile | `AgentName` | `crates/verona-commands/src/agent.rs` |  | not empty, with no `/`, `\`, whitespace or control characters, such as `auditor` |  |

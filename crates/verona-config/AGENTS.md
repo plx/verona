@@ -4,16 +4,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns layered configuration, section schemas, ignore lists and patterns,
-  storage roots, project identity, the home directory and `EnvSnapshot`
-  (`src/env_snapshot.rs`), the variables Verona interprets. Other readers:
-  `verona-credentials` (secrets), `verona-telemetry` (logging), and
-  code that passes named variables to a child with a cleared environment.
-  `verona-instructions` takes its values from its caller.
+- Own layered settings, sections, ignore lists and patterns, storage roots,
+  project identity, home and `EnvSnapshot` (`src/env_snapshot.rs`). Only
+  credentials, telemetry and callers passing named variables to a cleared
+  child also read the environment. Pass values to `verona-instructions`.
 - Wrap a locked `File` in `FileLock` (`crates/verona-config/src/lock.rs`) at
   once.
 - Keep discovered files inside a directory with `PathBoundary`
   (`crates/verona-config/src/boundary.rs`).
+- Resolve native exports and aliases with `ResourceBindings`
+  (`crates/verona-config/src/resources.rs`).
 - `verona-store` owns the names inside a project directory
   (`crates/verona-store/src/layout.rs`); name none of them here.
 
@@ -36,10 +36,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   directory with `resolve` and the working directory.
 - `project_key`, `ProjectSource::project_id` and their hash contexts name
   every user's directories. Keep the ids and keys that tests pin.
-- Keep a variable that a host layer names in `credentials.<provider>.env`
-  out of the environment layer (`provider_key_vars`). Ignore that list in
-  project and checkout-local files, or a repository could switch off a
-  user's setting.
+- Exclude host `credentials.<provider>.env` names from the environment layer
+  (`provider_key_vars`). Ignore project and checkout-local lists so a
+  repository cannot disable user settings.
 - Keep each provider override as a parsed `HttpEndpoint<ApiRoot>` or its
   error. Apply the caller's policy with `EnvSnapshot::base_url` and discard
   rejected values.
