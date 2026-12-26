@@ -1101,6 +1101,9 @@ by line, so every row keeps this format:
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |
 | Qualified tool name, as the model calls it | `String` | `crates/verona-tools/src/registry.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` | #767 |
 | Tool definition the registry snapshots at registration | `ToolDefinition` | `crates/verona-tools/src/tool.rs` |  |  |  |
+| Bound native structural contract | `NativeSchema` | `crates/verona-tools/src/validate/native.rs` |  | in memory only |  |
+| Native value being checked | `SchemaBoundary` | `crates/verona-tools/src/validate/native.rs` |  | arguments, parameters, context, success or outcome |  |
+| Native schema registration input | `SchemaSource` | `crates/verona-core/src/prepare/schemas.rs` |  | inline document, captured file or typed reference |  |
 | Tool declared in a canonical request | `ToolDefinition` | `crates/verona-provider/src/request.rs` |  |  |  |
 | Model-facing content block of a tool result | `ToolContent` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `type`, such as `text`; the protocol form is tagged by `kind` |  |
 | One file's change as a unified diff, shown to the client | `FileDiff` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |

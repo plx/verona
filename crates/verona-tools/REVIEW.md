@@ -46,3 +46,8 @@ to `verona-tools`.
   A failed check refuses the call. If the schema cannot compile, the
   scheduler records the skip and the tool still has to check its inputs.
   Scope tools check their own proposals.
+- For native contracts, require a successful `SchemaCache::native` binding
+  and use `NativeSchema::validate`. Run the shared corpus in
+  `tests/native.rs` across boundaries. Check that literal values and
+  unexpected keys cannot reach diagnostics, including through error sources,
+  and that reference expansion is bounded before copying.

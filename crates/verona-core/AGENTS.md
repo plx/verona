@@ -4,13 +4,13 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
-- Own `Engine` in `crates/verona-core/src/api/engine.rs`, the session
-  writer, loop, scheduler, scope tools, recovery and wire conversions.
+- Own `Engine` (`crates/verona-core/src/api/engine.rs`), the session writer,
+  loop, scheduler, scope tools, recovery and wire conversions.
 - Update root `AGENTS.md` with any rule change in
   `crates/verona-core/tests/workspace_layout.rs` or
   `crates/verona-core/tests/conventions/`.
-- Does not own the qualified tool name grammar (`ToolOrigin`,
-  `crates/verona-tools/src/registry.rs`): never spell `mcp__` by hand.
+- Use `ToolOrigin` (`crates/verona-tools/src/registry.rs`) for qualified
+  tool names. Never spell `mcp__` by hand.
   Today `crates/verona-core/src/prepare.rs` does (#767).
 
 ## Rules
@@ -18,12 +18,13 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Journal only via `Session::commit`. Return `SessionError::HeadMoved`
   without retry. Journal a frozen request before sending it.
 - Take a command's `Place` (`crates/verona-core/src/api/engine/order.rs`)
-  before any await. Let answers and interrupts pass waiting commands.
+  before awaiting. Let answers and interrupts pass waiting commands.
 - Choose a request's edit tools and search only in `select_tools`.
 - Keep store calls, file locks, replay and processes off workers and outside
   `std::sync::Mutex` guards. Use `SessionReader::offload` in async code.
 - Check project definitions with `SchedulerConfig::discovery_gate`, also in
   `PackagePlan` (`crates/verona-core/src/prepare/packages.rs`).
+- Bind native schemas with `PreparedPackages::bind_schema`.
 - Take journal times and ids from `SessionEnv`. Today
   `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).
