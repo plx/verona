@@ -311,10 +311,10 @@ empty upper-case variable still hides the lower-case one. On macOS, the proxies
 in the system settings apply to `http` and `https` if the variable is unset.
 
 If one of the first three variables holds something else, such as
-`socks9://proxy.example` or `http://[bad`, Verona does not connect past the
-proxy. Every request from a client that uses these variables fails before
-anything is sent. The error names the variable. It leaves out the value, which
-can hold a password:
+`socks9://proxy.example`, `http://[bad` or a password with a plain `@`, Verona
+does not connect past the proxy. Every request from a client that uses these
+variables fails before anything is sent. The error names the variable. It
+leaves out the value, which can hold a password:
 
 ```text
 verona run: invalid request: cannot read a proxy address in `HTTPS_PROXY`; correct the value or unset the variable

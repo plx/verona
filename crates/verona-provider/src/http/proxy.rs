@@ -12,9 +12,10 @@
 //! [`ProxyConfig::check`] before anything is sent.
 //!
 //! [`ProxyConfig::check`] asks the same `Matcher` whether it can read a value,
-//! so the two cannot disagree about one. Only the order of the names is
-//! repeated here. `tests/proxy_variables.rs` checks it against the way that
-//! real requests take.
+//! so it accepts none that the `Matcher` drops. It also refuses a value whose
+//! user name or password the `Matcher` cuts in the wrong place (#1504). Only
+//! the order of the names is repeated here. `tests/proxy_variables.rs` checks
+//! it against the way that real requests take.
 
 use std::env::VarError;
 use std::error::Error;
@@ -64,7 +65,8 @@ impl ProxyConfig {
     /// # Errors
     ///
     /// Returns [`ProxyVariableError`] if `reqwest` would ignore a variable
-    /// because it cannot read the value.
+    /// because it cannot read the value, or would take a part of a user name
+    /// or password for the proxy's address.
     #[expect(
         clippy::disallowed_methods,
         reason = "reqwest reads these variables itself, so no caller can pass in what it finds"
@@ -120,9 +122,9 @@ fn check(
 
 /// Whether the matcher gets the proxy that `value` names.
 ///
-/// A password must have `@`, `/`, `?` and `#` percent-encoded. If one stands
-/// there as it is, the matcher takes a part of the password into the proxy's
-/// address (#1504). Then `reqwest` would write that part to the log, and
+/// A user name and a password must have `@`, `/`, `?` and `#` percent-encoded.
+/// If one stands there as it is, the matcher takes a part of them into the
+/// proxy's address (#1504). Then `reqwest` would write that part to the log, and
 /// could look for it as a host. So the address that the matcher found must be
 /// the whole one after the last `@`.
 fn is_readable(value: &str) -> bool {

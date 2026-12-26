@@ -12,12 +12,12 @@
 )]
 
 use std::env;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use http::{HeaderMap, Method};
 use tokio::io::AsyncReadExt;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
@@ -174,14 +174,15 @@ async fn a_request_goes_nowhere_if_the_proxy_does_not_take_it() {
     let start = async |login| SocksProxy::start(*server.address(), login).await.unwrap();
     let mut other_login = start(Some((USER, "another"))).await;
     let mut no_login = start(None).await;
-    let closed: SocketAddr = {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        listener.local_addr().unwrap()
-    };
+    // It is bound for the whole test and never listens, so it refuses each
+    // connection and no other server can get its port.
+    let closed = TcpSocket::new_v4().unwrap();
+    closed.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let closed = (closed.local_addr().unwrap(), closed);
     for (address, failure) in [
         (other_login.address(), "credentials not accepted"),
         (no_login.address(), "SOCKS error: "),
-        (closed, "failed to create underlying connection"),
+        (closed.0, "failed to create underlying connection"),
     ] {
         let value = format!("socks5h://{LOGIN}@{address}");
         // The client could reach the server without the proxy.
@@ -209,6 +210,8 @@ async fn an_https_request_is_encrypted_for_the_server_behind_the_proxy() {
         while !bytes.ends_with(b"\r\n\r\n") && !holds(&bytes, UNKNOWN) {
             assert_ne!(client.read_buf(&mut bytes).await.unwrap(), 0);
         }
+        // Ended here, or the client would wait for its connect timeout.
+        drop(client);
         // The WebSocket client's connection.
         drop(server.accept().await.expect("a connection"));
         bytes

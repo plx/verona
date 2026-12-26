@@ -183,7 +183,8 @@ fn a_proxy_address_that_cannot_be_read_is_a_failed_check_without_the_value() {
             "message": "Verona sends no request through a client that uses a proxy: cannot read \
                 a proxy address in `HTTPS_PROXY`; correct the value or unset the variable.",
             "fix": "Use an address such as http://proxy.example:3128, or unset the variable to \
-                connect directly.",
+                connect directly. In a user name or password, percent-encode characters such as \
+                @ and /.",
         })]
     );
     let output = doctor(bad).output().expect("run text doctor");

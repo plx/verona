@@ -162,7 +162,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
         report.failed(
             "proxy",
             format!("Verona sends no request through a client that uses a proxy: {error}."),
-            "Use an address such as http://proxy.example:3128, or unset the variable to connect directly.",
+            "Use an address such as http://proxy.example:3128, or unset the variable to connect directly. In a user name or password, percent-encode characters such as @ and /.",
         );
     }
     let layout = match StorageLayout::from_env() {
