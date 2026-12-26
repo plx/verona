@@ -132,7 +132,7 @@ effort = "medium"
 effort = "high"
 ```
 
-Select a profile for a command with `-c profile=careful`, or set `VERONA_PROFILE=careful` for the commands in a shell. The flag takes precedence. An unknown profile produces an error. Profile names match exactly. A TOML quoted key lets a name contain a dot. Unselected declarations stay outside effective values and session configuration snapshots.
+Select a profile for a command with `-c profile=careful`, or set `VERONA_PROFILE=careful` for the commands in a shell. The flag takes precedence. An unknown profile produces an error. The error names the profile if the name has only letters, digits, spaces, `-`, `_` and `.`. Any other value can be a table with a missing brace, so the error says where it was set and leaves it out. Profile names match exactly. A TOML quoted key lets a name contain a dot. Unselected declarations stay outside effective values and session configuration snapshots.
 
 ```sh
 verona config explain providers.anthropic.roles.main.effort -c profile=careful

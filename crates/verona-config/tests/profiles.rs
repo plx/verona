@@ -145,6 +145,76 @@ fn an_invalid_profile_is_reported_without_the_override_value() {
     }
 }
 
+/// A table that lacks a brace is a string, and so a profile's name.
+#[test]
+fn an_unknown_profile_is_named_only_if_the_text_looks_like_a_name() {
+    let env = |value: &str| Loader::new().env([("VERONA_PROFILE", value)]);
+    let flag = |value: &str| Loader::new().flag(format!("profile={value}"));
+    let host = |value: &str| Loader::new().profile(value);
+    for (name, shown) in [
+        ("fats", "fats"),
+        ("fast-2_b", "fast-2_b"),
+        ("fast.v1", "'fast.v1'"),
+        ("my fats", "'my fats'"),
+        ("büro", "'büro'"),
+    ] {
+        for loader in [flag(name), env(name), host(name)] {
+            let error = loader.load().unwrap_err();
+            let expected = format!("key `profiles.{shown}`: unknown configuration profile");
+            assert_eq!(error.to_string().replace('"', "'"), expected);
+            assert_eq!(error.without_paths(), error.to_string());
+        }
+    }
+    let message = "key `profile`: unknown configuration profile. The value is left out, \
+                   because it can hold more than a name";
+    for value in [
+        "{mcp={servers={x={env={T='sentinel'}}}}",
+        "mcp={servers={x={env={T='sentinel'}}}}",
+        " {T='sentinel'",
+        "[{T='sentinel'}",
+        "T='sentinel'}",
+        "T: sentinel",
+        "work\nsentinel",
+        "https://sentinel@example.invalid",
+        "/home/sentinel",
+    ] {
+        for (loader, source) in [
+            (flag(value), "command-line overrides (flags layer): "),
+            (
+                env(value),
+                "environment variable VERONA_PROFILE (env layer): ",
+            ),
+            (host(value), ""),
+        ] {
+            let error = loader.load().unwrap_err();
+            assert_eq!(error.to_string(), format!("{source}{message}"));
+            assert_eq!(error.without_paths(), error.to_string());
+            assert!(!format!("{error:?}").contains("sentinel"), "{error:?}");
+        }
+    }
+}
+
+/// The rule for an error is no rule for a name.
+#[test]
+fn a_defined_profile_can_have_any_name() {
+    let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
+    let user = tmp.path().join("user.toml");
+    for name in ["team/eu: a=b", "{x", "[x]", "a@b", "a\nb", "it's"] {
+        let quoted = KeyPath::new([name]).to_string();
+        write(&user, &format!("[profiles.{quoted}.sample]\nvalue=1\n"));
+        let loader = Loader::new().user_file(&user);
+        for loader in [
+            loader.clone().env([("VERONA_PROFILE", name)]),
+            loader.clone().profile(name),
+            loader.flag(format!("profile={quoted}")),
+        ] {
+            let config = loader.load().unwrap();
+            assert_eq!(config.selected_profile(), Some(name));
+            assert_eq!(config.get(&key("sample.value")), Some(&1.into()));
+        }
+    }
+}
+
 #[test]
 fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     let tmp = scratch(env!("CARGO_TARGET_TMPDIR"));
