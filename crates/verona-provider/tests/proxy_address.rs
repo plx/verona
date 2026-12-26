@@ -79,6 +79,11 @@ fn an_address_that_cannot_be_read_is_refused_without_a_part_of_it() {
         "socks5h://synthetic:1/fixture@127.0.0.1:1",
         // The scheme has one slash.
         "socks5:/user:synthetic@127.0.0.1:1",
+        // The URL parser resolves `..`, which drops the last `@` here.
+        "http://synthetic/fixture@127.0.0.1:1/..",
+        "http://user@synthetic:1/fixture@127.0.0.1:1/..",
+        "synthetic:1/fixture@127.0.0.1:1/a/%2e%2e/..",
+        "socks5h://synthetic/fixture@127.0.0.1:1/..",
     ]
     .into_iter()
     .enumerate()

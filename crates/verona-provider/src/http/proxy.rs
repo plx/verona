@@ -130,6 +130,11 @@ fn check(
 /// and password at the last `@` and percent-encodes an earlier one. So a
 /// password can have a plain `@` here, but not in a variable.
 ///
+/// The parser also resolves `..` in the path. That can drop the `@` after a
+/// password with a plain `/`, and then [`is_readable`] cannot see it. So the
+/// proxy must also be the one that stands after the last `@` of the address as
+/// it was given.
+///
 /// The reason for `None` is left out on purpose. An error of `reqwest` can
 /// quote the whole address with its password.
 pub(super) fn from_address(address: &Secret) -> Option<reqwest::Proxy> {
@@ -146,6 +151,12 @@ pub(super) fn from_address(address: &Secret) -> Option<reqwest::Proxy> {
         url => url,
     }
     .filter(|url| is_readable(url.as_str()))?;
+    if let Some((_, place)) = address.rsplit_once('@') {
+        let place = parse(&format!("{}://{place}", url.scheme()))?;
+        if (place.host_str(), place.port()) != (url.host_str(), url.port()) {
+            return None;
+        }
+    }
     reqwest::Proxy::all(url).ok()
 }
 
@@ -355,6 +366,10 @@ mod tests {
             "[::1]:3128",
             "HTTPS://proxy.example/path?query#fragment",
             "http://user@proxy.example:80",
+            "http://:@proxy.example:3128",
+            "http://user:synthetic-password@proxy.example:3128/a/../b",
+            "socks5h://user:synthetic-password@proxy.example/..",
+            " user:synthetic-password@proxy.example:3128\n",
             "socks4://proxy.example",
             "socks5h://user:synthetic-password@proxy.example",
             // The URL has these percent-encoded.
