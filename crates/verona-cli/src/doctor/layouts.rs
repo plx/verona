@@ -2,8 +2,8 @@
 
 use super::{Report, Status};
 use crate::settings;
-use std::{collections::BTreeSet, fs::File, io::Read, path::Path, sync::LazyLock};
-use verona_config::{load::Config, paths::StorageLayout};
+use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
+use verona_config::{layer::Location, load::Config, paths::StorageLayout};
 use verona_instructions::{
     InstructionScope, InstructionSnapshot, config_root,
     layouts::{Harness, LayoutKind, LayoutPath, LayoutReport},
@@ -11,13 +11,6 @@ use verona_instructions::{
 use verona_mcp::config::{Inspection, MAX_MANIFEST_BYTES};
 use verona_skills::discover;
 use verona_types::{AbsolutePath, ByteSize, layout::PROJECT_MCP_MANIFEST};
-
-static DISCOVERY_TOO_LARGE: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "MCP discovery file exceeds {}",
-        ByteSize::new(MAX_MANIFEST_BYTES)
-    )
-});
 
 const CUT: &str = "Limited by the instruction byte cap";
 
@@ -198,34 +191,41 @@ fn usage(
 
 // A foreign config can contain provider credentials or commands. Inspect only
 // server names at the applicable scopes and omit parser input from diagnostics.
-fn mcp_names(item: &LayoutPath, inspection: &Inspection) -> Result<BTreeSet<String>, &'static str> {
+fn mcp_names(item: &LayoutPath, inspection: &Inspection) -> Result<BTreeSet<String>, String> {
     if item.source == Harness::Codex {
         return codex_mcp_names(&item.path);
     }
     match &inspection.claude_state {
         Ok(Some(servers)) => Ok(servers.iter().cloned().collect()),
         // An error has a failed check of its own.
-        Ok(None) | Err(_) => Err("cannot read configuration"),
+        Ok(None) | Err(_) => Err("cannot read configuration".into()),
     }
 }
 
 // Verona does not load Codex MCP servers, so only their names are listed.
-fn codex_mcp_names(path: &Path) -> Result<BTreeSet<String>, &'static str> {
+fn codex_mcp_names(path: &Path) -> Result<BTreeSet<String>, String> {
     let mut text = String::new();
     File::open(path)
         .and_then(|f| f.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text))
-        .map_err(|_| "cannot read configuration as UTF-8")?;
+        // The system's error holds no path and no content.
+        .map_err(|error| format!("cannot read configuration: {error}"))?;
     if text.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(&DISCOVERY_TOO_LARGE);
+        return Err(format!(
+            "MCP discovery file exceeds {}",
+            ByteSize::new(MAX_MANIFEST_BYTES)
+        ));
     }
-    let config = text
-        .parse::<toml::Table>()
-        .map_err(|_| "invalid Codex configuration TOML")?;
+    let config = text.parse::<toml::Table>().map_err(|error| {
+        // The parser's error quotes the line, which can hold a credential.
+        let start = error.span().map_or(0, |span| span.start);
+        let line = Location::from_offset(&text, start).line;
+        format!("invalid Codex configuration TOML on line {line}")
+    })?;
     let Some(servers) = config.get("mcp_servers") else {
         return Ok(BTreeSet::new());
     };
     servers
         .as_table()
         .map(|table| table.keys().cloned().collect())
-        .ok_or("mcp_servers must be a table")
+        .ok_or_else(|| "mcp_servers must be a table".into())
 }

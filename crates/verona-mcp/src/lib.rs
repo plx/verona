@@ -27,6 +27,11 @@
 //! # }
 //! ```
 
+#![warn(
+    clippy::map_err_ignore,
+    reason = "on in one crate after another until #791 turns it on for the workspace"
+)]
+
 pub mod authorization;
 pub mod catalog;
 pub mod config;
@@ -277,6 +282,10 @@ impl McpSource {
     }
 
     async fn start(&self, state: &mut State) -> Result<(), ToolError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         let connection = tokio::time::timeout(
             self.timeout,
             Connection::start(
@@ -328,6 +337,10 @@ impl ToolSource for McpSource {
         let run = async {
             let peer = self.peer().await?;
             if resources::reserved(name) {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which Timeout says with its length"
+                )]
                 return tokio::time::timeout(self.timeout, resources::call(&peer, ctx, name, args))
                     .await
                     .map_err(|_| ToolError::timeout(self.timeout))?;

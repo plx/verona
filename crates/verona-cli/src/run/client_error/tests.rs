@@ -176,6 +176,40 @@ fn a_manifest_that_cannot_be_read_is_named_without_its_directory() {
 }
 
 #[test]
+fn an_invalid_manifest_is_located_without_its_directory_or_content() {
+    let dir = tempfile::tempdir().expect("directory");
+    let manifest = dir.path().join(PRIVATE).join(".claude.json");
+    fs::create_dir_all(manifest.parent().expect("a directory")).expect("the directory");
+    let cwd = root(&dir);
+    let checkout = verona_instructions::config_root(&cwd).expect("the config root");
+    for (content, reason) in [
+        (
+            format!("{{\n\"mcpServers\": {PRIVATE}\n}}").into_bytes(),
+            "invalid MCP JSON on line 2",
+        ),
+        (
+            [PRIVATE.as_bytes(), b"\xff"].concat(),
+            "the file is not UTF-8: invalid utf-8 sequence of 1 bytes from index 14",
+        ),
+    ] {
+        fs::write(&manifest, content).expect("the state file");
+        let result = verona_mcp::config::Servers::discover(
+            &user(""),
+            &checkout,
+            dir.path(),
+            true,
+            Some(&manifest),
+            &verona_credentials::environment::SecretEnvironment::default(),
+        );
+        check(
+            result.map(drop).expect_err("not a manifest"),
+            &format!("reading MCP manifest .claude.json: {reason}"),
+            Some(manifest.clone()),
+        );
+    }
+}
+
+#[test]
 fn an_invalid_mcp_server_is_located_without_the_path_of_the_file() {
     let dir = tempfile::tempdir().expect("directory");
     let cwd = root(&dir);
