@@ -1,9 +1,9 @@
 //! Session-local transition history, with the facts as of each commit (#667).
 
-use super::{replay_through, write_json};
+use super::{ProjectDataPaths, replay_through, write_json};
 use anyhow::{Context, Result};
 use serde::Serialize;
-use std::{fmt::Display, io::Write, path::Path};
+use std::{fmt::Display, io::Write};
 use verona_model::{
     apply::{AnyEvent, Payload},
     id::{AttemptId, CheckpointId, EventId, PolicyId, ProposalId, Seq, SessionId, SignalId},
@@ -86,7 +86,7 @@ impl Decision {
 pub(super) fn show(
     out: &mut impl Write,
     json: bool,
-    project: &Path,
+    project: &ProjectDataPaths,
     session_id: SessionId,
 ) -> Result<()> {
     let mut transitions = Vec::new();

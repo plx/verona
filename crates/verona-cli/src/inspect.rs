@@ -16,7 +16,10 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
-use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+use verona_config::{
+    paths::{ProjectDataPaths, StorageLayout},
+    personal::ProjectIdentity,
+};
 use verona_content::item::{Item, Role};
 use verona_core::api::{ApiError, PreviewError, ScopeTextOrigins, SessionReader, entry_costs};
 use verona_core::prepare::{
@@ -35,7 +38,7 @@ use verona_model::{
 };
 use verona_provider::adapter::SourceMap;
 use verona_store::{
-    layout::{OBJECTS_DIR, session_file},
+    layout::{objects_dir, session_file},
     objects::{FsObjectStore, Object},
     projections::{ProjectionError, Projections, open_if_created, session_events},
     schema::StoreOptions,
@@ -138,10 +141,14 @@ pub(crate) fn run(args: &InspectArgs, out: &mut Output<impl Write>) -> Result<()
         return Ok(());
     }
     let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?)?;
-    inspect(project.dir(), args, out)
+    inspect(&project, args, out)
 }
 
-fn inspect(project: &Path, args: &InspectArgs, out: &mut Output<impl Write>) -> Result<()> {
+fn inspect(
+    project: &ProjectDataPaths,
+    args: &InspectArgs,
+    out: &mut Output<impl Write>,
+) -> Result<()> {
     let sessions = if let Some(id) = args.session {
         vec![id]
     } else {
@@ -163,7 +170,6 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut Output<impl Write>) -> 
     let first = sessions
         .first()
         .context("this project has no recorded sessions")?;
-    let objects = project.join(OBJECTS_DIR);
     match args.view {
         #[expect(
             clippy::unreachable,
@@ -172,57 +178,52 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut Output<impl Write>) -> 
         View::Git => unreachable!("live Git inspection runs before opening a session"),
         View::ApprovalShadow => {
             use verona_core::{decisions::shadow, session::Session};
-            let session = read_only_env(project, *first, &objects)
+            let session = read_only_env(project, *first)
                 .and_then(|env| Ok(Session::open(env, *first)?))
                 .with_context(|| reading(project, *first))?;
             write_json(out, &shadow::export(&session)?)
         }
         View::Invocation { id } => {
             let (session, record) = lookup_invocation(project, &sessions, id)?;
-            show_invocation(out, args.json, session, &record, &objects)
+            show_invocation(out, args.json, session, &record, project)
         }
         View::Context { revision } => {
             let history = scope_history(project, *first, revision)?;
-            show_context(out, args.json, *first, &history, &objects)
+            show_context(out, args.json, *first, &history, project)
         }
-        View::Diff(target) => diff::show(out, args.json, target, project, &sessions, &objects),
-        View::Cache => cache::show(out, args.json, project, *first, &objects),
-        View::Decisions { through } => {
-            decisions::show(out, args.json, project, *first, &objects, through)
-        }
-        View::Settings { through } => {
-            settings::show(out, args.json, project, *first, &objects, through)
-        }
+        View::Diff(target) => diff::show(out, args.json, target, project, &sessions),
+        View::Cache => cache::show(out, args.json, project, *first),
+        View::Decisions { through } => decisions::show(out, args.json, project, *first, through),
+        View::Settings { through } => settings::show(out, args.json, project, *first, through),
         View::Transitions => transitions::show(out, args.json, project, *first),
         View::Scopes => {
             let History { state, origins, .. } = scope_history(project, *first, None)?;
-            show_scopes(out, args.json, *first, &state, &origins, &objects)
+            show_scopes(out, args.json, *first, &state, &origins, project)
         }
     }
 }
 
 /// The step that an error in reading a session belongs to.
-pub(crate) fn reading(project: &Path, session: SessionId) -> String {
-    let file = project.join(session_file(&session));
+pub(crate) fn reading(project: &ProjectDataPaths, session: SessionId) -> String {
+    let file = project.dir().join(session_file(&session));
     format!("reading session {session} from {}", file.display())
 }
 
-fn session_path(project: &Path, session: SessionId) -> Result<PathBuf> {
-    let path = project.join(session_file(&session));
+fn session_path(project: &ProjectDataPaths, session: SessionId) -> Result<PathBuf> {
+    let path = project.dir().join(session_file(&session));
     ensure!(path.try_exists()?, "this project has no such session");
     Ok(path)
 }
 
-fn session_reader(project: &Path, session: SessionId, objects: &Path) -> Result<SessionReader> {
-    read_only_env(project, session, objects)
+fn session_reader(project: &ProjectDataPaths, session: SessionId) -> Result<SessionReader> {
+    read_only_env(project, session)
         .and_then(|env| Ok(SessionReader::open(&env, session)?))
         .with_context(|| reading(project, session))
 }
 
 fn read_only_env(
-    project: &Path,
+    project: &ProjectDataPaths,
     session: SessionId,
-    objects: &Path,
 ) -> Result<verona_core::session::SessionEnv> {
     use std::sync::Arc;
     use verona_store::journal::SqliteJournal;
@@ -231,12 +232,12 @@ fn read_only_env(
         .ok_or(ApiError::Missing(session))?;
     Ok(verona_core::session::SessionEnv::new(
         Arc::new(journal),
-        Arc::new(FsObjectStore::existing(objects)),
+        Arc::new(FsObjectStore::existing(objects_dir(project.dir()))),
     ))
 }
 
 fn lookup_invocation(
-    project: &Path,
+    project: &ProjectDataPaths,
     sessions: &[SessionId],
     id: InvocationId,
 ) -> Result<(SessionId, InvocationRecord)> {
@@ -258,7 +259,7 @@ fn lookup_invocation(
 }
 
 fn find_invocation(
-    project: &Path,
+    project: &ProjectDataPaths,
     session: SessionId,
     id: InvocationId,
 ) -> Result<Option<InvocationRecord>> {
@@ -284,7 +285,7 @@ fn recorded(id: SessionId, events: Vec<AnyEvent>) -> Result<Vec<AnyEvent>> {
     Ok(events)
 }
 
-fn read_events(project: &Path, id: SessionId) -> Result<Vec<AnyEvent>> {
+fn read_events(project: &ProjectDataPaths, id: SessionId) -> Result<Vec<AnyEvent>> {
     let read = || {
         let conn = open_if_created(&session_path(project, id)?, &StoreOptions::default())?
             .ok_or(ApiError::Missing(id))?;
@@ -297,7 +298,7 @@ fn read_events(project: &Path, id: SessionId) -> Result<Vec<AnyEvent>> {
 // authored outcomes themselves are in the journal. Stop at a named revision
 // so an epoch change cannot discard its historical entry tree.
 pub(super) fn state_at(
-    project: &Path,
+    project: &ProjectDataPaths,
     id: SessionId,
     revision: Option<RevisionId>,
 ) -> Result<SessionState> {
@@ -311,7 +312,11 @@ struct History {
     epoch: Option<Epoch>,
 }
 
-fn scope_history(project: &Path, id: SessionId, revision: Option<RevisionId>) -> Result<History> {
+fn scope_history(
+    project: &ProjectDataPaths,
+    id: SessionId,
+    revision: Option<RevisionId>,
+) -> Result<History> {
     let mut origins = ScopeTextOrigins::default();
     let mut epoch = None;
     let state = replay_through(project, id, revision, |state, event| {
@@ -326,7 +331,7 @@ fn scope_history(project: &Path, id: SessionId, revision: Option<RevisionId>) ->
 }
 
 fn replay_through(
-    project: &Path,
+    project: &ProjectDataPaths,
     id: SessionId,
     revision: Option<RevisionId>,
     mut inspect: impl FnMut(&SessionState, &AnyEvent),
@@ -346,8 +351,8 @@ fn replay_through(
     Ok(state)
 }
 
-fn object(root: &Path, reference: ObjectRef) -> Result<Object> {
-    FsObjectStore::read_existing(root, reference.as_digest())
+fn object(project: &ProjectDataPaths, reference: ObjectRef) -> Result<Object> {
+    FsObjectStore::read_existing(&objects_dir(project.dir()), reference.as_digest())
         .with_context(|| format!("reading object {reference}"))
 }
 
@@ -360,8 +365,8 @@ struct ScopeText {
 }
 
 impl ScopeText {
-    fn read(root: &Path, reference: ObjectRef) -> Result<Self> {
-        let object = object(root, reference)?;
+    fn read(project: &ProjectDataPaths, reference: ObjectRef) -> Result<Self> {
+        let object = object(project, reference)?;
         Ok(Self {
             raw: String::from_utf8(object.bytes)
                 .with_context(|| format!("decoding text object {reference}"))?,
@@ -416,19 +421,19 @@ fn show_invocation(
     json_output: bool,
     session: SessionId,
     record: &InvocationRecord,
-    objects: &Path,
+    project: &ProjectDataPaths,
 ) -> Result<()> {
-    let request = object(objects, record.input.request_ref)?;
+    let request = object(project, record.input.request_ref)?;
     let mappings: Option<SourceMap> = record
         .input
         .source_map_ref
-        .map(|r| -> Result<_> { Ok(serde_json::from_slice(&object(objects, r)?.bytes)?) })
+        .map(|r| -> Result<_> { Ok(serde_json::from_slice(&object(project, r)?.bytes)?) })
         .transpose()?;
     let reconciliation = record
         .transport_attempts
         .last()
         .map(|reference| -> Result<_> {
-            let bytes = object(objects, *reference)?.bytes;
+            let bytes = object(project, *reference)?.bytes;
             Ok(verona_core::retry::TransportAttempt::reconciliation_from(
                 &bytes,
             ))
@@ -511,13 +516,13 @@ fn context_row<'a>(
     entry: &'a ContextEntry,
     history: &History,
     costs: Option<&BTreeMap<EntryId, BaselineTokens>>,
-    objects: &Path,
+    project: &ProjectDataPaths,
     estimator: &dyn TokenEstimator,
     json_output: bool,
 ) -> Result<ContextRow<'a>> {
     let (stored, content) = match &entry.body {
         EntryBody::Content { content_ref, .. } => {
-            let item: Item = serde_json::from_slice(&object(objects, *content_ref)?.bytes)
+            let item: Item = serde_json::from_slice(&object(project, *content_ref)?.bytes)
                 .with_context(|| format!("decoding content of entry {}", entry.id()))?;
             let content = serde_json::to_value(&item)?;
             (Some(item), Some(content))
@@ -539,7 +544,7 @@ fn context_row<'a>(
                 .with_context(|| format!("missing outcome projection {projection_id}"))?;
             match projection.content_ref {
                 Some(r) => {
-                    let text = ScopeText::read(objects, r)?;
+                    let text = ScopeText::read(project, r)?;
                     (
                         Some(Item::text(Role::User, text.raw.clone())),
                         Some(Value::String(text.render(json_output, || {
@@ -555,7 +560,7 @@ fn context_row<'a>(
             capability_ref,
         } => {
             let item = verona_core::capabilities::decode_document(
-                &object(objects, *capability_ref)?.bytes,
+                &object(project, *capability_ref)?.bytes,
                 entry.id(),
                 *action,
             )
@@ -581,13 +586,13 @@ fn context_row<'a>(
 /// and its settings.
 fn last_received<'a>(
     state: &'a SessionState,
-    objects: &Path,
+    project: &ProjectDataPaths,
 ) -> Result<Option<(&'a InvocationInput, ModelConfig)>> {
     state
         .epoch_id
         .and_then(|epoch| last_conversation_input(state, epoch))
         .map(|input| {
-            let settings = object(objects, input.model_config_ref)?;
+            let settings = object(project, input.model_config_ref)?;
             let frozen: FrozenModelConfig = serde_json::from_slice(&settings.bytes)
                 .with_context(|| format!("decoding model settings of {}", input.invocation_id))?;
             Ok((input, frozen.config))
@@ -600,17 +605,17 @@ fn show_context(
     json_output: bool,
     session: SessionId,
     history: &History,
-    objects: &Path,
+    project: &ProjectDataPaths,
 ) -> Result<()> {
     let state = &history.state;
     let registry = EstimatorRegistry::default();
-    let latest = last_received(state, objects)?;
+    let latest = last_received(state, project)?;
     let latest = latest.as_ref().map(|(input, config)| (*input, config));
     let estimator = latest.map_or_else(
         || std::sync::Arc::clone(registry.fallback()),
         |(input, config)| registry.estimator_for(&input.adapter_id, config.model.as_str()),
     );
-    let store = FsObjectStore::existing(objects);
+    let store = FsObjectStore::existing(objects_dir(project.dir()));
     let costs = history
         .epoch
         .as_ref()
@@ -637,7 +642,7 @@ fn show_context(
                 e,
                 history,
                 costs.as_ref(),
-                objects,
+                project,
                 estimator.as_ref(),
                 json_output,
             )
@@ -701,7 +706,7 @@ fn show_context(
 }
 
 fn outcome_text(
-    objects: &Path,
+    project: &ProjectDataPaths,
     outcome: Option<&Outcome>,
     origins: &ScopeTextOrigins,
     json_output: bool,
@@ -711,7 +716,7 @@ fn outcome_text(
     };
     let narrative = outcome
         .narrative_ref
-        .map(|reference| ScopeText::read(objects, reference))
+        .map(|reference| ScopeText::read(project, reference))
         .transpose()?
         .map(|text| {
             text.render(json_output, || {
@@ -724,7 +729,7 @@ fn outcome_text(
     let mut renderings = BTreeMap::new();
     for projection in &outcome.projections {
         if let Some(reference) = projection.content_ref {
-            let content = ScopeText::read(objects, reference)?
+            let content = ScopeText::read(project, reference)?
                 .render(json_output, || origins.projection(outcome, projection));
             renderings.insert(projection.id, content);
         }
@@ -738,7 +743,7 @@ fn show_scopes(
     session: SessionId,
     state: &SessionState,
     origins: &ScopeTextOrigins,
-    objects: &Path,
+    project: &ProjectDataPaths,
 ) -> Result<()> {
     let mut children = BTreeMap::<Option<AttemptId>, Vec<&ScopeAttempt>>::new();
     for attempt in state.attempts.attempts() {
@@ -760,7 +765,7 @@ fn show_scopes(
             .scopes
             .get(attempt.scope_id)
             .context("missing scope for attempt")?;
-        let goal = ScopeText::read(objects, scope.shown_goal_ref())?
+        let goal = ScopeText::read(project, scope.shown_goal_ref())?
             .render(json_output, || origins.goal(state, scope));
         let closure = state.context.closure(attempt.id);
         let outcome = closure
@@ -772,7 +777,7 @@ fn show_scopes(
                     .with_context(|| format!("missing outcome {id}"))
             })
             .transpose()?;
-        let (narrative, renderings) = outcome_text(objects, outcome, origins, json_output)?;
+        let (narrative, renderings) = outcome_text(project, outcome, origins, json_output)?;
         if json_output {
             rows.push(json!({
                 "depth": depth,

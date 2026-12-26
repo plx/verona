@@ -14,7 +14,7 @@ use verona_permissions::{
     paths::{Access, CheckedPath, PathPolicy},
 };
 use verona_tools::result::ToolResult;
-use verona_tools_fs::visibility::AgentAccess;
+use verona_tools_fs::visibility::{AgentAccess, AgentExclusion};
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
 use super::{AgentLoop, Refusal, stricter};
@@ -234,7 +234,8 @@ impl AgentLoop {
     ///
     /// The path policy speaks first, and what it finds behind a link can tell
     /// that a hidden link is there. So the model reads the filter's answer for
-    /// such a path, which is the one for a hidden path with nothing there.
+    /// such a path, which is the one for a hidden path with nothing there. If
+    /// the filter finds no more than a loop of links, the policy's words stay.
     pub(super) async fn checked_arguments(
         &self,
         info: &ToolInfo,
@@ -251,9 +252,9 @@ impl AgentLoop {
             return checked;
         };
         checked.denied = match checked.denied {
-            None => self.hidden_path(info, &named, env).await,
+            None => self.hidden_path(info, &named, env, false).await,
             Some(refusal) if refusal.tells_what_is_there() => {
-                match self.hidden_path(info, &named, env).await {
+                match self.hidden_path(info, &named, env, true).await {
                     None => Some(refusal),
                     Some(hidden) => Some(refusal.worded_as(hidden)),
                 }
@@ -267,11 +268,17 @@ impl AgentLoop {
     ///
     /// The filter follows the links in a path itself, and also looks at the
     /// spelling that the disk has for each name.
+    ///
+    /// `is_refused` says that the path policy refuses the call already, and
+    /// only the words are open. Then a path that is a loop of links and has no
+    /// hidden name is passed over. Otherwise it is refused like a hidden one,
+    /// since its names cannot all be checked.
     async fn hidden_path(
         &self,
         info: &ToolInfo,
         named: &[NamedPath],
         env: &SharedEnvironment,
+        is_refused: bool,
     ) -> Option<Refusal> {
         let visibility = &self.scheduler.visibility;
         let access = if info.edits_files {
@@ -280,6 +287,12 @@ impl AgentLoop {
             AgentAccess::Read
         };
         for path in named {
+            if is_refused {
+                let exclusion = visibility.exclusion(env.as_ref(), &path.absolute, false);
+                if exclusion.await == Some(AgentExclusion::TooManyLinks) {
+                    continue;
+                }
+            }
             let reason = visibility
                 .reason_to_refuse(env.as_ref(), &path.absolute, &path.shown, access)
                 .await;

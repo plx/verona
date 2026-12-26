@@ -74,8 +74,9 @@ conversions to the client protocol.
   that is refused whatever is behind it decides (`PathPolicy::refused_by_name`),
   in a patch before any other path. `checked_arguments` asks
   `SchedulerConfig::visibility` when the refusal depends on what is there
-  (`Refusal::tells_what_is_there`, `src/scheduler/refusal.rs`). A loop of
-  links is reported as one, also in a hidden place, without asking the filter.
+  (`Refusal::tells_what_is_there`, `src/scheduler/refusal.rs`), also for a
+  loop of links. If the filter finds only the loop and no hidden name, the
+  policy's words stay (`a_visible_loop_keeps_the_words_of_the_policy`, #1523).
   The record's `denial` keeps the policy's own reason, with the absolute path.
   (`a_refusal_does_not_say_whether_a_hidden_or_protected_file_exists`, #1508)
 - Each approval request has an id of its own. `Approvals::answer`

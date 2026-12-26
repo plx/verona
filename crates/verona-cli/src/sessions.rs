@@ -3,18 +3,17 @@
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    io::Write,
-    path::{Path, PathBuf},
+use std::{collections::BTreeMap, io::Write, path::PathBuf};
+use verona_config::{
+    paths::{ProjectDataPaths, StorageLayout},
+    personal::ProjectIdentity,
 };
-use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_model::id::{Seq, SessionId};
 use verona_model::state::SessionStatus;
 use verona_store::{
     catalog::{Catalog, CatalogFact, CatalogIndexer, ModelIndexer, SessionRecord},
     journal::{Journal, SqliteJournal},
-    layout::{CATALOG_FILE, ProjectStore, session_file, sessions_dir},
+    layout::{ProjectStore, catalog_file, session_file, sessions_dir},
     projections::open_if_created,
     schema::StoreOptions,
 };
@@ -93,7 +92,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     match &args.command {
         Some(Action::Show { id }) => {
-            show(project.dir(), *id, args.json, &mut std::io::stdout().lock())?;
+            show(&project, *id, args.json, &mut std::io::stdout().lock())?;
             return Ok(Exit::Success);
         }
         Some(Action::Resume {
@@ -111,7 +110,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
         }
         _ => {}
     }
-    let mut rows = find_current(project.dir())?.newest_first()?;
+    let mut rows = find_current(&project)?.newest_first()?;
     if let Some(Action::Resume { prompt, .. }) = &args.command {
         let id = rows
             .iter()
@@ -189,19 +188,19 @@ impl CurrentSessions {
 /// A committed journal is authoritative even if its later catalog update
 /// failed. Reconcile into memory so the command can run on a read-only
 /// project and leaves the catalog as it is.
-pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
+pub(crate) fn find_current(project: &ProjectDataPaths) -> Result<CurrentSessions> {
     let mut found = CurrentSessions {
         rows: Vec::new(),
         unreadable: Vec::new(),
     };
-    let sessions = sessions_dir(project);
+    let sessions = sessions_dir(project.dir());
     let reading_sessions = || format!("reading {}", sessions.display());
     if !sessions.try_exists().with_context(reading_sessions)? {
         return Ok(found);
     }
     let options = StoreOptions::default();
-    let catalog = project.join(CATALOG_FILE);
-    let reading_catalog = || format!("reading the catalog in {}", project.display());
+    let catalog = catalog_file(project.dir());
+    let reading_catalog = || format!("reading the catalog in {}", project.dir().display());
     let mut cached = BTreeMap::new();
     if catalog.try_exists().with_context(reading_catalog)? {
         let records = open_if_created(&catalog, &options)
@@ -213,7 +212,7 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
             .with_context(reading_catalog)?;
         cached.extend(records.into_iter().flatten().map(|r| (r.session_id, r)));
     }
-    for id in ProjectStore::session_ids_in(project).with_context(reading_sessions)? {
+    for id in ProjectStore::session_ids_in(project.dir()).with_context(reading_sessions)? {
         match read_current(project, id, cached.remove(&id), &options) {
             Ok(row) => found.rows.extend(row),
             Err(error) => found.unreadable.push((id, error)),
@@ -229,13 +228,13 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
 /// returns `None` for a session without events or one whose creation never
 /// finished.
 fn read_current(
-    project: &Path,
+    project: &ProjectDataPaths,
     id: SessionId,
     cached: Option<SessionRecord>,
     options: &StoreOptions,
 ) -> Result<Option<SessionRecord>> {
     let file = session_file(&id);
-    let Some(journal) = SqliteJournal::open_if_created(&project.join(&file), options)? else {
+    let Some(journal) = SqliteJournal::open_if_created(&project.dir().join(&file), options)? else {
         return Ok(None);
     };
     let head = journal.head(&id)?;
@@ -278,7 +277,12 @@ fn read_current(
     Ok(Some(row))
 }
 
-fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) -> Result<()> {
+fn show(
+    project: &ProjectDataPaths,
+    id: SessionId,
+    json_output: bool,
+    out: &mut impl Write,
+) -> Result<()> {
     let state = crate::inspect::state_at(project, id, None)?;
     let status = if state.session.is_sealed() {
         SessionStatus::Sealed

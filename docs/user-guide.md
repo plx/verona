@@ -230,7 +230,7 @@ Verona removes its built-in provider credential variables and configured credent
 
 When a tool result is too long, Verona saves the full text and shows the model the beginning, the end and a `spill:` handle. The model can use `read_spill` with a handle from this session, a byte offset starting at zero and a positive byte length. Pages contain whole UTF-8 characters and at most 32 KiB. If the offset falls inside a character, the error gives the byte offset to retry. To continue, add the number of bytes returned to the offset. An offset at or beyond the end returns an empty page.
 
-A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result. The exit code is the same if nobody reads standard error any more, for example because the program that read it has ended. If the run cannot write to standard output, it exits with code 1, and the error names the session that it saved, which you can [resume](#find-and-resume-a-session). With `-o stream-json`, this also interrupts a turn that is still active.
+A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result. The exit code is the same if nobody reads standard error any more, for example because the program that read it has ended. If the run cannot write to standard output, it exits with code 1, and the error names the session that it saved, which you can [resume](#find-and-resume-a-session). If the turn had failed too, a line before that error says why. With `-o stream-json`, this also interrupts a turn that is still active.
 
 Ctrl-C before the turn starts also exits with code 130, and prints no result. Verona first stops a running credential helper, the sandbox check and the MCP servers it has started. While it resolves credentials, it waits up to 30 seconds for a step that it cannot stop, such as an OAuth token refresh. Press Ctrl-C again to end that wait. Other work can delay the exit by at most 5 seconds. `verona doctor`, `verona models roles` and `verona models resolve` treat Ctrl-C the same way.
 
@@ -880,9 +880,10 @@ case of the patterns in `.gitignore` and `.ignore`.
 
 A path that goes through more than 40 links, such as a loop of links, is
 refused because it cannot be checked. If a name up to that point is excluded,
-the tools refuse the path as they refuse any other excluded one, and their
-error does not mention the links. The check happens before the tool opens the
-file, so it does not see a link that changes in the meantime.
+Verona refuses the path as it refuses any other excluded one, and the error does
+not mention the links. This also holds for a call that Verona refuses before it
+asks for approval. The check happens before the tool opens the file, so it does
+not see a link that changes in the meantime.
 
 Verona refuses a call that names an excluded path before it asks for approval,
 so nobody has to answer a question that changes nothing. The file tools and

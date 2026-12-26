@@ -347,7 +347,8 @@ impl Checkout {
     }
 
     fn providers(self) -> Result<Loaded> {
-        let paths = self.layout.project_data(&self.project)?;
+        let source = ProjectSource::infer(&self.project)?;
+        let paths = self.layout.project_data_for(&source);
         let recorded = self
             .existing
             .map(|id| Recorded::open(id, &paths, self.launch))
@@ -367,6 +368,7 @@ impl Checkout {
         let providers = settings::providers::HeadlessProviders::load(&self.host, current, &chat)?;
         Ok(Loaded {
             checkout: self,
+            source,
             paths,
             recorded,
             chat,
@@ -379,6 +381,7 @@ impl Checkout {
 /// The checkout with its providers, before a model is selected.
 struct Loaded {
     checkout: Checkout,
+    source: ProjectSource,
     paths: ProjectDataPaths,
     recorded: Option<Recorded>,
     chat: settings::providers::chat::Clients,
@@ -444,6 +447,7 @@ impl Loaded {
     fn configured(self, selection: Resolution) -> Result<Configured> {
         let Self {
             checkout,
+            source,
             paths,
             recorded,
             chat,
@@ -466,6 +470,7 @@ impl Loaded {
         report_config_warnings(&checkout.config);
         Ok(Configured {
             checkout,
+            source,
             paths,
             recorded,
             chat,
@@ -483,6 +488,7 @@ impl Loaded {
 /// credentials and logging.
 pub(super) struct Configured {
     checkout: Checkout,
+    source: ProjectSource,
     paths: ProjectDataPaths,
     recorded: Option<Recorded>,
     chat: settings::providers::chat::Clients,
@@ -570,6 +576,7 @@ fn assemble(
                 rules,
                 ..
             },
+        source,
         paths,
         recorded,
         chat,
@@ -630,8 +637,8 @@ fn assemble(
     }
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
-    let assignment = assignment(&paths, &cwd)?;
-    let (opening, structured) = opening(recorded, &args, &selection, paths.dir());
+    let assignment = assignment(&source, &paths, &cwd)?;
+    let (opening, structured) = opening(recorded, &args, &selection, paths);
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
         let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude)?;
@@ -730,7 +737,7 @@ fn opening(
     recorded: Option<Recorded>,
     args: &RunArgs,
     selection: &Resolution,
-    project: &Path,
+    project: ProjectDataPaths,
 ) -> (super::Opening, bool) {
     if let Some(recorded) = recorded {
         let structured = recorded
@@ -742,15 +749,19 @@ fn opening(
         (
             super::Opening::New {
                 controls: controls(args, selection),
-                project: project.to_owned(),
+                project,
             },
             args.output_schema.is_some(),
         )
     }
 }
 
-fn assignment(paths: &ProjectDataPaths, cwd: &AbsolutePath) -> Result<SessionProjectAssigned> {
-    let basis = match paths.source() {
+fn assignment(
+    source: &ProjectSource,
+    paths: &ProjectDataPaths,
+    cwd: &AbsolutePath,
+) -> Result<SessionProjectAssigned> {
+    let basis = match source {
         ProjectSource::Origin(_) => ProjectBasis::OriginUrl,
         ProjectSource::RepositoryRoot(_) => ProjectBasis::RepositoryRoot,
         ProjectSource::WorkingDirectory(_) => ProjectBasis::WorkingDirectory,
@@ -1445,6 +1456,38 @@ mod tests {
     use verona_tools_patch::tool::PatchAccess;
 
     use super::*;
+
+    #[test]
+    fn a_session_records_the_id_of_its_data_directory_and_what_gave_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = StorageLayout::under_home(dir.path());
+        let cwd = settings::working_directory(Some(dir.path())).unwrap();
+        for (source, basis) in [
+            (
+                ProjectSource::Origin("github.com/plx/verona".into()),
+                "origin_url",
+            ),
+            (
+                ProjectSource::RepositoryRoot("/work/verona".into()),
+                "repository_root",
+            ),
+            (
+                ProjectSource::WorkingDirectory("/work/verona".into()),
+                "working_directory",
+            ),
+        ] {
+            let paths = layout.project_data_for(&source);
+            let recorded = assignment(&source, &paths, &cwd).unwrap();
+            assert_eq!(
+                serde_json::to_value(&recorded).unwrap(),
+                json!({
+                    "project_id": paths.dir().file_name().unwrap().to_str().unwrap(),
+                    "basis": basis,
+                    "working_directory": cwd.as_path().to_str().unwrap(),
+                })
+            );
+        }
+    }
 
     /// Each file tool checks a path by itself too, for what changes after the
     /// scheduler looked, and with the same filter.

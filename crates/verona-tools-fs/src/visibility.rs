@@ -80,8 +80,8 @@
 //! - `PathVisibility::walk` is the check for the directory that `glob`, `list`
 //!   or `grep` walks, and gives them the filter for its entries.
 //! - [`PathVisibility::exclusion`] is for a caller that needs the answer and not
-//!   an error: the suggestions that `read` makes, and the diagnostics after an
-//!   edit.
+//!   an error: the suggestions that `read` makes, the diagnostics after an
+//!   edit, and the scheduler when it tells a loop of links from a hidden path.
 //! - [`PathVisibility::exclusion_of`] is for a caller that has followed the
 //!   links already: the `lsp` tool, with the path policy in
 //!   `verona-permissions`, and the notice after a rewind, which names changed
