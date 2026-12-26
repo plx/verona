@@ -39,9 +39,9 @@
 //!
 //! If the status of a command is lost, its background processes are not killed
 //! when it ends, because the ID of its process group is no longer reserved for
-//! it. On macOS, [`run`] without a timeout can then also return late. A script
-//! that ignored the signal itself waited there for one child and got the error
-//! only when its other child had ended too.
+//! it. On macOS, [`run`] without a timeout may then also return late. This was
+//! seen in a script, not in this crate: it ignored the signal itself, waited for
+//! one child and got the error only when its other child had ended too.
 //!
 //! A host that can be in this state handles the signal before it starts its
 //! first command. Its handling of signals is its own, so this crate does not
