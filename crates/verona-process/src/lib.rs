@@ -24,7 +24,7 @@
 //! # A host whose launcher ignores `SIGCHLD`
 //!
 //! On Unix a program that ignores `SIGCHLD` passes that on to the program it
-//! becomes or starts. The system then drops the exit status of a child as
+//! becomes or starts. The system can then drop the exit status of a child as
 //! soon as the child ends. [`run`], [`main_process_exited`] and a wait on a
 //! wrapped child can then fail with "No child processes", although the
 //! command ran. The commands inherit the setting as well, so they can fail to
