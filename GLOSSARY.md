@@ -424,9 +424,10 @@ Given and resolved paths are `PathBuf` or `&Path`.
   patch tool holds a physical target as `Physical`
   (`crates/verona-tools-patch/src/lib.rs`), so it cannot take a given path's
   place.
-  A project root, and what command and skill discovery finds, are a
-  `CanonicalPath` (`crates/verona-config/src/canonical.rs`). It is made only
-  from a path that exists.
+  `CanonicalPath` (`crates/verona-config/src/canonical.rs`) is the canonical
+  path of something that was there when it was resolved. `ProjectIdentity`
+  holds its root as one, and `PathBoundary` gives one to command and skill
+  discovery for each path that it finds.
 - **Link hop**: one path that resolving a path passes through, a `Hop`
   (`crates/verona-types/src/links.rs`): the path as spelled, each symbolic
   link, where each link points, and where the path finally leads. `LinkWalk`

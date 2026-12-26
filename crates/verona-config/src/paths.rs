@@ -72,8 +72,8 @@ const APP_DIR: &str = "verona";
 /// The directory name used under `~/Library` on macOS.
 const APPLE_APP_DIR: &str = "Verona";
 
-/// The name of the directory, under the state root, that holds project state,
-/// and under the config directory, that holds personal project settings.
+/// The name of the directory that holds a directory for each project: under
+/// the data root its sessions, and under the config root its personal settings.
 pub(crate) const PROJECTS_DIR: &str = "projects";
 
 /// The file name of the database, inside the data root.
@@ -1078,7 +1078,9 @@ mod tests {
 
     #[test]
     fn project_key_is_stable() {
-        // Pinned values: if these change, every user's project state moves.
+        // Pinned values: if these change, Verona no longer finds anyone's
+        // personal settings and trust records, or the data of a project whose
+        // id has the text of a key.
         assert_eq!(
             project_key(Path::new("/home/ada/src/verona")).as_str(),
             "verona-691889fcb8e66f2b"
