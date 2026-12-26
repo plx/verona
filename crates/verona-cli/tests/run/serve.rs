@@ -1415,22 +1415,23 @@ mod measure {
         format!("{read}, {some}, {write}")
     }
 
-    async fn library(before_accept: bool, rounds: usize) {
+    /// A client that stops reading and sends, but stays open while the server
+    /// writes.
+    async fn half_closed(rounds: usize) {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let path = dir.path().join("verona.sock");
         let listener = LocalListener::bind(&path).unwrap();
         let mut counts = BTreeMap::<String, usize>::new();
         for _ in 0..rounds {
-            let outcome = if before_accept {
-                disconnect_before_reply(&path).await;
-                seen(&listener).await
-            } else {
-                tokio::join!(seen(&listener), disconnect_before_reply(&path)).0
-            };
-            *counts.entry(outcome).or_default() += 1;
+            let stream = socket_stream(&path).await.into_std().unwrap();
+            stream.shutdown(std::net::Shutdown::Read).unwrap();
+            let mut open = tokio::net::UnixStream::from_std(stream).unwrap();
+            open.write_all(b"{}\n").await.unwrap();
+            *counts.entry(seen(&listener).await).or_default() += 1;
+            drop(open);
         }
         report(&format!(
-            "library, client gone before accept: {before_accept}: {counts:?}"
+            "library, client stopped reading but is open: {counts:?}"
         ));
     }
 
@@ -1499,8 +1500,7 @@ mod measure {
 
     #[tokio::test]
     async fn what_a_server_sees_of_a_client_that_leaves() {
-        library(true, 3_000).await;
-        library(false, 3_000).await;
-        program(250).await;
+        half_closed(1_000).await;
+        program(500).await;
     }
 }

@@ -40,7 +40,3 @@ jobs:
           for i in 1 2 3 4 5 6; do yes > /dev/null & done
           cargo test --locked -p verona-cli --test run measure:: -- --nocapture
           kill $(jobs -p)
-      - name: The whole file of tests, several times
-        if: always()
-        run: |
-          for i in 1 2 3 4; do cargo test --locked --no-fail-fast -p verona-cli --test run serve:: -- --skip measure:: 2>&1 | grep -E "^test result|FAILED|panicked"; done
