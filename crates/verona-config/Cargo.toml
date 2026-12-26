@@ -15,9 +15,13 @@ ignore = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 serde = { workspace = true }
+serde-saphyr = { workspace = true }
 thiserror = { workspace = true }
 unicode-normalization = { workspace = true }
 verona-types = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

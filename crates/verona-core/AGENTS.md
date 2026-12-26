@@ -21,15 +21,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Take a command's `Place` (`crates/verona-core/src/api/engine/order.rs`)
   before any await. Let answers and interrupts pass waiting commands.
 - Choose a request's edit tools and search only in `select_tools`.
-- Keep store calls, file locks, replays and process work off runtime workers
-  and outside `std::sync::Mutex` guards. Read sessions from async code with
-  `SessionReader::offload`.
-- Check project definitions with `SchedulerConfig::discovery_gate`.
+- Keep store calls, file locks, replay and processes off workers and outside
+  `std::sync::Mutex` guards. Use `SessionReader::offload` in async code.
+- Check project definitions with `SchedulerConfig::discovery_gate`, also in
+  `PackagePlan` (`crates/verona-core/src/prepare/packages.rs`).
 - Take the times and ids the journal records from `SessionEnv`. Today
   `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).
-- Choose adapter behavior from what the adapter declares, such as
-  `ProviderAdapter::dialect`, never from its id. Take a recorded
+- Choose behavior by declarations such as
+  `ProviderAdapter::dialect`, never by adapter id. Take a recorded
   invocation's dialect from `recorded_dialect`.
 - Recognize a tool by its registered instance or metadata, never by name
   alone. Today `tool_info`, `changed_file` and
@@ -49,8 +49,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
   An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
   ids (`SessionEnv::for_project`).
-- The client's command id is `verona-protocol`'s `ClientCommandId`. Give each
-  approval its own `ApprovalId` from `verona_model::id`, never from text.
+- Use `verona_protocol::command::ClientCommandId` and give each approval its own
+  `verona_model::id::ApprovalId`, never from text.
 - Use `BilledTokens` and `Millis` in `Quota`.
 
 ## Tests

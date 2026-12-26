@@ -109,6 +109,7 @@ use crate::api::ApiError;
 use crate::scope_tools::{SCOPE_GUIDANCE_SOURCE, scope_guidance};
 
 mod counts;
+pub mod packages;
 mod pdf;
 pub(crate) mod sequence;
 pub(crate) use counts::RequestCounter;

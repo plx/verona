@@ -1179,6 +1179,8 @@ by line, so every row keeps this format:
 | Declared resource reference | `ResourceRef` | `crates/verona-types/src/resource.rs` |  | absolute label, `//package:name` or `:name` |  |
 | Declared resource kind | `ResourceKind` | `crates/verona-types/src/resource.rs` |  | `tool`, `manual`, `command`, `schema` or `view` |  |
 | Alias in a resource namespace | `ResourceAlias` | `crates/verona-config/src/resources.rs` |  | kind and name |  |
+| Package-relative filename | `PackageFile` | `crates/verona-config/src/packages.rs` |  | plain slash-separated components, such as `sections/windows.md` |  |
+| Captured package declarations and files | `PackageInventory` | `crates/verona-config/src/packages.rs` |  | in memory only |  |
 | Native resource lookup in one scope | `ResourceBindings` | `crates/verona-config/src/resources.rs` |  | in memory only |  |
 | Skill name | `SkillName` | `crates/verona-skills/src/skill.rs` |  | normalized to NFKC; 1 to 64 lowercase letters, digits and single inner hyphens, such as `review-notes` |  |
 | Slash command name, without the leading slash | `CommandName` | `crates/verona-commands/src/command.rs` |  | not empty, with no `/`, `\`, whitespace or control characters, such as `review` or `maintenance:describe` |  |
