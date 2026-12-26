@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ffi::OsString, fs};
 use verona_config::{packages::Candidates, resources::ResourceAlias};
-use verona_exec::process::{PipeLimits, run_piped};
+use verona_exec::process::{PipeLimits, PipeOutput, run_piped};
 use verona_hooks::{Handler, HandlerError, Outcome, Point, Registry, Request};
 use verona_permissions::rule::ArgPattern;
 use verona_sandbox::Sandbox;
@@ -303,6 +303,38 @@ impl NativeTool for Marker {
         .await;
         Ok(disposition(exchange, output))
     }
+}
+
+#[test]
+fn an_absolute_path_in_a_reply_remains_ordinary_string_data() {
+    let packages = frozen(std::env::consts::OS);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("private");
+    fs::write(&path, "private file contents").unwrap();
+    let callback = Arc::new(Marker(directory.path().to_owned()));
+    let agent = scheduled(&packages, callback, Script::new());
+    let mode = agent.setup.tools.get(NAME).unwrap().native_mode().unwrap();
+    let call = verona_tools::context::test_operation_id(1);
+    let arguments = json!({"path":"input"});
+    let exchange = Exchange::new(
+        call,
+        mode.mode(),
+        mode.input(),
+        mode.success(),
+        None,
+        &arguments,
+    )
+    .unwrap();
+    let body = json!({"version":1, "call":call, "status":"ok", "value":path});
+    let output = PipeOutput {
+        exit: std::process::ExitStatus::default(),
+        stdout: body.to_string().into_bytes(),
+        stderr: b"private diagnostics".to_vec(),
+    };
+    let result = disposition(exchange, Ok(output));
+    assert_eq!(result.structured, Some(json!(path)));
+    assert!(!format!("{result:?}").contains("private file contents"));
+    assert!(!format!("{result:?}").contains("private diagnostics"));
 }
 
 #[tokio::test]

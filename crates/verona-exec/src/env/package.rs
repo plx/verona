@@ -21,12 +21,13 @@ static SLOTS: Semaphore = Semaphore::const_new(4);
 /// An isolated copy of one captured helper and an empty working directory.
 /// The sandbox binds both identities before taking control.
 pub struct StagedHelper {
-    _permit: SemaphorePermit<'static>,
     directory: TempDir,
     program: PathBuf,
     file: Metadata,
     cwd: PathBuf,
     working: Metadata,
+    // Drop last. Even an aborted call owns its slot while removing files.
+    _permit: SemaphorePermit<'static>,
 }
 
 impl fmt::Debug for StagedHelper {
@@ -82,12 +83,12 @@ impl StagedHelper {
         fs::create_dir(&cwd)?;
         let working = fs::metadata(&cwd)?;
         Ok(Self {
-            _permit: permit,
             directory,
             program,
             file,
             cwd,
             working,
+            _permit: permit,
         })
     }
 
