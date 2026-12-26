@@ -13,18 +13,24 @@
 //! and holds its arguments, are checked the same way before the dispatch
 //! reads them (#912). Its target's arguments are then checked as the
 //! target's own.
+//!
+//! Native calls (#1582) require their original epoch, projection and
+//! registered contract. Never repair these calls or pass a rejected
+//! proposal to a hook.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::Serialize;
 use verona_hooks::HandlerName;
+use verona_model::id::ObjectRef;
 use verona_provider::request::{CanonicalRequest, ToolSpec};
-use verona_tools::validate::{ArgumentErrors, Checked, CompiledSchema, RepairKind};
+use verona_tools::validate::{ArgumentErrors, Checked, CompiledSchema, NativeSchema, RepairKind};
 use verona_types::BuiltinTool;
 
 use super::{AgentLoop, Refusal, ToolCallBlock, Value};
+use crate::prepare::RequestPreamble;
 use crate::scope_tools;
 
 /// The input schemas one provider request presented, by tool name.
@@ -34,10 +40,20 @@ use crate::scope_tools;
 /// tool search earlier on the path. A provider's native tool has no schema
 /// here, so it is not checked locally.
 #[derive(Debug, Default)]
-pub(super) struct Presented(BTreeMap<String, Value>);
+pub(super) struct Presented {
+    schemas: BTreeMap<String, Value>,
+    // Keep all native names, including deferred ones. A reply naming a tool
+    // absent from the actual request must fail closed.
+    native: BTreeSet<String>,
+    preamble: Option<ObjectRef>,
+}
 
 impl Presented {
-    pub(super) fn of(request: &CanonicalRequest) -> Self {
+    pub(super) fn of(
+        request: &CanonicalRequest,
+        epoch: &RequestPreamble,
+        preamble: ObjectRef,
+    ) -> Self {
         let mut schemas = BTreeMap::new();
         for tool in &request.preamble.tools {
             if let ToolSpec::Function {
@@ -54,12 +70,65 @@ impl Presented {
         {
             schemas.insert(load.name.clone(), load.input_schema.clone());
         }
-        Self(schemas)
+        Self {
+            schemas,
+            native: epoch.native_names().cloned().collect(),
+            preamble: Some(preamble),
+        }
     }
 
     /// The input schema presented for `name`, if any.
     pub(super) fn get(&self, name: &str) -> Option<&Value> {
-        self.0.get(name)
+        self.schemas.get(name)
+    }
+
+    fn is_native(&self, agent: &AgentLoop, name: &str) -> bool {
+        self.native.contains(name) || agent.setup.preamble.native_projection(name).is_some()
+    }
+
+    fn native_envelope(&self, agent: &AgentLoop, envelope: &Value) -> bool {
+        envelope
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| self.is_native(agent, name))
+    }
+
+    fn is_current(&self, agent: &AgentLoop) -> bool {
+        agent.session.epoch().map(|epoch| epoch.preamble_ref) == self.preamble
+            // If encoding fails there is no proof of identity. Refuse.
+            && agent.setup.preamble.object_ref().is_ok_and(|id| Some(id) == self.preamble)
+    }
+
+    fn check_native(
+        &self,
+        agent: &AgentLoop,
+        call: &ToolCallBlock,
+        current: &mut Option<bool>,
+    ) -> Result<NativeSchema, Refusal> {
+        let stale = || Refusal::other("the native input is unavailable for this request");
+        let name = call.name.as_str();
+        let epoch = &agent.setup.preamble;
+        let offered = epoch.native_projection(name).ok_or_else(stale)?;
+        // Require exactly the frozen preamble and an active tool in the
+        // generating request. Even a change hidden by projection matters.
+        if !self.native.contains(name)
+            || self.get(name) != Some(&offered.schema)
+            || !*current.get_or_insert_with(|| self.is_current(agent))
+        {
+            return Err(stale());
+        }
+        let live = agent.setup.tools.get(name).ok_or_else(stale)?;
+        let schema = epoch
+            .native_contract(
+                name,
+                &live.definition().input_schema,
+                &agent.argument_schemas,
+            )
+            .map_err(|error| Refusal::Other(error.to_string()))?;
+        schema
+            .validate(&call.arguments)
+            .map_err(|error| Refusal::Other(error.to_string()))?;
+        Ok(schema)
     }
 }
 
@@ -82,6 +151,8 @@ pub(super) struct RecordedRepair {
 /// them. A call that passed as sent has none.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ArgumentCheck {
+    /// An invalid native proposal must not reach a before-tool handler.
+    block_hooks: bool,
     /// Each repair kept, the envelope's before the target's.
     repairs: Vec<RecordedRepair>,
     /// What the model reads about the repairs.
@@ -141,16 +212,38 @@ enum Verdict {
     Failed(ArgumentErrors),
 }
 
+#[derive(Debug)]
+enum Passed {
+    Legacy(Arc<CompiledSchema>),
+    Native(NativeSchema),
+}
+
+impl Passed {
+    fn failure(&self, value: &Value) -> Option<String> {
+        match self {
+            Self::Legacy(schema) => schema.validate(value).err().map(|e| e.to_string()),
+            Self::Native(schema) => schema.validate(value).err().map(|e| e.to_string()),
+        }
+    }
+}
+
 /// The checks made on one response's calls, by call index.
 #[derive(Debug, Default)]
 pub(super) struct Checks {
     /// Repairs and skipped checks, for the authorization records.
     pub(super) recorded: BTreeMap<usize, ArgumentCheck>,
     /// The compiled schema of each call that passed.
-    passed: BTreeMap<usize, Arc<CompiledSchema>>,
+    passed: BTreeMap<usize, Passed>,
 }
 
 impl Checks {
+    pub(super) fn allows_hooks(&self, index: usize) -> bool {
+        !self
+            .recorded
+            .get(&index)
+            .is_some_and(|check| check.block_hooks)
+    }
+
     /// Refuses each call whose arguments a hook rewrote into a shape its
     /// schema rejects. A hook's arguments are not repaired.
     pub(super) fn recheck(
@@ -161,7 +254,7 @@ impl Checks {
     ) {
         for (&index, hook) in edited {
             if let Some(schema) = self.passed.get(&index)
-                && let Err(errors) = schema.validate(&calls[index].arguments)
+                && let Some(errors) = schema.failure(&calls[index].arguments)
             {
                 refusals.entry(index).or_insert_with(|| {
                     Refusal::Other(format!("Hook {hook} changed the tool arguments. {errors}"))
@@ -173,7 +266,7 @@ impl Checks {
 
 impl AgentLoop {
     /// Validates a `call_tool` call's own arguments against the schema
-    /// `presented` for `call_tool`, repairing them where that makes them
+    /// `presented` for `call_tool`, repairing legacy calls where that makes them
     /// pass, before the dispatch reads its target (#912). Repaired arguments
     /// replace the call's own and are recorded in `envelopes`. Arguments that
     /// still fail are refused.
@@ -185,12 +278,38 @@ impl AgentLoop {
         envelopes: &mut BTreeMap<usize, ArgumentCheck>,
     ) -> Result<(), Refusal> {
         let name = BuiltinTool::CallTool.name();
+        let refused = |envelopes: &mut BTreeMap<usize, ArgumentCheck>| {
+            envelopes.entry(index).or_default().block_hooks = true;
+            Refusal::other("a native dispatch needs an exact name and arguments object")
+        };
+        let envelope = &calls[index].arguments;
+        if presented.native_envelope(self, envelope) {
+            // Do not echo invalid arguments via a legacy validation error.
+            let checked = envelope
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|target| self.setup.preamble.deferred_tools().get(target).is_some())
+                && presented.get(name).is_some_and(|schema| {
+                    self.argument_schemas
+                        .get_or_compile(schema)
+                        .is_ok_and(|schema| schema.validate(envelope).is_ok())
+                });
+            return if checked {
+                Ok(())
+            } else {
+                Err(refused(envelopes))
+            };
+        }
         let Some(schema) = presented.get(name) else {
             return Ok(());
         };
         match self.verdict(schema, &calls[index].arguments) {
             Verdict::Passed { repaired, .. } => {
                 if let Some(checked) = repaired {
+                    // A stringified envelope can conceal a native target.
+                    if presented.native_envelope(self, &checked.arguments) {
+                        return Err(refused(envelopes));
+                    }
                     envelopes
                         .entry(index)
                         .or_default()
@@ -222,8 +341,25 @@ impl AgentLoop {
             recorded: envelopes,
             ..Checks::default()
         };
+        // Hash a potentially large preamble at most once per response.
+        let mut current = None;
         for index in 0..calls.len() {
             let call = &calls[index];
+            if presented.is_native(self, call.name.as_str()) {
+                if let std::collections::btree_map::Entry::Vacant(entry) = refusals.entry(index) {
+                    match presented.check_native(self, call, &mut current) {
+                        Ok(schema) => {
+                            checks.passed.insert(index, Passed::Native(schema));
+                            continue;
+                        }
+                        Err(reason) => {
+                            entry.insert(reason);
+                        }
+                    }
+                }
+                checks.recorded.entry(index).or_default().block_hooks = true;
+                continue;
+            }
             // Scope tools check their own arguments, before a person is asked
             // (`refuse_unasked`) and when they propose a change.
             // A name with no presented function is refused or run by the
@@ -246,7 +382,7 @@ impl AgentLoop {
                             .repaired(&checked, None);
                         calls.to_mut()[index].arguments = checked.arguments;
                     }
-                    checks.passed.insert(index, schema);
+                    checks.passed.insert(index, Passed::Legacy(schema));
                 }
                 // An MCP server can send a schema that does not compile. Its
                 // calls run unchecked, as they did before validation.

@@ -91,7 +91,7 @@ use verona_provider::adapter::{
 use verona_provider::error::LowerError;
 use verona_provider::request::{
     CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestItem,
-    RequestSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
+    RequestSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolLoad, ToolSpec,
 };
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
@@ -109,6 +109,8 @@ use crate::api::ApiError;
 use crate::scope_tools::{SCOPE_GUIDANCE_SOURCE, scope_guidance};
 
 mod counts;
+mod native;
+pub use native::NativeInputError;
 pub mod packages;
 mod pdf;
 pub mod schemas;
@@ -169,6 +171,10 @@ pub struct RequestPreamble {
     /// Alternative presentations snapshotted under each qualified tool name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     variants: BTreeMap<String, BTreeMap<ModelFamily, ToolVariant>>,
+    // The canonical input stays on the registered definition. Only its
+    // projection reaches a provider, after selecting an active tool (#1582).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    native_inputs: BTreeMap<String, native::NativeInput>,
     /// Named immutable manuals advertised at this epoch's start.
     #[serde(
         default,
@@ -218,6 +224,7 @@ impl From<Preamble> for RequestPreamble {
         Self {
             base,
             variants: BTreeMap::new(),
+            native_inputs: BTreeMap::new(),
             capability_index: verona_model::capability::Index::default(),
             editing: None,
             web_search: None,
@@ -302,6 +309,7 @@ impl RequestPreamble {
         Self {
             base: Preamble { system, tools },
             variants,
+            native_inputs: BTreeMap::new(),
             capability_index: verona_model::capability::Index::default(),
             editing,
             web_search: None,
@@ -348,6 +356,14 @@ impl RequestPreamble {
         let mut selected = BTreeMap::new();
         for tool in &mut preamble.tools {
             if let ToolSpec::Function {
+                name, input_schema, ..
+            } = &mut tool.spec
+                && let Some(projected) = self.native_projection(name)
+            {
+                input_schema.clone_from(&projected.schema);
+                continue;
+            }
+            if let ToolSpec::Function {
                 name,
                 description,
                 input_schema,
@@ -383,6 +399,7 @@ impl RequestPreamble {
         }
         self.base.tools.retain(|tool| allows(tool.spec.name()));
         self.variants.retain(|name, _| allows(name));
+        self.native_inputs.retain(|name, _| allows(name));
         self.mcp_descriptions.retain(|name, _| allows(name));
         self.deferred_tools.retain(allows);
         if ![BuiltinTool::Edit.name(), BuiltinTool::ApplyPatch.name()]
@@ -439,6 +456,14 @@ impl RequestPreamble {
     #[must_use]
     pub const fn deferred_tools(&self) -> &DeferredTools {
         &self.deferred_tools
+    }
+
+    /// A load is active only for the same frozen definition. Check the
+    /// original before substituting a projection for model input.
+    pub(crate) fn matches_load(&self, load: &ToolLoad) -> bool {
+        self.deferred_tools.get(&load.name).is_some_and(|tool| {
+            tool.input_schema == load.input_schema && tool.description == load.description
+        })
     }
 
     pub(crate) fn mcp_description_id(&self, name: &str) -> Option<McpDescriptionId> {
@@ -1220,6 +1245,9 @@ pub enum PrepareError {
         /// The given preamble's reference.
         actual: ObjectRef,
     },
+    /// Projecting this load would replace a different recorded definition.
+    #[error("the native tool load does not match the epoch")]
+    NativeLoad,
     /// The path's attempt stack cannot be derived.
     #[error("the path's attempt stack is invalid")]
     Stack(#[from] StackError),
@@ -1430,6 +1458,17 @@ pub(crate) fn select_with_positions(
         .map_err(|(entry, error)| PrepareError::Materialize { entry, error })?;
     for (entry, items) in entries.into_iter().zip(items) {
         for mut item in items {
+            if let Some(load) = &mut item.request.tool_load
+                && let Some(projected) = input.preamble.native_projection(&load.name)
+            {
+                // Both adapters with tool-use blocks and those that rely
+                // on the fallback manual must see the same projection.
+                if !input.preamble.matches_load(load) {
+                    return Err(PrepareError::NativeLoad);
+                }
+                load.input_schema.clone_from(&projected.schema);
+                item.request.item = load.manual();
+            }
             if let Some(load) = &mut item.request.tool_load
                 && let Some(tool) = input.preamble.deferred_tools.get(&load.name)
                 && !tool.variants.is_empty()
@@ -1857,6 +1896,7 @@ fn put_json(store: &dyn ObjectStore, value: &impl Serialize) -> Result<ObjectRef
 #[cfg(test)]
 mod tests {
     mod catalog;
+    mod native;
     mod omitted;
     mod variants;
 

@@ -14,9 +14,8 @@ use verona_types::{BuiltinTool, ParseDigestError, ToolCallId};
 
 use super::{
     AgentLoop, Authorizer, End, ExecutionResult, InvocationId, LoopError, Observations,
-    OperationId, Pending, Presented, Refusal, Resolution, Resolved, ResultContext, ScheduleError,
-    Spiller, ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact, scope_tools,
-    tool_outcome,
+    OperationId, Pending, Refusal, Resolution, Resolved, ResultContext, ScheduleError, Spiller,
+    ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact, scope_tools, tool_outcome,
 };
 use crate::{r#loop::LoopSetup, prepare::RequestPreamble};
 
@@ -157,7 +156,7 @@ impl AgentLoop {
             local_search: policy.local_search,
             // Script calls are checked against the script stubs, before
             // they reach the host and again after any hook rewrite.
-            presented: Presented::default(),
+            presented: Box::default(),
         };
         let (result, end) = loop {
             // Meter only active interpreter time here. Host operations have

@@ -24,6 +24,8 @@ use schemars::generate::SchemaSettings;
 use schemars::transform::RestrictFormats;
 use serde_json::{Map, Value};
 
+use crate::validate::{NativeSchema, SchemaBoundary};
+
 /// The `format` values JSON Schema 2020-12 defines.
 ///
 /// schemars also emits formats of its own, such as `uint32` or `double`, that
@@ -93,6 +95,17 @@ pub enum SchemaError {
     /// fetching it, or nowhere at all.
     #[error("unresolvable reference in tool schema: {0}")]
     Reference(String),
+}
+
+/// A provider cannot be offered this native input (#1582).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NativeProjectionError {
+    /// Success schemas, command parameters and contexts stay on the host.
+    #[error("a provider declaration needs a tool argument contract")]
+    Boundary,
+    /// Omitting an input, its type or its required status is ambiguous.
+    #[error("the provider subset cannot express the native input structure")]
+    Structure,
 }
 
 /// Derives the input schema for a tool whose arguments deserialize into `T`.
@@ -279,6 +292,38 @@ impl SchemaSubset {
         Ok(FilteredSchema { schema, stripped })
     }
 
+    /// Project only the reachable input of a native tool (#1582). Native
+    /// registration has already bounded and expanded references. Always
+    /// withhold host metadata. Record every removed keyword, including
+    /// constraints that the original contract will still enforce locally.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a non-argument contract or a projection that loses a field,
+    /// type, item schema or required input.
+    pub fn project_native(
+        &self,
+        input: &NativeSchema,
+    ) -> Result<FilteredSchema, NativeProjectionError> {
+        if input.boundary() != SchemaBoundary::Arguments {
+            return Err(NativeProjectionError::Boundary);
+        }
+        let mut reader = self.clone();
+        reader.unsupported.insert(Cow::Borrowed("x-verona"));
+        let mut schema = input.inlined().clone();
+        let mut stripped = Vec::new();
+        reader.strip(&mut schema, &mut String::new(), &mut stripped);
+        if stripped.iter().any(|loss| {
+            matches!(
+                loss.keyword.as_str(),
+                "properties" | "type" | "items" | "required"
+            )
+        }) {
+            return Err(NativeProjectionError::Structure);
+        }
+        Ok(FilteredSchema { schema, stripped })
+    }
+
     /// Strips unsupported keywords from the schema at `pointer` and every
     /// subschema below it.
     fn strip(&self, schema: &mut Value, pointer: &mut String, stripped: &mut Vec<StrippedKeyword>) {
@@ -330,7 +375,7 @@ impl SchemaSubset {
 }
 
 /// A schema after [`SchemaSubset::apply`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FilteredSchema {
     /// The schema with references inlined, if the subset inlines them, and
     /// the unsupported keywords removed.
@@ -340,7 +385,7 @@ pub struct FilteredSchema {
 }
 
 /// A keyword [`SchemaSubset::apply`] removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StrippedKeyword {
     /// The JSON Pointer of the removed keyword within the schema, such as
     /// `/properties/count/minimum`.
@@ -379,6 +424,63 @@ mod tests {
     use super::*;
     use serde::Deserialize;
     use serde_json::json;
+
+    #[test]
+    fn a_native_projection_removes_keywords_only_at_schema_positions() {
+        let cache = crate::validate::SchemaCache::new();
+        let bind = |boundary| {
+            cache
+                .native(
+                    &"@builtin//read:input".parse().unwrap(),
+                    verona_types::Blake3Digest::of(b"v1"),
+                    boundary,
+                    br##"{
+                    "type":"object", "additionalProperties":false,
+                    "properties":{"minimum":{"$ref":"#/$defs/item"}},
+                    "required":["minimum"],
+                    "$defs":{
+                        "item":{"type":"array","items":{"type":"integer","minimum":0},
+                            "x-verona":{"type":"local"}},
+                        "unused":{"type":"string"}
+                    }
+                }"##,
+                )
+                .unwrap()
+        };
+        let input = bind(SchemaBoundary::Arguments);
+        let subset = SchemaSubset::new("narrow", ["minimum"]).with_inlined_refs();
+        let filtered = subset.project_native(&input).unwrap();
+        assert_eq!(
+            filtered.schema,
+            json!({
+                "type":"object", "additionalProperties":false,
+                "properties":{"minimum":{"type":"array","items":{"type":"integer"}}},
+                "required":["minimum"]
+            })
+        );
+        assert_eq!(
+            filtered
+                .stripped
+                .iter()
+                .map(|loss| loss.location.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "/properties/minimum/x-verona",
+                "/properties/minimum/items/minimum"
+            ]
+        );
+        assert!(input.validate(&json!({"minimum":[-1]})).is_err());
+        for forbidden in ["type", "properties", "required", "items"] {
+            assert_eq!(
+                SchemaSubset::new("incomplete", [forbidden]).project_native(&input),
+                Err(NativeProjectionError::Structure)
+            );
+        }
+        assert_eq!(
+            subset.project_native(&bind(SchemaBoundary::Success)),
+            Err(NativeProjectionError::Boundary)
+        );
+    }
 
     /// Arguments with nested structs, options, and integer formats.
     #[derive(Deserialize, JsonSchema)]

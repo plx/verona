@@ -51,6 +51,10 @@ conversions to the client protocol.
   one `RequestKind`. Neither goes by the role or the model.
   ([#1395](https://github.com/plx/verona/issues/1395),
   [#1424](https://github.com/plx/verona/issues/1424))
+- A native input is bound to the original epoch, active tool and provider
+  projection (`src/prepare/native.rs`). Direct calls and deferred dispatch
+  both check the full contract before hooks and again on edits. The
+  scheduler never repairs native arguments or accepts a stale binding.
 - The scheduler journals each call's permission decision before the tool
   runs, gives only allowed calls `operation.started`, and commits results
   in the model's call order, even when a batch of reads finishes out of

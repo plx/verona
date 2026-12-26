@@ -42,12 +42,14 @@ to `verona-tools`.
   asks for a new variant but not for a new `FileDiff` field.
 - A tool parses its own arguments. The scheduler's `check_arguments`
   (`crates/verona-core/src/scheduler/arguments.rs`) checks calls against
-  the presented schema. `verdict` uses `CompiledSchema::validate_or_repair`.
+  the presented schema for legacy calls. `verdict` uses
+  `CompiledSchema::validate_or_repair`.
   A failed check refuses the call. If the schema cannot compile, the
   scheduler records the skip and the tool still has to check its inputs.
   Scope tools check their own proposals.
 - For native contracts, require a successful `SchemaCache::native` binding
-  and use `NativeSchema::validate`. Run the shared corpus in
+  and use `NativeSchema::validate`. Verify `SchemaSubset::project_native`
+  preserves required inputs and leaves host validation intact. Run the shared corpus in
   `tests/native.rs` across boundaries. Check that literal values and
   unexpected keys cannot reach diagnostics, including through error sources,
   and that reference expansion is bounded before copying.

@@ -1619,6 +1619,19 @@ separate checks of annotated subschemas. Schema pointers are at most 1024
 bytes. A failure reports up to eight problems and marks any omissions.
 Existing MCP schemas and argument repair keep their current behavior.
 
+An embedding host can [bind a native tool input](../crates/verona-core/src/prepare/native.rs)
+to a registered name before starting an epoch. Pick a schema subset
+supported by the providers eligible for that epoch. The provider sees
+only the reachable input, with references expanded. Verona keeps the
+original schema and records which keywords the projection removed. If
+the subset loses a field, a type, an item schema or a required input,
+binding fails.
+
+Both direct and deferred calls must match the original contract from
+the request that prompted them. Invalid native calls never reach
+`before_tool`. Verona checks any rewritten arguments again before
+asking for permission. Neither check repairs native arguments.
+
 ## Other harness layouts
 
 New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.

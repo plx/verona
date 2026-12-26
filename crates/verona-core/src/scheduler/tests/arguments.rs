@@ -1,5 +1,7 @@
 //! Tool arguments are checked against the presented schema before dispatch (#796).
 
+mod native;
+
 use std::collections::BTreeMap;
 
 use verona_catalog::family::ModelFamily;
