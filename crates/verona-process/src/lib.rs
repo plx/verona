@@ -20,6 +20,34 @@
 //!   the calling thread, without an async runtime, and returns its output
 //!   once the tree is gone. [`stop_runs`] kills every command that `run` is
 //!   running and refuses to start more, for a harness that is stopping.
+//!
+//! # A host whose launcher ignores `SIGCHLD`
+//!
+//! On Unix a program that ignores `SIGCHLD` passes that on to the program it
+//! becomes or starts. The system then drops the exit status of a child as
+//! soon as the child ends. [`run`], [`main_process_exited`] and a wait on a
+//! wrapped child can then fail with "No child processes", although the
+//! command ran. The commands inherit the setting as well, so they can fail to
+//! wait for children of their own.
+//!
+//! A host that can be started like this handles the signal before it starts
+//! its first command. Its handling of signals is its own, so this crate does
+//! not do that for it. One call on its Tokio runtime is enough, because Tokio
+//! keeps its handler after the listener is dropped:
+//!
+//! ```
+//! # #[cfg(unix)]
+//! # async fn start() -> std::io::Result<()> {
+//! use tokio::signal::unix::{SignalKind, signal};
+//!
+//! drop(signal(SignalKind::child())?);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The commands then start with the default action. The `verona` binary does
+//! this when it builds its runtime. [`main_process_exited`] makes the same
+//! call, but only once a command is running, which is too late for that one.
 
 #![warn(
     clippy::map_err_ignore,

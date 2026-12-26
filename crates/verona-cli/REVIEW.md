@@ -135,6 +135,9 @@ settings, and what it runs and serves.
   `claim`. Nothing inside the runtime blocks on async work with
   `block_in_place` or `Handle::block_on`. Unit tests that drive commands
   supply their own runtime, as in `decision_eval::run_with`.
+- `build` also gives SIGCHLD a handler, in case the launcher ignored the
+  signal. A command that starts a process, also through a library, therefore
+  has a runtime by then ([tests](tests/run/ignored_sigchld.rs), #1540).
 - A command that resolves provider credentials runs under `runtime::run`,
   `runtime::offline` or `runtime::serve`, so that Ctrl-C kills a running
   helper. Tokio then keeps the signal, so in `run` and `offline` each later

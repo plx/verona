@@ -7,6 +7,10 @@ outside the workspace. Keep this directory private because it contains
 the full contents of captured files, including uncommitted edits, and
 the names of excluded paths.
 
+If the program that starts the host can ignore `SIGCHLD`, the host
+[handles that signal](../../docs/platforms.md#platform-dependent-behavior)
+first. Otherwise Git runs, but its exit status is lost and the call fails.
+
 On macOS, Verona uses `/usr/bin/env` to find Git on the supplied `PATH`.
 If a checkpoint or worktree command fails, the error includes its exit
 status even when the command produced no diagnostic text.
