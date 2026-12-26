@@ -149,6 +149,10 @@ impl ApprovalRequest {
     /// The request for a call to `tool` with `args` that `matcher` decided
     /// as `decision`.
     #[must_use]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub fn new(
         id: impl Into<ApprovalId>,
         tool: &ToolInfo,

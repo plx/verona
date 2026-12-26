@@ -30,6 +30,10 @@ const PROMPTS: [&str; 2] = ["Reply with the word red.", "Reply with the word blu
 /// An answer to the first prompt.
 const ANSWER: &str = "red";
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+)]
 pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Check {
     let origin = format!("http://127.0.0.1:{port}");
     let config = HttpConfig {
@@ -105,6 +109,10 @@ pub(super) async fn exchange(provider: Provider, port: u16, case: usize) -> Chec
     Ok(())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+)]
 async fn decisions(provider: Provider, port: u16, case: usize) -> Check {
     let state = DecisionState::builder()
         .section("Card", ["A red circle.", "A blue square."][case])

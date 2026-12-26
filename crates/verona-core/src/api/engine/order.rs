@@ -58,7 +58,10 @@ impl Place {
     /// Waits until no command in front has its place any more.
     pub(super) async fn wait(&self) {
         let mut places = self.line.0.subscribe();
-        // This only fails once the sender is dropped, and `line` keeps it.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "this only fails once the sender is dropped, and `line` keeps it"
+        )]
         let _ = places
             .wait_for(|places| places.taken.first() == Some(&self.number))
             .await;

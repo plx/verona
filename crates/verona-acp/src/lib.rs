@@ -1,10 +1,5 @@
 //! Agent Client Protocol v1 adapter for a configured Verona project (#287).
 
-#![warn(
-    clippy::map_err_ignore,
-    reason = "on in one crate after another until #791 turns it on for the workspace"
-)]
-
 mod events;
 mod mcp;
 mod prompt;
@@ -181,10 +176,10 @@ pub async fn serve_stdio<H: SessionHost>(host: Arc<H>, cwd: &Path) -> std::io::R
 
 impl<H: SessionHost> Project<H> {
     async fn open_session(&self, request: Open, load: bool, peer: &Peer) -> Result<Value> {
-        // A relative path, and one that leads nowhere, is not the workspace
-        // either. The editor gets one answer for all of them.
         let served = AbsolutePath::try_from(request.cwd)
             .ok()
+            // absent-ok: a relative path, and one that leads nowhere, is not
+            // the workspace either. The editor gets one answer for all of them.
             .and_then(|cwd| cwd.as_path().canonicalize().ok());
         if served.as_deref() != Some(self.cwd.as_path()) {
             return Err(invalid(

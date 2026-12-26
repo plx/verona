@@ -1225,6 +1225,10 @@ fn watch_reports_one_profile_update_then_recovers_from_a_malformed_file() {
 
     struct Watch(Child);
     impl Drop for Watch {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the command may have ended already"
+        )]
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();

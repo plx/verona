@@ -1234,6 +1234,10 @@ impl Playback {
                 Planned::Event(event) => {
                     // A raw event may break the contract on purpose; it is
                     // still sent, and the accumulator keeps what it can.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a raw event may break the contract on purpose, and the accumulator keeps what it can"
+                    )]
                     let _ = self.accumulator.apply(&event);
                     self.sent_any = true;
                     return Some((Ok(event), self));
@@ -1857,7 +1861,9 @@ mod tests {
     #[should_panic(expected = "request 1 arrived after the script ran out")]
     async fn assert_finished_reports_violations() {
         let provider = ScriptedProvider::new(Script::new());
-        let _ = respond(&provider, &request()).await;
+        respond(&provider, &request())
+            .await
+            .expect_err("the script has no turn");
         provider.assert_finished();
     }
 
@@ -1871,10 +1877,12 @@ mod tests {
         let first = request();
         let second = with_tool_result(request(), "c1");
         let lowered = provider.lower(&first).expect("lowers");
-        let _ =
-            collect(provider.stream(lowered.clone(), Credentials::None, CancellationToken::new()))
-                .await;
-        let _ = respond(&provider, &second).await;
+        collect(provider.stream(lowered.clone(), Credentials::None, CancellationToken::new()))
+            .await
+            .expect("the first turn plays");
+        respond(&provider, &second)
+            .await
+            .expect("the second turn plays");
 
         assert_eq!(handle.requests()[0], lowered);
         assert_eq!(handle.canonical_requests(), [first, second]);

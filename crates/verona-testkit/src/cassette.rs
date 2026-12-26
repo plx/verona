@@ -712,8 +712,10 @@ impl LocalServer {
                         let handler = Arc::clone(&handler);
                         async move { Ok::<_, Infallible>(handler.handle(request).await) }
                     });
-                    // A connection that fails only affects its own client,
-                    // which sees the error itself.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a connection that fails only affects its own client, which sees the error itself"
+                    )]
                     let _ = http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
                         .await;

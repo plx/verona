@@ -636,6 +636,10 @@ fn build_matcher(args: &GrepArgs) -> Result<RegexMatcher, ToolError> {
 }
 
 /// Selects a file type from ripgrep's built-in definitions.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn build_types(name: Option<&str>) -> Result<Types, ToolError> {
     let mut builder = TypesBuilder::new();
     builder.add_defaults();
@@ -803,6 +807,10 @@ impl Collector {
 
     /// Adds one line in content mode, marked `:` for a match or `-` for
     /// context.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn push_line(&mut self, path: &str, number: LineNumber, marker: char, bytes: &[u8]) -> bool {
         match self.admit() {
             Admit::Full => return false,
@@ -831,6 +839,10 @@ impl Collector {
 
 /// Appends a line without its terminator, shortened to `max_chars`
 /// characters with a note of what was cut.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn push_shortened(out: &mut String, bytes: &[u8], max_chars: usize) {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim_end_matches(['\n', '\r']);
@@ -955,6 +967,10 @@ impl Run<'_> {
     }
 
     /// Formats the result.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn finish(self) -> ToolResult {
         let Self {
             search,
@@ -1457,6 +1473,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn context_lines_and_group_breaks() {
         let dir = Workspace::new();
         let body = (1..=20).fold(String::new(), |mut body, n| {
@@ -1676,6 +1696,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn byte_cap_and_long_lines() {
         let dir = Workspace::new();
         let body = (0..100).fold(String::new(), |mut body, n| {
@@ -1740,6 +1764,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn byte_caps_that_are_not_whole_kib_are_stated_exactly() {
         let dir = Workspace::new();
         let body = (0..100).fold(String::new(), |mut body, n| {

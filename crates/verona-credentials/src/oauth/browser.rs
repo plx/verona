@@ -103,12 +103,20 @@ fn wait(
             }
             Err(error) => return Err(OAuthError::Callback(error)),
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "without the timeout this short answer still fits in the socket buffer"
+        )]
         let _ = socket.set_write_timeout(Some(Duration::from_secs(1)));
         let outcome = parse_callback(&mut socket, address, state, expected_issuer, deadline);
         let (status, body) = match &outcome {
             Some(Ok(_) | Err(OAuthError::Denied)) => ("200 OK", "You may return to Verona."),
             _ => ("400 Bad Request", "Invalid callback."),
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the browser may be gone, and the sign-in does not depend on this answer"
+        )]
         let _ = write!(
             socket,
             "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",

@@ -164,6 +164,10 @@ impl Connection {
                 _ = &mut waiting => {}
                 () = notifications => {
                     subscription_closed.cancel();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "this waits for the end of the service, whatever it was"
+                    )]
                     let _ = waiting.await;
                 }
             }

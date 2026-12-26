@@ -445,8 +445,10 @@ impl Environment for LocalEnvironment {
 
         let written = write_then_rename(&temp, real.as_path(), contents, permissions).await;
         if written.is_err() {
-            // Best effort: the temporary file may not exist, and the original
-            // error is the one worth reporting.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the temporary file may not exist, and the original error is the one worth reporting"
+            )]
             let _ = tokio::fs::remove_file(&temp).await;
         }
         written.map_err(|err| fail("write", err))?;
@@ -456,6 +458,10 @@ impl Environment for LocalEnvironment {
             // Best effort: persist the rename. Some file systems refuse to
             // sync a directory, and the write itself has already succeeded.
             if let Ok(dir) = tokio::fs::File::open(parent).await {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best effort: some file systems refuse to sync a directory, and the write itself has already succeeded"
+                )]
                 let _ = dir.sync_all().await;
             }
         }

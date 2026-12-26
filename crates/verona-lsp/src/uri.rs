@@ -16,6 +16,10 @@ use url::Url;
 ///
 /// [`Url`] leaves `[`, `]` and `|` in a path, and a server may leave any
 /// character. [`Uri`] then rejects the whole text.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn encode(uri: &str) -> String {
     let bytes = uri.as_bytes();
     // Brackets belong only around the address of a host, before the path.

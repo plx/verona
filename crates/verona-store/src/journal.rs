@@ -1039,11 +1039,15 @@ mod tests {
         let reader = SqliteJournal::open(&db(&dir)).expect("open reader");
         let s = session(1);
 
-        let _ = writer.append_with(&s, Seq::ZERO, &[event(1)], &mut |_, _| {
+        let abandoned = writer.append_with(&s, Seq::ZERO, &[event(1)], &mut |_, _| {
             // While the transaction is open, another connection sees nothing.
             assert_eq!(reader.head(&s).expect("head"), Seq::ZERO);
             Err(JournalError::Within("abandon".into()))
         });
+        assert!(
+            matches!(abandoned, Err(JournalError::Within(_))),
+            "{abandoned:?}"
+        );
         drop(writer);
 
         let reopened = SqliteJournal::open(&db(&dir)).expect("reopen");

@@ -384,6 +384,8 @@ impl<F: Fn(&Path, &Physical) -> bool + Send + Sync> Applier<'_, F> {
             .env
             .metadata(current.physical.as_path())
             .await
+            // absent-ok: without a modification time the record still holds the
+            // digest, which is what write checks compare.
             .ok()
             .and_then(|m| m.modified);
         let snapshot = FileSnapshot::new(bytes, modified);

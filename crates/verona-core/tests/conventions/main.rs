@@ -52,6 +52,9 @@
 //!   crate's manifest, and production code names those in `[dependencies]`.
 //! - R13 ([`rules::r13`], #770): only `verona_instructions::config_root`
 //!   makes a `ConfigRoot`.
+//! - R14 ([`rules::r14`], #791): the error of a file, object-store or Git
+//!   read is not dropped by `.ok()` or an `Err(_)` arm, unless a comment
+//!   `// absent-ok: <reason>` at the site says why.
 //! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
 //!   table of the root `GLOSSARY.md` is defined only in that row's files,
 //!   and the table matches the code. Every backticked `crates/...` path in
@@ -439,6 +442,11 @@ fn every_dependency_is_named_by_the_code_it_serves() {
 #[test]
 fn only_one_function_makes_a_config_root() {
     check("R13");
+}
+
+#[test]
+fn a_failed_read_is_not_absence_without_a_reason() {
+    check("R14");
 }
 
 #[test]

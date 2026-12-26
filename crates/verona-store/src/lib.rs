@@ -15,11 +15,6 @@
 //! [`try_session_writer`](layout::ProjectStore::try_session_writer), is for
 //! leases, where waiting would be wrong.
 
-#![warn(
-    clippy::map_err_ignore,
-    reason = "on in one crate after another until #791 turns it on for the workspace"
-)]
-
 pub mod bundle;
 pub mod catalog;
 pub mod journal;

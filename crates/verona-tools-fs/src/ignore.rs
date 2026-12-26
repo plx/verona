@@ -118,6 +118,8 @@ impl IgnoreOptions {
         // The walker reads the files above the start by its real name, even
         // without `parents` when Git's rules apply.
         let real = (self.parents || self.git_ignore)
+            // absent-ok: the walker resolves it the same way, and reads no file
+            // above a start that does not resolve.
             .then(|| start.canonicalize().ok())
             .flatten();
         let above = real.iter().flat_map(|real| real.ancestors().skip(1));
@@ -240,11 +242,13 @@ fn is_in_repository_of(dir: &Path, below: &Path) -> bool {
 /// is the answer, since the crate opens it.
 fn exclude_file(dir: &Path) -> Option<PathBuf> {
     let git = dir.join(GIT_MARKER);
+    // absent-ok: without a `.git` to look at, the crate opens no exclude file.
     if !fs::metadata(&git).ok()?.is_file() {
         return Some(git.join(GIT_EXCLUDE));
     }
     let admin = PathBuf::from(first_line(&git)?.strip_prefix("gitdir: ")?);
     let common = admin.join("commondir");
+    // absent-ok: nor does it without a `commondir`.
     if !fs::metadata(&common).ok()?.is_file() {
         return Some(common);
     }
@@ -258,6 +262,7 @@ fn exclude_file(dir: &Path) -> Option<PathBuf> {
 }
 
 fn first_line(file: &Path) -> Option<String> {
+    // absent-ok: the crate goes no further either when it cannot read one.
     BufReader::new(File::open(file).ok()?).lines().next()?.ok()
 }
 

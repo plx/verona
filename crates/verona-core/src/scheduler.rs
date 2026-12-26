@@ -1615,7 +1615,8 @@ impl AgentLoop {
         let allowed =
             check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok_and(|checked| {
                 let decision = matcher.decide(&read, args, mode);
-                decide_paths(matcher, &read, &canonical, checked.as_ref(), decision, mode).effect
+                let route = checked.as_ref().map_or(&[][..], CheckedPath::route);
+                decide_paths(matcher, &read, &canonical, route, decision, mode).effect
                     == Effect::Allow
             });
         let visibility = &self.scheduler.visibility;
@@ -2202,8 +2203,9 @@ fn stricter(current: Decision, other: Decision) -> Decision {
 }
 
 /// Holds `decision`, which is about the arguments as given, to what the rules
-/// say about the resolved path in `canonical` and about each name the path had
-/// on the way there, so that a chain of links cannot lead around a rule (#869).
+/// say about the resolved path in `canonical` and about each name in `route`,
+/// which the path had on the way there, so that a chain of links cannot lead
+/// around a rule (#869).
 ///
 /// Only a deny or ask rule counts for a name on the way. The mode and the
 /// allow rules judge the path as given and the file it leads to.
@@ -2211,12 +2213,11 @@ fn decide_paths(
     matcher: &Matcher,
     info: &ToolInfo,
     canonical: &Value,
-    checked: Option<&CheckedPath>,
+    route: &[PathBuf],
     decision: Decision,
     mode: PermissionMode,
 ) -> Decision {
     let decision = stricter(matcher.decide(info, canonical, mode), decision);
-    let route = checked.map_or(&[][..], CheckedPath::route);
     info.path_args
         .first()
         .into_iter()
@@ -2246,12 +2247,12 @@ fn call_decision(
     info: &ToolInfo,
     call: &ToolCallBlock,
     canonical: &Value,
-    checked: Option<&CheckedPath>,
+    route: &[PathBuf],
     mode: PermissionMode,
 ) -> Decision {
     let decide = |info: &ToolInfo| {
         let given = matcher.decide(info, &call.arguments, mode);
-        decide_paths(matcher, info, canonical, checked, given, mode)
+        decide_paths(matcher, info, canonical, route, given, mode)
     };
     let named = decide(info);
     if call.name == "scope_enter"

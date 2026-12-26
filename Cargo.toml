@@ -193,7 +193,7 @@ unwrap_in_result = "warn"
 renamed_function_params = "warn"
 str_to_string = "warn"
 error_impl_error = "warn"
-# Ratchet batch 6, first part (#855). It lands before the last part of batch 5
+# Ratchet batch 6, first part (#855). It landed before the last part of batch 5
 # (#791). Measured with clippy 0.1.100 (toolchain 1.100.1) on 2026-12-25 as
 # hits in all targets / in library and binary targets, with
 # allow-panic-in-tests in clippy.toml:
@@ -225,6 +225,24 @@ collection_is_never_read = "warn"
 #   compile. Name the concrete type: Arc::<Concrete>::clone(&x).
 # - clippy only suggests the change, so `just clippy-fix` does not make it.
 clone_on_ref_ptr = "warn"
+# Ratchet batch 5, last part (#791), measured with clippy 0.1.100 (toolchain
+# 1.100.1) on 2026-12-26 as hits in all targets / in library and binary
+# targets: map_err_ignore 24 / 1 and let_underscore_must_use 166 / 104.
+# verona-provider-cloud's optional transports add none. Earlier parts of #791
+# had fixed the other hits of map_err_ignore: it had 317 / 286 at the start.
+# - map_err_ignore: keep the cause, or say in the #[expect] why it is dropped:
+#   it adds nothing, as for a closed channel, a timeout or a conversion, or it
+#   can hold something private, which the reason names. The lint sees only a
+#   closure that ignores its argument, not one that names it `_elapsed`.
+# - let_underscore_must_use: a write! into a String stays `let _ = write!(..)`,
+#   and the enclosing function has #[expect(clippy::let_underscore_must_use,
+#   reason = "fmt::Write for String cannot fail")]. For any other result, the
+#   #[expect] on the statement says why nobody needs to hear of the failure.
+# - No clippy lint finds an error that .ok() or Err(_) => turns into absence.
+#   R14 of the conventions test (crates/verona-core/tests/conventions/rules/r14.rs)
+#   finds those on a file, object-store or Git read.
+map_err_ignore = "warn"
+let_underscore_must_use = "warn"
 # Ratchet batch 6, last part (#855), measured the same way on 2026-12-26 and
 # left off, because most hits would need a permanent exception:
 # - string_slice (199 / 121) reports every byte range of a str, since one that

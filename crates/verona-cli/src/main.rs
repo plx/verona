@@ -19,11 +19,6 @@
 //! The table is also printed at the end of `verona --help`, from
 //! [`EXIT_CODES_HELP`]. Keep the two in step with [`Exit`].
 
-#![warn(
-    clippy::map_err_ignore,
-    reason = "on in one crate after another until #791 turns it on for the workspace"
-)]
-
 mod args;
 mod commands;
 mod config;
@@ -102,8 +97,10 @@ where
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(err) => {
-            // Printing can only fail if stdout or stderr is closed, and then
-            // there is nowhere left to report it.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "this fails only if stdout or stderr is closed, and then there is nowhere left to report it"
+            )]
             let _ = err.print();
             return if err.use_stderr() {
                 Exit::Usage
@@ -174,7 +171,10 @@ mod tests {
             })
             .unwrap();
             verona_log::info!("before the end");
-            // The arguments of the test runner are a usage error here.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the arguments of the test runner are a usage error here"
+            )]
             let _ = main();
             verona_log::info!("after the end");
             return;

@@ -125,6 +125,10 @@ impl Steering {
             .send(Command {
                 id: None,
                 action: Action::Host(WriterTask(Box::new(move |s| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the send fails only when nobody waits for the answer any more"
+                    )]
                     let _ = tx.send(f(s));
                 }))),
             })
@@ -306,9 +310,17 @@ impl RunInput {
         let apply = |session: &mut Session| match command.action {
             Action::Host(task) => (task.0)(session),
             Action::Message(item, reply) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the send fails only when nobody waits for the answer any more"
+                )]
                 let _ = reply.send(session.queue_input(&item).map_err(Into::into));
             }
             Action::SetControl(control, reply) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the send fails only when nobody waits for the answer any more"
+                )]
                 let _ = reply.send(session.set_control(control).map_err(Into::into));
             }
             Action::Interrupt(reply) => {
@@ -323,6 +335,10 @@ impl RunInput {
                     }),
                 )]);
                 self.interrupted |= result.is_ok();
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the send fails only when nobody waits for the answer any more"
+                )]
                 let _ = reply.send(result.map(|rows| rows[0]).map_err(Into::into));
             }
         };

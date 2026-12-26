@@ -40,6 +40,10 @@ fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
             return false;
         };
         if let Some(tx) = tx.lock().expect("test sender lock").take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a test that has ended does not wait for the ID"
+            )]
             let _ = tx.send(id);
         }
         true

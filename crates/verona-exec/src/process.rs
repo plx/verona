@@ -557,6 +557,10 @@ pub async fn run(
         verona_log::debug!("output pipes still open after the process tree ended; stopping capture";
             outcome, timeout_ns = DRAIN_GRACE
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when the capture has just ended by itself"
+        )]
         let _ = stop_capture.send(());
         capture.await
     };
@@ -783,11 +787,19 @@ mod tests {
         let spec = CommandSpec::program("sleep", ["30"]);
         let task = tokio::spawn(async move {
             run(&spec, async {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a dropped sender cancels the command too"
+                )]
                 let _ = cancel_rx.await;
             })
             .await
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when the command has ended, which the assertion below catches"
+        )]
         let _ = cancel_tx.send(());
         let output = task.await.expect("join").expect("run");
         assert_eq!(output.outcome, Outcome::Cancelled);

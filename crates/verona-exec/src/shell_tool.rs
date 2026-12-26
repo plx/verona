@@ -523,6 +523,10 @@ struct Captured {
 }
 
 /// Shapes a finished command into the result the model sees.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn render(output: &ProcessOutput, timeout: Duration) -> ToolResult {
     let captured = combined(&output.output);
 
@@ -589,6 +593,10 @@ fn combined(streams: &CapturedStreams) -> Captured {
 }
 
 /// The first line of the result for a command that ended on its own.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn describe_exit(exit: ProcessExit) -> String {
     match exit {
         ProcessExit::Code(code) => format!("Exit code: {code}"),

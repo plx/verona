@@ -109,6 +109,10 @@ impl Directory {
             self.lock.file().sync_all()
         })();
         if result.is_err() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the failure to write is the one to report, and the next write removes the file first"
+            )]
             let _ = self.remove(STAGING);
         }
         result

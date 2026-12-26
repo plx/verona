@@ -53,6 +53,10 @@ fn input(family: &str) -> SystemPromptInput {
     }
 }
 
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn render_snapshot(prompt: &SystemPrompt) -> String {
     let mut out = String::new();
     for block in &prompt.blocks {

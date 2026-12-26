@@ -239,6 +239,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "has no `=` or NUL byte")]
     fn a_static_name_obeys_the_same_rule() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = EnvVarName::from_static("A=B");
     }
 }
