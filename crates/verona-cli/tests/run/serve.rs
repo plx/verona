@@ -1061,14 +1061,23 @@ fn socket_client(
     }
 }
 
+/// Sends a request and closes the connection before the server can reply.
+///
+/// The request has no line break at its end, so the server answers it only
+/// once it has read the end of the stream, and the client is gone by then. A
+/// client that only stops reading is not enough: macOS drops what the server
+/// writes to it and reports success (#1537).
 #[cfg(unix)]
 async fn disconnect_before_reply(path: &std::path::Path) {
-    let stream = socket_stream(path).await.into_std().unwrap();
-    stream.shutdown(std::net::Shutdown::Read).unwrap();
-    let mut broken = socket_client(tokio::net::UnixStream::from_std(stream).unwrap());
-    broken
-        .send(1, "initialize", json!({"version":1, "capabilities":[]}))
-        .await;
+    let mut stream = socket_stream(path).await;
+    let request = json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize",
+        "params":{"version":1, "capabilities":[]},
+    });
+    stream
+        .write_all(request.to_string().as_bytes())
+        .await
+        .expect("write request frame");
 }
 
 #[cfg(unix)]

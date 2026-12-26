@@ -1420,6 +1420,10 @@ impl AgentLoop {
             return Ok(provider.credentials.clone());
         };
         let refresh = tokio::task::spawn_blocking(move || account.access_token());
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the worker's error says that it panicked or that the runtime stops, and a panic can hold any text"
+        )]
         let token = self
             .steering
             .wait(&mut self.session, Some(invocation), refresh)

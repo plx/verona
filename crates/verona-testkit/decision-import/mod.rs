@@ -174,7 +174,7 @@ pub(super) fn import(records: &[u8], notes: Option<&[u8]>) -> Result<(Corpus, Re
     let mut by_action = BTreeMap::new();
     for record in serde_json::Deserializer::from_slice(records).into_iter::<Record>() {
         let Record { call, event, .. } =
-            record.map_err(|_| anyhow!("invalid observation record"))?;
+            record.map_err(|error| invalid("observation record", &error))?;
         let observation = by_action.entry(call.action).or_insert_with(|| Observation {
             call: call.clone(),
             before: None,
@@ -233,13 +233,19 @@ pub(super) fn import(records: &[u8], notes: Option<&[u8]>) -> Result<(Corpus, Re
     Ok((Corpus::new(manifest, cases)?, report))
 }
 
+/// Names the line alone, because serde's error can quote a private value.
+fn invalid(what: &str, error: &serde_json::Error) -> anyhow::Error {
+    anyhow!("invalid {what} on line {}", error.line())
+}
+
 fn checked_notes(
     bytes: Option<&[u8]>,
     proposals: &BTreeMap<Id, Observation>,
 ) -> Result<BTreeMap<Id, Note>> {
     let mut notes = BTreeMap::new();
     let Some(bytes) = bytes else { return Ok(notes) };
-    let raw: Notes = serde_json::from_slice(bytes).map_err(|_| anyhow!("invalid notes schema"))?;
+    let raw: Notes =
+        serde_json::from_slice(bytes).map_err(|error| invalid("notes schema", &error))?;
     ensure!(raw.version == 1, "unsupported notes version");
     for note in raw.actions {
         ensure!(
