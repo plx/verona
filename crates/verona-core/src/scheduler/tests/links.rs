@@ -5,8 +5,8 @@ use std::os::unix::fs::symlink;
 
 use verona_permissions::rule::ArgPattern;
 use verona_tools_fs::{
-    edit::EditTool, glob::GlobTool, grep::GrepTool, image::ViewImageTool, read::ReadTool,
-    state::FileStateTracker, write::WriteTool,
+    edit::EditTool, glob::GlobTool, grep::GrepTool, image::ViewImageTool, list::ListTool,
+    read::ReadTool, state::FileStateTracker, write::WriteTool,
 };
 use verona_tools_patch::tool::PatchTool;
 
@@ -174,6 +174,104 @@ async fn a_walk_leaves_out_a_link_that_passes_through_a_denied_path() {
                 name != "chain",
                 "{tool} {name}"
             );
+        }
+    }
+}
+
+/// For a missing file, `read` and `view_image` suggest only names that they
+/// may read, in bypass mode too. A listing leaves out the same files, but not
+/// one that a rule for `read` alone denies.
+#[tokio::test]
+async fn a_suggestion_names_no_file_that_the_rules_keep_from_a_read() {
+    let chains = Chains::new();
+    let root = chains.dir.path();
+    for name in [
+        ".env",
+        "server.key",
+        "server.md",
+        "report.log",
+        "ledger.log",
+        "plan.log",
+    ] {
+        std::fs::write(root.join(name), "marker\n").unwrap();
+    }
+    symlink(".env", root.join("door.md")).unwrap();
+    symlink("private/out", root.join("trail.md")).unwrap();
+    symlink("notes.txt", root.join("guide.md")).unwrap();
+    let rule = |effect, path| {
+        Rule::new(effect, ToolSelector::glob("*")).with_arg(ArgPattern::workspace_path(path))
+    };
+    let mut cases = vec![
+        // The name of `server.key` is protected.
+        ("server.txt", " Did you mean server.md?"),
+        // A rule denies `report.log`, and one asks about `ledger.log`.
+        ("report.txt", ""),
+        ("ledger.txt", ""),
+        // A rule for `read` alone denies `plan.log`. `view_image` obeys it too.
+        ("plan.txt", ""),
+        // `door.md` leads to `.env`, and `trail.md` through `private/`.
+        ("door.txt", ""),
+        ("trail.txt", ""),
+        ("guide.txt", " Did you mean guide.md?"),
+    ];
+    // Where the disk ignores letter case, this name is the protected file.
+    if !root.join(".Env").exists() {
+        cases.push((".Env", ""));
+    }
+    for mode in [PermissionMode::Default, PermissionMode::Bypass] {
+        for tool in ["read", "view_image"] {
+            let mut turn = Turn::new().tool_call("list", "list", json!({"include_ignored": true}));
+            for (path, _) in &cases {
+                turn = turn.tool_call(*path, tool, json!({"path": path}));
+            }
+            let environment: SharedEnvironment = Arc::new(LocalEnvironment::new(root).unwrap());
+            let files = Arc::new(FileStateTracker::new());
+            let mut agent = agent(
+                two_turns(turn, cases.last().unwrap().0),
+                vec![
+                    Arc::new(ReadTool::new(Arc::clone(&files))),
+                    Arc::new(ViewImageTool::new(files)),
+                    Arc::new(ListTool::new()),
+                ],
+                Some(EnvironmentHandle::new(environment)),
+            );
+            let control = verona_protocol::command::Control::PermissionMode { mode: mode.into() };
+            agent.session.set_control(control).unwrap();
+            for rule in [
+                rule(Effect::Deny, "private/**"),
+                rule(Effect::Deny, "report.log"),
+                rule(Effect::Ask, "ledger.log"),
+                Rule::new(Effect::Deny, ToolSelector::name("read"))
+                    .with_arg(ArgPattern::workspace_path("plan.log")),
+            ] {
+                agent.scheduler.rules.push(Layer::User, rule);
+            }
+            let outcome = agent.run().await.unwrap();
+            let texts: Vec<String> = outcome
+                .operations
+                .iter()
+                .map(|id| recorded(&agent, *id)["content"][0]["text"].clone())
+                .map(|text| text.as_str().unwrap().to_owned())
+                .collect();
+            let (listing, answers) = texts.split_first().unwrap();
+            for name in ["server.md", "guide.md", "plan.log"] {
+                assert!(listing.contains(name), "{mode:?}: {listing}");
+            }
+            for name in [
+                ".env",
+                "server.key",
+                "report.log",
+                "ledger.log",
+                "door.md",
+                "trail.md",
+            ] {
+                assert!(!listing.contains(name), "{mode:?}: {listing}");
+            }
+            assert_eq!(answers.len(), cases.len());
+            for (answer, (path, suggestion)) in answers.iter().zip(&cases) {
+                let expected = format!("{path} does not exist.{suggestion}");
+                assert_eq!(*answer, expected, "{tool}, {mode:?}");
+            }
         }
     }
 }

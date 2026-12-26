@@ -818,6 +818,11 @@ is not there, mostly that the path does not exist. The other tools can still
 show that the file exists. A write to `.env/x`, for example, fails with
 `Not a directory` if `.env` is a file.
 
+When the agent asks to read a file that does not exist, the answer can suggest
+files with a similar name. It leaves out a protected or
+[hidden](#keep-the-agent-away-from-files) file, and one whose path a deny or
+ask rule for reading covers.
+
 This is a check by Verona's own tools, not a sandbox. It sees the links as
 they are at that moment, and commands that the shell tool runs do not go
 through it. [Confine the local shell](#confine-the-local-shell) for that.

@@ -25,7 +25,8 @@
 //! through [`PathVisibility::refuse`], so the refusal does not reveal whether
 //! the file exists. The same check covers every hop of symbolic-link
 //! resolution, so a link that leads to a hidden file, or through one, is
-//! refused too. A missing file's suggestions leave hidden files out (#745).
+//! refused too. A missing file's suggestions leave out hidden files (#745) and
+//! those that the call's [read filter](ToolContext::read_filter) refuses.
 //!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
@@ -44,12 +45,13 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::links::Hop;
 use verona_types::{ByteSize, LineNumber, ZeroLineNumber};
 
 use crate::detect::{BinaryCategory, FileLimits};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
-use crate::visibility::{AgentAccess, PathVisibility};
+use crate::visibility::{AgentAccess, PathVisibility, link_hops};
 use crate::{documents, image};
 
 /// The name the read tool registers under.
@@ -532,7 +534,7 @@ impl ReadTool {
         let metadata = match env.metadata(&path).await {
             Ok(metadata) => metadata,
             Err(EnvError::NotFound { .. }) => {
-                return refuse(not_found(env, &self.visibility, shown, &path).await);
+                return refuse(not_found(ctx, env, &self.visibility, shown, &path).await);
             }
             Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
         };
@@ -587,7 +589,7 @@ impl ReadTool {
         let bytes = match env.read(&path).await {
             Ok(bytes) => bytes,
             Err(EnvError::NotFound { .. }) => {
-                return refuse(not_found(env, &self.visibility, shown, &path).await);
+                return refuse(not_found(ctx, env, &self.visibility, shown, &path).await);
             }
             Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
         };
@@ -856,6 +858,7 @@ pub(crate) fn missing(shown: &str) -> String {
     reason = "fmt::Write for String cannot fail"
 )]
 async fn not_found(
+    ctx: &ToolContext,
     env: &dyn Environment,
     visibility: &PathVisibility,
     shown: &str,
@@ -867,7 +870,9 @@ async fn not_found(
         if suggestions.len() == MAX_SUGGESTIONS {
             break;
         }
-        if visibility.exclusion(env, &sibling, false).await.is_none() {
+        if visibility.exclusion(env, &sibling, false).await.is_none()
+            && read_rules_allow(ctx, env, &sibling).await
+        {
             suggestions.push(sibling);
         }
     }
@@ -879,6 +884,21 @@ async fn not_found(
         let _ = write!(message, " Did you mean {}?", names.join(" or "));
     }
     ToolResult::error(message)
+}
+
+/// Whether the session's read rules allow every name that `path` has on the
+/// way, as they must for an entry of a walk.
+async fn read_rules_allow(ctx: &ToolContext, env: &dyn Environment, path: &Path) -> bool {
+    let Some(filter) = ctx.read_filter() else {
+        return true;
+    };
+    let (hops, followed) = link_hops(env, path).await;
+    if followed.is_err() {
+        return false;
+    }
+    let allowed = move || hops.iter().flat_map(Hop::names).all(|n| filter.allows(&n));
+    // The check itself failed, which only a panic does: suggest nothing.
+    tokio::task::spawn_blocking(allowed).await.unwrap_or(false)
 }
 
 /// The most suggestions offered for a missing file.
@@ -946,7 +966,7 @@ fn env_error_result(roots: &Roots, shown: &str, error: EnvError) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use verona_exec::local::LocalEnvironment;
-    use verona_tools::context::{EnvironmentHandle, test_operation_id};
+    use verona_tools::context::{EnvironmentHandle, ReadPathFilter, test_operation_id};
 
     use super::*;
     use crate::state::RecordOrigin;
@@ -1301,6 +1321,78 @@ mod tests {
         assert_eq!(result.joined_text(), "nowhere/x.rs does not exist.");
         assert!(fx.record("src/config.yaml").is_none());
         assert!(fx.record("nowhere/x.rs").is_none());
+    }
+
+    /// The read rules of a session that keep some names from the model. They
+    /// can wait for the disk, so they must not run on the runtime's thread.
+    #[derive(Debug)]
+    struct Without {
+        names: &'static [&'static str],
+        runtime: std::thread::ThreadId,
+    }
+
+    impl ReadPathFilter for Without {
+        fn allows(&self, path: &Path) -> bool {
+            assert_ne!(std::thread::current().id(), self.runtime);
+            !self.names.iter().any(|name| path.ends_with(name))
+        }
+    }
+
+    #[tokio::test]
+    async fn suggestions_leave_out_what_the_read_filter_refuses() {
+        let mut fx = Fixture::new();
+        for name in ["app.a", "app.b", "app.c", "app.d", "app.e"] {
+            fx.write(name, "x\n");
+        }
+        let names = &["app.a", "app.b", "app.c", "app.d"];
+        let runtime = std::thread::current().id();
+        fx.ctx = fx
+            .ctx
+            .with_read_filter(Arc::new(Without { names, runtime }));
+        // The four refused names come first and take none of the three places.
+        let expected = "app.txt does not exist. Did you mean app.e?";
+        let result = fx.read(json!({"path": "app.txt"})).await;
+        assert_eq!(result.joined_text(), expected);
+        let view = image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
+        let result = view.call(&fx.ctx, json!({"path": "app.txt"})).await;
+        assert_eq!(result.expect("a result").joined_text(), expected);
+    }
+
+    /// The filter here looks only at the name that it is asked about.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn suggestions_ask_the_read_filter_about_every_name_on_the_way() {
+        use std::os::unix::fs::symlink;
+
+        let mut fx = Fixture::new();
+        fx.write("notes.txt", "x\n");
+        fx.write("vault/key", "x\n");
+        let link =
+            |target: &str, name: &str| symlink(target, fx.dir.path().join(name)).expect("links");
+        link("../notes.txt", "vault/out");
+        link("vault/key", "end.md");
+        link("vault/out", "middle.md");
+        link("notes.txt", "plain.md");
+        link("loop.md", "loop.md");
+        let names = &["vault/key", "vault/out"];
+        let runtime = std::thread::current().id();
+        fx.ctx = fx
+            .ctx
+            .with_read_filter(Arc::new(Without { names, runtime }));
+        // Without ignore files, only the read filter speaks.
+        fx.tool = fx.tool.with_visibility(PathVisibility::everything());
+        for (path, suggestion) in [
+            ("end.txt", ""),
+            ("middle.txt", ""),
+            ("loop.txt", ""),
+            ("plain.txt", " Did you mean plain.md?"),
+        ] {
+            let result = fx.read(json!({"path": path})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!("{path} does not exist.{suggestion}")
+            );
+        }
     }
 
     #[tokio::test]

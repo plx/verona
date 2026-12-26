@@ -217,6 +217,12 @@ struct WalkPolicy {
     decision: Decision,
 }
 
+/// Whether `tool` gets the read filter, because its answer can name files that
+/// the call did not.
+fn takes_read_filter(tool: &str) -> bool {
+    matches!(tool, "read" | "view_image" | "list" | "glob" | "grep" | LSP)
+}
+
 impl WalkPolicy {
     /// Install the read filter, and for the LSP tool the file that the path
     /// policy allowed for this call.
@@ -236,10 +242,10 @@ impl ReadPathFilter for WalkPolicy {
         let Ok(checked) = self.paths.check(path, Access::Read) else {
             return false;
         };
+        let read = ToolInfo::new("read").read_only().path_arg("path");
         // Secondary locations from an LSP response have no individual
         // approval. Both the query and normal read rules must allow them.
         if self.info.name == LSP {
-            let read = ToolInfo::new("read").read_only().path_arg("path");
             let permitted = |spelling: &Path| {
                 let Some(path) = spelling.to_str() else {
                     return false;
@@ -270,11 +276,14 @@ impl ReadPathFilter for WalkPolicy {
             };
             let mut args = self.args.clone();
             args["path"] = Value::from(path);
-            let decision = self
-                .matcher
-                .decide(&self.info, &args, self.decision.requested_mode);
-            decision.effect == Effect::Allow
-                || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
+            let permitted = |info: &ToolInfo| {
+                let mode = self.decision.requested_mode;
+                let decision = self.matcher.decide(info, &args, mode);
+                decision.effect == Effect::Allow
+                    || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
+            };
+            // The read rules hold for `view_image` too, as in `call_decision`.
+            permitted(&self.info) && (self.info.name != "view_image" || permitted(&read))
         })
     }
 }
@@ -1218,7 +1227,7 @@ impl AgentLoop {
             context = context.with_environment(handle);
         }
         if let Some(paths) = paths
-            && matches!(call.name.as_str(), "list" | "glob" | "grep" | LSP)
+            && takes_read_filter(&call.name)
         {
             context = WalkPolicy {
                 paths: Arc::clone(paths),
