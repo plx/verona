@@ -7,12 +7,14 @@
 use std::any::Any;
 use std::fmt;
 use std::io::{self, Read};
+use std::mem;
 use std::process::{Command, ExitStatus, Output};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use process_wrap::std::{ChildWrapper, CommandWrap};
+use secrecy::zeroize::Zeroize;
 
 #[cfg(unix)]
 use crate::running::process_id;
@@ -169,6 +171,13 @@ impl std::error::Error for StatusLost {
 /// to return calls [`stop_runs`](crate::stop_runs) first, which kills the
 /// tree.
 ///
+/// The output can hold a secret. Captured bytes that are not returned are
+/// overwritten with zeros before their memory is freed, and so is each
+/// buffer that became too small on the way. The caller does the same with
+/// the [`Output`] it gets, also with the one in [`RunError::TimedOut`], if it
+/// can hold a secret. This is best effort: it does not reach the memory of
+/// the command itself or the pipe's buffer in the kernel.
+///
 /// # Errors
 ///
 /// [`RunError::Spawn`] if the command cannot be started, [`RunError::Io`] if
@@ -208,10 +217,11 @@ fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result
     let status = status.map_err(RunError::Io)?;
 
     let until = Instant::now() + DRAIN_GRACE;
+    let (stdout, stderr) = finish_both(stdout, stderr, until).map_err(RunError::Io)?;
     let output = Output {
         status,
-        stdout: Capture::finish(stdout, until).map_err(RunError::Io)?,
-        stderr: Capture::finish(stderr, until).map_err(RunError::Io)?,
+        stdout,
+        stderr,
     };
     match (exited, timeout) {
         (false, Some(timeout)) => Err(RunError::TimedOut { timeout, output }),
@@ -352,6 +362,64 @@ fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
     }
 }
 
+/// What both pipes delivered, once they close or at `until`. If either
+/// failed, what the other one delivered is wiped.
+fn finish_both(
+    stdout: Option<Capture>,
+    stderr: Option<Capture>,
+    until: Instant,
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    // Both stay in their wiping buffers until neither can fail any more.
+    let stdout = Capture::finish(stdout, until)?;
+    let stderr = Capture::finish(stderr, until)?;
+    Ok((stdout.into_vec(), stderr.into_vec()))
+}
+
+/// Overwrite `bytes` with zeros in a way that the compiler does not remove.
+fn wipe(bytes: &mut [u8]) {
+    // On the slice, which is filled in bulk. `Vec` has an implementation of
+    // its own that writes byte by byte, too slow for a large Git output.
+    bytes.zeroize();
+    #[cfg(test)]
+    wiped::note(bytes);
+}
+
+/// Output on its way to the caller, wiped when it is dropped.
+///
+/// The output can be a key. A plain `Vec` leaves its bytes in freed memory
+/// when it is dropped, and also when it grows into a new allocation.
+#[derive(Default)]
+struct OutputBuffer(Vec<u8>);
+
+impl OutputBuffer {
+    fn append(&mut self, bytes: &[u8]) {
+        let needed = self.0.len().saturating_add(bytes.len());
+        if needed > self.0.capacity() {
+            // At least double, as `Vec` does, so that the copying stays
+            // proportional to the output. The old buffer is wiped as it is
+            // dropped.
+            let capacity = needed.max(self.0.capacity().saturating_mul(2));
+            let mut larger = Self(Vec::with_capacity(capacity));
+            larger.0.extend_from_slice(&self.0);
+            *self = larger;
+        }
+        self.0.extend_from_slice(bytes);
+    }
+
+    /// Hand the bytes over, without a copy. Wiping them is up to the caller
+    /// from here on.
+    fn into_vec(mut self) -> Vec<u8> {
+        mem::take(&mut self.0)
+    }
+}
+
+impl Drop for OutputBuffer {
+    fn drop(&mut self) {
+        // The capacity past the length never held output.
+        wipe(&mut self.0);
+    }
+}
+
 /// One output pipe, read on a thread of its own until it closes or the
 /// capture ends.
 ///
@@ -380,7 +448,7 @@ fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
 ///   in use.
 struct Capture {
     /// What the pipe has delivered so far, or `None` once the capture ended.
-    buffer: Arc<Mutex<Option<Vec<u8>>>>,
+    buffer: Arc<Mutex<Option<OutputBuffer>>>,
     done: mpsc::Receiver<io::Result<()>>,
     /// The write end of the wake-up pipe, which closes when the capture is
     /// dropped. It is never written to.
@@ -390,7 +458,7 @@ struct Capture {
 
 impl Capture {
     fn start(pipe: impl Read + Pollable + Send + 'static) -> io::Result<Self> {
-        let buffer = Arc::new(Mutex::new(Some(Vec::new())));
+        let buffer = Arc::new(Mutex::new(Some(OutputBuffer::default())));
         let (sender, done) = mpsc::channel();
         let shared = Arc::clone(&buffer);
         // The standard library makes both ends close-on-exec, so a command
@@ -422,9 +490,9 @@ impl Capture {
         clippy::disallowed_methods,
         reason = "the time left of a blocking run's drain grace, waited with recv_timeout, which follows std's clock (#762)"
     )]
-    fn finish(capture: Option<Self>, until: Instant) -> io::Result<Vec<u8>> {
+    fn finish(capture: Option<Self>, until: Instant) -> io::Result<OutputBuffer> {
         let Some(capture) = capture else {
-            return Ok(Vec::new());
+            return Ok(OutputBuffer::default());
         };
         // A timeout means that a process outside the tree still holds the
         // pipe. Taking the buffer ends the capture, so the thread stops
@@ -442,7 +510,7 @@ impl Capture {
     }
 
     /// End the capture and return what it read.
-    fn take(&self) -> Vec<u8> {
+    fn take(&self) -> OutputBuffer {
         self.buffer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -454,8 +522,8 @@ impl Capture {
 impl Drop for Capture {
     // Ends a capture that `finish` did not, for example when waiting for the
     // command failed, so the thread does not keep filling a buffer that no
-    // one will read. On Unix the wake-up pipe's write end closes right
-    // after this, which wakes the thread.
+    // one will read. What it holds is wiped. On Unix the wake-up pipe's
+    // write end closes right after this, which wakes the thread.
     fn drop(&mut self) {
         drop(self.take());
     }
@@ -518,18 +586,24 @@ impl<P: Read + Pollable> Source<P> {
 /// reports it.
 fn read_into(
     source: &mut Source<impl Read + Pollable>,
-    buffer: &Mutex<Option<Vec<u8>>>,
+    buffer: &Mutex<Option<OutputBuffer>>,
 ) -> io::Result<()> {
     let mut chunk = [0; 8192];
     loop {
         match source.read(&mut chunk) {
             Ok(None | Some(0)) => return Ok(()),
             Ok(Some(read)) => {
+                let read = &mut chunk[..read];
                 let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
-                let Some(buffer) = buffer.as_mut() else {
+                if let Some(buffer) = buffer.as_mut() {
+                    buffer.append(read);
+                }
+                // Now, not when the thread ends: the next read can block for
+                // as long as another process holds the pipe.
+                wipe(read);
+                if buffer.is_none() {
                     return Ok(());
-                };
-                buffer.extend_from_slice(&chunk[..read]);
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -537,9 +611,82 @@ fn read_into(
     }
 }
 
+/// Notes what [`wipe`] did, so that a test need not look at freed memory.
+#[cfg(test)]
+mod wiped {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The length of each slice that holds only zeros after its wipe,
+        /// leaving out empty ones.
+        static LENGTHS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn note(bytes: &[u8]) {
+        if !bytes.is_empty() && bytes.iter().all(|&byte| byte == 0) {
+            LENGTHS.with_borrow_mut(|lengths| lengths.push(bytes.len()));
+        }
+    }
+
+    /// The lengths wiped on this thread since the last call.
+    pub(super) fn take() -> Vec<usize> {
+        LENGTHS.take()
+    }
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::{OutputBuffer, wiped};
+
+    #[test]
+    fn a_growing_buffer_wipes_each_allocation_that_it_leaves() {
+        let mut buffer = OutputBuffer::default();
+        let mut expected = Vec::new();
+        let mut left = Vec::new();
+        for chunk in [&b"made-up"[..], b"-", b"key", b"-0123456789-0123456789"] {
+            if buffer.0.len() + chunk.len() > buffer.0.capacity() && !buffer.0.is_empty() {
+                left.push(buffer.0.len());
+            }
+            buffer.append(chunk);
+            expected.extend_from_slice(chunk);
+            assert_eq!(buffer.0, expected);
+        }
+        assert!(left.len() > 1, "the buffer grew only {} times", left.len());
+        assert_eq!(wiped::take(), left);
+
+        drop(buffer);
+        assert_eq!(wiped::take(), [expected.len()]);
+    }
+
+    #[test]
+    fn a_buffer_that_is_handed_over_keeps_its_bytes_and_its_allocation() {
+        let mut buffer = OutputBuffer::default();
+        buffer.append(b"made-up-key");
+        let address = buffer.0.as_ptr();
+        let bytes = buffer.into_vec();
+        assert_eq!(bytes, b"made-up-key");
+        assert_eq!(bytes.as_ptr(), address);
+        assert_eq!(wiped::take(), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_buffer_at_least_doubles_when_it_grows() {
+        let mut buffer = OutputBuffer::default();
+        for _ in 0..1000 {
+            buffer.append(&[1; 100]);
+        }
+        assert_eq!(buffer.0, vec![1; 100_000]);
+        // 100 bytes doubled ten times hold 100,000.
+        let left = wiped::take().len();
+        assert!((1..=10).contains(&left), "left {left} allocations");
+    }
+}
+
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
+    use std::os::fd::{AsFd, BorrowedFd};
+
     use process_wrap::std::{CommandWrapper, KillOnDrop, ProcessGroup};
 
     use super::*;
@@ -560,6 +707,87 @@ mod tests {
         let error = end(child, running, false).expect_err("its status is lost");
         assert!(error.to_string().contains("status of the command was lost"));
         background.assert_alive();
+    }
+
+    /// A pipe that delivers what was written to it and then fails.
+    struct FailingPipe(io::PipeReader);
+
+    impl Read for FailingPipe {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(buf)? {
+                0 => Err(io::Error::other("the pipe failed")),
+                read => Ok(read),
+            }
+        }
+    }
+
+    impl AsFd for FailingPipe {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.as_fd()
+        }
+    }
+
+    /// The read end of a pipe that holds `bytes` and is closed after them.
+    fn delivering(bytes: &[u8]) -> io::PipeReader {
+        let (reader, mut writer) = io::pipe().expect("pipe");
+        io::Write::write_all(&mut writer, bytes).expect("write");
+        reader
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the drain grace of a blocking run is on std's clock"
+    )]
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(10)
+    }
+
+    #[test]
+    fn output_is_wiped_when_the_other_stream_fails() {
+        let stdout = Capture::start(delivering(b"made-up-key")).expect("start");
+        let stderr = Capture::start(FailingPipe(delivering(b"warning"))).expect("start");
+        let error = finish_both(Some(stdout), Some(stderr), soon()).expect_err("stderr fails");
+        assert_eq!(error.to_string(), "the pipe failed");
+        // The failed capture goes first, then the finished one.
+        assert_eq!(wiped::take(), [7, 11]);
+    }
+
+    #[test]
+    fn output_is_wiped_when_a_capture_is_dropped() {
+        let stdout = Capture::start(delivering(b"made-up-key")).expect("start");
+        stdout
+            .done
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the thread reports")
+            .expect("read");
+        drop(stdout);
+        assert_eq!(wiped::take(), [11]);
+    }
+
+    #[test]
+    fn a_capture_wipes_the_chunk_that_it_reads_into() {
+        for (buffer, name) in [(Some(OutputBuffer::default()), "going"), (None, "ended")] {
+            let (woken, _wake) = io::pipe().expect("pipe");
+            let mut source = Source {
+                pipe: delivering(b"made-up-key"),
+                woken,
+            };
+            let buffer = Mutex::new(buffer);
+            read_into(&mut source, &buffer).expect("read");
+            assert_eq!(wiped::take(), [11], "the capture is {name}");
+            // The buffer wipes what it holds, which is not what this counts.
+            drop(buffer);
+            wiped::take();
+        }
+    }
+
+    #[test]
+    fn output_that_is_returned_is_not_wiped() {
+        let stdout = Capture::start(delivering(b"made-up-key")).expect("start");
+        let (stdout, stderr) = finish_both(Some(stdout), None, soon()).expect("finish");
+        assert_eq!(stdout, b"made-up-key");
+        assert_eq!(stderr, b"");
+        assert_eq!(wiped::take(), Vec::<usize>::new());
     }
 
     /// The commands of [`ending_a_command_never_signals_its_group_after_the_reap`],
