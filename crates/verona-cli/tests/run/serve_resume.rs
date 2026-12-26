@@ -602,7 +602,7 @@ async fn refuses_unreadable_sessions(
     }
 }
 
-fn mkfifo(path: &Path) -> std::io::Result<()> {
+pub(super) fn mkfifo(path: &Path) -> std::io::Result<()> {
     let made = std::process::Command::new("mkfifo").arg(path).status()?;
     assert!(made.success(), "mkfifo failed");
     Ok(())

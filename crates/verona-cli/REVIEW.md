@@ -135,6 +135,10 @@ settings, and what it runs and serves.
   `claim`. Nothing inside the runtime blocks on async work with
   `block_in_place` or `Handle::block_on`. Unit tests that drive commands
   supply their own runtime, as in `decision_eval::run_with`.
+- `main` calls `init::finish` as its last step, for every command. A thread
+  that `runtime::serve` left behind can still log, and the exit would cut its
+  line. Nothing ends the process another way, such as `std::process::exit`.
+  ([tests](src/main.rs), #1538)
 - A command that resolves provider credentials runs under `runtime::run`,
   `runtime::offline` or `runtime::serve`, so that Ctrl-C kills a running
   helper. Tokio then keeps the signal, so in `run` and `offline` each later
