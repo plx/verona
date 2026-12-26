@@ -227,7 +227,7 @@ collection_is_never_read = "warn"
 clone_on_ref_ptr = "warn"
 # Ratchet batch 5, last part (#791), measured with clippy 0.1.100 (toolchain
 # 1.100.1) on 2026-12-26 as hits in all targets / in library and binary
-# targets: map_err_ignore 23 / 0 and let_underscore_must_use 163 / 102.
+# targets: map_err_ignore 24 / 1 and let_underscore_must_use 166 / 104.
 # verona-provider-cloud's optional transports add none. Earlier parts of #791
 # had fixed the other hits of map_err_ignore: it had 317 / 286 at the start.
 # - map_err_ignore: keep the cause, or say in the #[expect] why it is dropped:
