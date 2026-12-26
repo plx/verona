@@ -226,5 +226,5 @@ async fn a_late_reply_cannot_select_a_new_revision_even_if_the_projection_is_ide
     let checks = agent.check_arguments(&presented, &mut calls, BTreeMap::new(), &mut refusals);
     assert!(refusals.contains_key(&0));
     assert!(!checks.allows_hooks(0));
-    assert!(tool.calls().is_empty());
+    assert_eq!(tool.calls(), Vec::<Value>::new());
 }
