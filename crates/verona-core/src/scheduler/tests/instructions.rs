@@ -15,7 +15,7 @@ use verona_model::entry::Retention;
 use verona_model::id::{IdGen, SystemIdGen};
 use verona_permissions::rule::{ArgPattern, ExampleCall};
 use verona_provider::adapter::AdapterInfo;
-use verona_script::{fixture::MemoryRuntime, tools::RUN};
+use verona_script::fixture::MemoryRuntime;
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
 
 use super::*;
@@ -393,7 +393,7 @@ async fn one_response_loads_for_every_directory_that_its_successful_calls_reach(
 #[tokio::test]
 async fn a_call_that_a_script_makes_loads_instructions_too() {
     let checkout = Checkout::new(&[("AGENTS.md", "Root rules.")]);
-    let turn = Turn::new().tool_call("script", RUN, json!({"source": r#"["list"]"#}));
+    let turn = Turn::new().tool_call("script", "run_script", json!({"source": r#"["list"]"#}));
     let provider = Arc::new(ScriptedProvider::new(Script::new().turn(turn).turn(done())));
     // The fixture runtime gives each call an argument that `list` has not.
     let probe = Probe {

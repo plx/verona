@@ -91,7 +91,7 @@ use verona_provider::adapter::{
 use verona_provider::error::LowerError;
 use verona_provider::request::{
     CanonicalRequest, OutputLimits, Preamble, PreambleSource, ReasoningControls, RequestItem,
-    RequestSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolLoad, ToolSpec,
+    RequestSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
@@ -102,7 +102,7 @@ use verona_tools::{
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
 use verona_types::{
-    BaselineTokens, BindingNamespace, McpDescriptionId, MediaType, ModelId, ToolCallId,
+    BaselineTokens, BindingNamespace, BuiltinTool, McpDescriptionId, MediaType, ModelId, ToolCallId,
 };
 
 use crate::api::ApiError;
@@ -269,7 +269,7 @@ impl RequestPreamble {
         } else {
             (tools.definitions(), DeferredTools::default())
         };
-        let editing = ["edit", "apply_patch"]
+        let editing = [BuiltinTool::Edit.name(), BuiltinTool::ApplyPatch.name()]
             .iter()
             .all(|name| {
                 definitions.iter().any(|tool| tool.name == *name)
@@ -370,14 +370,14 @@ impl RequestPreamble {
 
     /// Retains the base definitions and family-specific presentations of the allowed tools.
     pub(crate) fn retain_tools(&mut self, allows: impl Fn(&str) -> bool) {
-        if !allows(verona_tools_web::search::WEB_SEARCH) {
+        if !allows(BuiltinTool::WebSearch.name()) {
             self.web_search = None;
         }
         self.base.tools.retain(|tool| allows(tool.spec.name()));
         self.variants.retain(|name, _| allows(name));
         self.mcp_descriptions.retain(|name, _| allows(name));
         self.deferred_tools.retain(allows);
-        if !["edit", "apply_patch"]
+        if ![BuiltinTool::Edit.name(), BuiltinTool::ApplyPatch.name()]
             .iter()
             .all(|name| self.tool_names().any(|n| n == *name))
         {
@@ -391,7 +391,7 @@ impl RequestPreamble {
         let Preamble { system, tools } = &mut self.base;
         let declared = |name: &str| tools.iter().any(|tool| tool.spec.name() == name);
         system.retain_mut(|block| match block.source.as_preamble() {
-            Some(DeferredTools::INDEX_SOURCE) => declared(ToolLoad::SEARCH),
+            Some(DeferredTools::INDEX_SOURCE) => declared(BuiltinTool::ToolSearch.name()),
             Some(SCOPE_GUIDANCE_SOURCE) => {
                 block.text = scope_guidance(declared);
                 !block.text.is_empty()

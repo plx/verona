@@ -7470,6 +7470,7 @@ dependencies = [
  "verona-provider-openai",
  "verona-roles",
  "verona-sandbox",
+ "verona-script",
  "verona-skills",
  "verona-store",
  "verona-telemetry",

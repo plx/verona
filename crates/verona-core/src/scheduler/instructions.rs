@@ -83,10 +83,10 @@ use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolResult;
 use verona_tools_fs::visibility::PathVisibility;
 use verona_tools_patch::tool::PatchAccess;
-use verona_types::AbsolutePath;
+use verona_types::{AbsolutePath, BuiltinTool};
 
 use super::reads::{NotUnasked, UnaskedReads};
-use super::{AgentLoop, Arc, LSP, LoopError, Pending, ScheduleError, SchedulerConfig, ToolInfo};
+use super::{AgentLoop, Arc, LoopError, Pending, ScheduleError, SchedulerConfig, ToolInfo};
 use crate::api::blocking;
 use crate::controls::{SettingsError, read_object};
 use crate::session::{EventDraft, Session, SessionError};
@@ -437,7 +437,10 @@ impl AgentLoop {
     ) -> Vec<PathBuf> {
         let is_file_tool = !info.path_args.is_empty()
             && info.command_arg.is_none()
-            && !matches!(info.name.as_str(), LSP | crate::diagnostics::TOOL)
+            && !matches!(
+                BuiltinTool::from_name(&info.name),
+                Some(BuiltinTool::Lsp | BuiltinTool::LspDiagnostics)
+            )
             && self
                 .setup
                 .tools

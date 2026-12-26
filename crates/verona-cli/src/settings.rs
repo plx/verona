@@ -579,7 +579,7 @@ mod env_tests {
 }
 
 #[cfg(test)]
-fn user_config(text: &str) -> Config {
+pub(crate) fn user_config(text: &str) -> Config {
     use verona_config::{layer::LayerData, schema::Schema};
 
     let layer = LayerData::from_toml(Layer::User, "config.toml", text).unwrap();

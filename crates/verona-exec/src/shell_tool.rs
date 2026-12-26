@@ -47,14 +47,11 @@ use verona_tools::context::{Progress, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, Millis};
+use verona_types::{BuiltinTool, ByteSize, Millis};
 
 use crate::env::{EnvError, Environment, Roots};
 use crate::output::{CaptureMode, CapturedOutput, CapturedStreams, OutputLimit};
 use crate::process::{CommandSpec, Outcome, ProcessExit, ProcessOutput};
-
-/// The name the model calls the tool by.
-pub const SHELL_TOOL_NAME: &str = "shell";
 
 /// How long a command may run when the call does not say: two minutes.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -288,7 +285,7 @@ impl Default for ShellTool {
 #[async_trait]
 impl Tool for ShellTool {
     fn name(&self) -> &str {
-        SHELL_TOOL_NAME
+        BuiltinTool::Shell.name()
     }
 
     fn description(&self) -> &str {

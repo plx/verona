@@ -60,6 +60,8 @@ use verona_store::{
     sessions::SessionLease,
 };
 use verona_telemetry::export::{Exporter, Writer};
+use verona_tools::registry::ToolOrigin;
+use verona_types::BuiltinTool;
 use verona_types::error::ErrorChain;
 
 type CommandResult = Result<(), ErrorInfo>;
@@ -410,13 +412,13 @@ impl Engine {
     ///
     /// Debug builds check this list each time a session starts.
     pub const TOOLS: [&'static str; 9] = [
-        child_tools::SPAWN,
-        child_tools::SEND,
-        child_tools::WAIT,
+        BuiltinTool::ChildSpawn.name(),
+        BuiltinTool::ChildSend.name(),
+        BuiltinTool::ChildWait.name(),
         ArchiveTools::NAMES[0],
         ArchiveTools::NAMES[1],
-        crate::scheduler::READ_SPILL,
-        verona_skills::load::NAME,
+        BuiltinTool::ReadSpill.name(),
+        BuiltinTool::LoadSkill.name(),
         tool_search::NAMES[0],
         tool_search::NAMES[1],
     ];
@@ -791,10 +793,14 @@ impl Engine {
             child_tools::install(self, &starting.session, &mut setup)?;
         }
         let mut agent = starting.start(setup).map_err(run_error)?;
-        for tool in agent.setup.tools.names() {
+        for entry in agent.setup.tools.iter() {
+            let tool = entry.name();
             debug_assert!(
-                host.contains(tool) || Self::TOOLS.contains(&tool),
-                "the engine added {tool}, so list it in Engine::TOOLS"
+                host.contains(tool)
+                    || (matches!(entry.origin(), ToolOrigin::Builtin)
+                        && BuiltinTool::from_name(tool).is_some()
+                        && Self::TOOLS.contains(&tool)),
+                "the engine added {tool}, so register it as a built-in and list it in Engine::TOOLS"
             );
         }
         if !self.builder.hooks.is_empty() {

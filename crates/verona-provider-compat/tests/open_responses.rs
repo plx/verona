@@ -92,7 +92,7 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
         .insert("temperature".into(), json!(0.25));
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "Discover",
         json!({"type":"object"}),
     ));

@@ -14,7 +14,7 @@ use verona_protocol::{
         ToolContent, ToolOutput,
     },
 };
-use verona_types::{ApprovalId, BlockIndex, MediaType, RoleId};
+use verona_types::{ApprovalId, BlockIndex, BuiltinTool, MediaType, RoleId};
 
 /// Maintains the last durable cursor and the text already displayed for a live invocation.
 #[derive(Default)]
@@ -261,12 +261,17 @@ fn notice(notice: &Notice) -> Value {
 }
 
 pub(super) fn tool_kind(name: &str) -> &'static str {
-    match name {
-        "read" | "view_image" | "list" => "read",
-        "write" | "edit" | "multi_edit" | "apply_patch" => "edit",
-        "glob" | "grep" => "search",
-        "shell" => "execute",
-        "web_fetch" => "fetch",
+    match BuiltinTool::from_name(name) {
+        Some(BuiltinTool::Read | BuiltinTool::ViewImage | BuiltinTool::List) => "read",
+        Some(
+            BuiltinTool::Write
+            | BuiltinTool::Edit
+            | BuiltinTool::MultiEdit
+            | BuiltinTool::ApplyPatch,
+        ) => "edit",
+        Some(BuiltinTool::Glob | BuiltinTool::Grep) => "search",
+        Some(BuiltinTool::Shell) => "execute",
+        Some(BuiltinTool::WebFetch) => "fetch",
         _ => "other",
     }
 }

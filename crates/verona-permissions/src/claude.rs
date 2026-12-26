@@ -4,34 +4,49 @@
 //! exception yields diagnostics instead of an incomplete permission policy.
 
 use std::fmt;
+use verona_types::BuiltinTool;
 
 use crate::rule::{ArgPattern, Effect, PathAnchor, PathPattern, Rule, ToolSelector};
 
 // These groups are the one place that spells out which Verona tools a Claude
-// tool or rule stands for. They name Verona's tool registrations as strings
-// because this crate cannot depend on the tool crates that define them.
+// tool or rule stands for.
 
 /// The Verona tools behind Claude Code's `Edit` tool. `Edit` in a subagent's
 /// `tools` or `disallowedTools` covers these. `apply_patch` makes the same
 /// edits through Verona's other editing interface, which Claude Code lacks,
 /// so disallowing `Edit` removes it too. `Write` remains a separate tool.
-pub const EDIT_TOOLS: &[&str] = &["edit", "multi_edit", "apply_patch"];
+pub const EDIT_TOOLS: &[BuiltinTool] = &[
+    BuiltinTool::Edit,
+    BuiltinTool::MultiEdit,
+    BuiltinTool::ApplyPatch,
+];
 
 /// The Verona tools that a Claude Code `Edit` permission rule covers, bare
 /// or with a path, in settings arrays and in a command's or skill's
 /// `allowed-tools`. Claude Code applies `Edit` rules to every built-in tool
 /// that edits files, so the group adds `write` to [`EDIT_TOOLS`].
-pub const EDIT_RULE_TOOLS: &[&str] = &["edit", "multi_edit", "write", "apply_patch"];
+pub const EDIT_RULE_TOOLS: &[BuiltinTool] = &[
+    BuiltinTool::Edit,
+    BuiltinTool::MultiEdit,
+    BuiltinTool::Write,
+    BuiltinTool::ApplyPatch,
+];
 
 /// The Verona tools behind Claude Code's `Read` tool, which also returns
 /// images. A bare `Read` rule, a `Read(path)` allow rule and `Read` in a
 /// subagent's `tools` or `disallowedTools` cover these.
-pub const READ_TOOLS: &[&str] = &["read", "view_image"];
+pub const READ_TOOLS: &[BuiltinTool] = &[BuiltinTool::Read, BuiltinTool::ViewImage];
 
 /// The Verona tools that a Claude Code `Read(path)` ask rule covers. Claude
 /// Code also asks before its search tools reach a matching path, so the
 /// group adds `grep`, `glob` and `list` to [`READ_TOOLS`].
-pub const READ_ASK_TOOLS: &[&str] = &["read", "view_image", "grep", "glob", "list"];
+pub const READ_ASK_TOOLS: &[BuiltinTool] = &[
+    BuiltinTool::Read,
+    BuiltinTool::ViewImage,
+    BuiltinTool::Grep,
+    BuiltinTool::Glob,
+    BuiltinTool::List,
+];
 
 /// Source of a Claude Code permissions array. It determines what a single
 /// leading slash in a path specifier means.
@@ -112,7 +127,7 @@ fn import<'a>(
     let mut diagnostics = Vec::new();
     for (index, input) in inputs.into_iter().enumerate() {
         let translated = match native_name(input) {
-            Some(tool) if native => Ok(vec![Rule::new(effect, ToolSelector::name(tool))]),
+            Some(tool) if native => Ok(vec![Rule::new(effect, ToolSelector::name(tool.name()))]),
             _ => translate(effect, source, input),
         };
         match translated {
@@ -170,8 +185,8 @@ fn translate(
     }
     let tools = rule_tools(name)
         .ok_or("no corresponding Verona built-in or supported tool-name pattern")?;
-    let rule = |tool: &str, arg: Option<ArgPattern>| {
-        let rule = Rule::new(effect, ToolSelector::name(tool));
+    let rule = |tool: &BuiltinTool, arg: Option<ArgPattern>| {
+        let rule = Rule::new(effect, ToolSelector::name(tool.name()));
         match arg {
             Some(arg) => rule.with_arg(arg),
             None => rule,
@@ -219,17 +234,17 @@ fn translate(
 /// tool lists such as a subagent's `tools` and `disallowedTools`. A permission
 /// rule can cover more, or have no translation; see [`rule_tools`].
 #[must_use]
-pub fn builtin_tools(name: &str) -> Option<&'static [&'static str]> {
+pub fn builtin_tools(name: &str) -> Option<&'static [BuiltinTool]> {
     Some(match name {
-        "Bash" => &["shell"],
+        "Bash" => &[BuiltinTool::Shell],
         "Read" => READ_TOOLS,
         "Edit" => EDIT_TOOLS,
-        "MultiEdit" => &["multi_edit"],
-        "Write" => &["write"],
-        "Glob" => &["glob"],
-        "Grep" => &["grep"],
-        "Skill" => &["load_skill"],
-        "ToolSearch" => &["tool_search"],
+        "MultiEdit" => &[BuiltinTool::MultiEdit],
+        "Write" => &[BuiltinTool::Write],
+        "Glob" => &[BuiltinTool::Glob],
+        "Grep" => &[BuiltinTool::Grep],
+        "Skill" => &[BuiltinTool::LoadSkill],
+        "ToolSearch" => &[BuiltinTool::ToolSearch],
         _ => return None,
     })
 }
@@ -244,7 +259,7 @@ pub fn builtin_tools(name: &str) -> Option<&'static [&'static str]> {
 /// `ToolSearch` makes Claude Code load every tool at the start. A Verona rule
 /// for `tool_search` only blocks the search, and the tools stay out of reach.
 #[must_use]
-pub fn rule_tools(name: &str) -> Option<&'static [&'static str]> {
+pub fn rule_tools(name: &str) -> Option<&'static [BuiltinTool]> {
     match name {
         "Edit" => Some(EDIT_RULE_TOOLS),
         "Skill" | "ToolSearch" => None,
@@ -254,12 +269,19 @@ pub fn rule_tools(name: &str) -> Option<&'static [&'static str]> {
 
 /// A Verona tool name that an Agent Skills manifest may list in place of a
 /// Claude rule. It covers only the named tool.
-fn native_name(input: &str) -> Option<&str> {
-    matches!(
-        input,
-        "read" | "write" | "edit" | "multi_edit" | "grep" | "glob" | "shell"
-    )
-    .then_some(input)
+fn native_name(input: &str) -> Option<BuiltinTool> {
+    BuiltinTool::from_name(input).filter(|tool| {
+        matches!(
+            tool,
+            BuiltinTool::Read
+                | BuiltinTool::Write
+                | BuiltinTool::Edit
+                | BuiltinTool::MultiEdit
+                | BuiltinTool::Grep
+                | BuiltinTool::Glob
+                | BuiltinTool::Shell
+        )
+    })
 }
 
 fn mcp_selector(effect: Effect, name: &str) -> Result<ToolSelector, Unsupported> {

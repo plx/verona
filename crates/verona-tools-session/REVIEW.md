@@ -20,11 +20,10 @@ to `verona-tools-session`.
   and in plan mode, and keep `ConcurrencyClass::Write`, so a plan update, a
   plan approval or a question never overlaps another call. A tool here that
   changes the workspace does not declare `read_only`.
-- `verona-core` matches these tools by their `NAME` constants: it keeps them
+- `verona-core` uses `BuiltinTool` for these tools. It keeps them
   out of scripts (`script_target`,
   `crates/verona-core/src/scheduler/scripts.rs`) and handles them specially in
   `scheduler.rs`, `questions/external.rs` and `decisions/shadow/packet.rs`.
-  Renaming one compiles and breaks those checks (#765).
 - `ask_user` returns only a label from the question's own options or a
   free-text answer the question allows (`Question::resolve`), and cancellation
   wins over a pending answer. `QuestionHost::ask` returns after the answer is

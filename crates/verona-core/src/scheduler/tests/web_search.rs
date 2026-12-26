@@ -109,7 +109,7 @@ pub(super) fn allow_scopes(agent: &mut AgentLoop, rule: Option<Rule>) {
 }
 
 pub(super) fn deny_search() -> Rule {
-    Rule::deny(ToolSelector::name(WEB_SEARCH))
+    Rule::deny(ToolSelector::name("web_search"))
 }
 
 /// What each request offered, and how many thoughts it replayed.
@@ -173,7 +173,7 @@ fn the_offer_is_read_from_a_request_body_in_every_dialect() {
             "message",
             Item::text(Role::User, "Use web_search."),
         ));
-        for name in ["read", WEB_SEARCH] {
+        for name in ["read", "web_search"] {
             let schema = json!({"type":"object","properties":{}});
             let offer = |request: &CanonicalRequest| {
                 let body = adapter.lower(request).unwrap().body;
@@ -184,13 +184,13 @@ fn the_offer_is_read_from_a_request_body_in_every_dialect() {
                 .preamble
                 .tools
                 .push(ToolDefinition::function(name, name, "Sample", schema));
-            let declared = if name == WEB_SEARCH {
+            let declared = if name == "web_search" {
                 Offer::Local
             } else {
                 Offer::Absent
             };
             assert_eq!(offer(&request), declared, "{model}");
-            if name == WEB_SEARCH {
+            if name == "web_search" {
                 let registration = search.registration();
                 registration.select(&mut request, &adapter.info().id, true);
                 assert_eq!(offer(&request), Offer::of(&request), "{model}");

@@ -21,7 +21,7 @@ use verona_permissions::{
 use verona_protocol::command::InputPart;
 use verona_sandbox::NetworkRule;
 use verona_telemetry::init::{Redact, SecretList};
-use verona_types::ToolCallId;
+use verona_types::{BuiltinTool, ToolCallId};
 
 use super::super::{Subject, hash};
 use super::{ConsultationError, DEFAULT_STATE_CHARS, Session, Skip};
@@ -105,7 +105,7 @@ impl Proposal<'_> {
             (_, Effect::Ask) if self.network_rule.is_some() => Restriction::Human,
             // Plan submission (#205) requests a change to session controls.
             // An allow rule only permits asking, never the change itself.
-            _ if self.call.name == verona_tools_session::plan::handoff::NAME => Restriction::Human,
+            _ if self.call.name == BuiltinTool::SubmitPlan.name() => Restriction::Human,
             (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
                 Restriction::Human
             }
@@ -232,7 +232,7 @@ impl Proposal<'_> {
             .arguments
             .get("cwd")
             .and_then(Value::as_str)
-            .filter(|p| !p.is_empty() && self.call.name == "shell");
+            .filter(|p| !p.is_empty() && self.call.name == BuiltinTool::Shell.name());
         let root = env.roots().primary();
         if let Ok(path) = env.resolve(cwd.map_or(root, Path::new))
             && let Some(s) = path.to_str()

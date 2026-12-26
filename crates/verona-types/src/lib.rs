@@ -95,6 +95,9 @@
 mod approval;
 pub use approval::ApprovalId;
 
+mod builtin_tool;
+pub use builtin_tool::{BuiltinTool, UnknownBuiltinTool};
+
 mod byte_size;
 pub use byte_size::{ApproximateByteSize, ByteSize};
 

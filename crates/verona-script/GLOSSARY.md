@@ -43,5 +43,5 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   It covers the JSON tuples of origin, local name, full tool definition and
   declaration in registry order. The epoch records its 64 lowercase hex
   digits to detect drift on reopen.
-- **Tool names**: `RUN` (`run_script`) and `BROWSE` (`script_tools`), yet
-  another naming style for built-in tool name constants.
+- **Script tools**: `BuiltinTool::RunScript` runs a script and
+  `BuiltinTool::ScriptTools` looks up the declared functions.

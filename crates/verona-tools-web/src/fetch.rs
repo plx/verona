@@ -14,7 +14,7 @@ use htmd::{HtmlToMarkdown, node::Node};
 use http::{Method, header};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use verona_permissions::domain::{WEB_FETCH, destination};
+use verona_permissions::domain::destination;
 use verona_provider::http::{BodyError, HttpClient, HttpConfig, HttpError};
 use verona_tools::{
     context::ToolContext,
@@ -22,7 +22,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::{ByteSize, MediaType};
+use verona_types::{BuiltinTool, ByteSize, MediaType};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -209,7 +209,7 @@ impl WebFetch {
 #[async_trait]
 impl Tool for WebFetch {
     fn name(&self) -> &'static str {
-        WEB_FETCH
+        BuiltinTool::WebFetch.name()
     }
 
     fn description(&self) -> &'static str {

@@ -19,7 +19,7 @@ fn client_tool_search_links_the_load_to_its_exact_result_and_keeps_the_prefix() 
     let mut request = CanonicalRequest::new("gpt-5.4");
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "Find",
         json!({"type":"object"}),
     ));
@@ -35,7 +35,7 @@ fn client_tool_search_links_the_load_to_its_exact_result_and_keeps_the_prefix() 
     let mut capability = RequestItem::new("load", load.manual());
     capability.tool_load = Some(load);
     let search =
-        |id: &str| ToolCallBlock::new(id, ToolLoad::SEARCH, json!({"query":"forecast"})).into();
+        |id: &str| ToolCallBlock::new(id, "tool_search", json!({"query":"forecast"})).into();
     request.items = vec![
         RequestItem::new("a", Item::assistant(vec![search("s1"), search("s2")])),
         RequestItem::new(
@@ -78,13 +78,13 @@ fn client_search_preserves_failed_call_details_beside_an_empty_success() {
     let mut request = CanonicalRequest::new("gpt-5.4");
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "Find",
         json!({"type":"object"}),
     ));
     let tools = checked(&request).1["tools"].clone();
     let search =
-        |id: &str| ToolCallBlock::new(id, ToolLoad::SEARCH, json!({"query":"weather"})).into();
+        |id: &str| ToolCallBlock::new(id, "tool_search", json!({"query":"weather"})).into();
     let denied = ToolResultBlock::error(
         "denied",
         vec![ContentBlock::text("Search denied by policy.")],
@@ -107,7 +107,7 @@ fn client_search_preserves_failed_call_details_beside_an_empty_success() {
     assert_eq!(wire["tools"], tools);
     let input = &wire["input"];
     assert_eq!(input[0]["type"], "function_call");
-    assert_eq!(input[0]["name"], ToolLoad::SEARCH);
+    assert_eq!(input[0]["name"], "tool_search");
     assert_eq!(input[0]["call_id"], "denied");
     assert_eq!(input[1]["type"], "tool_search_call");
     assert_eq!(

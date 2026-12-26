@@ -33,9 +33,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-
-/// Name of the tool which delivers the most recent edit report for one file.
-pub const TOOL: &str = "lsp_diagnostics";
+use verona_types::BuiltinTool;
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditPhase {
@@ -281,7 +279,7 @@ pub struct DiagnosticsTool;
 #[async_trait]
 impl Tool for DiagnosticsTool {
     fn name(&self) -> &'static str {
-        TOOL
+        BuiltinTool::LspDiagnostics.name()
     }
     fn description(&self) -> &'static str {
         "Read the new language-server diagnostics from the last edit to a file in this session."

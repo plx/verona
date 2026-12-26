@@ -16,16 +16,12 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::BuiltinTool;
 
 use crate::{
     HostReply, Limits, Resource, Runtime, RuntimeError, Step,
     stubs::{Query, ToolStubs},
 };
-
-/// Exclusive tool that can ask the engine for a series of host operations.
-pub const RUN: &str = "run_script";
-/// Read-only lookup of a script's declared functions.
-pub const BROWSE: &str = "script_tools";
 
 /// Build the pair from one selection. The host still checks every call at
 /// dispatch time, including those from a runtime with a static checker.
@@ -76,7 +72,7 @@ struct Browse(Arc<ToolStubs>);
 #[async_trait]
 impl Tool for Browse {
     fn name(&self) -> &'static str {
-        BROWSE
+        BuiltinTool::ScriptTools.name()
     }
 
     fn description(&self) -> &'static str {
@@ -147,7 +143,7 @@ async fn advance(
 #[async_trait]
 impl Tool for Run {
     fn name(&self) -> &'static str {
-        RUN
+        BuiltinTool::RunScript.name()
     }
 
     fn description(&self) -> &'static str {

@@ -28,6 +28,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::BuiltinTool;
 
 use crate::glob::{
     WalkLimit, environment, excluded_schema, incomplete_schema, missing, parse_args, resolve_dir,
@@ -153,7 +154,7 @@ Use the glob tool to find files by name pattern.";
 #[async_trait]
 impl Tool for ListTool {
     fn name(&self) -> &'static str {
-        "list"
+        BuiltinTool::List.name()
     }
 
     fn description(&self) -> &'static str {

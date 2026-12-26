@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
-use verona_types::{BilledTokens, BindingNamespace, ModelId, ToolCallId};
+use verona_types::{BilledTokens, BindingNamespace, BuiltinTool, ModelId, ToolCallId};
 
 use crate::error::ProtocolError;
 
@@ -542,9 +542,8 @@ impl ToolLoad {
     /// Stable source for the host's search declaration,
     /// `preamble:verona:tool_search`. Private tools with the same name keep
     /// their ordinary function semantics.
-    pub const SEARCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("tool_search");
-    /// Model-facing name of the built-in search function.
-    pub const SEARCH: &str = "tool_search";
+    pub const SEARCH_SOURCE: PreambleSource<'static> =
+        PreambleSource::Builtin(BuiltinTool::ToolSearch.name());
 
     /// Render the same definition as a manual for adapters without native loads.
     #[must_use]

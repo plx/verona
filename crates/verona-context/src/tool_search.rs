@@ -16,14 +16,14 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::BuiltinTool;
 
 use crate::tool_catalog::DeferredTools;
 
-/// Fallback function for providers without an inline tool mechanism.
-pub const DISPATCH: &str = "call_tool";
-const DISPATCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("call_tool");
+const DISPATCH_SOURCE: PreambleSource<'static> =
+    PreambleSource::Builtin(BuiltinTool::CallTool.name());
 /// The two host tools. A session needs both to load a deferred tool on any model.
-pub const NAMES: [&str; 2] = [ToolLoad::SEARCH, DISPATCH];
+pub const NAMES: [&str; 2] = [BuiltinTool::ToolSearch.name(), BuiltinTool::CallTool.name()];
 /// Counted in characters, as the input schema's `maxLength` counts them.
 const QUERY_CHARS: usize = 256;
 const MATCHES: usize = 3;
@@ -33,9 +33,9 @@ const DEFINITION_BYTES: usize = 64 * 1024;
 /// same name. An old epoch that predates search keeps its original surface.
 #[must_use]
 pub fn installed(preamble: &Preamble, name: &str) -> bool {
-    let source = match name {
-        ToolLoad::SEARCH => ToolLoad::SEARCH_SOURCE,
-        DISPATCH => DISPATCH_SOURCE,
+    let source = match BuiltinTool::from_name(name) {
+        Some(BuiltinTool::ToolSearch) => ToolLoad::SEARCH_SOURCE,
+        Some(BuiltinTool::CallTool) => DISPATCH_SOURCE,
         _ => return false,
     };
     preamble
@@ -83,7 +83,9 @@ pub fn install(
     catalog: &DeferredTools,
     tools: &mut Arc<ToolRegistry>,
 ) -> Result<(), RegistryError> {
-    if installed(preamble, ToolLoad::SEARCH) || installed(preamble, DISPATCH) {
+    if installed(preamble, BuiltinTool::ToolSearch.name())
+        || installed(preamble, BuiltinTool::CallTool.name())
+    {
         for (_, tool) in bindings(catalog.clone()) {
             if installed(preamble, tool.name()) {
                 Arc::make_mut(tools).register(ToolOrigin::Builtin, tool)?;
@@ -158,7 +160,7 @@ impl Search {
 #[async_trait]
 impl Tool for Search {
     fn name(&self) -> &'static str {
-        ToolLoad::SEARCH
+        BuiltinTool::ToolSearch.name()
     }
     fn description(&self) -> &'static str {
         "Find and load up to three deferred tools for this region. Give a qualified name or keywords in the name and description. Wait for the results before calling a loaded tool."
@@ -189,7 +191,7 @@ struct Dispatch;
 #[async_trait]
 impl Tool for Dispatch {
     fn name(&self) -> &'static str {
-        DISPATCH
+        BuiltinTool::CallTool.name()
     }
     fn description(&self) -> &'static str {
         "Call one tool loaded by tool_search when given a manual. Use its qualified name and arguments matching the loaded input schema."
@@ -307,7 +309,7 @@ mod tests {
         install(&preamble, &DeferredTools::default(), &mut tools).unwrap();
         let result = tools
             .call(
-                DISPATCH,
+                BuiltinTool::CallTool.name(),
                 &ToolContext::new(test_operation_id(1)),
                 json!({"name":"tool_search","arguments":{}}),
             )

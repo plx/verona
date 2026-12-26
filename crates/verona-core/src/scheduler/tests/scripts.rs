@@ -6,7 +6,6 @@ use verona_script::{
     Limits, Runtime,
     fixture::MemoryRuntime,
     monty::{MontyRuntime, SnapshotKey},
-    tools::{BROWSE, RUN},
 };
 
 pub(super) const LIMITS: Limits = Limits {
@@ -54,7 +53,7 @@ fn configured(
         )])
         .unwrap();
     let mut agent = AgentLoop::start(session, setup).unwrap();
-    for name in [RUN, "scope_enter", "scope_finish"] {
+    for name in ["run_script", "scope_enter", "scope_finish"] {
         agent
             .scheduler
             .rules
@@ -77,8 +76,8 @@ fn scripted(
 
 fn run(source: &str) -> Turn {
     Turn::new()
-        .expect(RequestMatcher::declares_tool(RUN))
-        .tool_call("script", RUN, json!({"source":source}))
+        .expect(RequestMatcher::declares_tool("run_script"))
+        .tool_call("script", "run_script", json!({"source":source}))
 }
 
 fn enter() -> Turn {
@@ -222,12 +221,12 @@ async fn child_refusal_does_not_inherit_parent_permission_or_create_an_extra_res
 
 #[tokio::test]
 async fn declarations_exclude_control_tools_and_an_untyped_backend_cannot_call_them() {
-    for name in [RUN, "scope_enter", "scope_finish", "missing"] {
+    for name in ["run_script", "scope_enter", "scope_finish", "missing"] {
         let trace = Arc::new(Timeline::default());
         let script = Script::new()
             .turn(Turn::new().tool_call(
                 "browse",
-                BROWSE,
+                "script_tools",
                 json!({"kind":"names","origin":{"kind":"builtin"}}),
             ))
             .turn(run(&json!([name]).to_string()))
@@ -388,7 +387,7 @@ async fn walk_limits_follow_the_saved_presentation() {
     let mut reopened = AgentLoop::start(session, current).unwrap();
     // The changed definitions produce different stubs. The old session
     // cannot use those handles but its ordinary calls still work.
-    for name in [RUN, BROWSE] {
+    for name in ["run_script", "script_tools"] {
         assert!(agent.setup.tools.contains(name));
         assert!(!reopened.setup.tools.contains(name));
     }
@@ -433,7 +432,7 @@ async fn frozen_script_binding_preserves_the_source_and_rejects_schema_drift() {
         .base
         .tools
         .iter()
-        .find(|tool| tool.spec.name() == RUN)
+        .find(|tool| tool.spec.name() == "run_script")
         .unwrap()
         .source
         .as_str();
@@ -451,7 +450,7 @@ async fn frozen_script_binding_preserves_the_source_and_rejects_schema_drift() {
         let session = Session::open(first.session.env().clone(), first.session.id()).unwrap();
         let (new, _) = configured(Script::new(), MemoryRuntime, configured_tools(input));
         let reopened = AgentLoop::start(session, new.setup.clone()).unwrap();
-        for name in [RUN, BROWSE] {
+        for name in ["run_script", "script_tools"] {
             assert_eq!(reopened.setup.tools.contains(name), retained);
         }
     }
@@ -467,7 +466,7 @@ fn a_malformed_historical_script_source_cannot_retain_handles() {
         .base
         .tools
         .iter()
-        .position(|tool| tool.spec.name() == RUN)
+        .position(|tool| tool.spec.name() == "run_script")
         .unwrap();
     let Some(PreambleSource::Script { tool, stubs }) = current.base.tools[run].source.as_preamble()
     else {
@@ -496,7 +495,7 @@ fn a_malformed_historical_script_source_cannot_retain_handles() {
             let mut setup = agent.setup.clone();
             setup.preamble.clone_from(preamble);
             setup.restrict_scripts(&frozen);
-            for name in [RUN, BROWSE] {
+            for name in ["run_script", "script_tools"] {
                 assert_eq!(setup.tools.contains(name), retained, "{name} with {suffix}");
             }
         }
@@ -523,14 +522,14 @@ async fn reopen_cannot_expand_the_frozen_script_catalogue() {
     reopened
         .submit(&Item::text(Role::User, "Continue."))
         .unwrap();
-    reopened
-        .scheduler
-        .rules
-        .push(Layer::Session, Rule::allow(ToolSelector::name(RUN)));
+    reopened.scheduler.rules.push(
+        Layer::Session,
+        Rule::allow(ToolSelector::name("run_script")),
+    );
     let result = reopened.run().await.unwrap();
     assert_eq!(result.operations.len(), 1);
     assert!(recorded(&reopened, result.operations[0])["denial"].is_string());
-    assert!(!reopened.setup.tools.contains(BROWSE));
+    assert!(!reopened.setup.tools.contains("script_tools"));
     assert!(trace.seen.lock().unwrap().is_empty());
 }
 

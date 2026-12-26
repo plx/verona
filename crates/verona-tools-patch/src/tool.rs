@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use verona_types::BuiltinTool;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -98,7 +99,7 @@ fn describe(visibility: &PathVisibility) -> String {
 #[async_trait]
 impl Tool for PatchTool {
     fn name(&self) -> &'static str {
-        "apply_patch"
+        BuiltinTool::ApplyPatch.name()
     }
     fn description(&self) -> &str {
         &self.description

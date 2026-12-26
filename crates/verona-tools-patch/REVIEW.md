@@ -50,4 +50,3 @@ to `verona-tools-patch`.
   default, also changes the tools that existing sessions offer. A request that
   replays reasoning keeps the style of the reasoning instead
   (`select_edit_tools` in `crates/verona-core/src/scheduler/edit_tools.rs`).
-  `EditStyle::offers` matches tool names as strings (#765).

@@ -24,7 +24,7 @@ use verona_permissions::{
 use verona_protocol::event::{ErrorInfo, ErrorKind};
 use verona_telemetry::init::Redact;
 use verona_tools::result::ToolError;
-use verona_types::PermissionMode;
+use verona_types::{BuiltinTool, PermissionMode};
 
 #[derive(Debug)]
 pub(crate) struct External {
@@ -118,7 +118,7 @@ impl External {
             return Err(ToolError::failed("MCP question contains a protected value"));
         }
         let args = serde_json::to_value(&visible).map_err(failed)?;
-        let info = ToolInfo::new(verona_tools_session::ask_user::NAME).read_only();
+        let info = ToolInfo::new(BuiltinTool::AskUser.name()).read_only();
         if self.permissions.decide(&info, &args, self.mode).effect != Effect::Allow {
             return Err(ToolError::failed(
                 "ask_user is not allowed for this MCP form",

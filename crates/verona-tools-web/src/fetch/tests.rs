@@ -44,7 +44,7 @@ async fn real_page_converts_to_markdown_with_explicit_untrusted_origin() {
         .expect("register");
     let result = tools
         .call(
-            WEB_FETCH,
+            "web_fetch",
             &ToolContext::new(test_operation_id(1)),
             json!({"url":format!("{}/workshop#guide",server.uri())}),
         )

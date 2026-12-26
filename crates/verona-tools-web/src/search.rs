@@ -23,14 +23,13 @@ use verona_tools::{
     tool::Tool,
 };
 use verona_types::{
-    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, HttpEndpoint,
-    InvalidEndpoint, ModelId, ModelIdParts, OPENAI_ADAPTER, OPENAI_NAMESPACE, ReasoningEffort,
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, BuiltinTool, ByteSize,
+    HttpEndpoint, InvalidEndpoint, ModelId, ModelIdParts, OPENAI_ADAPTER, OPENAI_NAMESPACE,
+    ReasoningEffort,
     endpoint::{EndpointPolicy, PlainHttp, TlsOrLoopback},
     error::ErrorChain,
 };
 
-/// The shared name for native and harness web search.
-pub const WEB_SEARCH: &str = "web_search";
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_QUERY_CHARS: usize = 512;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -114,7 +113,7 @@ impl Registration {
             .then(|| hosted_tool(adapter, request))
             .flatten();
         request.preamble.tools.retain_mut(|tool| {
-            if tool.spec.name() != WEB_SEARCH {
+            if tool.spec.name() != BuiltinTool::WebSearch.name() {
                 return true;
             }
             if let Some(spec) = &native {
@@ -134,7 +133,7 @@ fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSp
         // provider-side code execution.
         (
             ANTHROPIC_NAMESPACE.clone(),
-            json!({"type":"web_search_20250305","name":WEB_SEARCH,"max_uses":3}),
+            json!({"type":"web_search_20250305","name":BuiltinTool::WebSearch.name(),"max_uses":3}),
         )
     } else if adapter == &*OPENAI_ADAPTER
         && responses_search(model.as_str(), request.reasoning.and_then(|r| r.effort))
@@ -145,7 +144,7 @@ fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSp
     };
     Some(ToolSpec::Native {
         provider,
-        name: WEB_SEARCH.to_owned(),
+        name: BuiltinTool::WebSearch.name().to_owned(),
         definition,
     })
 }
@@ -346,7 +345,7 @@ fn results(body: &[u8]) -> Result<ToolResult, ToolError> {
 #[async_trait]
 impl Tool for WebSearch {
     fn name(&self) -> &'static str {
-        WEB_SEARCH
+        BuiltinTool::WebSearch.name()
     }
 
     fn description(&self) -> &'static str {

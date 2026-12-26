@@ -47,7 +47,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::ByteSize;
+use verona_types::{BuiltinTool, ByteSize};
 
 use crate::detect::FileLimits;
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange, StaleFile, WriteCheck};
@@ -133,7 +133,7 @@ struct WriteArgs {
 #[async_trait]
 impl Tool for WriteTool {
     fn name(&self) -> &'static str {
-        "write"
+        BuiltinTool::Write.name()
     }
 
     fn description(&self) -> &str {

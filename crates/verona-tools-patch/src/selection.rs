@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use verona_catalog::family::ModelFamily;
+use verona_types::BuiltinTool;
 
 /// An editing interface that can be sent to a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,9 +19,9 @@ impl EditStyle {
     /// Whether this tool belongs in the selected interface.
     #[must_use]
     pub fn offers(self, name: &str) -> bool {
-        match name {
-            "edit" | "multi_edit" => self == Self::ExactReplace,
-            "apply_patch" => self == Self::Patch,
+        match BuiltinTool::from_name(name) {
+            Some(BuiltinTool::Edit | BuiltinTool::MultiEdit) => self == Self::ExactReplace,
+            Some(BuiltinTool::ApplyPatch) => self == Self::Patch,
             _ => true,
         }
     }

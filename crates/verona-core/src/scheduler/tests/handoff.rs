@@ -12,7 +12,7 @@ use verona_types::MediaType;
 fn save() -> Turn {
     Turn::new().tool_call(
         "save",
-        plan::NAME,
+        "update_plan",
         json!({"items":[
             {"text":"Read the example","status":"completed"},
             {"text":"a".repeat(499),"status":"in_progress"},
@@ -22,7 +22,7 @@ fn save() -> Turn {
 }
 
 fn submit() -> Turn {
-    Turn::new().tool_call("present", SUBMIT_PLAN, json!({}))
+    Turn::new().tool_call("present", "submit_plan", json!({}))
 }
 
 fn planning(script: Script) -> (AgentLoop, tempfile::TempDir) {
@@ -180,7 +180,7 @@ async fn plan_reads_denials_legacy_results_and_lookalikes_cannot_replace_a_saved
     agent
         .scheduler
         .rules
-        .push(Layer::Session, Rule::ask(ToolSelector::name(plan::NAME)));
+        .push(Layer::Session, Rule::ask(ToolSelector::name("update_plan")));
     answer(&mut agent, true);
     let run = agent.run().await.unwrap();
     let mut result = recorded(&agent, run.operations[0]);
@@ -243,10 +243,10 @@ async fn a_plan_survives_an_authorizing_rule_with_an_unknown_field() {
     let mut request: Value = crate::controls::read_object(session, op.request_ref).unwrap();
     // A newer version recorded a rule with a field this one does not know.
     // The rule authorizes nothing here, so the saved plan still counts.
-    let rule = json!({"effect":"allow","tool":{"name":plan::NAME},"until":"2027-01-01"});
+    let rule = json!({"effect":"allow","tool":{"name":"update_plan"},"until":"2027-01-01"});
     let matched = |effect: &str| {
         json!({
-            "effect":effect, "tool":plan::NAME, "mode":"default", "requested_mode":"default",
+            "effect":effect, "tool":"update_plan", "mode":"default", "requested_mode":"default",
             "reason":{"rule":{"layer":"session","index":0,"rule":rule}},
         })
     };
@@ -308,10 +308,10 @@ async fn a_user_action_changes_the_mode_only_after_the_saved_plan_is_approved() 
         .turn(write("after"))
         .turn(Turn::new().text("done"));
     let (mut agent, dir) = planning(script);
-    agent
-        .scheduler
-        .rules
-        .push(Layer::Session, Rule::allow(ToolSelector::name(SUBMIT_PLAN)));
+    agent.scheduler.rules.push(
+        Layer::Session,
+        Rule::allow(ToolSelector::name("submit_plan")),
+    );
     let review = answer(&mut agent, true);
     let run = agent.run().await.unwrap();
     assert_eq!(run.stop, LoopStop::EndTurn);
@@ -325,7 +325,7 @@ async fn a_user_action_changes_the_mode_only_after_the_saved_plan_is_approved() 
     let questions = review.requests.lock().unwrap();
     assert_eq!(questions.len(), 1);
     let prompt = &questions[0];
-    assert_eq!(prompt.tool, SUBMIT_PLAN);
+    assert_eq!(prompt.tool, "submit_plan");
     assert!(prompt.summary.contains("accept-edits"));
     assert!(prompt.summary.contains(&"a".repeat(499)));
     assert!(
@@ -403,10 +403,10 @@ async fn no_review_for_absent_invalid_denied_or_premature_submissions() {
     let script = Script::new()
         .turn(submit())
         .turn(save())
-        .turn(Turn::new().tool_call("replace", SUBMIT_PLAN, json!({"mode":"bypass"})))
+        .turn(Turn::new().tool_call("replace", "submit_plan", json!({"mode":"bypass"})))
         .turn(
             Turn::new()
-                .tool_call("early", SUBMIT_PLAN, json!({}))
+                .tool_call("early", "submit_plan", json!({}))
                 .tool_call("sibling", "write", json!({"path":"sibling","content":"no"})),
         )
         .turn(Turn::new().text("stop"));
@@ -430,10 +430,10 @@ async fn no_review_for_absent_invalid_denied_or_premature_submissions() {
                 .turn(Turn::new().text("stop")),
         );
         if denied {
-            agent
-                .scheduler
-                .rules
-                .push(Layer::Session, Rule::deny(ToolSelector::name(SUBMIT_PLAN)));
+            agent.scheduler.rules.push(
+                Layer::Session,
+                Rule::deny(ToolSelector::name("submit_plan")),
+            );
         } else {
             agent
                 .session_mut()
@@ -514,7 +514,7 @@ async fn older_epochs_cannot_invoke_a_new_plan_handoff() {
             preamble
                 .base
                 .tools
-                .retain(|entry| entry.spec.name() != SUBMIT_PLAN);
+                .retain(|entry| entry.spec.name() != "submit_plan");
             preamble
         },
     );

@@ -146,7 +146,7 @@ fn only_supported_adapters_with_a_surviving_approved_tool_offer_native_search() 
         let mut request = CanonicalRequest::new(model);
         registration.select(&mut request, &adapter, true);
         assert_eq!(request.preamble.tools, Vec::<ToolDefinition>::new());
-        let function = ToolDefinition::function("original", WEB_SEARCH, "Search", json!({}));
+        let function = ToolDefinition::function("original", "web_search", "Search", json!({}));
         request.preamble.tools.push(function.clone());
         registration.select(&mut request, &adapter, false);
         assert_eq!(request.preamble.tools, std::slice::from_ref(&function));
@@ -188,7 +188,7 @@ async fn only_the_host_selects_a_destination() {
     let mut request = CanonicalRequest::new("unsupported");
     request.preamble.tools.push(ToolDefinition::function(
         "source",
-        WEB_SEARCH,
+        "web_search",
         "Search",
         json!({}),
     ));

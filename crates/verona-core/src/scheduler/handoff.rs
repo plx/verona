@@ -9,7 +9,7 @@ use verona_permissions::{
 use verona_protocol::command::Control;
 use verona_tools::result::ToolResult;
 use verona_tools_session::plan::handoff::{self, TARGET};
-use verona_types::PermissionMode;
+use verona_types::{BuiltinTool, PermissionMode};
 
 use super::{AgentLoop, LoopError, Pending, Refusal, ResultContext};
 
@@ -45,7 +45,7 @@ impl AgentLoop {
         };
         let request = ApprovalRequest {
             id: id.into(),
-            tool: handoff::NAME.into(),
+            tool: BuiltinTool::SubmitPlan.name().into(),
             summary,
             reason: decision.reason.clone(),
             explanation: handoff::EXPLANATION.into(),

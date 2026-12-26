@@ -7,6 +7,7 @@
 //! one.
 
 use verona_permissions::provenance::Observations;
+use verona_types::BuiltinTool;
 
 use super::{
     Access, Arc, CheckedPath, Effect, Matcher, MatcherError, Path, PathBases, PathBuf, PathPolicy,
@@ -115,7 +116,9 @@ impl Place {
         // Every mode lets a read-only tool run unless a rule denies or asks,
         // and such a rule holds in every mode.
         let mode = PermissionMode::Default;
-        let read = ToolInfo::new("read").read_only().path_arg("path");
+        let read = ToolInfo::new(BuiltinTool::Read.name())
+            .read_only()
+            .path_arg("path");
         let arguments = |path: &Path| serde_json::json!({"path": path});
         let decide = |path| self.matcher.decide(&read, &arguments(path), mode);
         let given = stricter(

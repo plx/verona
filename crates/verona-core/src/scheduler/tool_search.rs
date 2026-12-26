@@ -3,9 +3,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use verona_context::tool_search::{self, DISPATCH, Target};
+use verona_context::tool_search::{self, Target};
 use verona_model::{capability, id::ObjectRef};
 use verona_provider::request::ToolLoad;
+use verona_types::BuiltinTool;
 
 use super::arguments::{ArgumentCheck, Presented};
 use super::{AgentLoop, LoopError, Refusal, ToolCallBlock, ToolResult, Value};
@@ -14,8 +15,11 @@ use crate::{capabilities::Document, controls::read_object};
 impl AgentLoop {
     pub(super) fn activation(&self, call: &ToolCallBlock) -> bool {
         self.native_skill(call)
-            || (call.name == ToolLoad::SEARCH
-                && tool_search::installed(&self.setup.preamble.base, ToolLoad::SEARCH))
+            || (call.name == BuiltinTool::ToolSearch.name()
+                && tool_search::installed(
+                    &self.setup.preamble.base,
+                    BuiltinTool::ToolSearch.name(),
+                ))
     }
 
     /// Derive authority from the selected path. A restart, a fold and a rewind
@@ -53,12 +57,13 @@ impl AgentLoop {
         calls: &mut Cow<'_, [ToolCallBlock]>,
         refusals: &mut BTreeMap<usize, Refusal>,
     ) -> Result<BTreeMap<usize, ArgumentCheck>, LoopError> {
-        let dispatch = tool_search::installed(&self.setup.preamble.base, DISPATCH);
+        let dispatch =
+            tool_search::installed(&self.setup.preamble.base, BuiltinTool::CallTool.name());
         let catalog = self.setup.preamble.deferred_tools();
         let mut envelopes = BTreeMap::new();
         let mut active = None;
         for index in 0..calls.len() {
-            if dispatch && calls[index].name == DISPATCH {
+            if dispatch && calls[index].name == BuiltinTool::CallTool.name() {
                 if let Err(refusal) = self.check_envelope(presented, index, calls, &mut envelopes) {
                     refusals.insert(index, refusal);
                     continue;

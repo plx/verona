@@ -19,7 +19,7 @@ use verona_lsp::{
     manager::ManagerError,
     registry::Registry,
     source::SourceError,
-    symbols::{AuthorizedFile, NAME, SymbolTool},
+    symbols::{AuthorizedFile, SymbolTool},
 };
 use verona_permissions::paths::{Access, PathPolicy};
 use verona_tools::{
@@ -109,7 +109,7 @@ impl Fixture {
         args["path"] = json!(self.source);
         let result = self
             .tools
-            .try_call(NAME, &self.ctx, args)
+            .try_call("lsp", &self.ctx, args)
             .await
             .expect("query");
         assert!(!result.is_error);
@@ -136,7 +136,7 @@ impl Fixture {
         args["path"] = json!(self.source);
         let error = self
             .tools
-            .try_call(NAME, &self.ctx, args)
+            .try_call("lsp", &self.ctx, args)
             .await
             .expect_err("the query fails");
         assert_eq!(error.clone().into_result(), ToolResult::error(text));
@@ -246,7 +246,7 @@ async fn locations_in_a_file_the_model_may_not_see_are_left_out() {
     let rename = json!({
         "operation":"rename","symbol":"greet","new_name":"welcome","path":"names #1.sym"
     });
-    let blocked = f.tools.try_call(NAME, &f.ctx, rename).await;
+    let blocked = f.tools.try_call("lsp", &f.ctx, rename).await;
     assert!(blocked.is_err(), "{blocked:?}");
 
     #[cfg(unix)]
@@ -368,7 +368,7 @@ async fn a_file_the_model_may_not_see_is_refused_before_a_server_starts() {
         if !exists {
             fs::remove_file(&source).unwrap();
         }
-        let error = f.tools.try_call(NAME, &f.ctx, query.clone()).await;
+        let error = f.tools.try_call("lsp", &f.ctx, query.clone()).await;
         assert_eq!(
             error.unwrap_err().to_string(),
             "Permission denied: `names #1.sym` is excluded by a .veronaignore file, so the agent \
@@ -397,7 +397,7 @@ async fn a_file_the_model_may_not_see_is_refused_before_a_server_starts() {
             .clone()
             .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)));
         let chain = json!({"operation":"document_symbols","path":"chain.sym"});
-        let error = f.tools.try_call(NAME, &ctx, chain).await.unwrap_err();
+        let error = f.tools.try_call("lsp", &ctx, chain).await.unwrap_err();
         assert!(
             error.to_string().starts_with(
                 "Permission denied: `chain.sym` follows symbolic links through a path a \
@@ -409,7 +409,7 @@ async fn a_file_the_model_may_not_see_is_refused_before_a_server_starts() {
     assert!(!f.root.join("server-started").exists());
 
     fs::remove_file(f.root.join(".veronaignore")).unwrap();
-    assert!(f.tools.try_call(NAME, &f.ctx, query).await.is_ok());
+    assert!(f.tools.try_call("lsp", &f.ctx, query).await.is_ok());
     assert!(f.root.join("server-started").exists());
 }
 
@@ -435,7 +435,7 @@ async fn an_unreadable_ignore_file_hides_what_it_might_exclude() {
     let f = Fixture::new("--record");
     fs::create_dir(f.root.join(".veronaignore")).unwrap();
     let query = json!({"operation":"document_symbols","path":"names #1.sym"});
-    let error = f.tools.try_call(NAME, &f.ctx, query).await.unwrap_err();
+    let error = f.tools.try_call("lsp", &f.ctx, query).await.unwrap_err();
     assert_eq!(
         error.to_string(),
         "Permission denied: `names #1.sym` cannot be checked, because the ignore file \
@@ -501,7 +501,7 @@ async fn call_sites_belong_to_the_caller_even_if_preparation_selected_a_differen
     assert!(
         denied
             .tools
-            .try_call(NAME, &denied.ctx, args)
+            .try_call("lsp", &denied.ctx, args)
             .await
             .is_err()
     );
@@ -543,7 +543,7 @@ async fn edits_are_complete_previews_and_never_change_files_or_invoke_commands()
     let blocked = f
         .tools
         .try_call(
-            NAME,
+            "lsp",
             &f.ctx,
             json!({
                 "operation":"rename","symbol":"greet","new_name":"forbidden","path":"names #1.sym"
@@ -578,7 +578,7 @@ async fn invalid_inputs_and_changed_targets_are_rejected_before_startup() {
         json!({"operation":"rename","path":"names #1.sym","symbol":"greet"}),
         json!({"operation":"workspace_symbols","path":"names #1.sym","symbol":" "}),
     ] {
-        assert!(f.tools.try_call(NAME, &f.ctx, args).await.is_err());
+        assert!(f.tools.try_call("lsp", &f.ctx, args).await.is_err());
     }
     assert!(!f.root.join("server-started").exists());
 }
@@ -597,7 +597,7 @@ async fn arguments_that_do_not_decode_are_refused_with_the_reason() {
         ),
         (json!({"operation":"hover"}), "missing field `path`"),
     ] {
-        let error = f.tools.try_call(NAME, &f.ctx, args).await.unwrap_err();
+        let error = f.tools.try_call("lsp", &f.ctx, args).await.unwrap_err();
         assert!(
             matches!(&error, ToolError::InvalidArguments { message, .. } if message.contains(reason)),
             "{error:?}"
@@ -611,7 +611,7 @@ async fn a_path_that_no_longer_leads_to_the_approved_file_is_told_from_a_failed_
     let f = Fixture::new("--record");
     let ask = async |path: &str| {
         let args = json!({"operation":"document_symbols","path":path});
-        f.tools.try_call(NAME, &f.ctx, args).await.unwrap_err()
+        f.tools.try_call("lsp", &f.ctx, args).await.unwrap_err()
     };
     for changed in ["other.sym", "gone.sym"] {
         let error = ask(changed).await;
@@ -656,7 +656,7 @@ async fn a_path_that_cannot_be_resolved_is_not_reported_as_a_file_without_a_serv
     let ctx = authorized(&f.root, &file);
     let expect = async |kind| {
         let args = json!({"operation":"document_symbols","path":"folder/source.sym"});
-        let error = f.tools.try_call(NAME, &ctx, args).await.unwrap_err();
+        let error = f.tools.try_call("lsp", &ctx, args).await.unwrap_err();
         assert_eq!(error.clone().into_result(), ToolResult::error(UNAVAILABLE));
         let source = error.source().and_then(|source| source.downcast_ref());
         assert!(
@@ -740,7 +740,7 @@ async fn a_source_file_that_cannot_be_opened_keeps_the_cause_and_starts_no_serve
 async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_the_buffer() {
     let f = Fixture::new("--hold");
     let request = f.tools.try_call(
-        NAME,
+        "lsp",
         &f.ctx,
         json!({"path":"names #1.sym","operation":"hover","symbol":"greet"}),
     );
@@ -755,7 +755,7 @@ async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_th
         .with_read_filter(Arc::new(Filter(thread::current().id())));
     f.tools
         .try_call(
-            NAME,
+            "lsp",
             &next,
             json!({"operation":"document_symbols","path":"names #1.sym"}),
         )

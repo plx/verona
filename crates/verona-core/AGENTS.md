@@ -31,8 +31,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `ProviderAdapter::dialect`, never from its id. Take a recorded
   invocation's dialect from `recorded_dialect`.
 - Recognize a tool by its registered instance or metadata, never by name
-  alone. Today `tool_info`, `changed_file`, `edit_denial` and
-  `AgentLoop::observe_local_file` match name literals (#765, #766).
+  alone. Today `tool_info`, `changed_file` and
+  `AgentLoop::observe_local_file` match `BuiltinTool` names (#766).
 - Pass every `ToolResult` through `redact::result` before the journal or
   the spill store sees it.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.

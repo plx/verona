@@ -3,21 +3,20 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use verona_context::tool_search::DISPATCH;
-use verona_provider::request::{PreambleSource, ToolDefinition, ToolLoad, ToolSpec};
+use verona_provider::request::{PreambleSource, ToolDefinition, ToolSpec};
 use verona_script::{
     HostReply, Limits, Runtime,
     stubs::{StubFingerprint, ToolStubs},
-    tools::{self, BROWSE, Batch, RUN},
+    tools::{self, Batch},
 };
 use verona_tools::registry::{RegistryError, ToolOrigin};
-use verona_types::{ParseDigestError, ToolCallId};
+use verona_types::{BuiltinTool, ParseDigestError, ToolCallId};
 
 use super::{
     AgentLoop, Authorizer, End, ExecutionResult, InvocationId, LoopError, Observations,
-    OperationId, Pending, Presented, Refusal, Resolution, Resolved, ResultContext, SUBMIT_PLAN,
-    ScheduleError, Spiller, ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact,
-    scope_tools, tool_outcome,
+    OperationId, Pending, Presented, Refusal, Resolution, Resolved, ResultContext, ScheduleError,
+    Spiller, ToolCallBlock, ToolError, ToolResult, TurnPolicy, Value, redact, scope_tools,
+    tool_outcome,
 };
 use crate::{r#loop::LoopSetup, prepare::RequestPreamble};
 
@@ -38,7 +37,7 @@ fn selection(
     preamble: &RequestPreamble,
 ) -> Result<Option<(&str, StubFingerprint)>, ParseDigestError> {
     for definition in &preamble.base.tools {
-        if definition.spec.name() == RUN
+        if definition.spec.name() == BuiltinTool::RunScript.name()
             && let Some(PreambleSource::Script { tool, stubs }) = definition.source.as_preamble()
         {
             return Ok(Some((tool, stubs.parse()?)));
@@ -99,21 +98,15 @@ impl LoopSetup {
             (Ok(current), Ok(saved)) if current == saved)
         {
             let tools = Arc::make_mut(&mut self.tools);
-            tools.unregister(RUN);
-            tools.unregister(BROWSE);
+            tools.unregister(BuiltinTool::RunScript.name());
+            tools.unregister(BuiltinTool::ScriptTools.name());
         }
     }
 
     fn script_target(&self, name: &str) -> bool {
         !matches!(
-            name,
-            RUN | BROWSE
-                | SUBMIT_PLAN
-                | DISPATCH
-                | ToolLoad::SEARCH
-                | verona_skills::load::NAME
-                | verona_tools_session::plan::NAME
-                | verona_tools_session::ask_user::NAME
+            BuiltinTool::from_name(name),
+            Some(BuiltinTool::RunScript | BuiltinTool::ScriptTools | BuiltinTool::SubmitPlan | BuiltinTool::CallTool | BuiltinTool::ToolSearch | BuiltinTool::LoadSkill | BuiltinTool::UpdatePlan | BuiltinTool::AskUser)
         ) && scope_tools::command(self, name).is_none()
             && self.preamble.base.tools.iter().any(|tool| {
                 matches!(&tool.spec, ToolSpec::Function { name: offered, .. } if offered == name)
@@ -136,8 +129,8 @@ enum Yield {
 impl AgentLoop {
     pub(super) fn is_script(&self, op: &Pending<'_>) -> bool {
         op.denied.is_none()
-            && op.call.name == RUN
-            && self.has_frozen_builtin(RUN)
+            && op.call.name == BuiltinTool::RunScript.name()
+            && self.has_frozen_builtin(BuiltinTool::RunScript.name())
             && matches!(selection(&self.setup.preamble), Ok(Some(_)))
     }
 
@@ -152,7 +145,11 @@ impl AgentLoop {
         let timeout = self.scheduler.execution_timeout(&registry, op);
         let mut remaining = timeout;
         let mut calls = tools::connect(&mut op.context, timeout);
-        let running = registry.try_call(RUN, &op.context, op.call.arguments.clone());
+        let running = registry.try_call(
+            BuiltinTool::RunScript.name(),
+            &op.context,
+            op.call.arguments.clone(),
+        );
         tokio::pin!(running);
         let mut effects = Effects::default();
         let mut input = TurnPolicy {
@@ -231,7 +228,7 @@ impl AgentLoop {
             let reason = if calls[index].name != call.name || !self.setup.script_target(&call.name)
             {
                 Some("this tool is unavailable inside a script".to_owned())
-            } else if call.name == verona_permissions::domain::WEB_FETCH
+            } else if call.name == BuiltinTool::WebFetch.name()
                 && call.arguments.get("prompt").is_some()
             {
                 Some("Use a direct tool call to ask the summarizer about a web page.".to_owned())

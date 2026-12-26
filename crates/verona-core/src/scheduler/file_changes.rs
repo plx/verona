@@ -6,6 +6,7 @@ use verona_permissions::provenance::Observations;
 use verona_prompt::notices::Notice;
 use verona_tools::registry::ToolOrigin;
 use verona_tools_fs::watch::FileWatch;
+use verona_types::BuiltinTool;
 
 impl AgentLoop {
     pub(super) fn observe_local_file(
@@ -33,7 +34,7 @@ impl AgentLoop {
         else {
             return;
         };
-        if call.name == "apply_patch" {
+        if call.name == BuiltinTool::ApplyPatch.name() {
             if let Some(watch) = self.file_watch.as_mut()
                 && let Some(files) = result
                     .structured
@@ -58,9 +59,13 @@ impl AgentLoop {
         if result.is_error {
             return;
         }
-        let read = match call.name.as_str() {
-            "read" | "view_image" => true,
-            "write" | "edit" | "multi_edit" if self.file_watch.is_some() => false,
+        let read = match BuiltinTool::from_name(&call.name) {
+            Some(BuiltinTool::Read | BuiltinTool::ViewImage) => true,
+            Some(BuiltinTool::Write | BuiltinTool::Edit | BuiltinTool::MultiEdit)
+                if self.file_watch.is_some() =>
+            {
+                false
+            }
             _ => return,
         };
         let Some(path) = call.arguments["path"]

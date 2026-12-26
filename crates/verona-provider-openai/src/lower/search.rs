@@ -6,7 +6,7 @@ use super::{
     CanonicalRequest, ContentBlock, RequestItem, RequestSourceRef, Sources, ToolChoice, Value, json,
 };
 use verona_provider::request::ToolLoad;
-use verona_types::ToolCallId;
+use verona_types::{BuiltinTool, ToolCallId};
 
 /// Earlier models, private aliases and non-Responses providers use the
 /// accompanying manual. GPT-5.4 introduced client tool search on Responses.
@@ -32,10 +32,10 @@ impl<'a> ClientSearch<'a> {
     pub(super) fn plan(request: &'a CanonicalRequest) -> Self {
         let mut plan = Self::default();
         if !supported(request.model.as_str())
-            || matches!(&request.tool_choice, ToolChoice::Tool{name} if name == ToolLoad::SEARCH)
+            || matches!(&request.tool_choice, ToolChoice::Tool{name} if name == BuiltinTool::ToolSearch.name())
             || !request.preamble.tools.iter().any(|t| {
                 t.source.as_preamble() == Some(ToolLoad::SEARCH_SOURCE)
-                    && t.spec.name() == ToolLoad::SEARCH
+                    && t.spec.name() == BuiltinTool::ToolSearch.name()
             })
         {
             return plan;
@@ -46,7 +46,7 @@ impl<'a> ClientSearch<'a> {
             for block in &item.item.content {
                 match block {
                     ContentBlock::ToolCall(call)
-                        if call.name == ToolLoad::SEARCH
+                        if call.name == BuiltinTool::ToolSearch.name()
                             && call.arguments.is_object()
                             && call.caller.is_none()
                             && call.toolset.is_none() =>

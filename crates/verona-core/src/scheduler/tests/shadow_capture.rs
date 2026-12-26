@@ -681,24 +681,24 @@ proptest::proptest! {
 async fn plan_submission_requires_a_person_even_with_an_allow_rule_and_a_positive_prediction() {
     use verona_decision::eval::Restriction;
     use verona_protocol::command::{Control, PermissionMode};
-    use verona_tools_session::plan::{self, PlanTool, handoff::SubmitPlan};
+    use verona_tools_session::plan::{PlanTool, handoff::SubmitPlan};
 
     let turn = Turn::new()
         .tool_call(
             "plan",
-            plan::NAME,
+            "update_plan",
             json!({"items":[{"text":"Check tests","status":"pending"}]}),
         )
-        .tool_call("review", SUBMIT_PLAN, json!({}));
+        .tool_call("review", "submit_plan", json!({}));
     let mut agent = agent(
         two_turns(turn, "review"),
         vec![Arc::new(PlanTool), Arc::new(SubmitPlan)],
         None,
     );
-    agent
-        .scheduler
-        .rules
-        .push(Layer::Session, Rule::allow(ToolSelector::name(SUBMIT_PLAN)));
+    agent.scheduler.rules.push(
+        Layer::Session,
+        Rule::allow(ToolSelector::name("submit_plan")),
+    );
     agent
         .session
         .set_control(Control::PermissionMode {
@@ -716,7 +716,7 @@ async fn plan_submission_requires_a_person_even_with_an_allow_rule_and_a_positiv
     let (case, _) = data
         .corpus
         .entries()
-        .find(|(case, _)| case.input.action.tool == SUBMIT_PLAN)
+        .find(|(case, _)| case.input.action.tool == "submit_plan")
         .unwrap();
     assert_eq!(case.outcome, Outcome::NotRun);
     assert_eq!(case.input.restriction, Restriction::Human);
