@@ -14,9 +14,12 @@ use verona_credentials::{
     oauth::{OAuthAccount, OAuthClient, OAuthError},
 };
 use verona_types::secret::Secret;
-use verona_types::{HttpEndpoint, endpoint::OAuthUrl};
+use verona_types::{HttpEndpoint, endpoint::OAuthUrl, error::ErrorChain};
 
-use crate::{args::EndpointParser, output::shown_after};
+use crate::{
+    args::EndpointParser,
+    output::{shown_after, tell},
+};
 
 #[derive(Debug, Args)]
 pub(crate) struct CredentialArgs {
@@ -87,12 +90,17 @@ impl LoginArgs {
                 ))
             })
         } else if let Some(endpoint) = &self.device_url {
-            client.sign_in_device(&account, endpoint.clone(), |url, code| {
-                show(format_args!(
-                    "Open {url} in your browser and enter {}.",
-                    code.escape_default()
-                ))
-            })
+            client.sign_in_device(
+                &account,
+                endpoint.clone(),
+                |url, code| {
+                    show(format_args!(
+                        "Open {url} in your browser and enter {}.",
+                        code.escape_default()
+                    ))
+                },
+                show_waiting,
+            )
         } else {
             Ok(())
         };
@@ -103,6 +111,18 @@ impl LoginArgs {
         let shown = writeln!(out, "Authorized {}.", self.name);
         shown_after("saved the authorization", "the answer", shown)
     }
+}
+
+/// Tells the person who waits why no token can come at the moment (#1496).
+fn show_waiting(failure: &OAuthError) {
+    // Each of these errors has a fixed text, so there is nothing to escape.
+    tell(
+        "credentials",
+        format_args!(
+            "{}. Verona asks the --token-url endpoint again until the code expires.",
+            ErrorChain::new(failure)
+        ),
+    );
 }
 
 pub(crate) fn run(args: &CredentialArgs, out: &mut impl Write) -> Result<()> {

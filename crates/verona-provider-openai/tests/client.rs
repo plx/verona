@@ -20,7 +20,8 @@ use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{
     CanonicalRequest, ReasoningControls, ReasoningSummary, RequestItem, ToolDefinition,
 };
-use verona_provider_openai::client::OpenAiClient;
+use verona_provider_openai::client::{ClientError, OpenAiClient};
+use verona_types::error::ErrorChain;
 use verona_types::secret::Secret;
 use verona_types::{BilledTokens, ReasoningEffort};
 use wiremock::matchers::{body_bytes, header, method, path};
@@ -521,4 +522,34 @@ async fn a_redirect_never_receives_the_key_or_the_conversation() {
             .expect("use mock API root")
     };
     verona_testkit::redirect::refused_by_adapter(build, &question("gpt-5"), &api_key()).await;
+}
+
+#[test]
+fn no_text_of_a_client_shows_the_password_of_its_proxy() {
+    let build = |address: &str| -> Result<OpenAiClient, ClientError> {
+        OpenAiClient::with_http(HttpClient::new(HttpConfig {
+            proxy: ProxyConfig::Url(address.into()),
+            ..HttpConfig::default()
+        })?)
+    };
+    let client = build("http://user:fixture-password@127.0.0.1:1").expect("a client");
+    assert!(!format!("{client:?}").contains("fixture-password"));
+    // The number of a case stands for the address, which no failure shows.
+    for (case, address) in [
+        "user:fixture-password@127.0.0.1:99999",
+        "user:fixture-password/@127.0.0.1:1",
+        "http://user:1/fixture-password@127.0.0.1:1",
+        "http://fixture-password/@127.0.0.1:1",
+        "socks9://user:fixture-password@127.0.0.1:1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Err(error) = build(address) else {
+            panic!("case {case} gives a client");
+        };
+        let shown = format!("{} {error:?}", ErrorChain::new(&error));
+        assert!(!shown.contains("fixture"), "case {case} shows a part of it");
+        assert!(shown.contains("cannot read the proxy address"));
+    }
 }

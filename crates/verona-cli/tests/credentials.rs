@@ -55,6 +55,57 @@ fn login_rejects_bad_endpoints_without_echoing_them_or_touching_the_store() {
     }
 }
 
+/// The binary really pauses between two polls, for 2 and then 4 seconds. An
+/// `interval` of 0 would make each pause 5 seconds (#1514).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_login_says_on_standard_error_why_no_token_comes_yet() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+    let server = MockServer::start().await;
+    let verify = format!("{}/verify", server.uri());
+    Mock::given(path("/device"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "device_code": "private-device",
+            "user_code": "USER-123",
+            "verification_uri": verify,
+            "expires_in": 600,
+            "interval": 1
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/token"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("private"))
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "access_denied"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let home = TempDir::new().unwrap();
+    let output = command(&home)
+        .args(["credentials", "login", "fixture", "--client-id", "example"])
+        .args(["--device-url", &format!("{}/device", server.uri())])
+        .args(["--token-url", &format!("{}/token?private", server.uri())])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("Open {verify} in your browser and enter USER-123.\n")
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "verona credentials: the OAuth service is temporarily unavailable. \
+         Verona asks the --token-url endpoint again until the code expires.\n\
+         verona credentials: OAuth authorization was declined\n"
+    );
+}
+
 #[test]
 fn login_stops_before_it_shows_an_address_if_a_proxy_variable_cannot_be_read() {
     let home = TempDir::new().unwrap();

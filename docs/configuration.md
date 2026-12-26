@@ -52,6 +52,15 @@ If a sign-in cannot reach the service, the error ends with the reason, such
 as `connection refused`. A device sign-in that you declined or that expired
 says so. The error leaves out the endpoint's URL and the service's answer.
 
+While a device sign-in waits for you, Verona asks the `--token-url` endpoint
+for the grant. If that endpoint cannot be reached or is busy, Verona says why
+on standard error and asks again until the code expires, because a short
+failure can pass. If the last request before the code expired failed, the
+error gives that reason and does not mention the expiry. If the service sends
+too large a response, the sign-in ends at once. Between two requests, Verona
+never waits less than the service asks for. If the service states no pause, or
+a pause of 0, Verona waits at least 5 seconds.
+
 Embedded hosts can also authorize a remote MCP server with its approved OAuth issuer and resource. Verona reuses the resource’s native-keychain grant across connections and invokes the host’s browser presenter when the server requests sign-in. [Connecting a remote MCP server with OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth)
 
 ## Inspecting configuration

@@ -101,6 +101,7 @@ fn without_url(error: HttpError) -> HttpError {
         },
         error @ (HttpError::Admission(_)
         | HttpError::Proxy(_)
+        | HttpError::ProxyAddress
         | HttpError::FirstByteTimeout { .. }
         | HttpError::IdleTimeout { .. }
         | HttpError::Status(_)) => error,
