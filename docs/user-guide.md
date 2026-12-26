@@ -880,9 +880,10 @@ case of the patterns in `.gitignore` and `.ignore`.
 
 A path that goes through more than 40 links, such as a loop of links, is
 refused because it cannot be checked. If a name up to that point is excluded,
-the tools refuse the path as they refuse any other excluded one, and their
-error does not mention the links. The check happens before the tool opens the
-file, so it does not see a link that changes in the meantime.
+Verona refuses the path as it refuses any other excluded one, and the error does
+not mention the links. This also holds for a call that Verona refuses before it
+asks for approval. The check happens before the tool opens the file, so it does
+not see a link that changes in the meantime.
 
 Verona refuses a call that names an excluded path before it asks for approval,
 so nobody has to answer a question that changes nothing. The file tools and
