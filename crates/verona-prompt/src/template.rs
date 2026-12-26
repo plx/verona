@@ -251,6 +251,11 @@ pub fn new_environment() -> Environment<'static> {
 
 /// A host-selected profile for a native resource (#1583). Existing harness
 /// templates and legacy command adapters keep using [`new_environment`].
+///
+/// Both native profiles exclude `+` and `*` even for numbers.
+/// They can create lazy sequences whose expanded size is unknown until
+/// formatting. Use `~` for concatenation. Subtraction, division, floor
+/// division, remainder, exponentiation and comparisons remain available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderProfile {
     /// A command sees only its validated named parameters.

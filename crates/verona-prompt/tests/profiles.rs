@@ -203,6 +203,31 @@ fn diagnostics_point_to_the_original_source_without_quoting_values() {
 }
 
 #[test]
+fn native_operators_cannot_supply_a_lazy_sequence_to_a_filter_or_macro() {
+    for (profile, field) in [(Command, "params"), (View, "result")] {
+        for text in [
+            "{{ (data.rows * data.count) | join('') }}",
+            "{{ (data.rows + data.rows) | indent }}",
+            "{% macro f(xs) %}{{ xs }}{% endmacro %}{{ f(data.rows * 2) }}",
+            "{% if false %}{{ 'x' * 999999999 }}{% endif %}",
+            "{{ 2 + 3 }}",
+            "{{ 2 * 3 }}",
+        ] {
+            let error = register(profile, &text.replace("data", field), &[]).unwrap_err();
+            assert_eq!(error.phase, ProfilePhase::Registration);
+            assert_eq!(error.reason, "unsupported sequence operator");
+        }
+        let text = "{{ 'x+*' ~ 'y' }} {{ 7 - 4 }} {{ 5 / 2 }} {{ 7 // 4 }} {{ 7 % 4 }} {{ 2 ** 3 }} {{ 4 > 3 }}";
+        let allowed = register(profile, text, &[]).unwrap();
+        let context = match profile {
+            Command => json!({"params":{}}),
+            View => view(&Value::Null),
+        };
+        assert_eq!(allowed.render(&context).unwrap(), "x+*y 3 2.5 1 3 8 True");
+    }
+}
+
+#[test]
 fn limits_apply_before_or_during_expansion() {
     for profile in [Command, View] {
         assert!(register(profile, &"x".repeat(256 * 1024 + 1), &[]).is_err());
@@ -243,7 +268,6 @@ fn limits_apply_before_or_during_expansion() {
             run("{% for x in data.rows %}{% for y in data.rows %}{% if false %}x{% endif %}{% endfor %}{% endfor %}").reason,
             "work limit exceeded"
         );
-        assert_eq!(run("{{ 'x' * 999999999 }}").reason, "work limit exceeded");
         run("{% macro again() %}{{ again() }}{% endmacro %}{{ again() }}");
         run("{{ 'text' | indent(999999999, true) }}");
         run("{{ data.text | json }}");

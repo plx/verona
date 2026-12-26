@@ -391,6 +391,12 @@ fn check_tags(
             Token::TemplateData(_) => {}
             Token::VariableStart | Token::BlockStart => start = span,
             Token::VariableEnd => tags.clear(),
+            // Refuse repetition and concatenation before constant folding.
+            // Both can produce lazy lists that a later operation formats
+            // before it is charged for its output.
+            Token::Plus | Token::Mul => {
+                return Err(problem("unsupported sequence operator").at(span, offset));
+            }
             Token::BlockEnd => {
                 match tags.as_slice() {
                     [Token::Ident("include"), name] => {
