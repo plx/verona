@@ -18,7 +18,6 @@ use verona_model::{
     invocation::{InvocationProgress, InvocationProgressed},
     refs::{ActorRef, EventRef, SourceRef},
 };
-use verona_permissions::domain::WEB_FETCH;
 use verona_provider::{
     event::{DecodedResponse, StopReason},
     request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice, ToolSpec},
@@ -26,7 +25,7 @@ use verona_provider::{
 use verona_roles::resolve::Resolution;
 use verona_telemetry::init::Redact;
 use verona_tools_web::fetch::SummaryInput;
-use verona_types::BilledTokens;
+use verona_types::{BilledTokens, BuiltinTool};
 
 use super::{
     AgentLoop, End, ExecutionResult, LoopError, OperationCancellationRequested, Pending,
@@ -56,12 +55,12 @@ struct Outcome {
 
 impl AgentLoop {
     pub(super) fn prompted_fetch(&self, call: &ToolCallBlock) -> bool {
-        call.name == WEB_FETCH
+        call.name == BuiltinTool::WebFetch.name()
             && call.arguments.get("prompt").is_some()
-            && self.has_frozen_builtin(WEB_FETCH)
+            && self.has_frozen_builtin(BuiltinTool::WebFetch.name())
             && self.setup.preamble.base.tools.iter().any(|tool| {
                 matches!(&tool.spec, ToolSpec::Function {name,input_schema,..}
-                    if name == WEB_FETCH && input_schema["properties"].get("prompt").is_some())
+                    if name == BuiltinTool::WebFetch.name() && input_schema["properties"].get("prompt").is_some())
             })
     }
 

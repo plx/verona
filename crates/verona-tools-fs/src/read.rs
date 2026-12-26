@@ -46,16 +46,13 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::links::Hop;
-use verona_types::{ByteSize, LineNumber, ZeroLineNumber};
+use verona_types::{BuiltinTool, ByteSize, LineNumber, ZeroLineNumber};
 
 use crate::detect::{BinaryCategory, FileLimits};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
 use crate::visibility::{AgentAccess, PathVisibility, link_hops};
 use crate::{documents, image};
-
-/// The name the read tool registers under.
-pub const READ_TOOL_NAME: &str = "read";
 
 /// The default for [`ReadLimits::max_lines`]: 2000 lines per call.
 pub const DEFAULT_MAX_LINES: usize = 2000;
@@ -228,7 +225,7 @@ struct ReadArgs {
 #[async_trait]
 impl Tool for ReadTool {
     fn name(&self) -> &str {
-        READ_TOOL_NAME
+        BuiltinTool::Read.name()
     }
 
     fn description(&self) -> &str {

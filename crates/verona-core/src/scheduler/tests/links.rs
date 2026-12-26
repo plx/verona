@@ -152,7 +152,7 @@ async fn an_allow_rule_on_the_way_allows_nothing() {
 async fn a_walk_leaves_out_a_link_that_passes_through_a_denied_path() {
     let chains = Chains::new();
     let root = chains.paths.workspace();
-    for (tool, ruled) in [("glob", "glob"), (LSP, "read"), (LSP, LSP)] {
+    for (tool, ruled) in [("glob", "glob"), ("lsp", "read"), ("lsp", "lsp")] {
         let info = ToolInfo::new(tool).read_only().path_arg("path");
         let args = json!({"path": root});
         let walk = |rules: &[Rule]| {

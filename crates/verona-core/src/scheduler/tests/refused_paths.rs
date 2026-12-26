@@ -687,7 +687,7 @@ async fn a_query_below_a_protected_file_reads_as_one_with_nothing_there() {
     let nothing = result.unwrap_err().into_result().joined_text();
 
     put(&ws, &ws.root.join(".env"), "file");
-    let refusal = ws.refusal_of(LSP, arguments).await;
+    let refusal = ws.refusal_of("lsp", arguments).await;
     assert_eq!(refusal.unwrap().0, nothing);
 }
 
@@ -744,7 +744,7 @@ async fn a_host_tool_named_like_a_built_in_one_does_not_get_its_words() {
     let mut ws = Workspace::new();
     put(&ws, &ws.root.join(".env"), "file");
     let not_a_directory = std::io::Error::from_raw_os_error(20);
-    for name in READING.into_iter().chain([LSP]) {
+    for name in READING.into_iter().chain(["lsp"]) {
         let timeline = Arc::new(Timeline::default());
         let registry = Arc::make_mut(&mut ws.agent.setup.tools);
         registry.unregister(name).unwrap();

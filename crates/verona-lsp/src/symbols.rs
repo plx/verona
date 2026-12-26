@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use verona_types::BuiltinTool;
 
 use async_trait::async_trait;
 use lsp_types::Uri;
@@ -39,8 +40,6 @@ use crate::{
     uri,
 };
 
-/// Built-in name used by the permission scheduler.
-pub const NAME: &str = "lsp";
 const DESCRIPTION: &str = "Query a language server by path and symbol. Use path to select a server even for workspace_symbols. Omit symbol for document_symbols and formatting. Use occurrence to select a one-based textual match. Rename, code actions and formatting return edit previews only.";
 const RESULT_BYTES: usize = 128 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -405,7 +404,7 @@ fn too_many() -> ToolError {
 #[async_trait]
 impl Tool for SymbolTool {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::Lsp.name()
     }
 
     fn description(&self) -> &str {

@@ -19,11 +19,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::RoleId;
-
-pub(super) const SPAWN: &str = "child_spawn";
-pub(super) const SEND: &str = "child_send";
-pub(super) const WAIT: &str = "child_wait";
+use verona_types::{BuiltinTool, RoleId};
 
 #[derive(Debug, Clone, Copy)]
 enum Action {
@@ -35,9 +31,9 @@ enum Action {
 impl Action {
     const fn name(self) -> &'static str {
         match self {
-            Self::Spawn => SPAWN,
-            Self::Send => SEND,
-            Self::Wait => WAIT,
+            Self::Spawn => BuiltinTool::ChildSpawn.name(),
+            Self::Send => BuiltinTool::ChildSend.name(),
+            Self::Wait => BuiltinTool::ChildWait.name(),
         }
     }
 }

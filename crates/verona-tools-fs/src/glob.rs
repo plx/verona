@@ -42,6 +42,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::BuiltinTool;
 
 use crate::ignore::IgnoreOptions;
 use crate::visibility::{PathVisibility, VisibleWalk};
@@ -181,7 +182,7 @@ directories.";
 #[async_trait]
 impl Tool for GlobTool {
     fn name(&self) -> &'static str {
-        "glob"
+        BuiltinTool::Glob.name()
     }
 
     fn description(&self) -> &'static str {

@@ -57,7 +57,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, LineNumber};
+use verona_types::{BuiltinTool, ByteSize, LineNumber};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
 use crate::glob::{missing, unless_cancelled, walk_error};
@@ -66,9 +66,6 @@ use crate::read::cut_line;
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
 use crate::visibility::{AgentAccess, PathVisibility, VisibleWalk};
-
-/// The name the grep tool is registered under.
-pub const NAME: &str = "grep";
 
 /// The default for [`GrepConfig::default_limit`]: how many lines (in
 /// content mode) or files (in the other modes) one call returns.
@@ -282,7 +279,7 @@ struct GrepArgs {
 #[async_trait]
 impl Tool for GrepTool {
     fn name(&self) -> &str {
-        NAME
+        BuiltinTool::Grep.name()
     }
 
     fn description(&self) -> &str {

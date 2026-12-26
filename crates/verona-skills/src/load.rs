@@ -21,9 +21,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-
-/// The registered capability activation tool.
-pub const NAME: &str = "load_skill";
+use verona_types::BuiltinTool;
 
 /// The scheme of a reference to a file bundled with a skill.
 const RESOURCE_SCHEME: &str = "skill://";
@@ -113,7 +111,7 @@ impl Snapshot {
 #[async_trait]
 impl Tool for LoadSkill {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::LoadSkill.name()
     }
     fn description(&self) -> &'static str {
         "Load a named installed skill's frozen instructions into the current context. Read a bundled file with the read tool using skill://NAME/relative/path. Run bundled scripts through the ordinary shell tool with the returned package directory and normal permissions."

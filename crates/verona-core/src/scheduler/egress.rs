@@ -1,7 +1,6 @@
 //! One domain and one command per proxy approval (#239).
 
 use serde_json::Value;
-use verona_exec::shell_tool::SHELL_TOOL_NAME;
 use verona_model::id::{InvocationId, OperationId};
 use verona_permissions::{
     approval::{ApprovalDecision, ApprovalOutcome, ApprovalRequest},
@@ -11,6 +10,7 @@ use verona_permissions::{
 use verona_provider::request::ToolSpec;
 use verona_sandbox::NetworkRule;
 use verona_telemetry::init::Redact;
+use verona_types::BuiltinTool;
 
 use super::{AgentLoop, Refusal};
 
@@ -18,10 +18,10 @@ impl AgentLoop {
     // Old epochs retain the tool contract they were shown. Reopening the
     // session with a more permissive host must not add a network argument.
     fn declared_egress(&self) -> bool {
-        self.has_frozen_builtin(SHELL_TOOL_NAME)
+        self.has_frozen_builtin(BuiltinTool::Shell.name())
             && self.setup.preamble.base.tools.iter().any(|tool| {
                 matches!(&tool.spec, ToolSpec::Function { name, input_schema, .. }
-                    if name == SHELL_TOOL_NAME && input_schema["properties"]["egress"].is_object())
+                    if name == BuiltinTool::Shell.name() && input_schema["properties"]["egress"].is_object())
             })
     }
 
@@ -68,7 +68,7 @@ impl AgentLoop {
         let domain = secrets.redact(domain);
         let request = ApprovalRequest {
             id: id.into(),
-            tool: SHELL_TOOL_NAME.into(),
+            tool: BuiltinTool::Shell.name().into(),
             summary: format!(
                 "HTTPS GET or HEAD to {domain} for this command only. Command {command:?}, working directory {cwd:?}."
             ),

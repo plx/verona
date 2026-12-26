@@ -49,7 +49,7 @@ use verona_provider::{
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
 use verona_types::{
-    AdapterId, BilledTokens, BindingNamespace, BlockIndex, ModelId, OPENAI_ADAPTER,
+    AdapterId, BilledTokens, BindingNamespace, BlockIndex, BuiltinTool, ModelId, OPENAI_ADAPTER,
     ProviderRequestId, ServerToolCallId, SummaryPartIndex,
 };
 
@@ -531,7 +531,7 @@ impl StreamDecoder {
         let function = if client_search {
             Some(ToolCallBlock::new(
                 string(value, "call_id")?,
-                verona_provider::request::ToolLoad::SEARCH,
+                BuiltinTool::ToolSearch.name(),
                 serde_json::json!({}),
             ))
         } else if kind == "function_call" {

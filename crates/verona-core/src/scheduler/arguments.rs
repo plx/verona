@@ -22,6 +22,7 @@ use serde::Serialize;
 use verona_hooks::HandlerName;
 use verona_provider::request::{CanonicalRequest, ToolSpec};
 use verona_tools::validate::{ArgumentErrors, Checked, CompiledSchema, RepairKind};
+use verona_types::BuiltinTool;
 
 use super::{AgentLoop, Refusal, ToolCallBlock, Value};
 use crate::scope_tools;
@@ -183,7 +184,7 @@ impl AgentLoop {
         calls: &mut Cow<'_, [ToolCallBlock]>,
         envelopes: &mut BTreeMap<usize, ArgumentCheck>,
     ) -> Result<(), Refusal> {
-        let name = verona_context::tool_search::DISPATCH;
+        let name = BuiltinTool::CallTool.name();
         let Some(schema) = presented.get(name) else {
             return Ok(());
         };

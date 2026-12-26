@@ -151,8 +151,8 @@ conversions to the client protocol.
 - A tool is recognized by its registered instance or its metadata, as
   `scope_tools::command` does (the advertised name, then `Arc::ptr_eq` against
   `TOOLS`), never by its name alone. Today `tool_info` (`src/scheduler.rs`),
-  `changed_file` (`src/checks.rs`), `src/scheduler/file_changes.rs` and
-  `src/scheduler/patch.rs` match name literals (#766, #765).
+  `changed_file` (`src/checks.rs`) and `src/scheduler/file_changes.rs`
+  match `BuiltinTool` names (#766).
 - The [loop](src/loop.rs) uses
   [`StopReason::ends_turn`](../verona-provider/src/event.rs) to recognize
   a natural end of turn. Check that a stop sequence and an ordinary end

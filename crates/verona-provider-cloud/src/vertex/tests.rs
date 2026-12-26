@@ -981,11 +981,11 @@ async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages(
     let mut request = question("claude-opus-5-5");
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "find a tool",
         json!({"type":"object"}),
     ));
-    tool_turn(&mut request, ToolLoad::SEARCH, ContentBlock::text("found"));
+    tool_turn(&mut request, "tool_search", ContentBlock::text("found"));
     let load = ToolLoad {
         call_id: "lookup".into(),
         name: "mcp__local__weather".into(),

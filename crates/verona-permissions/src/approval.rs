@@ -112,7 +112,7 @@ use verona_config::{
     load::{Config, ConfigError},
     schema::PERMISSIONS,
 };
-use verona_types::ApprovalId;
+use verona_types::{ApprovalId, BuiltinTool};
 
 use crate::matcher::{Decision, Matcher, Reason, ToolInfo};
 use crate::rule::{
@@ -658,7 +658,7 @@ pub fn suggest_rule(
     }
 
     let mut rule = Rule::allow(ToolSelector::name(&tool.name));
-    if tool.name == crate::domain::WEB_FETCH {
+    if tool.name == BuiltinTool::WebFetch.name() {
         rule = rule.with_arg(ArgPattern::Domain(crate::domain::host(args)?));
     }
     if tool.command_arg.is_some() {

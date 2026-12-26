@@ -44,7 +44,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, LineNumber};
+use verona_types::{BuiltinTool, ByteSize, LineNumber};
 
 use crate::detect::FileLimits;
 use crate::state::{FileStateTracker, StaleFile, WriteCheck};
@@ -621,7 +621,7 @@ struct EditArgs {
 #[async_trait]
 impl Tool for EditTool {
     fn name(&self) -> &'static str {
-        "edit"
+        BuiltinTool::Edit.name()
     }
 
     fn description(&self) -> &str {
@@ -753,7 +753,7 @@ struct MultiEditArgs {
 #[async_trait]
 impl Tool for MultiEditTool {
     fn name(&self) -> &'static str {
-        "multi_edit"
+        BuiltinTool::MultiEdit.name()
     }
 
     fn description(&self) -> &str {

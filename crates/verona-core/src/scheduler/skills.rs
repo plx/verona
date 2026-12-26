@@ -12,15 +12,16 @@ use verona_model::{
 };
 use verona_provider::request::{PreambleSource, ToolDefinition, ToolSpec};
 use verona_skills::{
-    load::{LoadSkill, NAME, parse_resource_uri, resolve_resource},
+    load::{LoadSkill, parse_resource_uri, resolve_resource},
     scope::{ScopedSkill, extend_schema},
     skill::SkillName,
     snapshot::{Available, Snapshot},
 };
 use verona_tools::registry::ToolOrigin;
 use verona_tools::tool::Tool;
+use verona_types::BuiltinTool;
 
-const SOURCE: PreambleSource<'static> = PreambleSource::Builtin("load_skill");
+const SOURCE: PreambleSource<'static> = PreambleSource::Builtin(BuiltinTool::LoadSkill.name());
 
 pub(crate) fn install_skill_tool(
     session: &Session,
@@ -29,21 +30,18 @@ pub(crate) fn install_skill_tool(
     let Some(reference) = setup.preamble.skill_catalog_ref() else {
         return Ok(None);
     };
-    let recorded = setup
-        .preamble
-        .base
-        .tools
-        .iter()
-        .any(|t| t.source.as_preamble() == Some(SOURCE) && t.spec.name() == NAME);
+    let recorded = setup.preamble.base.tools.iter().any(|t| {
+        t.source.as_preamble() == Some(SOURCE) && t.spec.name() == BuiltinTool::LoadSkill.name()
+    });
     if !recorded
         && (session.epoch().is_some()
-            || setup.tools.contains(NAME)
+            || setup.tools.contains(BuiltinTool::LoadSkill.name())
             || setup
                 .preamble
                 .base
                 .tools
                 .iter()
-                .any(|t| t.spec.name() == NAME))
+                .any(|t| t.spec.name() == BuiltinTool::LoadSkill.name()))
     {
         return Ok(None);
     }
@@ -53,14 +51,14 @@ pub(crate) fn install_skill_tool(
     }
     let tool = Arc::new(LoadSkill::new(Arc::clone(&catalog)));
     if !recorded {
-        if crate::scope_tools::command(setup, "scope_enter").is_some()
-            && crate::scope_tools::command(setup, "scope_finish").is_some()
+        if crate::scope_tools::command(setup, BuiltinTool::ScopeEnter.name()).is_some()
+            && crate::scope_tools::command(setup, BuiltinTool::ScopeFinish.name()).is_some()
         {
             for tool in &mut setup.preamble.base.tools {
                 if let ToolSpec::Function {
                     name, input_schema, ..
                 } = &mut tool.spec
-                    && name == "scope_enter"
+                    && name == BuiltinTool::ScopeEnter.name()
                 {
                     extend_schema(input_schema);
                 }
@@ -68,13 +66,13 @@ pub(crate) fn install_skill_tool(
         }
         setup.preamble.base.tools.push(ToolDefinition::function(
             SOURCE,
-            NAME,
+            BuiltinTool::LoadSkill.name(),
             tool.description(),
             tool.input_schema(),
         ));
     }
     let registry = Arc::make_mut(&mut setup.tools);
-    registry.unregister(NAME);
+    registry.unregister(BuiltinTool::LoadSkill.name());
     registry
         .register(ToolOrigin::Builtin, tool)
         .map_err(ScheduleError::from)?;
@@ -88,18 +86,19 @@ impl AgentLoop {
         let Some(skill) = call
             .arguments
             .get("skill")
-            .filter(|_| call.name == "scope_enter")
+            .filter(|_| call.name == BuiltinTool::ScopeEnter.name())
         else {
             return Ok(None);
         };
         let offered = self.setup.preamble.base.tools.iter().any(|tool| {
             matches!(&tool.spec, ToolSpec::Function {name, input_schema,..}
-                if name == "scope_enter" && input_schema["properties"].get("skill").is_some())
+                if name == BuiltinTool::ScopeEnter.name() && input_schema["properties"].get("skill").is_some())
         });
         let Some(catalog) = self.skill_catalog.as_deref().filter(|_| {
             offered
-                && self.has_frozen_builtin(NAME)
-                && crate::scope_tools::command(&self.setup, "scope_finish").is_some()
+                && self.has_frozen_builtin(BuiltinTool::LoadSkill.name())
+                && crate::scope_tools::command(&self.setup, BuiltinTool::ScopeFinish.name())
+                    .is_some()
         }) else {
             return Err("Scoped skill activation is unavailable in this session.".into());
         };
@@ -125,7 +124,9 @@ impl AgentLoop {
     }
 
     pub(super) fn native_skill(&self, call: &ToolCallBlock) -> bool {
-        call.name == NAME && self.skill_catalog.is_some() && self.setup.tools.contains(NAME)
+        call.name == BuiltinTool::LoadSkill.name()
+            && self.skill_catalog.is_some()
+            && self.setup.tools.contains(BuiltinTool::LoadSkill.name())
     }
 
     /// A scope move can cut away its siblings. A batch of compatible activations can
@@ -170,14 +171,14 @@ impl AgentLoop {
         if !self
             .setup
             .tools
-            .get("read")
+            .get(BuiltinTool::Read.name())
             .is_some_and(|entry| matches!(entry.origin(), ToolOrigin::Builtin))
         {
             return errors;
         }
         for index in 0..calls.len() {
             let call = &calls[index];
-            if call.name != "read" {
+            if call.name != BuiltinTool::Read.name() {
                 continue;
             }
             let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {

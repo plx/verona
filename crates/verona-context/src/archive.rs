@@ -21,12 +21,13 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::BuiltinTool;
 use verona_types::error::ErrorChain;
 
-const SEARCH: &str = "archive_search";
-const LOAD: &str = "archive_load";
-const LOAD_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("archive_load");
-const SEARCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("archive_search");
+const LOAD_SOURCE: PreambleSource<'static> =
+    PreambleSource::Builtin(BuiltinTool::ArchiveLoad.name());
+const SEARCH_SOURCE: PreambleSource<'static> =
+    PreambleSource::Builtin(BuiltinTool::ArchiveSearch.name());
 
 /// The store, recorded project assignment and session granted by the host.
 /// Call arguments cannot widen either tool's access.
@@ -39,7 +40,10 @@ pub struct ArchiveTools {
 
 impl ArchiveTools {
     /// The names of the tools that [`Self::install`] adds.
-    pub const NAMES: [&'static str; 2] = [SEARCH, LOAD];
+    pub const NAMES: [&'static str; 2] = [
+        BuiltinTool::ArchiveSearch.name(),
+        BuiltinTool::ArchiveLoad.name(),
+    ];
 
     /// Binds the tools to the session currently running in this project.
     #[must_use]
@@ -96,12 +100,12 @@ impl ArchiveTools {
         name: &str,
         result: &ToolResult,
     ) -> Option<EventRef> {
-        if name != LOAD
+        if name != BuiltinTool::ArchiveLoad.name()
             || result.is_error
-            || !preamble
-                .tools
-                .iter()
-                .any(|t| t.spec.name() == LOAD && t.source.as_preamble() == Some(LOAD_SOURCE))
+            || !preamble.tools.iter().any(|t| {
+                t.spec.name() == BuiltinTool::ArchiveLoad.name()
+                    && t.source.as_preamble() == Some(LOAD_SOURCE)
+            })
         {
             return None;
         }
@@ -122,7 +126,7 @@ struct SearchArgs {
 #[async_trait]
 impl Tool for Search {
     fn name(&self) -> &'static str {
-        SEARCH
+        BuiltinTool::ArchiveSearch.name()
     }
     fn description(&self) -> &'static str {
         "Search visible archived text in this session, including closed scopes, for a literal phrase. Returns at most ten compact hits with handles for archive_load."
@@ -178,7 +182,7 @@ struct LoadArgs {
 #[async_trait]
 impl Tool for Load {
     fn name(&self) -> &'static str {
-        LOAD
+        BuiltinTool::ArchiveLoad.name()
     }
     fn description(&self) -> &'static str {
         "Load a page of archived text as a fresh tool result linked to its source. Supply a handle from archive_search. Start at offset zero and pass back next_offset to continue."

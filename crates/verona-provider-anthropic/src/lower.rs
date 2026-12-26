@@ -1792,8 +1792,7 @@ mod tests {
             assistant(
                 "a",
                 vec![
-                    ToolCallBlock::new("lookup", ToolLoad::SEARCH, json!({"query":"forecast"}))
-                        .into(),
+                    ToolCallBlock::new("lookup", "tool_search", json!({"query":"forecast"})).into(),
                 ],
             ),
             results("r", vec![result("lookup", "Found weather")]),
@@ -1802,7 +1801,7 @@ mod tests {
         request
             .preamble
             .tools
-            .push(function_tool(ToolLoad::SEARCH_SOURCE, ToolLoad::SEARCH));
+            .push(function_tool(ToolLoad::SEARCH_SOURCE, "tool_search"));
         request
     }
 

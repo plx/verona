@@ -1244,7 +1244,7 @@ async fn reopening_a_plan_does_not_recover_a_previously_redacted_label() {
     let secret = "synthetic-plan-credential";
     let (mut agent, _) = one_turn(Script::new().turn(Turn::new().tool_call(
         "save",
-        verona_tools_session::plan::NAME,
+        "update_plan",
         json!({"items":[{"text":format!("review {secret}"),"status":"pending"}]}),
     )));
     agent.scheduler.secrets.add_credential(&Secret::new(secret));
@@ -1260,11 +1260,14 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
 }
 
 async fn plan_round_trip(seed: &[Vec<u8>]) -> [Vec<u8>; 3] {
-    use verona_tools_session::plan::{NAME, Status};
+    use verona_tools_session::plan::Status;
     use verona_types::MediaType;
     let items = |status| json!({"items":[{"text":"independent plan item","status":status}]});
-    let (mut agent, provider) =
-        one_turn(Script::new().turn(Turn::new().tool_call("create", NAME, items("pending"))));
+    let (mut agent, provider) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "create",
+        "update_plan",
+        items("pending"),
+    )));
     for bytes in seed {
         agent.session().put(&MediaType::TEXT_PLAIN, bytes).unwrap();
     }
@@ -1313,8 +1316,8 @@ async fn plan_round_trip(seed: &[Vec<u8>]) -> [Vec<u8>; 3] {
 
     provider.push(
         Turn::new()
-            .tool_call("complete", NAME, items("completed"))
-            .tool_call("read-back", NAME, json!({})),
+            .tool_call("complete", "update_plan", items("completed"))
+            .tool_call("read-back", "update_plan", json!({})),
     );
     let second = agent.run().await.unwrap();
     assert_eq!(second.operations.len(), 2);
@@ -1324,7 +1327,7 @@ async fn plan_round_trip(seed: &[Vec<u8>]) -> [Vec<u8>; 3] {
         items("completed")
     );
 
-    provider.push(Turn::new().tool_call("invalid", NAME, items("typo")));
+    provider.push(Turn::new().tool_call("invalid", "update_plan", items("typo")));
     let failed = agent.run().await.unwrap();
     assert_eq!(recorded(&agent, failed.operations[0])["is_error"], true);
     assert_eq!(
@@ -1335,7 +1338,7 @@ async fn plan_round_trip(seed: &[Vec<u8>]) -> [Vec<u8>; 3] {
     rewind_and_read_plan(&mut agent, &provider, items("completed")).await;
     let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
     assert_eq!(reopened.plan().unwrap().items[0].status, Status::Completed);
-    provider.push(Turn::new().tool_call("clear", NAME, json!({"items":[]})));
+    provider.push(Turn::new().tool_call("clear", "update_plan", json!({"items":[]})));
     let clear = agent.run().await.unwrap();
     let cleared = capture(agent.session(), clear.operations[0]);
     reopened.catch_up().unwrap();
@@ -1344,11 +1347,11 @@ async fn plan_round_trip(seed: &[Vec<u8>]) -> [Vec<u8>; 3] {
         agent.session_mut().plan().unwrap(),
         reopened.plan().unwrap()
     );
-    agent
-        .scheduler
-        .rules
-        .push(Layer::Session, Rule::deny(ToolSelector::name(NAME)));
-    provider.push(Turn::new().tool_call("denied", NAME, items("pending")));
+    agent.scheduler.rules.push(
+        Layer::Session,
+        Rule::deny(ToolSelector::name("update_plan")),
+    );
+    provider.push(Turn::new().tool_call("denied", "update_plan", items("pending")));
     let denied = agent.run().await.unwrap();
     assert!(
         recorded(&agent, denied.operations[0])
@@ -1361,7 +1364,6 @@ async fn plan_round_trip(seed: &[Vec<u8>]) -> [Vec<u8>; 3] {
 }
 
 async fn rewind_and_read_plan(agent: &mut AgentLoop, provider: &ScriptedProvider, expected: Value) {
-    use verona_tools_session::plan::NAME;
     provider.push(Turn::new().tool_call("offers", "scope_rewind", json!({})));
     let offers = agent.run().await.unwrap();
     let result = recorded(agent, offers.operations[0]);
@@ -1379,7 +1381,7 @@ async fn rewind_and_read_plan(agent: &mut AgentLoop, provider: &ScriptedProvider
     ));
     let rewound = agent.run().await.unwrap();
     assert_ne!(recorded(agent, rewound.operations[0])["is_error"], true);
-    provider.push(Turn::new().tool_call("show", NAME, json!({})));
+    provider.push(Turn::new().tool_call("show", "update_plan", json!({})));
     let read = agent.run().await.unwrap();
     let requests = provider.canonical_requests();
     assert!(

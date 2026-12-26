@@ -84,6 +84,7 @@ use verona_tokens::endpoint::InputEstimate;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
+use verona_types::BuiltinTool;
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
 use crate::interrupt::{RunInput, Waited};
@@ -780,7 +781,7 @@ impl Starting {
             // A changed or revoked route cannot inherit permission from the
             // old epoch. Leave its original prefix intact in the store.
             if configured != setup.preamble.web_search {
-                Arc::make_mut(&mut setup.tools).unregister(verona_tools_web::search::WEB_SEARCH);
+                Arc::make_mut(&mut setup.tools).unregister(BuiltinTool::WebSearch.name());
             }
         } else if let Some(contract) = contract {
             setup.preamble.base.system.push(contract.instruction());
@@ -1151,7 +1152,7 @@ impl AgentLoop {
             return Err(LoopError::InvocationActive(active.invocation_id()));
         }
         let scoped = compaction.is_none()
-            && crate::scope_tools::command(&self.setup, "scope_finish").is_some()
+            && crate::scope_tools::command(&self.setup, BuiltinTool::ScopeFinish.name()).is_some()
             && !state.context.stack()?.is_empty();
         // First measure the live path. If the status changed, include the
         // proposed entry in the estimate too. Its own cost can promote fits

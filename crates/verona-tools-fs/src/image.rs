@@ -15,7 +15,7 @@ use verona_tools::{
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::{ByteSize, MediaType};
+use verona_types::{BuiltinTool, ByteSize, MediaType};
 
 use crate::{
     read::ReadTool,
@@ -258,7 +258,7 @@ struct Args {
 #[async_trait]
 impl Tool for ViewImageTool {
     fn name(&self) -> &'static str {
-        "view_image"
+        BuiltinTool::ViewImage.name()
     }
     fn description(&self) -> &'static str {
         "View a local raster image or screenshot. Large images are resized to fit the model input."

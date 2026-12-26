@@ -13,7 +13,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::{RegistryError, ToolOrigin};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
-use verona_types::{ByteSize, SpillHandle};
+use verona_types::{BuiltinTool, ByteSize, SpillHandle};
 
 use crate::api::blocking;
 use crate::r#loop::LoopSetup;
@@ -21,17 +21,13 @@ use crate::session::Session;
 use verona_store::objects::ObjectError;
 use verona_types::error::ErrorChain;
 
-pub(crate) const NAME: &str = "read_spill";
 const PAGE_BYTES: usize = 32 * 1024;
-const SOURCE: PreambleSource<'static> = PreambleSource::Builtin("read_spill");
+const SOURCE: PreambleSource<'static> = PreambleSource::Builtin(BuiltinTool::ReadSpill.name());
 
 pub(super) fn advertised(setup: &LoopSetup) -> bool {
-    setup
-        .preamble
-        .base
-        .tools
-        .iter()
-        .any(|t| t.source.as_preamble() == Some(SOURCE) && t.spec.name() == NAME)
+    setup.preamble.base.tools.iter().any(|t| {
+        t.source.as_preamble() == Some(SOURCE) && t.spec.name() == BuiltinTool::ReadSpill.name()
+    })
 }
 
 /// Freeze a reader into new tool-using epochs. Existing epochs retain their
@@ -43,25 +39,25 @@ pub(crate) fn install_spill_reader(
     if !advertised(setup) {
         if !new_epoch
             || setup.tools.is_empty()
-            || setup.tools.contains(NAME)
+            || setup.tools.contains(BuiltinTool::ReadSpill.name())
             || setup
                 .preamble
                 .base
                 .tools
                 .iter()
-                .any(|t| t.spec.name() == NAME)
+                .any(|t| t.spec.name() == BuiltinTool::ReadSpill.name())
         {
             return Ok(());
         }
         setup.preamble.base.tools.push(ToolDefinition::function(
             SOURCE,
-            NAME,
+            BuiltinTool::ReadSpill.name(),
             Reader.description(),
             Reader.input_schema(),
         ));
     }
     let tools = Arc::make_mut(&mut setup.tools);
-    tools.unregister(NAME);
+    tools.unregister(BuiltinTool::ReadSpill.name());
     tools.register(ToolOrigin::Builtin, Arc::new(Reader))?;
     Ok(())
 }
@@ -128,7 +124,7 @@ struct Reader;
 #[async_trait]
 impl Tool for Reader {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::ReadSpill.name()
     }
     fn description(&self) -> &'static str {
         static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {

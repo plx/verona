@@ -230,11 +230,11 @@ fn a_loaded_tool_is_sent_as_its_manual_whatever_form_the_model_id_has() {
         let mut input = request(model);
         input.preamble.tools.push(ToolDefinition::function(
             ToolLoad::SEARCH_SOURCE,
-            ToolLoad::SEARCH,
+            "tool_search",
             "Find a tool",
             json!({"type":"object"}),
         ));
-        let call = ToolCallBlock::new("lookup", ToolLoad::SEARCH, json!({}));
+        let call = ToolCallBlock::new("lookup", "tool_search", json!({}));
         let found = ToolResultBlock::new("lookup", vec![ContentBlock::text("Found one.")]);
         input.items.extend([
             RequestItem::new("call", Item::assistant(vec![call.into()])),

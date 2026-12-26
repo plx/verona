@@ -800,7 +800,7 @@ fn a_resumed_spill_reader_keeps_the_frozen_description() {
         .base
         .tools
         .iter_mut()
-        .find(|tool| tool.spec.name() == spill_reader::NAME)
+        .find(|tool| tool.spec.name() == "read_spill")
         .unwrap();
     let ToolSpec::Function { description, .. } = &mut reader.spec else {
         panic!("expected a function tool");
@@ -811,7 +811,7 @@ fn a_resumed_spill_reader_keeps_the_frozen_description() {
     let cold = Session::open(session.env().clone(), session.id()).unwrap();
     let resumed = AgentLoop::start(cold, setup).unwrap();
     assert_eq!(resumed.setup.preamble, old.preamble);
-    assert!(resumed.setup.tools.contains(spill_reader::NAME));
+    assert!(resumed.setup.tools.contains("read_spill"));
 }
 
 struct SpillSession {

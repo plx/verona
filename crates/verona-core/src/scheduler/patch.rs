@@ -22,7 +22,7 @@ use crate::{
     controls::{SettingsError, read_object},
     prepare::FrozenModelConfig,
 };
-use verona_types::PermissionMode;
+use verona_types::{BuiltinTool, PermissionMode};
 
 pub(super) struct Arguments {
     pub args: Value,
@@ -137,8 +137,8 @@ fn evaluate(
                     decision = stricter(decision, named);
                 }
                 let underlying = json!({"path":paths});
-                for tool in ["edit", "write"] {
-                    let info = ToolInfo::new(tool).path_arg("path").edits_files();
+                for tool in [BuiltinTool::Edit, BuiltinTool::Write] {
+                    let info = ToolInfo::new(tool.name()).path_arg("path").edits_files();
                     let underlying_decision = matcher.decide(&info, &underlying, mode);
                     if underlying_decision.matched_rule().is_some() {
                         decision = stricter(decision, underlying_decision);
@@ -373,7 +373,7 @@ impl AgentLoop {
         env: Option<&SharedEnvironment>,
         mode: PermissionMode,
     ) -> (Arguments, Vec<NamedPath>) {
-        if call.name == "apply_patch"
+        if call.name == BuiltinTool::ApplyPatch.name()
             && self
                 .setup
                 .tools
@@ -426,12 +426,15 @@ impl AgentLoop {
         invocation: verona_model::id::InvocationId,
         name: &str,
     ) -> Result<Option<String>, SettingsError> {
-        if !matches!(name, "apply_patch" | "edit" | "multi_edit") {
+        if !matches!(
+            BuiltinTool::from_name(name),
+            Some(BuiltinTool::ApplyPatch | BuiltinTool::Edit | BuiltinTool::MultiEdit)
+        ) {
             return Ok(None);
         }
         if self.setup.preamble.editing.is_none() {
             // Old epochs must keep the interface that was actually frozen.
-            return Ok((name == "apply_patch"
+            return Ok((name == BuiltinTool::ApplyPatch.name()
                 && !self
                     .setup
                     .preamble

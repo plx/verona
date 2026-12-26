@@ -34,7 +34,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - Pass `check_call` the qualified name. Qualified, local and Python function
-  names are strings until #767. `RUN` and `BROWSE` are `&str` until #765.
+  names are strings until #767.
 - Keep `ToolStubs::fingerprint` as a `StubFingerprint` until recording its
   bare hex in the epoch. Typed snapshots use the same 32 digest bytes.
 

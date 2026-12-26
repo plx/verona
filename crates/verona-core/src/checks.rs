@@ -31,6 +31,7 @@ use verona_model::transition::{
     enter, finish,
 };
 use verona_tools::result::ToolResult;
+use verona_types::BuiltinTool;
 
 /// The trigger kind of the transition that opens a repair scope after a
 /// check fails. Spec 8.6's trigger kinds are an open set, and this one is
@@ -42,7 +43,7 @@ pub(crate) const CHECK_FAILED: &str = "check_failed";
 pub(crate) const CHECK_PASSED: &str = "check_passed";
 
 pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
-    if call.name == "apply_patch"
+    if call.name == BuiltinTool::ApplyPatch.name()
         && let Some(files) = result
             .structured
             .as_ref()
@@ -53,8 +54,13 @@ pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
     }
     !result.is_error
         && matches!(
-            call.name.as_str(),
-            "write" | "edit" | "multi_edit" | "apply_patch"
+            BuiltinTool::from_name(&call.name),
+            Some(
+                BuiltinTool::Write
+                    | BuiltinTool::Edit
+                    | BuiltinTool::MultiEdit
+                    | BuiltinTool::ApplyPatch
+            )
         )
         && result
             .structured

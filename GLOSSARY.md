@@ -230,16 +230,11 @@ The spec defines these. Their ids are in `verona_model::id`.
   `read` for a built-in tool, `{namespace}__{name}` for an extension and
   `mcp__{server}__{name}` for an MCP server. At most 128 bytes
   (`MAX_NAME_BYTES`). `validate_namespace` checks the namespace.
-- **Built-in tool name**: some are constants, under several naming styles:
-  `READ_TOOL_NAME` (`crates/verona-tools-fs/src/read.rs`), `SHELL_TOOL_NAME`
-  (`crates/verona-exec/src/shell_tool.rs`), `NAME`
-  (`crates/verona-tools-fs/src/grep.rs`,
-  `crates/verona-tools-session/src/ask_user.rs`), `WEB_SEARCH`
-  (`crates/verona-tools-web/src/search.rs`) and `RUN`
-  (`crates/verona-script/src/tools.rs`). `WEB_FETCH` is defined in
-  `crates/verona-permissions/src/domain.rs`, not with its tool. Others are
-  only literals, such as `"edit"` (`crates/verona-tools-fs/src/edit.rs`). #765
-  adds `BuiltinTool`, and #767 adds `ToolName` and `ToolNamespace`.
+- **Built-in tool name**: `BuiltinTool`
+  (`crates/verona-types/src/builtin_tool.rs`) names every tool that Verona
+  registers as a built-in. `BuiltinTool::name` supplies the exact spelling
+  and `BuiltinTool::from_name` recognizes it. Check the registry for the
+  origin of a tool in a session.
 - **Server tool name**: the name of a tool the provider runs,
   `ServerToolCallBlock.name: String` (`crates/verona-content/src/block.rs`),
   such as `web_search`. A server tool is not in the tool registry, but a
@@ -958,7 +953,7 @@ defined once, in its module docs.
   failure, context match, preferred line ending, edit style.
 - [`verona-tools-web`](crates/verona-tools-web/GLOSSARY.md): hosted and
   harness web search, registration, search settings, prompted fetch,
-  untrusted Markdown, tool name constants.
+  untrusted Markdown.
 - [`verona-tools-session`](crates/verona-tools-session/GLOSSARY.md): plan,
   plan approval, question, answer source, question host.
 - [`verona-exec`](crates/verona-exec/GLOSSARY.md): backend contract,
@@ -994,7 +989,7 @@ defined once, in its module docs.
   definition, Claude import, MCP prompt.
 - [`verona-script`](crates/verona-script/GLOSSARY.md): runtime, step and
   suspension, host call, batch, limits, script snapshot, stubs, stub
-  fingerprint, tool name constants.
+  fingerprint, script tools.
 - [`verona-lsp`](crates/verona-lsp/GLOSSARY.md): server definition,
   language id, registry, root and instance, authorized file, symbol tool,
   close reason, position, edit diagnostics.
@@ -1089,6 +1084,7 @@ by line, so every row keeps this format:
 | Quota scope for rate limits | `QuotaScope` | `crates/verona-provider/src/ratelimit.rs` |  | any string, such as `anthropic/count_tokens` |  |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Image and PDF inputs declared for a model | `MediaInputs` | `crates/verona-catalog/src/model.rs` |  |  |  |
+| Built-in tool | `BuiltinTool` | `crates/verona-types/src/builtin_tool.rs` |  | exact registered name, such as `read` or `apply_patch` |  |
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |
 | Qualified tool name, as the model calls it | `String` | `crates/verona-tools/src/registry.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` | #767 |
 | Tool definition the registry snapshots at registration | `ToolDefinition` | `crates/verona-tools/src/tool.rs` |  |  |  |

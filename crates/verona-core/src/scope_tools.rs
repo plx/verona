@@ -23,6 +23,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::{RegistryError, ToolOrigin};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::BuiltinTool;
 
 use crate::r#loop::LoopSetup;
 use crate::prepare::RequestPreamble;
@@ -175,15 +176,15 @@ fn goal_properties() -> Value {
 impl Tool for Command {
     fn name(&self) -> &'static str {
         match self {
-            Self::Enter => "scope_enter",
-            Self::Finish => "scope_finish",
-            Self::Succeed => "scope_succeed",
-            Self::Retry => "scope_retry",
-            Self::Rewind => "scope_rewind",
-            Self::Fold => "scope_fold",
-            Self::Raise => "scope_raise",
-            Self::Note => "scope_note",
-            Self::Export => "scope_export",
+            Self::Enter => BuiltinTool::ScopeEnter.name(),
+            Self::Finish => BuiltinTool::ScopeFinish.name(),
+            Self::Succeed => BuiltinTool::ScopeSucceed.name(),
+            Self::Retry => BuiltinTool::ScopeRetry.name(),
+            Self::Rewind => BuiltinTool::ScopeRewind.name(),
+            Self::Fold => BuiltinTool::ScopeFold.name(),
+            Self::Raise => BuiltinTool::ScopeRaise.name(),
+            Self::Note => BuiltinTool::ScopeNote.name(),
+            Self::Export => BuiltinTool::ScopeExport.name(),
         }
     }
 

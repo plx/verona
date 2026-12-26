@@ -8,12 +8,9 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::PermissionMode;
+use verona_types::{BuiltinTool, PermissionMode};
 
 use super::{Plan, Status};
-
-/// The built-in operation that requests review of the saved task list.
-pub const NAME: &str = "submit_plan";
 
 /// The only transition a plan approval can request.
 pub const TARGET: PermissionMode = PermissionMode::AcceptEdits;
@@ -64,7 +61,7 @@ pub struct SubmitPlan;
 #[async_trait]
 impl Tool for SubmitPlan {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::SubmitPlan.name()
     }
 
     fn description(&self) -> &'static str {
