@@ -124,6 +124,7 @@ async fn timeout_and_cancel_distinguish_before_launch_from_an_interrupted_write(
         .await
         .unwrap_err();
     assert!(!error.started());
+    assert!(matches!(error, PipeError::CancelledBeforeLaunch));
     assert!(!temp.path().join("refused").exists());
 
     let cancel = CancellationToken::new();

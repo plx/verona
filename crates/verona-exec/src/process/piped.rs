@@ -54,9 +54,12 @@ impl fmt::Debug for PipeOutput {
 /// program or untrusted bytes.
 #[derive(Debug, thiserror::Error)]
 pub enum PipeError {
-    /// Validation or cancellation stopped this call before spawn.
+    /// Validation or capacity limits stopped this call before spawn.
     #[error("the protocol operation was refused before launch")]
     Refused,
+    /// Cancellation was already requested before selecting a child.
+    #[error("the protocol operation was cancelled before launch")]
+    CancelledBeforeLaunch,
     /// A private launch directory or executable could not be prepared.
     #[error("cannot prepare a private protocol launch ({0})")]
     Setup(io::ErrorKind),
@@ -90,7 +93,10 @@ impl PipeError {
     /// Whether the helper may already have caused an external effect.
     #[must_use]
     pub const fn started(&self) -> bool {
-        !matches!(self, Self::Refused | Self::Setup(_) | Self::Spawn(_))
+        !matches!(
+            self,
+            Self::Refused | Self::CancelledBeforeLaunch | Self::Setup(_) | Self::Spawn(_)
+        )
     }
 }
 
@@ -133,7 +139,7 @@ pub async fn run_piped(
     tokio::pin!(cancel);
     tokio::select! {
         biased;
-        () = &mut cancel => return Err(PipeError::Refused),
+        () = &mut cancel => return Err(PipeError::CancelledBeforeLaunch),
         () = std::future::ready(()) => {}
     }
     let deadline = Instant::now()

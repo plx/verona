@@ -9,6 +9,7 @@ use verona_sandbox::Sandbox;
 use verona_testkit::checkout::config_root;
 use verona_tools::{
     exchange::Exchange,
+    result::{EffectCertainty, ExecutionStatus},
     schema::SchemaSubset,
     tool::{FamilyDefault, NativeMode, NativeTool},
     validate::SchemaCache,
@@ -201,7 +202,10 @@ async fn only_the_authorized_rewrite_reaches_the_frozen_helper() {
         .call(mode, &context, json!({"path":"final"}))
         .await
         .unwrap();
-    assert!(rejected.is_error);
+    assert_eq!(
+        rejected.observation().execution,
+        Some((ExecutionStatus::Rejected, EffectCertainty::NotStarted))
+    );
     let turn = Turn::new()
         .tool_call("refused", NAME, json!({"path":"original"}))
         .tool_call("approved", NAME, json!({"path":"original"}));
@@ -211,7 +215,17 @@ async fn only_the_authorized_rewrite_reaches_the_frozen_helper() {
             .expect(RequestMatcher::contains_text("checked"))
             .text("done"),
     );
-    let mut agent = scheduled(&packages, callback, script);
+    let mut agent = scheduled(&packages, Arc::<PackagedTool>::clone(&callback), script);
+    let mode = agent.setup.tools.get(NAME).unwrap().native_mode().unwrap();
+    context.cancellation().cancel();
+    let cancelled = callback
+        .call(mode, &context, json!({"path":"final"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        cancelled.observation().execution,
+        Some((ExecutionStatus::Interrupted, EffectCertainty::NotStarted))
+    );
     agent.scheduler.rules.push(
         Layer::Session,
         Rule::deny(ToolSelector::name(NAME)).with_arg(ArgPattern::field("path", "blocked")),

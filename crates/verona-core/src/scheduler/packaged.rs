@@ -155,7 +155,9 @@ impl NativeTool for PackagedTool {
         {
             return Ok(rejected("the executable does not match this tool revision"));
         }
-        context.check_cancelled()?;
+        if context.is_cancelled() {
+            return Ok(cancelled_before_launch());
+        }
         let exchange = match Exchange::new(
             context.operation_id(),
             mode.mode(),
@@ -188,6 +190,11 @@ fn rejected(reason: impl Into<String>) -> ToolResult {
     ToolResult::error(reason).with_execution(ExecutionStatus::Rejected, EffectCertainty::NotStarted)
 }
 
+fn cancelled_before_launch() -> ToolResult {
+    ToolResult::error(PipeError::CancelledBeforeLaunch.to_string())
+        .with_execution(ExecutionStatus::Interrupted, EffectCertainty::NotStarted)
+}
+
 pub(super) fn disposition(
     exchange: Exchange<'_>,
     output: Result<PipeOutput, PipeError>,
@@ -197,6 +204,7 @@ pub(super) fn disposition(
         Err(PipeError::Refused) => {
             return rejected("the packaged operation was refused before launch");
         }
+        Err(PipeError::CancelledBeforeLaunch) => return cancelled_before_launch(),
         Err(error) if !error.started() => {
             return ToolResult::error(error.to_string())
                 .with_execution(ExecutionStatus::LaunchFailure, EffectCertainty::NotStarted);
