@@ -60,7 +60,7 @@ use verona_tools::tool::Tool;
 use verona_types::{ByteSize, LineNumber};
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::glob::{unless_cancelled, walk_error};
+use crate::glob::{missing, unless_cancelled, walk_error};
 use crate::ignore::{FilteredWalk, IgnoreOptions};
 use crate::read::cut_line;
 use crate::structural::Dialect;
@@ -365,6 +365,10 @@ impl Tool for GrepTool {
         ToolMeta::read_only()
     }
 
+    fn missing_path_text(&self, _given: &str, displayed: &str) -> Option<String> {
+        Some(missing(displayed))
+    }
+
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
         let args: GrepArgs = serde_json::from_value(args)
@@ -424,8 +428,8 @@ fn env_error(roots: &Roots, error: EnvError) -> ToolError {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
             ToolError::permission_denied(error.describe(roots))
         }
+        EnvError::NotFound { path } => ToolError::failed(missing(&roots.display(&path))),
         other @ (EnvError::InvalidPath { .. }
-        | EnvError::NotFound { .. }
         | EnvError::IsADirectory { .. }
         | EnvError::NotADirectory { .. }
         | EnvError::PermissionDenied { .. }

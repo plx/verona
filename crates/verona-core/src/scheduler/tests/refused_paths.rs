@@ -738,6 +738,26 @@ async fn only_the_words_for_a_read_below_a_refused_file_change() {
     }
 }
 
+/// The words come from the registered tool, not from its name.
+#[tokio::test]
+async fn a_host_tool_named_like_a_built_in_one_does_not_get_its_words() {
+    let mut ws = Workspace::new();
+    put(&ws, &ws.root.join(".env"), "file");
+    let not_a_directory = std::io::Error::from_raw_os_error(20);
+    for name in READING.into_iter().chain([LSP]) {
+        let timeline = Arc::new(Timeline::default());
+        let registry = Arc::make_mut(&mut ws.agent.setup.tools);
+        registry.unregister(name).unwrap();
+        registry
+            .register(ToolOrigin::Builtin, Arc::new(Probe { name, timeline }))
+            .unwrap();
+        assert_eq!(
+            ws.message(name, ".env/x").await,
+            format!("{name} was not run: cannot resolve .env/x: {not_a_directory}")
+        );
+    }
+}
+
 /// macOS volumes ignore letter case by default, and so do the protected
 /// patterns there. Elsewhere `.ENV` is another file, which nothing protects.
 #[tokio::test]

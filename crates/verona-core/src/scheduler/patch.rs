@@ -13,11 +13,11 @@ use verona_permissions::{
     matcher::{Decision, Matcher, ToolInfo},
     paths::{Access, CheckedPath, PathPolicy},
 };
-use verona_tools::result::ToolResult;
+use verona_tools::{result::ToolResult, tool::Tool};
 use verona_tools_fs::visibility::{AgentAccess, AgentExclusion};
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
-use super::{AgentLoop, Effect, LSP, Refusal, stricter};
+use super::{AgentLoop, Effect, Refusal, stricter};
 use crate::{
     controls::{SettingsError, read_object},
     prepare::FrozenModelConfig,
@@ -188,11 +188,13 @@ fn refused_by_name(
 
 /// What the model reads for a refused call to a reading tool whose path goes on
 /// below a file that the tool may not read: the words for the same path with
-/// nothing at that file. `None` for any other call.
+/// nothing at that file. `None` for any other call, and for a `tool` that has no
+/// words of its own for a missing path.
 ///
 /// An ask rule for the path counts as answered with yes, since nobody is asked
 /// about a call that is refused.
 fn nothing_there(
+    tool: &dyn Tool,
     info: &ToolInfo,
     call: &ToolCallBlock,
     matcher: &Matcher,
@@ -239,15 +241,8 @@ fn nothing_there(
     if is_denied(&decision) {
         return Some(Refusal::permission(decision.explanation()));
     }
-    // As each tool words it, which `tests/refused_paths.rs` compares.
-    let words = match call.name.as_str() {
-        "read" | "view_image" => format!("{shown} does not exist."),
-        "glob" | "list" => format!("`{shown}` does not exist."),
-        "grep" => format!("`{}` does not exist.", env.roots().display(&absolute)),
-        LSP => "The source file does not exist. Check the path.".to_owned(),
-        _ => return None,
-    };
-    Some(Refusal::NothingThere(words))
+    tool.missing_path_text(&shown, &env.roots().display(&absolute))
+        .map(Refusal::NothingThere)
 }
 
 /// The path that a call to a tool other than `apply_patch` names, in `env`.
@@ -393,7 +388,11 @@ impl AgentLoop {
                 None => (None, None),
                 Some(Ok(path)) => (path, None),
                 Some(Err(denied)) => {
-                    let model = nothing_there(info, call, matcher, paths, env, mode);
+                    let tool = self.setup.tools.get(&call.name);
+                    let model = tool.and_then(|tool| {
+                        let tool = tool.tool().as_ref();
+                        nothing_there(tool, info, call, matcher, paths, env, mode)
+                    });
                     let denied = match model {
                         Some(model) => denied.with_nothing_there(model),
                         None => denied,

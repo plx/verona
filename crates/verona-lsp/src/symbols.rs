@@ -359,13 +359,14 @@ async fn off_runtime<T: Send + 'static>(
         .map_err(|panicked| ToolError::failed_with_cause("The query failed.", panicked))
 }
 
+/// What the model reads when nothing is at the path of the source file.
+const MISSING: &str = "The source file does not exist. Check the path.";
+
 // The model learns which of the cases it met.
 fn source_text(read: Result<Source, SourceError>) -> Result<String, ToolError> {
     match read {
         Ok(Source::Text(text)) => Ok(text),
-        Ok(Source::Missing) => Err(ToolError::failed(
-            "The source file does not exist. Check the path.",
-        )),
+        Ok(Source::Missing) => Err(ToolError::failed(MISSING)),
         Ok(Source::Unsupported) => Err(ToolError::failed(format!(
             "Expected a UTF-8 source file of at most {}.",
             source::LIMIT
@@ -428,6 +429,10 @@ impl Tool for SymbolTool {
 
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
+    }
+
+    fn missing_path_text(&self, _given: &str, _displayed: &str) -> Option<String> {
+        Some(MISSING.to_owned())
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {

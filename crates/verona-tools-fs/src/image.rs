@@ -277,6 +277,9 @@ impl Tool for ViewImageTool {
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
         self.read.view_image(ctx, &args.path).await
     }
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(crate::read::missing(given))
+    }
 }
 
 #[cfg(test)]
