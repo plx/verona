@@ -147,7 +147,7 @@ async fn each_scheme_reaches_the_server_and_only_two_leave_the_name_to_the_proxy
         let version = if scheme.starts_with("socks4") { 4 } else { 5 };
         // SOCKS4 has no IPv6, and the client tries only the first address.
         let no_way = version == 4 && matches!(asked, Host::Address(IpAddr::V6(_)));
-        let failure = if no_way { "IPv6" } else { "" };
+        let failure = if no_way { "IPV6 is not supported" } else { "" };
         let value = format!("{scheme}://{LOGIN}@{}", proxy.address());
         let target = format!("http://{host}:{port}");
         rerun(NAME, &target, failure, variable, &value).await;
