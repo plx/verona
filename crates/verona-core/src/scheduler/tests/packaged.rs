@@ -5,7 +5,7 @@ use verona_config::{packages::Candidates, resources::ResourceAlias};
 use verona_exec::process::{PipeLimits, PipeOutput, run_piped};
 use verona_hooks::{Handler, HandlerError, Outcome, Point, Registry, Request};
 use verona_permissions::rule::ArgPattern;
-use verona_sandbox::Sandbox;
+use verona_sandbox::Settings;
 use verona_testkit::checkout::config_root;
 use verona_tools::{
     exchange::Exchange,
@@ -14,7 +14,7 @@ use verona_tools::{
     tool::{FamilyDefault, NativeMode, NativeTool},
     validate::SchemaCache,
 };
-use verona_types::resource::{ResourceKind, ResourceLabel};
+use verona_types::resource::ResourceKind;
 
 use super::*;
 use crate::prepare::{
@@ -30,7 +30,7 @@ const HELPER: &str = concat!(
 );
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn label() -> ResourceLabel {
+fn label() -> verona_types::resource::ResourceLabel {
     "@example//demo:worker".parse().unwrap()
 }
 
@@ -187,8 +187,14 @@ async fn only_the_authorized_rewrite_reaches_the_frozen_helper() {
     let packages = frozen(std::env::consts::OS);
     let workspace = tempfile::tempdir().unwrap();
     let worker = std::env::var_os("VERONA_TEST_NONO").unwrap();
-    let sandbox = Sandbox::new(workspace.path(), Path::new(&worker)).unwrap();
-    let callback = PackagedTool::bind(&packages, &label(), runtime(), Some(&sandbox), TIMEOUT)
+    let sandbox = Settings {
+        enabled: true,
+        worker: Some(worker.into()),
+        ..Settings::default()
+    }
+    .configured(workspace.path())
+    .unwrap();
+    let callback = PackagedTool::bind(&packages, &label(), runtime(), sandbox.as_ref(), TIMEOUT)
         .await
         .unwrap();
     let callback = Arc::new(callback);
