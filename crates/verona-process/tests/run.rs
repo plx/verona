@@ -515,3 +515,40 @@ async fn a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignor
     assert_eq!(output.status.code(), Some(3));
     assert_eq!(output.stdout, b"SIG_DFL\n");
 }
+
+/// Temporary. How often does a run return no output?
+#[test]
+fn measure_output() {
+    let starting = "start() { [ $1 -lt 100 ] || exec sleep 30; \
+        sleep 30 & (start $(($1 + 1))); }; start 0; wait";
+    let timed_out = format!("echo started; {starting}");
+    let completed = format!("({starting}) & echo started");
+    for (name, script, timeout, rounds) in [
+        ("timeout 20 ms", &timed_out, Duration::from_millis(20), 400),
+        (
+            "timeout 100 ms",
+            &timed_out,
+            Duration::from_millis(100),
+            200,
+        ),
+        ("ends by itself", &completed, MINUTE, 400),
+    ] {
+        let (mut empty, mut slowest) = (0, Duration::ZERO);
+        for _ in 0..rounds {
+            let began = Instant::now();
+            let output = match run(sh(script), Some(timeout)) {
+                Ok(output) | Err(RunError::TimedOut { output, .. }) => output,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            };
+            slowest = slowest.max(began.elapsed());
+            if output.stdout.is_empty() {
+                empty += 1;
+            } else {
+                assert_eq!(output.stdout, b"started\n");
+            }
+        }
+        println!(
+            "measure output: {name}: {empty} of {rounds} without output, slowest run {slowest:?}"
+        );
+    }
+}
