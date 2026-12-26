@@ -1468,84 +1468,85 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn every_registered_builtin_has_a_stable_name() {
-        use verona_core::session::track_epoch;
-        use verona_model::{apply::AnyEvent, id::Seq};
-        use verona_protocol::command::{ClientCommand, Command};
+    fn all_builtin_tools() -> Result<(tempfile::TempDir, Engine, Arc<ToolRegistry>)> {
         use verona_provider::adapter::Credentials;
         use verona_script::{Limits, fixture::MemoryRuntime};
         use verona_skills::discover::{Root, discover};
         use verona_testkit::scripted::{Script, ScriptedProvider};
 
-        let (dir, engine, host) = blocking(|| {
-            let dir = tempfile::tempdir()?;
-            let root = dir.path();
-            let config = settings::user_config(
-                "lsp.tools = true\nlsp.diagnostics.mode = 'on_request'\nweb_search.hosted = true",
-            );
-            let visibility = PathVisibility::default();
-            let (mut registry, _) = tools(true, &visibility)?;
-            language_tools(&config, root, &visibility, &mut registry)?;
-            let registration = register_search(&mut registry, &config)?;
-            let store = Arc::new(ProjectStore::open(
-                root.join("data"),
-                Arc::new(ModelIndexer),
-            )?);
-            let mut preamble = RequestPreamble::assemble_with_deferred(
-                &system::SystemPrompt { blocks: vec![] },
-                &registry,
-                |entry| entry.name() == "grep",
-            );
-            preamble.set_web_search(registration);
-            let directory = root.join("skills");
-            std::fs::create_dir_all(directory.join("sample"))?;
-            std::fs::write(
-                directory.join("sample/SKILL.md"),
-                "---\nname: sample\ndescription: Example\n---\nLiteral text.",
-            )?;
-            let skills = discover(&[Root {
-                directory,
-                boundary: root.to_owned(),
-            }]);
-            preamble.index_skills(
-                store.objects().as_ref(),
-                &skills,
-                verona_skills::snapshot::DEFAULT_LISTING_BYTES,
-            )?;
-            let setup = LoopSetup {
-                adapter: Arc::new(ScriptedProvider::new(Script::new())),
-                credentials: Credentials::None,
-                preamble,
-                tools: Arc::new(registry),
-                environment: None,
-                config: LoopConfig::new(ModelConfig::new("scripted")),
-            }
-            .with_scope_tools()?
-            .with_scripts(
-                MemoryRuntime,
-                Limits {
-                    memory_bytes: 1024,
-                    execution_time: std::time::Duration::from_secs(1),
-                    recursion_depth: 1,
-                    host_calls: 1,
-                },
-            )?;
-            let host = Arc::clone(&setup.tools);
-            let project = SessionProjectAssigned {
-                project_id: "demo".into(),
-                basis: ProjectBasis::Declared,
-                working_directory: None,
-                source: None,
-            };
-            let engine = EngineBuilder::new(store, project, setup)
-                .with_child_tools([])
-                .with_archive_tools()
-                .build();
-            Ok((dir, engine, host))
-        })
-        .await
-        .unwrap();
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let config = settings::user_config(
+            "lsp.tools = true\nlsp.diagnostics.mode = 'on_request'\nweb_search.hosted = true",
+        );
+        let visibility = PathVisibility::default();
+        let (mut registry, _) = tools(true, &visibility)?;
+        language_tools(&config, root, &visibility, &mut registry)?;
+        let registration = register_search(&mut registry, &config)?;
+        let store = Arc::new(ProjectStore::open(
+            root.join("data"),
+            Arc::new(ModelIndexer),
+        )?);
+        let mut preamble = RequestPreamble::assemble_with_deferred(
+            &system::SystemPrompt { blocks: vec![] },
+            &registry,
+            |entry| entry.name() == "grep",
+        );
+        preamble.set_web_search(registration);
+        let directory = root.join("skills");
+        std::fs::create_dir_all(directory.join("sample"))?;
+        std::fs::write(
+            directory.join("sample/SKILL.md"),
+            "---\nname: sample\ndescription: Example\n---\nLiteral text.",
+        )?;
+        let skills = discover(&[Root {
+            directory,
+            boundary: root.to_owned(),
+        }]);
+        preamble.index_skills(
+            store.objects().as_ref(),
+            &skills,
+            verona_skills::snapshot::DEFAULT_LISTING_BYTES,
+        )?;
+        let setup = LoopSetup {
+            adapter: Arc::new(ScriptedProvider::new(Script::new())),
+            credentials: Credentials::None,
+            preamble,
+            tools: Arc::new(registry),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("scripted")),
+        }
+        .with_scope_tools()?
+        .with_scripts(
+            MemoryRuntime,
+            Limits {
+                memory_bytes: 1024,
+                execution_time: std::time::Duration::from_secs(1),
+                recursion_depth: 1,
+                host_calls: 1,
+            },
+        )?;
+        let host = Arc::clone(&setup.tools);
+        let project = SessionProjectAssigned {
+            project_id: "demo".into(),
+            basis: ProjectBasis::Declared,
+            working_directory: None,
+            source: None,
+        };
+        let engine = EngineBuilder::new(store, project, setup)
+            .with_child_tools([])
+            .with_archive_tools()
+            .build();
+        Ok((dir, engine, host))
+    }
+
+    #[tokio::test]
+    async fn every_registered_builtin_has_a_stable_name() {
+        use verona_core::session::track_epoch;
+        use verona_model::{apply::AnyEvent, id::Seq};
+        use verona_protocol::command::{ClientCommand, Command};
+
+        let (dir, engine, host) = blocking(all_builtin_tools).await.unwrap();
 
         // The engine installs its own tools as the session opens. Check the
         // actual frozen definitions too, including the deferred inventory.
