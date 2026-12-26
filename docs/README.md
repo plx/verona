@@ -32,3 +32,21 @@
 | [Workspace references](workspace-references.md) | Attach file evidence to a checkpoint and report drift during rewind | [Session data model](https://github.com/plx/verona/issues/5) |
 | [Glossary](../GLOSSARY.md) | One name and one type for each concept, and the issues that will change them | [House in order](https://github.com/plx/verona/issues/715) |
 | [Review checklist](../REVIEW.md) | What every reviewer checks on every pull request, and each crate's own risks | [House in order](https://github.com/plx/verona/issues/715) |
+
+## Design proposals
+
+These pages describe planned work. Start with the scoped resources overview for the delivery order and the boundary of the first experiment.
+
+| Page | What it covers | Owner |
+| --- | --- | --- |
+| [Scoped resources](spec/resources/README.md) | Proposed architecture and headless experiment | [#1568](https://github.com/plx/verona/issues/1568) |
+| [Resource labels and packages](spec/resources/packages.md) | Roots, exports, aliases and immutable revisions | [#1569](https://github.com/plx/verona/issues/1569) |
+| [Native JSON Schema profile](spec/resources/schemas.md) | Validation, references and provider projections | [#1570](https://github.com/plx/verona/issues/1570) |
+| [Rendering profiles](spec/resources/templates.md) | MiniJinja for command text and tool views | [#1571](https://github.com/plx/verona/issues/1571) |
+| [Static manuals](spec/resources/manuals.md) | Agent Skills import and section visibility | [#1572](https://github.com/plx/verona/issues/1572) |
+| [Tool modes](spec/resources/tools.md) | Callable contracts and progressive disclosure | [#1573](https://github.com/plx/verona/issues/1573) |
+| [Supervised execution](spec/resources/execution.md) | Packaged tool launch and failure semantics | [#1573](https://github.com/plx/verona/issues/1573) |
+| [Result views](spec/resources/views.md) | Retained evidence and model-facing text | [#1573](https://github.com/plx/verona/issues/1573) |
+| [Typed commands](spec/resources/commands.md) | Arguments, admission and scope outcomes | [#1574](https://github.com/plx/verona/issues/1574) |
+| [Contextual types](spec/resources/semantic-types.md) | Deferred validation and resolution study | [#1575](https://github.com/plx/verona/issues/1575) |
+| [Interactive command input](spec/resources/interactive-input.md) | Deferred argument editing and completion study | [#1576](https://github.com/plx/verona/issues/1576) |
