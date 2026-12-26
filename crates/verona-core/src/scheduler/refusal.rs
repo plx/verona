@@ -140,7 +140,8 @@ impl Refusal {
             }
             V::ParentOfMissing { .. } => (other(&V::ParentOfMissing { path }), true),
             V::Unresolvable { source, .. } => (other(&V::Unresolvable { path, source }), true),
-            // The filter cannot judge a loop either, and says no more.
+            // A loop keeps these words, also in a hidden place. The filter has
+            // other words for a loop that the model may see.
             V::SymlinkLoop { .. } => (other(&V::SymlinkLoop { path }), false),
         };
         Self::Path {
