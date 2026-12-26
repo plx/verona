@@ -457,10 +457,14 @@ fn imports(markdown: &str) -> Vec<PathBuf> {
     // for example). Mask literal ranges, then scan the original visible text.
     let mut hidden = Vec::new();
     let mut quote_depth = 0;
+    let mut previous_end = 0;
     for (event, span) in Parser::new(markdown).into_offset_iter() {
         // The quote marker is not visible text. A text or emphasis event can
-        // begin immediately after it, including on continuation lines.
+        // begin immediately after it, including on continuation lines. The
+        // event before it never ends with the marker, but it can be a tag, a
+        // link or text that ends with a `>` of its own.
         if quote_depth > 0
+            && previous_end != span.start
             && matches!(
                 event,
                 Event::Text(_) | Event::Start(Tag::Emphasis | Tag::Strong)
@@ -469,6 +473,7 @@ fn imports(markdown: &str) -> Vec<PathBuf> {
         {
             hidden.push((span.start - 1..span.start, Boundary::BlockQuote));
         }
+        previous_end = span.end;
         match event {
             Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
             Event::End(TagEnd::BlockQuote(_)) => quote_depth -= 1,
@@ -588,6 +593,40 @@ mod tests {
             imports(md),
             ["one.md", "two.md", "three.md"].map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn a_tag_link_or_text_in_a_blockquote_does_not_delimit_a_reference() {
+        for text in [
+            "<b>@a.md</b>",
+            "see <b>@a.md</b>",
+            "see <br/>*@a.md*",
+            "*see*<br>**@a.md**",
+            "<https://example.com>@a.md",
+            "x>*@a.md*",
+            "see\n<b>@a.md</b>",
+        ] {
+            assert!(imports(text).is_empty(), "{text:?}");
+            for marker in [">", "> ", ">>", "> > ", "- > "] {
+                let quoted = format!("{marker}{text}");
+                assert!(imports(&quoted).is_empty(), "{quoted:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blockquote_marker_after_a_tag_still_delimits_a_reference() {
+        for text in [
+            "> <b>x</b>\n>@a.md",
+            "> x <br>\n>*@a.md*",
+            "> <https://example.com>  \n>@a.md",
+            "> x>\\\n>@a.md",
+            "> x>\n>\n>@a.md",
+            "> <b>x</b>\n>>@a.md",
+            "> <b> @a.md</b>",
+        ] {
+            assert_eq!(imports(text), [PathBuf::from("a.md")], "{text:?}");
+        }
     }
 
     proptest! {
