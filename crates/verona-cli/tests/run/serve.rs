@@ -1146,9 +1146,11 @@ async fn a_log_line_that_nobody_reads_does_not_keep_the_server_from_ending() {
         .unwrap()
         .unwrap()
         .expect("the server logs to the pipe");
-    // Leave no room for the next line, which then never ends.
+    // Leave no room for the next line, which then never ends. Tokio's own
+    // `try_write` would not try the single bytes after the first refusal.
+    let mut filler = std::fs::File::from(filler.into_nonblocking_fd().unwrap());
     for chunk in [&[0; 4096][..], &[0]] {
-        while filler.try_write(chunk).is_ok() {}
+        while std::io::Write::write(&mut filler, chunk).is_ok() {}
     }
     // Several, so that this line is in progress when the server stops.
     for _ in 0..4 {

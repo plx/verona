@@ -1447,11 +1447,12 @@ The same metadata appears in text logs. These events exclude prompts,
 model responses, arguments, results and raw errors. Resuming a session
 logs new work only. Local logs work without a collector.
 
-Each event is one whole line, also the last one of a command that has
-ended. Before `verona` exits, it finishes the line that it is writing and
-starts no other. An event that comes later is left out. A program that
-reads a log should still expect a cut line, because three things can leave
-one:
+In a JSON log, each event is one whole line, also the last one of a command
+that has ended. In a text log, an event can have line breaks of its own if
+its message comes from a library. Before `verona` exits, it finishes the
+event that it is writing, in both formats, and starts no other. An event
+that comes later is left out. A program that reads a log should still expect
+a cut line, because three things can leave one:
 
 - The process was killed before it could finish the line, for example with
   `kill -9` or by a crash. For every command but `verona serve`, that is
