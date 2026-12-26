@@ -26,7 +26,9 @@ use verona_tools::{
     source::{SourceError, SourceListing, SourceTrust, ToolSource},
     tool::ToolDefinition,
 };
-use verona_types::{ByteSize, ConfigRoot, escape::Escaped, layout::PROJECT_MCP_MANIFEST};
+use verona_types::{
+    ByteSize, ConfigRoot, error::ErrorChain, escape::Escaped, layout::PROJECT_MCP_MANIFEST,
+};
 
 use verona_types::{EnvVarName, HttpEndpoint, InvalidEndpoint, endpoint::McpServerUrl};
 
@@ -110,6 +112,11 @@ pub struct Inspection {
     pub pending_configuration: Result<(), ConfigError>,
     /// Effective servers, including checkout-only candidates awaiting approval.
     pub servers: BTreeMap<String, InspectedServer>,
+    /// Why no session can start once the checkout is approved, for each server
+    /// in use that its files make invalid. Empty if it is approved already. An
+    /// error that the server has already, or one of a server that awaits
+    /// approval, is only in [`Self::servers`].
+    pub pending_errors: BTreeMap<String, Box<InvalidServer>>,
     /// Valid entries that belong to none of [`Self::servers`], by name.
     pub unmatched: BTreeMap<String, UnmatchedEntry>,
 }
@@ -314,7 +321,12 @@ impl Servers {
     /// Inspect discovery without starting a process or connecting to an endpoint.
     ///
     /// Report checkout-only candidates too, but never let them replace a
-    /// declaration that startup would use under the current trust decision.
+    /// declaration that startup would use under the current trust decision. If
+    /// the approval would make such a declaration invalid, that error is kept
+    /// apart from it.
+    ///
+    /// `claude_project` says whether a session reads the files of Claude once
+    /// the checkout is approved.
     ///
     /// # Errors
     /// Returns a configuration error if the host settings cannot be rebuilt.
@@ -352,17 +364,38 @@ impl Servers {
         } else {
             None
         };
+        // What the approved checkout's settings would apply to.
+        let pending_state = if config.workspace_trusted() || !claude_project {
+            None
+        } else {
+            state_entries.clone()
+        };
         let mut entries = imported(state_entries, approved, root, host_dir);
         let settings = config.execution_settings()?;
         let configuration = configure(&mut entries, &settings, root, host_dir);
         let (mut servers, mut unmatched) = inspect_entries(entries, &settings, true);
         let mut pending_configuration = Ok(());
+        let mut pending_errors = BTreeMap::new();
         if !config.workspace_trusted() {
-            let mut pending = imported(None, project_entries, root, host_dir);
+            let mut pending = imported(pending_state, project_entries, root, host_dir);
             pending_configuration = configure(&mut pending, config, root, host_dir);
             let (candidates, others) = inspect_entries(pending, config, false);
             for (name, candidate) in candidates {
-                servers.entry(name).or_insert(candidate);
+                let Some(current) = servers.get(&name) else {
+                    servers.insert(name, candidate);
+                    continue;
+                };
+                // Without a table of servers, the settings that apply to this
+                // one are missing, and `pending_configuration` has the error.
+                if let Err(error) = candidate.enabled
+                    && pending_configuration.is_ok()
+                    && !current
+                        .enabled
+                        .as_ref()
+                        .is_err_and(|e| is_known(e, &error, config))
+                {
+                    pending_errors.insert(name, error);
+                }
             }
             for (name, entry) in others {
                 unmatched.entry(name).or_insert(entry);
@@ -377,6 +410,7 @@ impl Servers {
             configuration,
             pending_configuration,
             servers,
+            pending_errors,
             unmatched,
         })
     }
@@ -584,6 +618,20 @@ impl Entry {
             _ => InvalidServer::native(settings, name, source),
         }
     }
+}
+
+/// Whether `pending` is the error that the server in use has already.
+///
+/// The place of a table is the highest layer that writes to it. So a valid field
+/// from the checkout can move the error of a whole table, such as a `command`
+/// next to a `url`, into the checkout's file. It is still the user's error.
+fn is_known(current: &InvalidServer, pending: &InvalidServer, settings: &Config) -> bool {
+    let of_a_table = matches!(pending.at, Some(DeclaredAt::Settings(_)))
+        && settings.provenance(&pending.key).is_none();
+    current.key == pending.key
+        && ErrorChain::new(&current.source).to_string()
+            == ErrorChain::new(&pending.source).to_string()
+        && (of_a_table || current.at == pending.at)
 }
 
 fn inspect_entries(
@@ -1016,7 +1064,6 @@ mod tests {
     use serde_json::json;
     use verona_config::load::Loader;
     use verona_testkit::checkout::config_root;
-    use verona_types::error::ErrorChain;
 
     fn chain(error: &ServersError) -> String {
         ErrorChain::new(error).to_string()
@@ -1781,6 +1828,135 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 );
             }
         }
+    }
+
+    /// Before the approval, inspection gives the error that then stops each
+    /// session, and nothing about the user's server changes (#1517).
+    #[test]
+    fn a_pending_error_for_a_server_of_the_user_is_kept_apart_from_it() {
+        const NATIVE: &str = "mcp.servers.lab.command='a'";
+        const JSON: &str = r#"{"command":"a"}"#;
+        const FLAG: &str = "mcp.servers.lab.enabled='PRIVATE-SENTINEL'";
+        const CHECKOUT: &str = ".verona/config.toml:1:";
+        let off = "mcp.servers.lab={command='a',enabled=false}";
+        let filter = "mcp.servers.lab.enabled_tools='PRIVATE-SENTINEL'";
+        let args = "mcp.servers.lab.args='PRIVATE-SENTINEL'";
+        let url = "mcp.servers.lab.url='https://PRIVATE-SENTINEL.invalid'";
+        let on = "mcp.servers.lab.enabled=true";
+        let project = r#"{"command":"a","enabled":"PRIVATE-SENTINEL"}"#;
+        let bad_url = r#"{"url":"PRIVATE-SENTINEL","disabled":true}"#;
+        let two = "mcp.servers.lab={command='a',enabled='PRIVATE-SENTINEL'}";
+        let both = "mcp.servers.lab={command='PRIVATE-SENTINEL',url='https://a.invalid'}";
+        let env = "mcp.servers.lab={command='a',env={A=\"PRIVATE-SENTINEL\\u0000\"}}";
+        for (files, enabled, expected) in [
+            (
+                [NATIVE, FLAG, "", ""],
+                Some(true),
+                Some((CHECKOUT, ".enabled")),
+            ),
+            (
+                [off, FLAG, "", ""],
+                Some(false),
+                Some((CHECKOUT, ".enabled")),
+            ),
+            (
+                [NATIVE, filter, "", ""],
+                Some(true),
+                Some((CHECKOUT, ".enabled_tools")),
+            ),
+            (
+                [NATIVE, args, "", ""],
+                Some(true),
+                Some((CHECKOUT, ".args")),
+            ),
+            ([NATIVE, url, "", ""], Some(true), Some((CHECKOUT, ""))),
+            (
+                ["", FLAG, "", JSON],
+                Some(true),
+                Some((CHECKOUT, ".enabled")),
+            ),
+            (["", args, "", JSON], Some(true), Some((CHECKOUT, ".args"))),
+            (
+                ["", "", project, JSON],
+                Some(true),
+                Some((".mcp.json", ".enabled")),
+            ),
+            // The checkout turns on a server that the user has off.
+            (
+                ["", on, "", bad_url],
+                Some(false),
+                Some((".claude.json", ".url")),
+            ),
+            // The server is invalid already, and the checkout's error is another one.
+            ([two, FLAG, "", ""], None, Some((CHECKOUT, ".enabled"))),
+            // The user's own error is not one of the checkout.
+            (
+                [two, "mcp.servers.lab.enabled_tools=[]", "", ""],
+                None,
+                None,
+            ),
+            // Nor is it if a valid field of the checkout moves the place of the table.
+            ([both, on, "", ""], None, None),
+            ([env, "mcp.servers.lab.env.B='b'", "", ""], None, None),
+            // The user's file and the one of the checkout have the same error.
+            (
+                ["", "", project, project],
+                None,
+                Some((".mcp.json", ".enabled")),
+            ),
+            // What a session leaves out stops none.
+            ([NATIVE, "", project, ""], Some(true), None),
+            ([on, "", project, JSON], Some(true), None),
+            ([NATIVE, on, "", ""], Some(true), None),
+        ] {
+            let mut lab = Lab::new(files, false);
+            let started = lab.discover().map(|servers| servers.names().count());
+            let inspection = lab.inspect();
+            let shown = &inspection.servers["lab"];
+            assert!(shown.approved, "{files:?}");
+            assert_eq!(shown.enabled.as_ref().ok(), enabled.as_ref(), "{files:?}");
+            assert_eq!(started.ok(), enabled.map(usize::from), "{files:?}");
+            assert_eq!(inspection.servers.len(), 1, "{files:?}");
+            assert!(!format!("{inspection:?}").contains("SENTINEL"), "{files:?}");
+            let pending = inspection
+                .pending_errors
+                .get("lab")
+                .map(|error| ErrorChain::new(error).to_string());
+
+            lab.config.set_workspace_trusted(true);
+            let after = lab.discover().map_err(|error| chain(&error));
+            assert!(lab.inspect().pending_errors.is_empty(), "{files:?}");
+            if let Some((file, field)) = expected {
+                let pending = pending.unwrap();
+                assert!(!pending.contains("SENTINEL"), "{pending}");
+                assert!(pending.contains(file), "{pending}");
+                assert!(pending.contains(&format!(".lab{field}: ")), "{pending}");
+                assert_eq!(after.unwrap_err(), pending);
+            } else {
+                assert_eq!(pending, None, "{files:?}");
+                assert_eq!(after.is_ok(), enabled.is_some(), "{files:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pending_error_takes_the_checkouts_own_switches_into_account() {
+        // The checkout turns the files of Claude off, so its flag has no server.
+        let state = r#"{"url":"PRIVATE-SENTINEL","disabled":true}"#;
+        let lab = Lab::new(["", "mcp.servers.lab.enabled=true", "", state], false);
+        assert_eq!(lab.inspect().pending_errors.len(), 1);
+        let (root, file) = (lab.dir.path(), lab.dir.path().join(".claude.json"));
+        let inspection =
+            Servers::inspect(&lab.config, &config_root(root), root, false, Some(&file)).unwrap();
+        assert!(inspection.servers["lab"].approved && inspection.pending_errors.is_empty());
+
+        // Without a table of servers there is one error, and it is the table's.
+        let state = r#"{"command":"a","enabled":"PRIVATE-SENTINEL"}"#;
+        let user = "mcp.servers.lab.enabled=true";
+        let lab = Lab::new([user, "mcp.servers=3", "", state], false);
+        let inspection = lab.inspect();
+        assert!(matches!(inspection.servers["lab"].enabled, Ok(true)));
+        assert!(inspection.pending_configuration.is_err() && inspection.pending_errors.is_empty());
     }
 
     #[test]
