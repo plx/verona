@@ -225,6 +225,10 @@ fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result
 /// `watched` says that [`watch`] succeeded. It has then just seen that the main
 /// process is still a child of this process. If it failed, the main process can
 /// have been reaped already. The group is then left alone, and this fails.
+///
+/// In a host that ignores `SIGCHLD`, nothing holds the main process's ID if it
+/// ends between that look and the kill, as it can when a timeout passes. Only
+/// the host can rule that out, by handling the signal.
 fn end(
     mut child: Box<dyn ChildWrapper>,
     running: Running<'_>,

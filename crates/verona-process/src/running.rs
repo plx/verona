@@ -185,7 +185,8 @@ impl Tree {
     fn kill(self) {
         // Otherwise the ID can belong to another group by now. `run` drops the
         // record before it reaps the main process, but in a host that ignores
-        // `SIGCHLD` the system reaps it, maybe before `run` has noticed.
+        // `SIGCHLD` the system reaps it, maybe before `run` has noticed. There
+        // it can still be reaped between this look and the kill.
         if has_exited(self.0, false).is_ok() {
             kill_group(self.0);
         }

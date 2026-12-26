@@ -33,7 +33,7 @@
 //! Background processes of such a command are not killed when it ends, because
 //! the ID of its process group is no longer reserved for it. On macOS, [`run`]
 //! without a timeout can also return late: by the kernel's source, the wait for
-//! a child that the system reaps ends only once the host has no child left.
+//! a child that the system reaps can last until the host has no child left.
 //!
 //! A host that can be started like this handles the signal before it starts
 //! its first command. Its handling of signals is its own, so this crate does
