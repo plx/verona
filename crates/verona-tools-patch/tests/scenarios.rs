@@ -108,7 +108,7 @@ async fn matches_upstream_trees_and_line_endings() {
             let already_written = env.resolve(Path::new("created.txt")).unwrap();
             assert_eq!(
                 outcome.unwrap_err().completed,
-                [Change::Written(already_written.clone())]
+                [Change::Written(already_written.to_path_buf())]
             );
             assert!(tracker.get(&already_written).is_some());
         }
@@ -244,7 +244,7 @@ async fn local_symlinks_obey_the_target_policy_and_deletion_unlinks_only_the_ent
     let update = patch("*** Update File: alias\n@@\n-old\n+new");
     assert!(
         update
-            .apply(&env, &tracker, |_, t| t.as_path() != target)
+            .apply(&env, &tracker, |_, t| t.as_path() != target.as_path())
             .await
             .is_err()
     );
@@ -288,9 +288,9 @@ async fn named_environment_and_ordered_changes_are_preserved() {
     assert_eq!(
         change.apply(&env, &tracker, |_, _| true).await.unwrap(),
         [
-            Change::Written(a.clone()),
-            Change::Written(b.clone()),
-            Change::Removed(a.clone())
+            Change::Written(a.to_path_buf()),
+            Change::Written(b.to_path_buf()),
+            Change::Removed(a.to_path_buf())
         ]
     );
     assert!(tracker.get(&a).is_none());
@@ -339,7 +339,7 @@ async fn an_unlinked_file_can_be_replaced_with_an_authorized_directory_tree() {
             let leaf = env.resolve(Path::new("a/nested/child")).unwrap();
             let outcome = patch(&format!("{first}\n*** Add File: a/nested/child\n+child"))
                 .apply(&env, &tracker, |_, physical| {
-                    allowed || physical.as_path() != leaf
+                    allowed || physical.as_path() != leaf.as_path()
                 })
                 .await;
             if allowed {
@@ -558,7 +558,8 @@ async fn the_tool_refuses_agent_ignored_paths_the_host_authorized() {
     let physical = env
         .physical_path(&env.resolve(given).unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .into_path_buf();
     let access = PatchAccess::new(Arc::clone(&env), [(given.to_owned(), physical)].into());
     let ctx =
         ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(access));

@@ -289,11 +289,11 @@ impl<'a> AttachmentResolver<'a> {
                 let resolved = self.environment.resolve(path)?;
                 let label = resolved
                     .to_str()
-                    .ok_or_else(|| AttachmentError::Path(resolved.clone()))?
+                    .ok_or_else(|| AttachmentError::Path(resolved.to_path_buf()))?
                     .to_owned();
                 let origin = Origin::Workspace {
                     environment: self.environment.id().as_str().into(),
-                    path: resolved.clone(),
+                    path: resolved.to_path_buf(),
                 };
                 let meta = self.environment.metadata(&resolved).await?;
                 let body = match meta.kind {
@@ -312,7 +312,7 @@ impl<'a> AttachmentResolver<'a> {
                         let bytes = self.environment.read_prefix(&resolved, limit).await?;
                         content::body(bytes, mention, self.limits)?
                     }
-                    _ => return Err(AttachmentError::Path(resolved)),
+                    _ => return Err(AttachmentError::Path(resolved.into_path_buf())),
                 };
                 (origin, label, body)
             }

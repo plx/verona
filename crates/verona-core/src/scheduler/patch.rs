@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 use verona_content::block::ToolCallBlock;
-use verona_exec::shell_tool::SharedEnvironment;
+use verona_exec::{env::ResolvedPath, shell_tool::SharedEnvironment};
 use verona_permissions::{
     matcher::{Decision, Matcher, ToolInfo},
     paths::{Access, CheckedPath, PathPolicy},
@@ -37,7 +37,7 @@ pub(super) struct Arguments {
 /// A path that a call names, to ask whether the model may see it.
 struct NamedPath {
     /// The path resolved lexically inside the environment's roots.
-    absolute: PathBuf,
+    absolute: ResolvedPath,
     /// The path as the call's tool shows it in a refusal.
     shown: String,
 }
@@ -48,7 +48,7 @@ struct CheckedTarget {
     /// The path as the patch spells it.
     given: PathBuf,
     /// The path resolved lexically inside the environment's roots.
-    absolute: PathBuf,
+    absolute: ResolvedPath,
     /// The canonical path that the path policy allowed, and the names the
     /// path had on the way there.
     checked: CheckedPath,
