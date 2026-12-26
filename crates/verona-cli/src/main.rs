@@ -171,7 +171,10 @@ mod tests {
             })
             .unwrap();
             verona_log::info!("before the end");
-            // The arguments of the test runner are a usage error here.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the arguments of the test runner are a usage error here"
+            )]
             let _ = main();
             verona_log::info!("after the end");
             return;

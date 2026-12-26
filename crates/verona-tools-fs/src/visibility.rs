@@ -1306,6 +1306,10 @@ impl VisibleWalk {
     /// Says that the patterns of files with search rules do not apply to the
     /// walk so far, because the files cannot be opened, and names the first of
     /// them. `None` when there are none.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub(crate) fn unread_rules_notice(&self) -> Option<String> {
         let unread = self
             .unread_rules
@@ -1325,7 +1329,6 @@ impl VisibleWalk {
                     several.len()
                 );
                 for one in several.iter().take(MAX_NAMED_FILES) {
-                    // Formatting into a String cannot fail.
                     let _ = write!(notice, " `{}`: {}.", file(one), one.problem);
                 }
                 let rest = several.len().saturating_sub(MAX_NAMED_FILES);
