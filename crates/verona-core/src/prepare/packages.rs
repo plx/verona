@@ -1,4 +1,5 @@
-//! Host-selected native package roots and atomic refresh (#1579).
+//! Host-selected native package roots and atomic refresh (#1579), with
+//! lookup of declared dependencies (#1580).
 //!
 //! Only the embedding host enables a source. The project selection is
 //! relative to its config root and always uses the scheduler's read policy.
@@ -17,10 +18,21 @@ use verona_config::{
 use verona_exec::env::Roots;
 use verona_types::{
     AbsolutePath, ConfigRoot,
-    resource::{ResourceLabel, ResourceRoot},
+    resource::{ResourceKind, ResourceLabel, ResourceRef, ResourceRoot},
 };
 
 use crate::scheduler::{InstructionError, SchedulerConfig};
+
+/// A requested dependency was unavailable in the captured package graph.
+#[derive(Debug, thiserror::Error)]
+pub enum DependencyError {
+    /// The owner or target is missing, private or of the wrong kind.
+    #[error(transparent)]
+    Binding(#[from] BindingError),
+    /// The owner's revision does not cover this external dependency.
+    #[error("cross-package dependency is undeclared")]
+    Undeclared,
+}
 
 /// The host could not prepare the requested set of packages.
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +128,31 @@ impl PreparedPackages {
         &self.bindings
     }
 
+    /// Resolve a reference from a captured declaration. All local files
+    /// belong to one revision. An external export must also be a declared
+    /// dependency of this owner so its revision participates in capture.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unavailable or undeclared dependency.
+    pub fn resolve_dependency(
+        &self,
+        owner: &ResourceLabel,
+        reference: ResourceRef,
+        kind: ResourceKind,
+    ) -> Result<ResourceLabel, DependencyError> {
+        // Registration includes every declaration, even a leaf with no
+        // dependencies. A missing owner cannot see private local exports.
+        let links = self.graph.links.get(owner).ok_or(BindingError::Missing)?;
+        let target = self
+            .bindings
+            .resolve(Some(&owner.package), reference, kind)?;
+        if owner.package == target.package || links.contains(&target) {
+            return Ok(target);
+        }
+        Err(DependencyError::Undeclared)
+    }
+
     /// Replace both the bytes and the aliases at an explicit update boundary.
     ///
     /// # Errors
@@ -137,7 +174,6 @@ impl PreparedPackages {
 mod tests {
     use super::*;
     use std::fs;
-    use verona_types::resource::ResourceKind;
 
     #[test]
     fn a_failed_project_refresh_preserves_the_earlier_bytes_and_alias() {

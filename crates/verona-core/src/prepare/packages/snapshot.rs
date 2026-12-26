@@ -153,7 +153,7 @@ impl PreparedPackages {
             if let PackageImplementation::Executable {
                 file, arguments, ..
             } = &implementation
-                && (!package.files().contains_key(file)
+                && (package.asset(file).is_none()
                     || arguments.len() > 64
                     || arguments
                         .iter()

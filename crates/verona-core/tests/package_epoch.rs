@@ -11,8 +11,8 @@ use verona_core::{
     prepare::{
         ModelConfig, RequestPreamble,
         packages::{
-            FreezeError, FrozenPackages, GraphError, PackageImplementation, PackagePlan,
-            PreparedPackages, RegistrationError,
+            DependencyError, FreezeError, FrozenPackages, GraphError, PackageImplementation,
+            PackagePlan, PreparedPackages, RegistrationError,
         },
     },
     scheduler::SchedulerConfig,
@@ -176,13 +176,42 @@ fn relocation_is_stable_and_every_private_or_external_dependency_counts() {
         prepared.freeze([(label(), implementation()), (label(), implementation())]),
         Err(FreezeError::Implementation)
     ));
-    let mut missing = implementation();
-    if let PackageImplementation::Executable { file, .. } = &mut missing {
-        *file = "bin/missing".parse().unwrap();
+    for path in ["bin/missing", "private.json", "package.yaml"] {
+        let mut missing = implementation();
+        if let PackageImplementation::Executable { file, .. } = &mut missing {
+            *file = path.parse().unwrap();
+        }
+        assert!(matches!(
+            prepared.freeze([(label(), missing)]),
+            Err(FreezeError::Implementation)
+        ));
     }
+}
+
+#[test]
+fn only_captured_owners_and_revision_dependencies_can_bind() {
+    let temp = tempfile::tempdir().unwrap();
+    install(temp.path());
+    let prepared = register(temp.path()).unwrap();
+    let target = || "//library:manual".parse().unwrap();
+    let local = prepared
+        .resolve_dependency(&label(), ":input".parse().unwrap(), ResourceKind::Schema)
+        .unwrap();
+    let external = prepared
+        .resolve_dependency(&label(), target(), ResourceKind::Manual)
+        .unwrap();
+    assert_eq!(external.to_string(), "@acme//library:manual");
     assert!(matches!(
-        prepared.freeze([(label(), missing)]),
-        Err(FreezeError::Implementation)
+        prepared.resolve_dependency(&local, target(), ResourceKind::Manual),
+        Err(DependencyError::Undeclared)
+    ));
+    assert!(matches!(
+        prepared.resolve_dependency(
+            &"@acme//transform:missing".parse().unwrap(),
+            ":input".parse().unwrap(),
+            ResourceKind::Schema
+        ),
+        Err(DependencyError::Binding(_))
     ));
 }
 
