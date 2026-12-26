@@ -67,6 +67,10 @@ impl SessionHost for Host {
                 "client MCP server conflicts with a configured server",
             ));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which the message says"
+        )]
         tokio::time::timeout(DEADLINE, async {
             let sources = servers.connect(cwd.as_path(), &secrets, DEADLINE).await?;
             engine

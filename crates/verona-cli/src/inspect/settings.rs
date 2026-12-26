@@ -5,7 +5,10 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write};
-use verona_core::controls::ModelOverride;
+use verona_core::{
+    api::SettingsReadError,
+    controls::{ModelOverride, SettingsError},
+};
 use verona_model::{
     control::{ApprovalModes, ConfigLayer},
     id::{ObjectRef, Seq, SessionId},
@@ -65,12 +68,27 @@ pub(super) fn show(
     );
     // Pin both reads before following any object references. Decoder errors
     // can quote private values from a malformed configuration snapshot.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the decoder's error can quote private data of a malformed event"
+    )]
     let state = reader
         .state_at(at)
         .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))
         .with_context(|| reading(project, session_id))?;
-    let settings = reader.settings_at(at).map_err(|_| {
-        anyhow!("cannot read recorded settings for session {session_id} through event {at}")
+    let settings = reader.settings_at(at).map_err(|error| {
+        let unread =
+            format!("cannot read recorded settings for session {session_id} through event {at}");
+        match error {
+            // Says that the object is missing, damaged or unreadable, and
+            // quotes nothing of its content.
+            SettingsReadError::Settings(SettingsError::Store(error)) => {
+                anyhow::Error::new(error).context(unread)
+            }
+            // The decoder's error can quote private values of a malformed
+            // configuration snapshot.
+            _ => anyhow!(unread),
+        }
     })?;
     let layers = state
         .config

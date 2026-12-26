@@ -196,6 +196,10 @@ impl McpSource {
     /// Reports transport errors, timeouts and listings exceeding 64 pages
     /// or 256 KiB across all prompt arrays (compact JSON) and cursor strings.
     pub async fn list_prompts(&self) -> Result<Vec<Prompt>, ToolError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         tokio::time::timeout(self.timeout, async {
             let peer = self.peer().await?;
             if peer
@@ -254,6 +258,10 @@ impl McpSource {
 impl PromptClient for McpSource {
     fn get<'a>(&'a self, name: &'a str, arguments: BTreeMap<String, String>) -> Response<'a> {
         Box::pin(async move {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a timeout's error says only that it passed, which Timeout says with its length"
+            )]
             tokio::time::timeout(self.timeout, self.prompt_messages(name, arguments))
                 .await
                 .map_err(|_| ToolError::timeout(self.timeout))?

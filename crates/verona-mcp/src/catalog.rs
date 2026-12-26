@@ -129,6 +129,10 @@ impl McpSource {
         &self,
         permits: impl Fn(&str) -> bool,
     ) -> Result<SourceListing, ToolError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         let snapshot = tokio::time::timeout(self.timeout, self.current_catalog())
             .await
             .map_err(|_| ToolError::timeout(self.timeout))??;

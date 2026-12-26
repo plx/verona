@@ -111,6 +111,10 @@ async fn interactive(
     let call = pending.0.insert(call);
     let result = (&mut call.rx).await;
     pending.0 = None;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the reply fails only when its sender is gone, which the message says"
+    )]
     let result = result
         .map_err(|_| ToolError::failed("MCP tool connection closed"))?
         .map_err(crate::connection::request_failed)?;
@@ -189,6 +193,10 @@ impl Form {
         else {
             return Err(invalid());
         };
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a schema that was read from JSON always serializes"
+        )]
         let mut schema = serde_json::to_value(requested_schema).map_err(|_| invalid())?;
         // No undeclared fields, coercion or defaults. The SDK's typed schema
         // permits only primitive fields and enumerated string lists.
@@ -225,10 +233,18 @@ impl Form {
             "Untrusted server message {}\nRequested fields {schema}\n{instruction}",
             Value::String(message)
         );
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the error tells a model how to write a question, but the server wrote this form"
+        )]
         let question = Question::parse(json!({
             "question":prompt, "options":options, "allow_free_text":!properties.is_empty()
         }))
         .map_err(|_| invalid())?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the validator's error can quote the schema, which is text of the server"
+        )]
         let validator = jsonschema::options()
             .should_validate_formats(true)
             .build(&schema)
@@ -255,9 +271,17 @@ impl Form {
             Answer::Text { text } => match &self.single {
                 Some((key, true)) => json!({key:text}),
                 Some((key, false)) => {
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "the message covers each answer that does not fit the form, and the form asks for JSON"
+                    )]
                     let value: Value = serde_json::from_str(text).map_err(|_| invalid_answer())?;
                     json!({key:value})
                 }
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "the message covers each answer that does not fit the form, and the form asks for JSON"
+                )]
                 None => serde_json::from_str(text).map_err(|_| invalid_answer())?,
             },
         };
