@@ -374,9 +374,9 @@ impl EngineBuilder {
         }
         Engine {
             builder: Arc::new(self),
-            sessions: previous.sessions.clone(),
-            opening: previous.opening.clone(),
-            stopping: previous.stopping.clone(),
+            sessions: Arc::clone(&previous.sessions),
+            opening: Arc::clone(&previous.opening),
+            stopping: Arc::clone(&previous.stopping),
         }
     }
 }
@@ -649,7 +649,7 @@ impl Engine {
         // a single append prevents a partially initialized session on failure.
         let staging = Arc::new(SqliteJournal::open_in_memory().map_err(storage)?);
         let mut staged = env.clone();
-        staged.journal = staging.clone();
+        staged.journal = Arc::<SqliteJournal>::clone(&staging);
         let id = child.map_or_else(
             || SessionId::from_uuid(env.ids.next_uuid()),
             |r| r.task.sent.target_session_id,
@@ -712,7 +712,7 @@ impl Engine {
         env.journal
             .append_events(&id, Seq::ZERO, &rows)
             .map_err(storage)?;
-        agent.session_mut().set_journal(env.journal.clone());
+        agent.session_mut().set_journal(Arc::clone(&env.journal));
         Ok((agent, lease))
     }
 
@@ -748,14 +748,14 @@ impl Engine {
     ) -> Result<AgentLoop, ErrorInfo> {
         if self.builder.archive {
             session.archive = Some(ArchiveTools::new(
-                self.builder.store.clone(),
+                Arc::clone(&self.builder.store),
                 self.builder.project.project_id.clone(),
                 session.id(),
             ));
         }
         let mut setup = self.builder.setup.clone();
         if let Some(client) = client {
-            setup.tools = client.tools.clone();
+            setup.tools = Arc::clone(&client.tools);
         }
         if let Some(contract) = &self.builder.output_contract
             && session.state().session.parent.is_none()
@@ -778,7 +778,7 @@ impl Engine {
         if let Some(client) = client {
             client.declare(&mut setup.preamble);
         }
-        let host = setup.tools.clone();
+        let host = Arc::clone(&setup.tools);
         if self.builder.child_profiles.is_some() {
             child_tools::install(self, &starting.session, &mut setup)?;
         }
@@ -806,8 +806,10 @@ impl Engine {
         let approvals = Arc::new(Approvals::default());
         let mut scheduler = self.builder.permissions.clone();
         if self.builder.interactive {
-            scheduler.approvals =
-                ApprovalFlow::interactive(*scheduler.approvals.config(), approvals.clone());
+            scheduler.approvals = ApprovalFlow::interactive(
+                *scheduler.approvals.config(),
+                Arc::<Approvals>::clone(&approvals),
+            );
         }
         agent.set_scheduler(scheduler);
         if let Some(mut trace) = Writer::for_session(
@@ -827,15 +829,15 @@ impl Engine {
         }
         let reader = agent.session().reader();
         let inner = Arc::new(Active {
-            stopping: self.stopping.clone(),
-            commands: self.builder.commands.clone(),
+            stopping: Arc::clone(&self.stopping),
+            commands: Arc::clone(&self.builder.commands),
             environment: agent
                 .setup
                 .environment
                 .as_ref()
                 .and_then(|h| h.downcast_ref::<Arc<dyn Environment>>())
                 .cloned(),
-            questions: agent.questions.clone(),
+            questions: Arc::clone(&agent.questions),
             catalog: SessionCatalog(Arc::clone(&agent.providers.catalog)),
             writer: tokio::sync::Mutex::new(Some(agent)),
             reader,
@@ -1136,7 +1138,7 @@ impl SessionHandle {
             // The driver owns the dispatch once submitted. A disconnected
             // client can retry the ID and obtain the same receipt. The guard
             // answers every waiter however the driver ends.
-            let guard = SubmitGuard::new(self.inner.submissions.clone(), command.id.clone());
+            let guard = SubmitGuard::new(Arc::clone(&self.inner.submissions), command.id.clone());
             let handle = self.clone();
             let driver = async move {
                 let result = handle.apply(command, &place).await;
@@ -1326,7 +1328,9 @@ impl SessionHandle {
                         .map_err(|_| invalid("writer closed"))?;
                     continue;
                 }
-                Action::Message(item) => steering.send_input(item.clone(), id).await.map(|_| ()),
+                Action::Message(item) => {
+                    steering.send_input(Arc::clone(item), id).await.map(|_| ())
+                }
                 Action::Control(control) => {
                     steering.set_control(control.clone(), id).await.map(|_| ())
                 }
@@ -1380,7 +1384,7 @@ impl SessionHandle {
         };
         // Capture the submitting worker's scope before crossing the task boundary.
         let turn = blocking::off_workers(turn);
-        let inner = self.inner.clone();
+        let inner = Arc::clone(&self.inner);
         #[expect(
             clippy::disallowed_methods,
             reason = "the turn outlives the command that starts it, and the task reports how it ended through `phase`"
@@ -1585,7 +1589,7 @@ mod submit_guard_tests {
         let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
-        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let guard = SubmitGuard::new(Arc::clone(&submissions), id.clone());
         let (retry, mut retry_rx) = oneshot::channel();
         assert!(
             !submissions.wait(&id, retry),
@@ -1609,7 +1613,7 @@ mod submit_guard_tests {
         let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
-        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let guard = SubmitGuard::new(Arc::clone(&submissions), id.clone());
         let (retry, mut retry_rx) = oneshot::channel();
         assert!(!submissions.wait(&id, retry));
 

@@ -417,7 +417,9 @@ impl Handler for Pause {
 async fn a_user_message_received_during_verification_can_continue_even_with_zero_allowance() {
     let pause = Arc::new(Pause::default());
     let mut hooks = Registry::default().with_max_continuations(0);
-    hooks.register(Point::Stop, "pause", pause.clone()).unwrap();
+    hooks
+        .register(Point::Stop, "pause", Arc::<Pause>::clone(&pause))
+        .unwrap();
     let script = Script::new().turn(Turn::new().text("1")).turn(
         Turn::new()
             .expect(Matcher::contains_text("Please include the index."))

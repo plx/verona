@@ -92,13 +92,13 @@ async fn exercise(runtime: Runtime, kind: EnvironmentKind) {
     );
     assert_eq!(env.kind(), kind);
     let ctx = ToolContext::new(test_operation_id(1))
-        .with_environment(EnvironmentHandle::new(env.clone()));
+        .with_environment(EnvironmentHandle::new(Arc::clone(&env)));
     let records = Arc::new(FileStateTracker::new());
-    let read = ReadTool::new(records.clone());
+    let read = ReadTool::new(Arc::clone(&records));
     let file = "nested/message.txt";
 
     call(
-        &WriteTool::new(records.clone()),
+        &WriteTool::new(Arc::clone(&records)),
         &ctx,
         json!({"path":file,"content":"before\n"}),
     )
@@ -188,7 +188,7 @@ exit 17"#,
 
 async fn check_cancellation(env: Arc<dyn Environment>) {
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let guest = env.clone();
+    let guest = Arc::clone(&env);
     let running = tokio::spawn(async move {
         let command = CommandSpec::shell("(while [ ! -f release ]; do sleep 0.05; done; echo late > leaked) & touch started; wait")
             .timeout(Duration::from_secs(90));

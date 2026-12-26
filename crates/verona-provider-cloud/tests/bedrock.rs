@@ -430,7 +430,7 @@ async fn a_throttled_request_reports_the_delay_that_the_response_names() {
             |reply, (name, value)| reply.insert_header(*name, *value),
         );
         let server = server(reply).await;
-        let client = client(&server.uri()).with_clock(clock.clone());
+        let client = client(&server.uri()).with_clock(Arc::<ManualClock>::clone(&clock));
         let mut frames = stream(&client, CancellationToken::new());
         let failure = frames.next().await.unwrap().unwrap_err();
         assert!(matches!(failure, ProviderError::RateLimited { .. }));

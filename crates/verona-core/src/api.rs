@@ -299,8 +299,8 @@ impl Session {
     pub fn reader(&self) -> SessionReader {
         SessionReader {
             session: self.id(),
-            journal: self.env().journal.clone(),
-            objects: self.env().store.clone(),
+            journal: Arc::clone(&self.env().journal),
+            objects: Arc::clone(&self.env().store),
             live: Some(self.notices.downgrade()),
         }
     }
@@ -315,8 +315,8 @@ impl SessionReader {
     pub fn open(env: &SessionEnv, session: SessionId) -> Result<Self, ApiError> {
         let reader = Self {
             session,
-            journal: env.journal.clone(),
-            objects: env.store.clone(),
+            journal: Arc::clone(&env.journal),
+            objects: Arc::clone(&env.store),
             live: None,
         };
         if reader.head()? == Seq::ZERO {
@@ -951,8 +951,11 @@ mod subscription_tests {
             ranges: Mutex::default(),
             held: Mutex::default(),
         });
-        let env = SessionEnv::new(journal.clone(), Arc::new(MemoryObjectStore::new()))
-            .with_ids(Arc::new(SequentialIdGen::new()));
+        let env = SessionEnv::new(
+            Arc::<Observed>::clone(&journal),
+            Arc::new(MemoryObjectStore::new()),
+        )
+        .with_ids(Arc::new(SequentialIdGen::new()));
         let mut session = Session::create(env).unwrap();
         resume(&mut session, resumes);
         (journal, session)
@@ -1024,7 +1027,7 @@ mod subscription_tests {
         // The same journal without the object that records the control.
         let env = SessionEnv::new(journal, Arc::new(MemoryObjectStore::new()));
         let reader = SessionReader {
-            objects: env.store.clone(),
+            objects: Arc::clone(&env.store),
             live: None,
             ..session.reader()
         };

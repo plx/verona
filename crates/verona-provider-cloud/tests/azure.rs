@@ -152,7 +152,7 @@ fn entra(client: Azure, outcome: Outcome) -> (Azure, Arc<Fixture>) {
         outcome,
     });
     let credential = DeveloperToolsCredential::new(Some(DeveloperToolsCredentialOptions {
-        executor: Some(runner.clone()),
+        executor: Some(Arc::<Fixture>::clone(&runner)),
     }))
     .expect("SDK developer chain");
     (client.with_credential(credential), runner)

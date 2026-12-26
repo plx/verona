@@ -54,7 +54,7 @@ model = "compact"
             .turn(Turn::new().text("Done.")),
     ));
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         credentials: Credentials::None,
         preamble: RequestPreamble::default(),
         tools: Arc::new(ToolRegistry::new()),

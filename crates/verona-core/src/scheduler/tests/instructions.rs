@@ -81,7 +81,7 @@ impl Checkout {
         preamble.set_instructions(Arc::new(self.start_load(&SchedulerConfig::default())));
         let environment: SharedEnvironment = Arc::new(LocalEnvironment::new(&self.root).unwrap());
         LoopSetup {
-            adapter: provider.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(provider),
             credentials: Credentials::None,
             preamble,
             tools: Arc::new(registry),

@@ -146,7 +146,7 @@ async fn answers(
     for (id, form) in forms {
         ctx.check_cancelled()?;
         let form = Arc::new(form);
-        let validator = form.clone();
+        let validator = Arc::clone(&form);
         let (answer, source) = host
             .ask_checked(
                 ctx.operation_id(),

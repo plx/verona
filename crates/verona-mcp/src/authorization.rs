@@ -141,7 +141,7 @@ impl AuthorizedEndpoint {
     }
 
     async fn stored(&self) -> Result<Option<Secret>, Failure> {
-        let settings = self.0.clone();
+        let settings = Arc::clone(&self.0);
         match tokio::task::spawn_blocking(move || settings.store.access_token(&settings.target))
             .await
         {
@@ -157,12 +157,12 @@ impl AuthorizedEndpoint {
         rejected: Option<&Secret>,
         extra_scopes: Vec<String>,
     ) -> Result<Secret, Failure> {
-        let mut current = self.0.generation.clone().lock_owned().await;
+        let mut current = Arc::clone(&self.0.generation).lock_owned().await;
         let replacement = self.stored().await?.filter(|token| {
             *current != generation
                 || Some(token.expose_secret()) != rejected.map(ExposeSecret::expose_secret)
         });
-        let settings = self.0.clone();
+        let settings = Arc::clone(&self.0);
         let (active, lifetime) = oneshot::channel::<()>();
         let token = tokio::task::spawn_blocking(move || {
             let mut scopes = settings.store.granted_scopes(&settings.target)?;

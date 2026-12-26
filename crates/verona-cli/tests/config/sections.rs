@@ -575,12 +575,14 @@ fn checkout_examples_apply_only_at_their_declared_authority() {
 /// `run`, `config validate` and `doctor` agree about a file of Claude, and each
 /// names it (#1472). A session does not read the file of a checkout that is not
 /// trusted, so doctor only warns about it.
-#[test]
-fn each_command_rejects_a_claude_file_that_no_session_can_start_with() {
+#[tokio::test]
+async fn each_command_rejects_a_claude_file_that_no_session_can_start_with() {
     const STATE: &str = ".claude.json";
     const MANIFEST: &str = "work/.mcp.json";
     const HOOKS: &str = ".claude/settings.json";
     let server = |server: &str| format!("{{\"mcpServers\":{{\"lab\":{server}}}}}");
+    // It rejects each request, and `run` does not repeat a rejected one.
+    let models = MockServer::start().await;
     let url = r#"{"url":"https://user:private-sentinel@example.invalid/mcp"}"#;
     let flag = r#"{"command":"private-sentinel","disabled":"private-sentinel"}"#;
     for (file, text, name) in [
@@ -606,14 +608,17 @@ fn each_command_rejects_a_claude_file_that_no_session_can_start_with() {
             let accepted = file == MANIFEST && !trusted;
             let report = json(&mut project.run(&["validate"]), &case, accepted);
 
-            let mut run = with_models(project.command("run"), "http://127.0.0.1:1");
-            let output = run.arg("Go").stdin(std::process::Stdio::null()).output();
-            let stderr = String::from_utf8(output.unwrap().stderr).unwrap();
+            let mut run = with_models(project.command("run"), &models.uri());
+            run.arg("Go").stdin(std::process::Stdio::null());
+            let output = tokio::process::Command::from(run).output().await.unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
             assert!(!stderr.contains("private-sentinel"), "{case}: {stderr}");
-            // Nothing listens there, so a session that starts ends at its request.
-            assert_eq!(stderr.contains("network error"), accepted, "{stderr}");
+            // Only a session that starts sends a request.
+            let requests = models.received_requests().await.unwrap().len();
+            assert_eq!(requests, usize::from(accepted), "{case}: {stderr}");
+            models.reset().await;
 
-            let mut doctor = with_models(project.command("doctor"), "http://127.0.0.1:1");
+            let mut doctor = with_models(project.command("doctor"), &models.uri());
             let checks = json(&mut doctor, &case, accepted)["checks"].take();
             let failed = |check: &&Value| check["status"] == "failed";
             let checks = checks.as_array().unwrap();

@@ -175,7 +175,7 @@ impl Client {
             .ok_or(ClientError::Protocol("missing server stdout"))?;
         let (connection, mut outgoing) = Connection::new();
         let (activity, _) = watch::channel(Activity::default());
-        let tx = connection.clone();
+        let tx = Arc::clone(&connection);
         let status = activity.clone();
         #[expect(clippy::disallowed_methods, reason = "held in an AbortOnDropHandle")]
         let writer = tokio::spawn(async move {
@@ -187,7 +187,7 @@ impl Client {
                 status.send_modify(|a| a.closed = true);
             }
         });
-        let rx = connection.clone();
+        let rx = Arc::clone(&connection);
         let status = activity.clone();
         let folders = options.folders.clone();
         #[expect(clippy::disallowed_methods, reason = "held in an AbortOnDropHandle")]

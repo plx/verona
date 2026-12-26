@@ -327,8 +327,8 @@ impl Rig {
             projected: AtomicBool::new(false),
         });
         let env = SessionEnv {
-            journal: writer.clone(),
-            store: tap.clone(),
+            journal: Arc::<Writer>::clone(&writer),
+            store: Arc::<Tap>::clone(&tap),
             ..SessionEnv::for_project(&tap.store)
         };
         (writer, Session::open(env, id).unwrap())

@@ -77,10 +77,15 @@ settings, and what it runs and serves.
   the session. A command that changed nothing this time does not claim it
   ([tests](tests/exit_codes.rs), [runs](tests/run/unread_output.rs), #1489,
   #1498).
+- If a step fails after another step has changed something or has failed, the
+  command tells both. `credentials remove` says that the key is gone if the
+  grant stays. `Driven` (`src/run.rs`) holds why a turn failed beside the error
+  of its output, and `stopped` (`src/serve.rs`) joins the errors of a server
+  and of its sessions (#1507).
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes
-  (`render_result`, `src/run.rs`) are documented in the
+  (`Ended`, `src/run.rs`) are documented in the
   [user guide](../../docs/user-guide.md), so a change updates it.
   A stop sequence ends a turn through `StopReason::ends_turn`. The CLI
   handles it as `LoopStop::EndTurn`, including the incomplete command check.
@@ -115,7 +120,9 @@ settings, and what it runs and serves.
   starts a server or prints its values. A declaration that stops a session
   fails its check, and so does Claude's state file. One that only a checkout
   without approval supplies is a warning (`unapproved`, `src/doctor.rs`), also
-  if it is invalid, because no session reads it (#1472).
+  if it is invalid, because no session reads it (#1472). If the approval would
+  make a server of the user invalid, a second check of the same name has that
+  warning, and the first one still says what the server is now (#1517).
   `agents::check` (`src/doctor/agents.rs`) finds agent files with the
   function that startup uses, `profiles::discover`
   (`src/run/profiles.rs`), so each file in a startup warning has a check.
@@ -154,6 +161,10 @@ settings, and what it runs and serves.
   model of another session. `ServerEngine::opens` (`src/run/setup.rs`) decides
   this for each open. `EngineBuilder::build_replacing` keeps the active sessions
   when a later open needs another engine. ([tests](tests/run/serve_resume.rs))
+- Code that needs the data directory of a project takes `&ProjectDataPaths`,
+  never a `&Path`, and finds the files in it with `verona_store::layout`. It
+  takes no path of the object store beside it, which could be another
+  project's. (#784)
 - If the project's store cannot be opened, or no provider can serve the
   session, a client of `verona serve` gets the reason without a path.
   `Loaded::server_model` (`src/run/setup.rs`) resolves with

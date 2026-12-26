@@ -350,7 +350,7 @@ async fn opens_waiting_for_another_process_leave_the_worker_free() {
     });
     let ticks = Arc::new(AtomicUsize::new(0));
     let timer = tokio::spawn({
-        let ticks = ticks.clone();
+        let ticks = Arc::clone(&ticks);
         async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -428,7 +428,7 @@ async fn the_only_worker_stays_free() {
 
     let ticks = Arc::new(AtomicUsize::new(0));
     let timer = tokio::spawn({
-        let ticks = ticks.clone();
+        let ticks = Arc::clone(&ticks);
         async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -990,7 +990,11 @@ async fn startup_controls_and_config_select_a_registered_provider() {
     ));
     let mut providers =
         verona_core::roles::RoleProviders::new(verona_catalog::model::Catalog::default());
-    providers.register("alternate", selected.clone(), Credentials::None);
+    providers.register(
+        "alternate",
+        Arc::<ScriptedProvider>::clone(&selected),
+        Credentials::None,
+    );
     let config = verona_config::load::Loader::new()
         .defaults(toml::toml! {
             [roles.secondary]

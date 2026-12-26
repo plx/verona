@@ -11,26 +11,24 @@
 //! is the permission policy's decision, and that checks each link on the way
 //! ([`LinkWalk`](verona_types::links::LinkWalk)).
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::{io, path::Path};
+
+use crate::canonical::CanonicalPath;
 
 /// A directory that a path must stay inside.
 ///
 /// The directory is resolved once, so replacing a link on the way to it does
 /// not move the boundary.
 #[derive(Debug)]
-pub struct PathBoundary(PathBuf);
+pub struct PathBoundary(CanonicalPath);
 
-/// Where a path leads, as [`PathBoundary::locate`] found it. The paths are
-/// canonical.
+/// Where a path leads, as [`PathBoundary::locate`] found it.
 #[derive(Debug)]
 pub enum Located {
     /// To this file or directory, which is the boundary or is inside it.
-    Inside(PathBuf),
+    Inside(CanonicalPath),
     /// To this file or directory outside the boundary.
-    Outside(PathBuf),
+    Outside(CanonicalPath),
     /// Nowhere: nothing has this name. This is the error the system gave, for
     /// a caller that needs the path to exist.
     Missing(io::Error),
@@ -44,12 +42,12 @@ impl PathBoundary {
     /// Returns the I/O error when `directory` cannot be resolved, including
     /// when it does not exist.
     pub fn resolve(directory: &Path) -> io::Result<Self> {
-        directory.canonicalize().map(Self)
+        CanonicalPath::resolve(directory).map(Self)
     }
 
-    /// The canonical path of the directory.
+    /// The path of the directory.
     #[must_use]
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &CanonicalPath {
         &self.0
     }
 
@@ -64,8 +62,8 @@ impl PathBoundary {
     /// target does not exist is such an error, not [`Located::Missing`]: the
     /// link is there and it is broken.
     pub fn locate(&self, path: &Path) -> io::Result<Located> {
-        match path.canonicalize() {
-            Ok(target) if target.starts_with(&self.0) => Ok(Located::Inside(target)),
+        match CanonicalPath::resolve(path) {
+            Ok(target) if target.is_within(&self.0) => Ok(Located::Inside(target)),
             Ok(target) => Ok(Located::Outside(target)),
             Err(err) if err.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
                 Ok(Located::Missing(err))
@@ -77,7 +75,7 @@ impl PathBoundary {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::PathBuf};
 
     use tempfile::{TempDir, tempdir};
 
@@ -98,7 +96,7 @@ mod tests {
     fn assert_inside(boundary: &PathBoundary, path: &Path, target: &Path) {
         let located = boundary.locate(path);
         assert!(
-            matches!(&located, Ok(Located::Inside(found)) if found == target),
+            matches!(&located, Ok(Located::Inside(found)) if found.as_path() == target),
             "{path:?}: {located:?}"
         );
     }
@@ -106,7 +104,7 @@ mod tests {
     fn assert_outside(boundary: &PathBoundary, path: &Path, target: &Path) {
         let located = boundary.locate(path);
         assert!(
-            matches!(&located, Ok(Located::Outside(found)) if found == target),
+            matches!(&located, Ok(Located::Outside(found)) if found.as_path() == target),
             "{path:?}: {located:?}"
         );
     }
@@ -116,7 +114,7 @@ mod tests {
         let (_temp, root) = tree();
         let inside = root.join("inside");
         let boundary = PathBoundary::resolve(&inside).unwrap();
-        assert_eq!(boundary.path(), inside);
+        assert_eq!(boundary.path().as_path(), inside);
         assert_inside(&boundary, &inside, &inside);
         assert_inside(&boundary, &inside.join("file"), &inside.join("file"));
         // The names of these two start with the boundary's, as text.
@@ -192,7 +190,7 @@ mod tests {
         let link = root.join("link");
         symlink(&inside, &link).unwrap();
         let boundary = PathBoundary::resolve(&link).unwrap();
-        assert_eq!(boundary.path(), inside);
+        assert_eq!(boundary.path().as_path(), inside);
         assert_inside(&boundary, &link.join("file"), &inside.join("file"));
         assert_inside(&boundary, &inside.join("file"), &inside.join("file"));
 

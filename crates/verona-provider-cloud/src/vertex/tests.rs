@@ -884,7 +884,7 @@ impl CredentialsProvider for Pending {
 async fn cancellation_interrupts_sdk_lookup_before_inference() {
     let server = MockServer::start().await;
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let client = local(&server, Pending(waiting.clone()));
+    let client = local(&server, Pending(Arc::clone(&waiting)));
     let (prepared, _) = prepare(&client, &question(GEMINI));
     let cancel = CancellationToken::new();
     let mut stream = client.stream(prepared, Credentials::None, cancel.clone());

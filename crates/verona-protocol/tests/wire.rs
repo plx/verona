@@ -637,7 +637,7 @@ impl WireEngine for Gated {
 async fn an_opening_session_holds_back_its_batch_and_not_other_frames() {
     use tokio::io::AsyncBufReadExt;
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let engine = Gated(gate.clone());
+    let engine = Gated(std::sync::Arc::clone(&gate));
     let session = Example.id();
     let (client, server) = tokio::io::duplex(4096);
     let (incoming, outgoing) = tokio::io::split(server);
@@ -780,7 +780,7 @@ async fn a_command_is_submitted_in_order_even_if_its_batch_waits_for_an_open() {
 #[tokio::test]
 async fn closing_the_input_still_answers_a_session_that_is_opening() {
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let engine = Gated(gate.clone());
+    let engine = Gated(std::sync::Arc::clone(&gate));
     let (client, server) = tokio::io::duplex(4096);
     let (mut input, mut output) = tokio::io::split(client);
     let (incoming, outgoing) = tokio::io::split(server);
@@ -827,7 +827,7 @@ impl Following {
         let engine = Self {
             live: verona_model::id::SystemIdGen.next_id(),
             feed: std::sync::Mutex::new(Some(feed)),
-            gate: gate.clone(),
+            gate: std::sync::Arc::clone(&gate),
         };
         (engine, send, gate)
     }

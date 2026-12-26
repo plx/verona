@@ -462,7 +462,7 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
     assert_eq!(obs.attempts, []);
 
     let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
-    let signal = arrived.clone();
+    let signal = std::sync::Arc::clone(&arrived);
     post()
         .respond_with(move |_: &wiremock::Request| {
             signal.notify_one();

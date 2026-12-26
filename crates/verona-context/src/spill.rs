@@ -774,7 +774,11 @@ mod tests {
 
     fn spiller(policy: SpillPolicy) -> (Spiller, Arc<MemoryObjectStore>) {
         let store = Arc::new(MemoryObjectStore::new());
-        let spiller = Spiller::new(store.clone(), Arc::new(HeuristicEstimator::new()), policy);
+        let spiller = Spiller::new(
+            Arc::<MemoryObjectStore>::clone(&store),
+            Arc::new(HeuristicEstimator::new()),
+            policy,
+        );
         (spiller, store)
     }
 

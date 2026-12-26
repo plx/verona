@@ -39,7 +39,10 @@ impl Journal for ConcurrentWriter {
             .any(|e| e.kind == EventKind::OperationCompleted)
         {
             assert_eq!(fs::read(&self.file).unwrap(), b"original");
-            let env = SessionEnv::new(self.db.clone(), self.db.objects().clone());
+            let env = SessionEnv::new(
+                Arc::<ProjectStore>::clone(&self.db),
+                Arc::<FsObjectStore>::clone(self.db.objects()),
+            );
             let mut writer = Session::open(env, self.session_id).unwrap();
             let active = writer.state().operations.outstanding().next().unwrap();
             assert_eq!(active.state, OperationState::Running);
@@ -63,11 +66,11 @@ fn an_unsettled_restore_is_reconciled_without_repeating_file_writes() {
     fs::write(&file, "edited").unwrap();
     let db = project.open("journal");
     let writer = ConcurrentWriter {
-        db: db.clone(),
+        db: Arc::clone(&db),
         session_id: id,
         file: file.clone(),
     };
-    let env = SessionEnv::new(Arc::new(writer), db.objects().clone());
+    let env = SessionEnv::new(Arc::new(writer), Arc::<FsObjectStore>::clone(db.objects()));
     let mut competing = Session::open(env, id).unwrap();
     let Err(CheckpointsError::Unsettled {
         operation,

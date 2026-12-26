@@ -258,10 +258,11 @@ impl Registry {
                     })
             });
         }
-        self.entries
-            .entry(key)
-            .or_insert_with(|| Arc::new(Entry::new(limits, now)))
-            .clone()
+        Arc::clone(
+            self.entries
+                .entry(key)
+                .or_insert_with(|| Arc::new(Entry::new(limits, now))),
+        )
     }
 }
 
@@ -369,7 +370,7 @@ impl RateLimits {
             };
             if wait.is_zero() {
                 return Ok(Reservation {
-                    entry: entry.clone(),
+                    entry: Arc::clone(&entry),
                     charges,
                     confirmed,
                     sequence,

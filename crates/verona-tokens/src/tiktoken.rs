@@ -141,7 +141,7 @@ mod tests {
             );
         }
         assert_eq!(
-            EstimatorRegistry::new(registry.fallback().clone())
+            EstimatorRegistry::new(Arc::clone(registry.fallback()))
                 .family_for(&OPENAI_ADAPTER, "gpt-4o"),
             None
         );

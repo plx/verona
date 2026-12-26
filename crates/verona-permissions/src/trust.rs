@@ -176,16 +176,13 @@ mod tests {
         let layout = StorageLayout::under_home(tmp.path().join("host"));
         let root = tmp.path().join("project.one");
         fs::create_dir(&root).unwrap();
-        let state = layout.project(&root).unwrap();
+        let key = project_key(&root.canonicalize().unwrap());
         let record = trust(&layout, &root).record;
         assert_eq!(
             record.strip_prefix(layout.state_dir()).unwrap(),
-            Path::new(&format!("workspace-trust/{}.json", state.key()))
+            Path::new(&format!("workspace-trust/{key}.json"))
         );
-        assert!(
-            state.key().as_str().starts_with("project.one-"),
-            "{record:?}"
-        );
+        assert!(key.as_str().starts_with("project.one-"), "{record:?}");
     }
 
     #[test]

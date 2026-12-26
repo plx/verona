@@ -12,7 +12,8 @@
 //! - Accept any string. A session reads back whatever id it recorded, also
 //!   one such as `github.com/plx/verona`, so the type gains no check.
 //! - Do not name a directory with an id that a journal holds. Its text can
-//!   have a `/` or be `..`.
+//!   have a `/` or be `..`. `StorageLayout::project_data_by_id` in
+//!   `verona-config` refuses such an id.
 //! - Keep the bare-string serde form that `string_id!` gives. The journal and
 //!   `verona usage --json` hold it.
 
@@ -26,8 +27,8 @@ crate::string_id! {
     /// makes the id, such as `verona-` and 16 hex digits.
     ///
     /// It is not `verona-config`'s `ProjectKey`, which names the project's
-    /// state directory and personal settings. A session does not record that
-    /// key.
+    /// personal settings and the trust record of a checkout. A session does not
+    /// record that key.
     pub struct ProjectId(String);
 }
 

@@ -570,7 +570,7 @@ mod tests {
         let store = dirs
             .open("one")
             .with_ids(Arc::new(SequentialIdGen::new()))
-            .with_clock(clock.clone());
+            .with_clock(Arc::<ManualClock>::clone(&clock));
         let id = SystemIdGen.next_id();
         let created = store.create_session(id, start()).unwrap();
         clock.set(Timestamp::from_millis(5_000));

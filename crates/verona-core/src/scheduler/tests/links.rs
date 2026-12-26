@@ -39,11 +39,11 @@ impl Chains {
         let mut agent = agent(
             Script::new(),
             vec![
-                Arc::new(ReadTool::new(files.clone())),
-                Arc::new(ViewImageTool::new(files.clone())),
-                Arc::new(WriteTool::new(files.clone())),
-                Arc::new(EditTool::new(files.clone())),
-                Arc::new(PatchTool::new(files.clone())),
+                Arc::new(ReadTool::new(Arc::clone(&files))),
+                Arc::new(ViewImageTool::new(Arc::clone(&files))),
+                Arc::new(WriteTool::new(Arc::clone(&files))),
+                Arc::new(EditTool::new(Arc::clone(&files))),
+                Arc::new(PatchTool::new(Arc::clone(&files))),
                 Arc::new(verona_exec::shell_tool::ShellTool::new()),
             ],
             Some(EnvironmentHandle::new(env)),
@@ -158,7 +158,7 @@ async fn a_walk_leaves_out_a_link_that_passes_through_a_denied_path() {
         let walk = |rules: &[Rule]| {
             let matcher = Arc::new(chains.matcher(rules));
             WalkPolicy {
-                paths: chains.paths.clone(),
+                paths: Arc::clone(&chains.paths),
                 decision: matcher.decide(&info, &args, PermissionMode::Default),
                 matcher,
                 info: info.clone(),
@@ -351,7 +351,7 @@ async fn a_chain_through_a_guarded_place_is_denied_before_the_tool_runs() {
     let mut agent = agent(
         two_turns(turn, "call-3"),
         vec![
-            Arc::new(ReadTool::new(files.clone())),
+            Arc::new(ReadTool::new(Arc::clone(&files))),
             Arc::new(GrepTool::new()),
             Arc::new(GlobTool::new()),
             Arc::new(WriteTool::new(files)),

@@ -162,7 +162,7 @@ impl Mounted {
             }
             let tool = SourceTool {
                 definition,
-                source: self.source.clone(),
+                source: Arc::clone(&self.source),
             };
             staged.insert(origin.clone(), Arc::new(tool), Some(self.trust))?;
         }

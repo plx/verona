@@ -374,8 +374,7 @@ impl<'a, E: WireEngine> Connection<'a, E> {
                     clippy::map_err_ignore,
                     reason = "nothing closes these semaphores, so the error can only be that no permit is left, as ServerIsBusy says"
                 )]
-                let permit = slots
-                    .clone()
+                let permit = std::sync::Arc::clone(slots)
                     .try_acquire_owned()
                     .map_err(|_| standard(ErrorCode::ServerIsBusy))?;
                 let handle = handle.clone();

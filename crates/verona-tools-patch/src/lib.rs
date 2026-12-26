@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath};
 use verona_tools_fs::{
     state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck},
     text,
@@ -55,7 +55,7 @@ pub struct PlannedPath<'a> {
     /// Original spelling, available to path-based tool rules.
     pub given: &'a Path,
     /// Absolute, normalized spelling inside the environment.
-    pub absolute: PathBuf,
+    pub absolute: ResolvedPath,
     /// Outermost ancestor that an earlier hunk will unlink, if any.
     pub removed_ancestor: Option<PathBuf>,
 }
@@ -68,13 +68,20 @@ pub struct PlannedPath<'a> {
 /// place. Only [`Environment::physical_path`], during application, and
 /// [`PatchAccess::new`](tool::PatchAccess::new), from the paths the host
 /// checked, make one.
+///
+/// It is not the environment's
+/// [`PhysicalPath`](verona_exec::env::PhysicalPath), which says where a path
+/// leads now. The host's side of the comparison comes from its own path policy,
+/// and a file that an earlier hunk makes room for does not lead anywhere yet.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Physical(PathBuf);
 
 impl Physical {
     /// Where `path` leads in `env`, with every symbolic link followed.
     async fn of(env: &dyn Environment, path: &Path) -> Result<Self, EnvError> {
-        env.physical_path(path).await.map(Self)
+        env.physical_path(path)
+            .await
+            .map(|target| Self(target.into_path_buf()))
     }
 
     /// The physical path.
@@ -240,7 +247,7 @@ impl Patch {
 
 struct Current {
     given: PathBuf,
-    path: PathBuf,
+    path: ResolvedPath,
     physical: Physical,
     contents: Option<Vec<u8>>,
     seen: ReadRange,
@@ -270,7 +277,7 @@ impl<F: Fn(&Path, &Physical) -> bool + Send + Sync> Applier<'_, F> {
             .map_err(|e| e.to_string())
     }
 
-    async fn resolve(&self, given: &Path) -> Result<(PathBuf, Physical), String> {
+    async fn resolve(&self, given: &Path) -> Result<(ResolvedPath, Physical), String> {
         let path = self
             .env
             .resolve(given)
@@ -385,7 +392,8 @@ impl<F: Fn(&Path, &Physical) -> bool + Send + Sync> Applier<'_, F> {
         } else {
             self.files.record_read(&current.path, snapshot, seen);
         }
-        self.completed.push(Change::Written(current.path.clone()));
+        self.completed
+            .push(Change::Written(current.path.to_path_buf()));
         Ok(())
     }
 
@@ -396,7 +404,8 @@ impl<F: Fn(&Path, &Physical) -> bool + Send + Sync> Applier<'_, F> {
             .await
             .map_err(|e| e.describe(self.env.roots()))?;
         self.files.forget(&target.path);
-        self.completed.push(Change::Removed(target.path.clone()));
+        self.completed
+            .push(Change::Removed(target.path.to_path_buf()));
         Ok(())
     }
 
