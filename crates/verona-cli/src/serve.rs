@@ -73,7 +73,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
             listen(&host, path, stop).await
         } else if args.acp {
             tokio::select! {
-                result = verona_acp::serve_stdio(host.clone(), cwd.as_path()) =>
+                result = verona_acp::serve_stdio(Arc::clone(&host), cwd.as_path()) =>
                     result.map(|()| Exit::Success),
                 result = stop => result,
             }

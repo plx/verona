@@ -67,7 +67,7 @@ impl ArchiveTools {
             (SEARCH_SOURCE, Arc::new(Search(self.clone()))),
             (LOAD_SOURCE, Arc::new(Load(self.clone()))),
         ];
-        let mut registry = tools.clone();
+        let mut registry = Arc::clone(tools);
         let mut definitions = Vec::new();
         for (source, tool) in bindings {
             match preamble.tools.iter().find(|t| t.spec.name() == tool.name()) {

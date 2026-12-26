@@ -63,7 +63,7 @@ impl StreamableHttpClient for Client {
         self.auth
             .send(&uri, |bearer| {
                 self.http.post_message_with_max_sse_event_size(
-                    uri.clone(),
+                    Arc::clone(&uri),
                     message.clone(),
                     session_id.clone(),
                     bearer,
@@ -86,7 +86,7 @@ impl StreamableHttpClient for Client {
         self.auth
             .send(&uri, |bearer| {
                 self.http.post_message_with_response_limits(
-                    uri.clone(),
+                    Arc::clone(&uri),
                     message.clone(),
                     session_id.clone(),
                     bearer,
@@ -107,8 +107,8 @@ impl StreamableHttpClient for Client {
         self.auth
             .send(&uri, |bearer| {
                 self.http.delete_session(
-                    uri.clone(),
-                    session_id.clone(),
+                    Arc::clone(&uri),
+                    Arc::clone(&session_id),
                     bearer,
                     custom_headers.clone(),
                 )
@@ -147,7 +147,7 @@ impl StreamableHttpClient for Client {
         self.auth
             .send(&uri, |bearer| {
                 self.http.get_stream_with_max_sse_event_size(
-                    uri.clone(),
+                    Arc::clone(&uri),
                     session_id.clone(),
                     last_event_id.clone(),
                     bearer,

@@ -598,9 +598,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_cache_clock_decides_whether_a_cached_document_is_fresh() {
+        use verona_types::time::ManualClock;
         let tmp = tempfile::tempdir().unwrap();
-        let clock = Arc::new(verona_types::time::ManualClock::default());
-        let cache = CatalogCache::new(&tmp.path().join("catalog")).with_clock(clock.clone());
+        let clock = Arc::new(ManualClock::default());
+        let cache = CatalogCache::new(&tmp.path().join("catalog"))
+            .with_clock(Arc::<ManualClock>::clone(&clock));
         let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
         let server = MockServer::start().await;
         let hour = Some(Duration::from_secs(3600));

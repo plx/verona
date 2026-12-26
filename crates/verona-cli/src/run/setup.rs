@@ -55,7 +55,7 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::JournalError,
     layout::{LayoutError, ProjectStore, catalog_file},
-    objects::ObjectStore,
+    objects::{FsObjectStore, ObjectStore},
 };
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
 use verona_tools::{
@@ -589,7 +589,7 @@ fn assemble(
     } = tooling;
     let claude = instructions.sources.claude;
     let store = match &recorded {
-        Some(recorded) => recorded.store.clone(),
+        Some(recorded) => Arc::clone(&recorded.store),
         None => open_store(&paths, launch)?,
     };
     let mut scheduler = SchedulerConfig {
@@ -617,14 +617,14 @@ fn assemble(
         &config,
         tools,
         instructions,
-        store.clone(),
+        Arc::clone(&store),
         registration,
     )?;
     let setup = LoopSetup {
         adapter: selected.adapter,
         credentials: selected.credentials,
         preamble: prompts.preamble(PromptModel::new(&selection, &chat), None)?,
-        tools: prompts.tools.clone(),
+        tools: Arc::clone(&prompts.tools),
         environment: Some(EnvironmentHandle::new(environment)),
         config: LoopConfig::new(ModelConfig::new(selection.model.clone())),
     }
@@ -827,8 +827,8 @@ fn process_logging(
     let secrets = installed.clone().unwrap_or_default();
     register(&secrets);
     if installed.is_none() {
-        install_logging(logging, secrets.clone(), launch)?;
-        *installed = Some(secrets.clone());
+        install_logging(logging, Arc::clone(&secrets), launch)?;
+        *installed = Some(Arc::clone(&secrets));
         drop(installed);
         if let Some(warning) = verona_log::take_correlation_warning() {
             verona_log::warn!(
@@ -1015,7 +1015,10 @@ impl Recorded {
             })?;
         anyhow::ensure!(exists, Unusable::NotFound(id));
         let store = open_store(paths, launch)?;
-        let env = verona_core::session::SessionEnv::new(store.clone(), store.objects().clone());
+        let env = verona_core::session::SessionEnv::new(
+            Arc::<ProjectStore>::clone(&store),
+            Arc::<FsObjectStore>::clone(store.objects()),
+        );
         let session = verona_core::session::Session::open(env, id).map_err(|e| match e {
             SessionError::NotFound(id) => Unusable::NoEvents(id),
             source => Unusable::Unreadable { id, source },
@@ -1053,7 +1056,7 @@ impl Recorded {
         self.settings.loop_config().ok()?;
         Some(match &self.catalog {
             Some(catalog) => providers
-                .with_recorded(catalog.clone())
+                .with_recorded(Arc::clone(catalog))
                 .resume(&self.settings),
             None => providers.resume(&self.settings),
         })
@@ -1120,13 +1123,14 @@ fn tools(
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ReadTool::new(files.clone()).with_visibility(visibility())),
-        Arc::new(ViewImageTool::new(files.clone()).with_visibility(visibility())),
-        Arc::new(EditTool::new(files.clone()).with_visibility(visibility())),
-        Arc::new(MultiEditTool::new(files.clone()).with_visibility(visibility())),
-        Arc::new(WriteTool::new(files.clone()).with_visibility(visibility())),
+        Arc::new(ReadTool::new(Arc::clone(&files)).with_visibility(visibility())),
+        Arc::new(ViewImageTool::new(Arc::clone(&files)).with_visibility(visibility())),
+        Arc::new(EditTool::new(Arc::clone(&files)).with_visibility(visibility())),
+        Arc::new(MultiEditTool::new(Arc::clone(&files)).with_visibility(visibility())),
+        Arc::new(WriteTool::new(Arc::clone(&files)).with_visibility(visibility())),
         Arc::new(
-            verona_tools_patch::tool::PatchTool::new(files.clone()).with_visibility(visibility()),
+            verona_tools_patch::tool::PatchTool::new(Arc::clone(&files))
+                .with_visibility(visibility()),
         ),
         Arc::new(GlobTool::with_config(GlobConfig {
             visibility: visibility(),
@@ -1362,7 +1366,7 @@ impl Prompts {
             &self.skills,
             verona_skills::snapshot::DEFAULT_LISTING_BYTES,
         )?;
-        preamble.set_instructions(self.instructions.clone());
+        preamble.set_instructions(Arc::clone(&self.instructions));
         preamble.set_editing(Some(self.editing.clone()));
         preamble.set_web_search(self.web_search);
         Ok(preamble)
@@ -1473,9 +1477,9 @@ mod tests {
             let handle = if tool == "apply_patch" {
                 let key = env.roots().primary().join("vault/key");
                 let allowed = [("vault/key".into(), key)].into();
-                EnvironmentHandle::new(PatchAccess::new(env.clone(), allowed))
+                EnvironmentHandle::new(PatchAccess::new(Arc::clone(&env), allowed))
             } else {
-                EnvironmentHandle::new(env.clone())
+                EnvironmentHandle::new(Arc::clone(&env))
             };
             let context = ToolContext::new(SystemIdGen.next_id()).with_environment(handle);
             let result = tools.call(tool, &context, arguments).await;

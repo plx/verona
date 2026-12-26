@@ -219,7 +219,7 @@ impl SessionHandle {
         let f = Arc::new(f);
         loop {
             let phase = self.inner.phase.subscribe();
-            let task = f.clone();
+            let task = Arc::clone(&f);
             let (mut phase, next) = self
                 .idle(move |handle| {
                     let mut phase = phase;
@@ -241,7 +241,7 @@ impl SessionHandle {
                 ControlFlow::Continue(steering) => steering,
                 ControlFlow::Break(result) => return result,
             };
-            let task = f.clone();
+            let task = Arc::clone(&f);
             if let Ok(result) = steering.with_writer(move |s| task(s)).await {
                 return result;
             }

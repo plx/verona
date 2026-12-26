@@ -875,15 +875,23 @@ mod tests {
         let alpha = scripted("adapter-a");
         let beta = scripted("adapter-b");
         let mut providers = RoleProviders::new(Catalog::default());
-        providers.register("alpha", alpha.clone(), Credentials::None);
-        providers.register("beta", beta.clone(), Credentials::None);
+        providers.register(
+            "alpha",
+            Arc::<ScriptedProvider>::clone(&alpha),
+            Credentials::None,
+        );
+        providers.register(
+            "beta",
+            Arc::<ScriptedProvider>::clone(&beta),
+            Credentials::None,
+        );
         let session = Session::create(SessionEnv::new(
             Arc::new(SqliteJournal::open_in_memory().expect("journal")),
             Arc::new(MemoryObjectStore::new()),
         ))
         .expect("session");
         let setup = LoopSetup {
-            adapter: alpha.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&alpha),
             credentials: Credentials::None,
             preamble: RequestPreamble::default(),
             tools: Arc::new(ToolRegistry::new()),
@@ -991,9 +999,11 @@ mod tests {
                     .dialect(dialect)
                     .turn(Turn::new().text("done")),
             ));
-            h.agent
-                .providers
-                .register("beta", adapter.clone(), Credentials::None);
+            h.agent.providers.register(
+                "beta",
+                Arc::<ScriptedProvider>::clone(&adapter),
+                Credentials::None,
+            );
             invoke(&mut h.agent).await;
             let request = &adapter.canonical_requests()[0];
             let ttls: Vec<_> = request
@@ -1023,7 +1033,11 @@ mod tests {
         let missing = CredentialResolver::with_env(config, BTreeMap::new(), None);
         assert!(
             providers
-                .register_api_key("anthropic", adapter.clone(), &available)
+                .register_api_key(
+                    "anthropic",
+                    Arc::<ScriptedProvider>::clone(&adapter),
+                    &available
+                )
                 .expect("available")
         );
         assert!(
@@ -1170,7 +1184,7 @@ mod tests {
         let id = ProviderId::from("alpha");
         run.agent.providers.register_resolved(
             id.clone(),
-            run.alpha.clone(),
+            Arc::<ScriptedProvider>::clone(&run.alpha),
             ResolvedKey {
                 key: Secret::new("synthetic-stale-token"),
                 source: KeySource::OAuth(account.clone()),
@@ -1198,9 +1212,11 @@ mod tests {
         ));
         assert_eq!(run.alpha.remaining(), 4);
 
-        run.agent
-            .providers
-            .register(id.clone(), run.alpha.clone(), Credentials::None);
+        run.agent.providers.register(
+            id.clone(),
+            Arc::<ScriptedProvider>::clone(&run.alpha),
+            Credentials::None,
+        );
         assert_eq!(run.agent.providers.oauth_account(&id), None);
         invoke(&mut run.agent).await;
         assert_eq!(run.alpha.requests().len(), 1);

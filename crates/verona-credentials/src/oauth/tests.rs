@@ -45,7 +45,7 @@ fn fields(bytes: &[u8]) -> BTreeMap<String, String> {
 async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() {
     let server = MockServer::start().await;
     let challenge = Arc::new(Mutex::new(String::new()));
-    let issued = challenge.clone();
+    let issued = Arc::clone(&challenge);
     Mock::given(method("GET"))
         .and(path("/authorize"))
         .respond_with(move |r: &Request| {
@@ -250,7 +250,7 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
         .unwrap();
     tokio::task::spawn_blocking(move || {
         let clock = at(89);
-        let account = account.with_clock(clock.clone());
+        let account = account.with_clock(Arc::<ManualClock>::clone(&clock));
         assert_eq!(
             account.access_token().unwrap().unwrap().expose_secret(),
             "original-access"
@@ -258,8 +258,8 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
         clock.set(Timestamp::from_unix_secs(90));
         thread::scope(|scope| {
             for _ in 0..12 {
-                let independent =
-                    OAuthAccount::new(&store, "account".parse().unwrap()).with_clock(clock.clone());
+                let independent = OAuthAccount::new(&store, "account".parse().unwrap())
+                    .with_clock(Arc::<ManualClock>::clone(&clock));
                 scope.spawn(move || {
                     assert_eq!(
                         independent.access_token().unwrap().unwrap().expose_secret(),
@@ -581,7 +581,7 @@ fn records_keep_whole_seconds_and_freshness_compares_milliseconds() {
 fn an_account_stamps_new_grants_and_decides_freshness_by_its_clock() {
     let (_home, store, account) = fixture("clocked");
     let clock = at(1_000);
-    let account = account.with_clock(clock.clone());
+    let account = account.with_clock(Arc::<ManualClock>::clone(&clock));
     let client = OAuthClient::new("id", "https://issuer.example/token").unwrap();
     let response: BasicTokenResponse = serde_json::from_value(
         json!({"access_token": "sample", "token_type": "bearer", "expires_in": 100}),
@@ -637,7 +637,7 @@ async fn a_resolver_refreshes_an_oauth_grant_when_its_clock_reaches_the_refresh_
         let resolver =
             CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
                 .with_store(store)
-                .with_clock(clock.clone());
+                .with_clock(Arc::<ManualClock>::clone(&clock));
         let credential = resolver.resolve(&"service".into()).unwrap();
         assert_eq!(credential.key.expose_secret(), "stored-access");
         assert_eq!(credential.source, KeySource::OAuth(account.clone()));
@@ -674,7 +674,7 @@ fn a_resolver_reports_an_expired_oauth_grant_by_its_clock_and_passes_the_clock_o
     let clock = at(19);
     let system = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
         .with_store(store);
-    let resolver = system.clone().with_clock(clock.clone());
+    let resolver = system.clone().with_clock(Arc::<ManualClock>::clone(&clock));
     let credential = resolver.resolve(&"service".into()).unwrap();
     assert_eq!(credential.key.expose_secret(), "stored-access");
     let KeySource::OAuth(returned) = credential.source else {

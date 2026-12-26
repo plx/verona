@@ -574,7 +574,7 @@ mod tests {
             source: None,
         };
         let setup = LoopSetup {
-            adapter: provider.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&provider),
             credentials: Credentials::None,
             tools: Arc::new(ToolRegistry::new()),
             preamble: RequestPreamble::default(),

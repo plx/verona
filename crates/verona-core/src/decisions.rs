@@ -369,7 +369,7 @@ impl Registry {
             request,
             event,
             call,
-            clock: session.env().clock.clone(),
+            clock: Arc::clone(&session.env().clock),
             queued: Instant::now(),
             cancelled: session.state().controls.cancellation.is_some(),
         })

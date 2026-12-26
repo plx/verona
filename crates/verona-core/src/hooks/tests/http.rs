@@ -24,7 +24,7 @@ async fn fixture(
         .register(Point::BeforeTool, "report", Arc::new(hook))
         .unwrap();
     hooks
-        .register(Point::BeforeTool, "later", trace.clone())
+        .register(Point::BeforeTool, "later", Arc::<Trace>::clone(&trace))
         .unwrap();
     let script = Script::new().turn(call()).turn(
         Turn::new()

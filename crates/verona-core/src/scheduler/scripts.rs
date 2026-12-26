@@ -148,7 +148,7 @@ impl AgentLoop {
         policy: &TurnPolicy,
         spiller: &Spiller,
     ) -> Result<(ExecutionResult, Effects), LoopError> {
-        let registry = self.setup.tools.clone();
+        let registry = Arc::clone(&self.setup.tools);
         let timeout = self.scheduler.execution_timeout(&registry, op);
         let mut remaining = timeout;
         let mut calls = tools::connect(&mut op.context, timeout);

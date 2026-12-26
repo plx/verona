@@ -51,7 +51,7 @@ pub(crate) fn install_skill_tool(
     if catalog.available.is_empty() {
         return Ok(None);
     }
-    let tool = Arc::new(LoadSkill::new(catalog.clone()));
+    let tool = Arc::new(LoadSkill::new(Arc::clone(&catalog)));
     if !recorded {
         if crate::scope_tools::command(setup, "scope_enter").is_some()
             && crate::scope_tools::command(setup, "scope_finish").is_some()

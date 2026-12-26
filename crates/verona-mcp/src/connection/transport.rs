@@ -247,11 +247,11 @@ mod tests {
         let none = std::collections::HashMap::new;
         [
             client
-                .post_message(uri.clone(), ping, None, None, none())
+                .post_message(std::sync::Arc::clone(&uri), ping, None, None, none())
                 .await
                 .expect_err("an unreachable server"),
             client
-                .get_stream(uri.clone(), None, None, None, none())
+                .get_stream(std::sync::Arc::clone(&uri), None, None, None, none())
                 .await
                 .err()
                 .expect("an unreachable server"),

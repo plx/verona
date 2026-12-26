@@ -162,9 +162,7 @@ impl WebFetch {
         let mut markdown = if html {
             // A timed-out task may finish off-thread. Hold the permit inside
             // that task so abandoned work still counts against the CPU bound.
-            let permit = self
-                .conversions
-                .clone()
+            let permit = Arc::clone(&self.conversions)
                 .acquire_owned()
                 .await
                 .map_err(|_| conversion_error())?;

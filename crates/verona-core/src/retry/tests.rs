@@ -64,8 +64,16 @@ fn harness_with_clock(first: Vec<Turn>, next: Vec<Turn>, clock: Arc<dyn Clock>) 
     let first = provider("adapter-one", first);
     let next = provider("adapter-two", next);
     let mut providers = RoleProviders::new(Catalog::default());
-    providers.register("one", first.clone(), Credentials::None);
-    providers.register("two", next.clone(), Credentials::None);
+    providers.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&first),
+        Credentials::None,
+    );
+    providers.register(
+        "two",
+        Arc::<ScriptedProvider>::clone(&next),
+        Credentials::None,
+    );
     let config = Loader::new()
         .defaults(toml::toml! {
             [roles.main]
@@ -89,7 +97,7 @@ fn harness_with_clock(first: Vec<Turn>, next: Vec<Turn>, clock: Arc<dyn Clock>) 
     let mut agent = AgentLoop::start_with_providers(
         session,
         LoopSetup {
-            adapter: first.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&first),
             credentials: Credentials::None,
             tools: Arc::new(ToolRegistry::new()),
             preamble: RequestPreamble::default(),
@@ -652,7 +660,7 @@ async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline
             Turn::new().text("first fallback"),
             Turn::new().text("still cooling down"),
         ],
-        clock.clone(),
+        Arc::<ManualClock>::clone(&clock),
     );
     let outcome = h.agent.run().await.unwrap();
     let [failed, fallback] = outcome.invocations[..] else {
@@ -702,8 +710,16 @@ async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline
     let old = h.agent.into_session();
     let session = Session::open(old.env().clone(), old.id()).unwrap();
     let mut providers = RoleProviders::new(Catalog::default());
-    providers.register("one", h.first.clone(), Credentials::None);
-    providers.register("two", h.next.clone(), Credentials::None);
+    providers.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&h.first),
+        Credentials::None,
+    );
+    providers.register(
+        "two",
+        Arc::<ScriptedProvider>::clone(&h.next),
+        Credentials::None,
+    );
     let mut agent = AgentLoop::start_with_providers(session, setup, None, providers).unwrap();
     clock.set(Timestamp::from_millis(95999));
     agent.submit(&Item::text(Role::User, "during")).unwrap();
@@ -822,7 +838,11 @@ async fn concurrent_sessions_share_health_only_for_the_same_transport_registrati
     );
     let shared = h.agent.providers.clone();
     let mut replacement = shared.clone();
-    replacement.register("one", h.first.clone(), Credentials::None);
+    replacement.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&h.first),
+        Credentials::None,
+    );
     h.agent.run().await.unwrap();
     let settings = h.agent.session().settings().unwrap();
     let now = h.agent.session().env().clock.now();
@@ -1066,7 +1086,7 @@ async fn a_provider_failure_that_the_server_will_not_retry_starts_a_cooldown_aft
             let shown = Turn::new().text("already shown").fail(error.clone());
             let mut h = harness(vec![shown], vec![]);
             if bare {
-                let adapter = Arc::new(BareErrors(h.first.clone()));
+                let adapter = Arc::new(BareErrors(Arc::clone(&h.first)));
                 h.agent
                     .providers
                     .register("one", adapter, Credentials::None);
@@ -1160,9 +1180,11 @@ async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_out
         clock,
     );
     let key = |value| Credentials::ApiKey(Secret::new(value));
-    h.agent
-        .providers
-        .register("one", h.first.clone(), key("old-fixture-only"));
+    h.agent.providers.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&h.first),
+        key("old-fixture-only"),
+    );
     let first = h.agent.run().await.unwrap().invocations[0];
     let recorded = attempts(h.agent.session(), first).pop().unwrap();
     let serialized = serde_json::to_string(&recorded).unwrap();
@@ -1173,13 +1195,17 @@ async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_out
         Script::new().adapter_info(h.first.info()),
     ));
     for (provider, credentials, expected) in [
-        (h.first.clone(), key("old-fixture-only"), "two"),
-        (h.first.clone(), key("replacement-fixture-only"), "one"),
+        (Arc::clone(&h.first), key("old-fixture-only"), "two"),
+        (Arc::clone(&h.first), key("replacement-fixture-only"), "one"),
         (replacement, key("old-fixture-only"), "one"),
     ] {
         let mut registry = RoleProviders::new(Catalog::default());
         registry.register("one", provider, credentials);
-        registry.register("two", h.next.clone(), Credentials::None);
+        registry.register(
+            "two",
+            Arc::<ScriptedProvider>::clone(&h.next),
+            Credentials::None,
+        );
         let session = Session::open(old.env().clone(), old.id()).unwrap();
         let agent =
             AgentLoop::start_with_providers(session, setup.clone(), None, registry).unwrap();

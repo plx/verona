@@ -51,7 +51,7 @@ async fn metadata_uses_remote_hints_only_for_host_trusted_sources() {
         let mut registry = ToolRegistry::new();
         let origin = ToolOrigin::mcp("fixture");
         registry
-            .attach_source(origin.clone(), trust, source.clone())
+            .attach_source(origin.clone(), trust, Arc::<McpSource>::clone(&source))
             .await
             .unwrap();
         assert_eq!(
@@ -167,7 +167,11 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
     let origin = ToolOrigin::mcp("fixture");
     let mut registry = ToolRegistry::new();
     registry
-        .attach_source(origin.clone(), SourceTrust::Untrusted, source.clone())
+        .attach_source(
+            origin.clone(),
+            SourceTrust::Untrusted,
+            Arc::<McpSource>::clone(&source),
+        )
         .await
         .unwrap();
     let echo = registry
@@ -190,7 +194,7 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
     timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
     let cancel = CancellationToken::new();
     let pending = {
-        let source = source.clone();
+        let source = Arc::clone(&source);
         let ctx = ToolContext::new(test_operation_id(1)).with_cancellation(cancel.clone());
         tokio::spawn(async move { source.call("hold", &ctx, json!({})).await })
     };

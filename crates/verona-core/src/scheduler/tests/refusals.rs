@@ -308,7 +308,7 @@ async fn a_link_out_of_every_root_is_denied_permission_before_the_tool_runs() {
     let mut agent = agent(
         Script::new().turn(first).turn(last.text("done")),
         vec![
-            Arc::new(ReadTool::new(files.clone())),
+            Arc::new(ReadTool::new(Arc::clone(&files))),
             Arc::new(GrepTool::new()),
             Arc::new(WriteTool::new(files)),
             Arc::new(ShellTool::new()),

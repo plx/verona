@@ -607,7 +607,7 @@ fn show_context(
     let latest = last_received(state, objects)?;
     let latest = latest.as_ref().map(|(input, config)| (*input, config));
     let estimator = latest.map_or_else(
-        || registry.fallback().clone(),
+        || std::sync::Arc::clone(registry.fallback()),
         |(input, config)| registry.estimator_for(&input.adapter_id, config.model.as_str()),
     );
     let store = FsObjectStore::existing(objects);

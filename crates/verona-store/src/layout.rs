@@ -878,7 +878,7 @@ mod tests {
             .execute_batch("BEGIN EXCLUSIVE")
             .expect("lock the file");
         let opening = [(); 2].map(|()| {
-            let store = store.clone();
+            let store = Arc::clone(&store);
             std::thread::spawn(move || store.session(&slow))
         });
         // Give both opens time to start waiting.
@@ -886,7 +886,7 @@ mod tests {
 
         let (opened, open) = mpsc::channel();
         std::thread::spawn({
-            let store = store.clone();
+            let store = Arc::clone(&store);
             move || opened.send(store.session(&fast).map(|_| ()))
         });
         open.recv_timeout(Duration::from_secs(10))
@@ -938,7 +938,7 @@ mod tests {
         );
         let session: SessionId = SequentialIdGen::new().next_id();
         let open = || -> JoinHandle<Result<Arc<SqliteJournal>, JournalError>> {
-            let store = store.clone();
+            let store = Arc::clone(&store);
             std::thread::spawn(move || store.session(&session))
         };
         // The map's own count plus one for each caller holding the gate.

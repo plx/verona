@@ -34,7 +34,9 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::Journal,
     layout::ProjectStore,
-    objects::{MemoryObjectStore, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome},
+    objects::{
+        FsObjectStore, MemoryObjectStore, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome,
+    },
 };
 use verona_types::Blake3Digest;
 
@@ -65,7 +67,10 @@ impl Project {
 
     fn env(&self) -> SessionEnv {
         let db = self.open("journal");
-        SessionEnv::new(db.clone(), db.objects().clone())
+        SessionEnv::new(
+            Arc::<ProjectStore>::clone(&db),
+            Arc::<FsObjectStore>::clone(db.objects()),
+        )
     }
 
     fn start(&self) -> Session {
@@ -695,7 +700,10 @@ fn bundle_replays_evidence_without_exporting_the_private_tree() {
     let imported = project.open("copy");
     let state = imported.import_session(bundle.as_slice()).unwrap();
     assert_eq!(s.state(), &state);
-    let env = SessionEnv::new(imported.clone(), imported.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&imported),
+        Arc::<FsObjectStore>::clone(imported.objects()),
+    );
     let mut replayed = Session::open(env, id).unwrap();
     let _: Snapshot = read_object(&replayed, descriptor).unwrap();
     let skipped: Vec<String> = read_object(&replayed, reference.skipped_ref.unwrap()).unwrap();

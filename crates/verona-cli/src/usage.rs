@@ -198,7 +198,7 @@ fn read_session(
     let db =
         SqliteJournal::open_if_created(&path.join(session_file(&id)), &StoreOptions::default())?
             .ok_or(ApiError::Missing(id))?;
-    let env = SessionEnv::new(Arc::new(db), objects.clone());
+    let env = SessionEnv::new(Arc::new(db), Arc::<FsObjectStore>::clone(objects));
     SessionReader::open(&env, id)?.usage_and_catalog_version()
 }
 

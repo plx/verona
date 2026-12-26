@@ -32,7 +32,7 @@ async fn run(
     let mut agent = agent(
         two_turns(turn, &last),
         vec![
-            Arc::new(ReadTool::new(files.clone())),
+            Arc::new(ReadTool::new(Arc::clone(&files))),
             Arc::new(PatchTool::new(files)),
             Arc::new(DiagnosticsTool),
             write,
