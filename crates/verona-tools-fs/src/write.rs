@@ -1137,7 +1137,7 @@ mod tests {
     fn definition_describes_the_tool() {
         let tool = WriteTool::new(Arc::new(FileStateTracker::new()));
         let definition = tool.definition();
-        assert_eq!(definition.name, "write");
+        assert_eq!(definition.name.as_str(), "write");
         assert_eq!(
             definition.input_schema["required"],
             json!(["path", "content"])

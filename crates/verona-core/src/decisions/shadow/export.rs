@@ -154,7 +154,7 @@ fn join(
     let session_id = session.id().to_string();
     if input.action.id != operation_id.to_string()
         || input.session_id != session_id
-        || input.action.tool != call.name
+        || input.action.tool != call.name.as_str()
         || input.action.cwd != *cwd
         || input.action.arguments_json != serde_json::to_string(&call.arguments)?
         || input.through_seq != request.through_seq.get()

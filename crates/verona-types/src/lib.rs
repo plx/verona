@@ -183,3 +183,6 @@ pub use tokens::{BaselineTokens, BilledTokens};
 
 mod tool_call;
 pub use tool_call::{ServerToolCallId, ToolCallId};
+
+pub mod tool_name;
+pub use tool_name::{InvalidToolNamespace, ToolName, ToolNameParts, ToolNamespace};

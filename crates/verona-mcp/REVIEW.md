@@ -6,7 +6,7 @@ to `verona-mcp`.
 - A server starts only from a host-approved declaration (`Servers::discover`,
   `src/config.rs`): the host's Claude state file, the project's `.mcp.json`
   only when `config.workspace_trusted()`, and the execution settings.
-  `validate_namespace` runs before any launch. Manifest parsing and the
+  `ToolNamespace::new` runs before any launch. Manifest parsing and the
   enablement rule (`enabled = false` or `disabled = true`; any other type is an
   error) live only here. `Servers::inspect` uses the same import precedence,
   native overrides and validation as discovery. A candidate awaiting checkout
@@ -26,7 +26,7 @@ to `verona-mcp`.
   setting, never a value: `manifest` and `server` replace serde's message,
   because `env` values can be secrets. A new `ServerError` gives its field in
   `ServerError::field`, or the error names only the server (#1472). A name
-  that `validate_namespace` has not checked is shown through `Escaped::line`
+  that `ToolNamespace::new` has not checked is shown through `Escaped::line`
   (#1262).
 - A transport error shows only the scheme, host and port of a server's URL,
   because the path and the query can hold a token. `Client`

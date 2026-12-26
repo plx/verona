@@ -229,11 +229,11 @@ impl AgentLoop {
             // A name with no presented function is refused or run by the
             // provider elsewhere.
             if refusals.contains_key(&index)
-                || scope_tools::command(&self.setup, &call.name).is_some()
+                || scope_tools::command(&self.setup, call.name.as_str()).is_some()
             {
                 continue;
             }
-            let Some(schema) = presented.get(&call.name) else {
+            let Some(schema) = presented.get(call.name.as_str()) else {
                 continue;
             };
             match self.verdict(schema, &call.arguments) {

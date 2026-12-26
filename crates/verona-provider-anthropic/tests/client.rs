@@ -559,7 +559,7 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
         text.text,
         "Okay, let's check the weather for San Francisco, CA:"
     );
-    assert_eq!(call.name, "get_weather");
+    assert_eq!(call.name.as_str(), "get_weather");
     assert_eq!(
         call.arguments,
         json!({"location": "San Francisco, CA", "unit": "fahrenheit"})

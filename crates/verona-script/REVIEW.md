@@ -30,8 +30,8 @@ to `verona-script`.
   bare hex in the script tool's source (`with_scripts`,
   `crates/verona-core/src/scheduler/scripts.rs`), and typed snapshots are bound
   to it, so a PR that changes the hashed values, their serde form or the output
-  of `render::declaration` says so. A tool has three names here: qualified,
-  local and the Python function; today all are strings (#767).
+  of `render::declaration` says so. Only a qualified `ToolName` reaches
+  `check_call`. `checked_name` maps the Python function back to it.
   ([GLOSSARY.md](GLOSSARY.md))
 - `MontyRuntime::new` accepts only an absolute worker path that reports exactly
   `monty-runtime {MONTY_VERSION}`. Steps run in `spawn_blocking` (`advance`,

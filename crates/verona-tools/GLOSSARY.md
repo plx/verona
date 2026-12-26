@@ -9,11 +9,9 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-tools/src/registry.rs`): `Builtin`, `Extension` with a
   namespace, or `Mcp` with a server name. It sets the qualified-name prefix
   and the registry order: built-in tools, then extensions, then MCP servers.
-- **Namespace**: an extension's namespace or an MCP server's name.
-  `validate_namespace` allows ASCII letters, digits, `_` and `-`, but no `__`
-  and no `_` at either end. `ToolOrigin::extension` and `ToolOrigin::mcp`
-  accept any string; the check runs in `register` and `attach_source`. #767
-  adds `ToolNamespace`.
+- A **namespace** is an extension's namespace or an MCP server's name.
+  `ToolOrigin::extension` and `ToolOrigin::mcp` require a validated
+  [`ToolNamespace`](../../GLOSSARY.md#tool-names).
 - **Local name**: the registry's word for a
   [tool name](../../GLOSSARY.md#tool-names), `RegisteredTool::local_name`.
   A `ToolSource` is called by local name; `ToolRegistry::get` and

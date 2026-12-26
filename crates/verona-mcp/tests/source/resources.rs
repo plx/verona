@@ -18,7 +18,11 @@ async fn source(dir: &Path, lifecycle: Lifecycle, mode: &str) -> Arc<McpSource> 
 async fn mounted(server: Arc<McpSource>) -> ToolRegistry {
     let mut tools = ToolRegistry::new();
     tools
-        .attach_source(ToolOrigin::mcp("docs"), SourceTrust::Untrusted, server)
+        .attach_source(
+            ToolOrigin::mcp("docs".parse().unwrap()),
+            SourceTrust::Untrusted,
+            server,
+        )
         .await
         .expect("mount resource tools");
     tools
@@ -62,13 +66,13 @@ disabled_tools = ["verona_read_resource"]
     assert!(tools.contains(LIST));
     let snapshot: verona_mcp::catalog::Snapshot = serde_json::from_value(
         tools
-            .source_snapshot(&ToolOrigin::mcp("docs"))
+            .source_snapshot(&ToolOrigin::mcp("docs".parse().unwrap()))
             .unwrap()
             .clone(),
     )
     .unwrap();
     assert_eq!(snapshot.offered.len(), 1);
-    assert_eq!(snapshot.offered[0].name, "echo");
+    assert_eq!(snapshot.offered[0].name.as_str(), "echo");
     assert_eq!(snapshot.resource_tools.len(), 2);
     assert_eq!(
         snapshot.enabled.into_iter().collect::<Vec<_>>(),

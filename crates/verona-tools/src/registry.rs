@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_types::escape::Escaped;
+use verona_types::{ToolName, ToolNamespace, escape::Escaped};
 
 use crate::context::ToolContext;
 use crate::meta::{FileAccess, ToolMeta};
@@ -40,9 +40,6 @@ use crate::tool::{Tool, ToolDefinition};
 /// Messages API limit; adapters for providers with a lower limit shorten
 /// names when they lower a request.
 pub const MAX_NAME_BYTES: usize = 128;
-
-/// The separator between a namespace and a tool name.
-pub const NAMESPACE_SEPARATOR: &str = "__";
 
 /// Where a tool came from. It decides the tool's namespace and its place in
 /// the registry's order.
@@ -57,30 +54,26 @@ pub enum ToolOrigin {
     /// From a plugin, skill, script, or client, under its own namespace.
     Extension {
         /// The namespace, such as a plugin's name.
-        namespace: String,
+        namespace: ToolNamespace,
     },
     /// From an MCP server.
     Mcp {
         /// The server's name.
-        server: String,
+        server: ToolNamespace,
     },
 }
 
 impl ToolOrigin {
     /// The origin for an MCP server.
     #[must_use]
-    pub fn mcp(server: impl Into<String>) -> Self {
-        Self::Mcp {
-            server: server.into(),
-        }
+    pub const fn mcp(server: ToolNamespace) -> Self {
+        Self::Mcp { server }
     }
 
     /// The origin for an extension namespace.
     #[must_use]
-    pub fn extension(namespace: impl Into<String>) -> Self {
-        Self::Extension {
-            namespace: namespace.into(),
-        }
+    pub const fn extension(namespace: ToolNamespace) -> Self {
+        Self::Extension { namespace }
     }
 
     /// The prefix this origin puts in front of a tool name, including the
@@ -89,25 +82,15 @@ impl ToolOrigin {
     pub fn prefix(&self) -> String {
         match self {
             Self::Builtin => String::new(),
-            Self::Extension { namespace } => format!("{namespace}{NAMESPACE_SEPARATOR}"),
-            Self::Mcp { server } => {
-                format!("mcp{NAMESPACE_SEPARATOR}{server}{NAMESPACE_SEPARATOR}")
-            }
+            Self::Extension { namespace } => namespace.extension_prefix(),
+            Self::Mcp { server } => server.mcp_prefix(),
         }
     }
 
     /// The name the model sees for a tool with this local name.
     #[must_use]
-    pub fn qualify(&self, name: &str) -> String {
-        format!("{}{name}", self.prefix())
-    }
-
-    pub(crate) fn namespace(&self) -> Option<&str> {
-        match self {
-            Self::Builtin => None,
-            Self::Extension { namespace } => Some(namespace),
-            Self::Mcp { server } => Some(server),
-        }
+    pub fn qualify(&self, name: &str) -> ToolName {
+        ToolName::new(format!("{}{name}", self.prefix()))
     }
 }
 
@@ -128,16 +111,16 @@ pub enum RegistryError {
     #[error("tool `{name}` from {new} collides with the tool of the same name from {existing}")]
     Duplicate {
         /// The qualified name both tools would have.
-        name: String,
+        name: ToolName,
         /// The origin of the tool already registered.
         existing: ToolOrigin,
         /// The origin of the tool that was refused.
         new: ToolOrigin,
     },
-    /// The tool name or the origin's namespace is not usable.
+    /// The local or qualified tool name is not usable.
     #[error("invalid tool name `{}`: {reason}", Escaped::line(name))]
     InvalidName {
-        /// The name or namespace that was refused.
+        /// The name that was refused.
         name: String,
         /// What is wrong with it.
         reason: String,
@@ -158,7 +141,7 @@ impl RegisteredTool {
     /// The qualified name the model calls the tool by.
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.definition.name
+        self.definition.name.as_str()
     }
 
     /// The tool's name within its origin.
@@ -244,7 +227,7 @@ type SortKey = (ToolOrigin, String);
 pub struct ToolRegistry {
     pub(crate) sources: BTreeMap<ToolOrigin, Mounted>,
     tools: BTreeMap<SortKey, RegisteredTool>,
-    by_name: HashMap<String, SortKey>,
+    by_name: HashMap<ToolName, SortKey>,
 }
 
 impl ToolRegistry {
@@ -260,15 +243,15 @@ impl ToolRegistry {
     ///
     /// # Errors
     ///
-    /// [`RegistryError::InvalidName`] if the tool's name or the origin's
-    /// namespace is not usable, and [`RegistryError::Duplicate`] if the
+    /// [`RegistryError::InvalidName`] if the local or qualified name
+    /// is not usable, and [`RegistryError::Duplicate`] if the
     /// qualified name is already taken. A refused tool leaves the registry
     /// unchanged.
     pub fn register(
         &mut self,
         origin: ToolOrigin,
         tool: Arc<dyn Tool>,
-    ) -> Result<String, RegistryError> {
+    ) -> Result<ToolName, RegistryError> {
         self.insert(origin, tool, None)
     }
 
@@ -277,16 +260,13 @@ impl ToolRegistry {
         origin: ToolOrigin,
         tool: Arc<dyn Tool>,
         source_trust: Option<SourceTrust>,
-    ) -> Result<String, RegistryError> {
+    ) -> Result<ToolName, RegistryError> {
         let local_name = tool.name().to_owned();
         validate_local_name(&local_name)?;
-        if let Some(namespace) = origin.namespace() {
-            validate_namespace(namespace)?;
-        }
         let name = origin.qualify(&local_name);
-        if name.len() > MAX_NAME_BYTES {
+        if name.as_str().len() > MAX_NAME_BYTES {
             return Err(RegistryError::InvalidName {
-                name,
+                name: name.into(),
                 reason: format!("qualified names are at most {MAX_NAME_BYTES} bytes"),
             });
         }
@@ -341,7 +321,7 @@ impl ToolRegistry {
                 && (existing.origin() != origin || existing.source_trust.is_none())
             {
                 return Err(RegistryError::Duplicate {
-                    name: candidate.name().to_owned(),
+                    name: candidate.definition().name.clone(),
                     existing: existing.origin().clone(),
                     new: origin.clone(),
                 });
@@ -438,10 +418,6 @@ impl fmt::Debug for ToolRegistry {
     }
 }
 
-fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '-'
-}
-
 fn invalid(name: &str, reason: &str) -> RegistryError {
     RegistryError::InvalidName {
         name: name.to_owned(),
@@ -453,36 +429,10 @@ fn validate_local_name(name: &str) -> Result<(), RegistryError> {
     if name.is_empty() {
         return Err(invalid(name, "a tool name cannot be empty"));
     }
-    if !name.chars().all(is_name_char) {
+    if !ToolName::valid_local_name(name) {
         return Err(invalid(
             name,
             "a tool name may contain only ASCII letters, digits, `_` and `-`",
-        ));
-    }
-    Ok(())
-}
-
-/// Check a source's namespace before connecting to its server.
-///
-/// # Errors
-/// Reports a namespace that cannot be qualified unambiguously.
-pub fn validate_namespace(namespace: &str) -> Result<(), RegistryError> {
-    if namespace.is_empty() {
-        return Err(invalid(namespace, "a namespace cannot be empty"));
-    }
-    if !namespace.chars().all(is_name_char) {
-        return Err(invalid(
-            namespace,
-            "a namespace may contain only ASCII letters, digits, `_` and `-`",
-        ));
-    }
-    if namespace.contains(NAMESPACE_SEPARATOR)
-        || namespace.starts_with('_')
-        || namespace.ends_with('_')
-    {
-        return Err(invalid(
-            namespace,
-            "a namespace cannot contain `__` or start or end with `_`",
         ));
     }
     Ok(())
@@ -548,12 +498,12 @@ mod tests {
 
     fn registrations() -> Vec<(ToolOrigin, &'static str)> {
         vec![
-            (ToolOrigin::mcp("zeta"), "alpha"),
+            (ToolOrigin::mcp("zeta".parse().unwrap()), "alpha"),
             (ToolOrigin::Builtin, "write"),
-            (ToolOrigin::mcp("github"), "search"),
-            (ToolOrigin::extension("plugin"), "lint"),
+            (ToolOrigin::mcp("github".parse().unwrap()), "search"),
+            (ToolOrigin::extension("plugin".parse().unwrap()), "lint"),
             (ToolOrigin::Builtin, "read"),
-            (ToolOrigin::mcp("github"), "issues"),
+            (ToolOrigin::mcp("github".parse().unwrap()), "issues"),
             (ToolOrigin::Builtin, "bash"),
         ]
     }
@@ -598,9 +548,9 @@ mod tests {
         let mut registry = ToolRegistry::new();
         let names = [
             ToolOrigin::Builtin,
-            ToolOrigin::mcp("one"),
-            ToolOrigin::mcp("two"),
-            ToolOrigin::extension("ext"),
+            ToolOrigin::mcp("one".parse().unwrap()),
+            ToolOrigin::mcp("two".parse().unwrap()),
+            ToolOrigin::extension("ext".parse().unwrap()),
         ]
         .into_iter()
         .map(|origin| {
@@ -610,7 +560,7 @@ mod tests {
         })
         .collect::<Vec<_>>();
         assert_eq!(
-            names,
+            names.iter().map(ToolName::as_str).collect::<Vec<_>>(),
             [
                 "search",
                 "mcp__one__search",
@@ -621,15 +571,18 @@ mod tests {
         assert_eq!(registry.len(), 4);
         let entry = registry.get("mcp__two__search").expect("present");
         assert_eq!(entry.local_name(), "search");
-        assert_eq!(entry.origin(), &ToolOrigin::mcp("two"));
-        assert_eq!(entry.definition().name, "mcp__two__search");
+        assert_eq!(entry.origin(), &ToolOrigin::mcp("two".parse().unwrap()));
+        assert_eq!(entry.definition().name.as_str(), "mcp__two__search");
     }
 
     #[test]
     fn namespace_collision_is_refused_and_names_both_origins() {
         let mut registry = ToolRegistry::new();
         registry
-            .register(ToolOrigin::mcp("github"), Fixed::ok("search"))
+            .register(
+                ToolOrigin::mcp("github".parse().unwrap()),
+                Fixed::ok("search"),
+            )
             .expect("registers");
 
         let error = registry
@@ -639,7 +592,7 @@ mod tests {
             error,
             RegistryError::Duplicate {
                 name: "mcp__github__search".into(),
-                existing: ToolOrigin::mcp("github"),
+                existing: ToolOrigin::mcp("github".parse().unwrap()),
                 new: ToolOrigin::Builtin,
             }
         );
@@ -650,7 +603,10 @@ mod tests {
         );
 
         let error = registry
-            .register(ToolOrigin::extension("mcp"), Fixed::ok("github__search"))
+            .register(
+                ToolOrigin::extension("mcp".parse().unwrap()),
+                Fixed::ok("github__search"),
+            )
             .expect_err("collides");
         assert!(matches!(error, RegistryError::Duplicate { .. }), "{error}");
 
@@ -659,7 +615,7 @@ mod tests {
             registry
                 .get("mcp__github__search")
                 .map(RegisteredTool::origin),
-            Some(&ToolOrigin::mcp("github"))
+            Some(&ToolOrigin::mcp("github".parse().unwrap()))
         );
     }
 
@@ -672,7 +628,60 @@ mod tests {
         let error = registry
             .register(ToolOrigin::Builtin, Fixed::ok("read"))
             .expect_err("duplicate");
-        assert!(matches!(error, RegistryError::Duplicate { name, .. } if name == "read"));
+        assert!(matches!(error, RegistryError::Duplicate { name, .. } if name.as_str() == "read"));
+    }
+
+    #[test]
+    fn qualification_round_trips_through_the_shared_grammar() {
+        use verona_types::{BuiltinTool, ToolNameParts};
+        let namespace = ToolNamespace::new("team-tools").unwrap();
+        let local = "read__notes";
+        let cases = [
+            (
+                ToolOrigin::Builtin,
+                "read",
+                ToolNameParts::Builtin(BuiltinTool::Read),
+            ),
+            (
+                ToolOrigin::extension(namespace.clone()),
+                local,
+                ToolNameParts::Extension {
+                    namespace: namespace.clone(),
+                    local,
+                },
+            ),
+            (
+                ToolOrigin::mcp(namespace.clone()),
+                local,
+                ToolNameParts::Mcp {
+                    server: namespace,
+                    local,
+                },
+            ),
+        ];
+        for (origin, name, parts) in cases {
+            let qualified = origin.qualify(name);
+            assert_eq!(qualified.as_str(), format!("{}{name}", origin.prefix()));
+            assert_eq!(qualified.parts(), parts);
+        }
+    }
+
+    #[test]
+    fn origins_keep_their_wire_shape_and_reject_invalid_namespaces() {
+        for json in [
+            r#"{"kind":"builtin"}"#,
+            r#"{"kind":"extension","namespace":"notes"}"#,
+            r#"{"kind":"mcp","server":"my-server"}"#,
+        ] {
+            let origin: ToolOrigin = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&origin).unwrap(), json);
+        }
+        for json in [
+            r#"{"kind":"mcp","server":"my.server"}"#,
+            r#"{"kind":"extension","namespace":"bad__name"}"#,
+        ] {
+            assert!(serde_json::from_str::<ToolOrigin>(json).is_err());
+        }
     }
 
     #[test]
@@ -682,12 +691,7 @@ mod tests {
             (ToolOrigin::Builtin, ""),
             (ToolOrigin::Builtin, "read file"),
             (ToolOrigin::Builtin, "read.file"),
-            (ToolOrigin::mcp(""), "search"),
-            (ToolOrigin::mcp("git hub"), "search"),
-            (ToolOrigin::mcp("a__b"), "search"),
-            (ToolOrigin::extension("_ext"), "search"),
-            (ToolOrigin::extension("ext_"), "search"),
-            (ToolOrigin::mcp("server"), long.as_str()),
+            (ToolOrigin::mcp("server".parse().unwrap()), long.as_str()),
         ];
         let mut registry = ToolRegistry::new();
         for (origin, name) in cases {
@@ -723,7 +727,7 @@ mod tests {
 
         // The host registered these tools itself, so they belong to no
         // attached source and detaching the origin leaves them in place.
-        let github = ToolOrigin::mcp("github");
+        let github = ToolOrigin::mcp("github".parse().unwrap());
         assert!(!registry.detach_source(&github));
         assert_eq!(
             registry.names().collect::<Vec<_>>(),
@@ -750,7 +754,7 @@ mod tests {
             .expect("registers");
         registry
             .register(
-                ToolOrigin::mcp("slow"),
+                ToolOrigin::mcp("slow".parse().unwrap()),
                 Fixed::failing("wait", ToolError::timeout(Duration::from_secs(5))),
             )
             .expect("registers");
@@ -801,7 +805,7 @@ mod tests {
     fn definitions_are_snapshots_under_qualified_names() {
         let mut registry = ToolRegistry::new();
         registry
-            .register(ToolOrigin::mcp("fs"), Fixed::ok("read"))
+            .register(ToolOrigin::mcp("fs".parse().unwrap()), Fixed::ok("read"))
             .expect("registers");
         let definitions = registry.definitions();
         assert_eq!(
@@ -824,13 +828,16 @@ mod tests {
     #[test]
     fn origin_serde_and_display() {
         assert_eq!(
-            serde_json::to_value(ToolOrigin::mcp("github")).expect("serializes"),
+            serde_json::to_value(ToolOrigin::mcp("github".parse().unwrap())).expect("serializes"),
             json!({"kind": "mcp", "server": "github"})
         );
         assert_eq!(
             serde_json::to_value(ToolOrigin::Builtin).expect("serializes"),
             json!({"kind": "builtin"})
         );
-        assert_eq!(ToolOrigin::extension("p").to_string(), "extension `p`");
+        assert_eq!(
+            ToolOrigin::extension("p".parse().unwrap()).to_string(),
+            "extension `p`"
+        );
     }
 }

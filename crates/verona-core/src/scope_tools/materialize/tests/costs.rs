@@ -157,7 +157,7 @@ fn a_loaded_tool_costs_the_definition_for_the_latest_model() {
     tool.variants = [("claude".parse().unwrap(), variant.clone())].into();
     let mut load = ToolLoad {
         call_id: "search-1".into(),
-        name: tool.name.clone(),
+        name: tool.name.to_string(),
         description: tool.description.clone(),
         input_schema: schema,
     };

@@ -46,7 +46,8 @@ impl ToolSource for Remote {
             .expect("catalog")
             .iter()
             .map(|name| {
-                let mut d = ToolDefinition::new(name, self.label, json!({"type":"object"}));
+                let mut d =
+                    ToolDefinition::new(name.as_str(), self.label, json!({"type":"object"}));
                 d.meta = ToolMeta::read_only();
                 d.variants.insert(
                     "gpt".parse().expect("family"),
@@ -81,8 +82,8 @@ async fn qualified_names_dispatch_to_the_correct_session_source_and_preserve_hos
     let mut registry = ToolRegistry::new();
     let (plugin, _ptx) = Remote::new("plugin", &["search"]);
     let (client, ctx) = Remote::new("client", &["search"]);
-    let first = ToolOrigin::extension("plugin");
-    let second = ToolOrigin::mcp("client");
+    let first = ToolOrigin::extension("plugin".parse().unwrap());
+    let second = ToolOrigin::mcp("client".parse().unwrap());
     registry
         .attach_source(first.clone(), SourceTrust::Trusted, plugin)
         .await
@@ -129,7 +130,7 @@ async fn qualified_names_dispatch_to_the_correct_session_source_and_preserve_hos
 async fn invalid_refresh_is_atomic_and_retried_without_another_notification() {
     let mut registry = ToolRegistry::new();
     let (source, tx) = Remote::new("plugin", &["before"]);
-    let origin = ToolOrigin::extension("plugin");
+    let origin = ToolOrigin::extension("plugin".parse().unwrap());
     registry
         .attach_source(
             origin.clone(),
@@ -168,17 +169,7 @@ async fn empty_sources_reserve_their_origin_and_untrusted_sources_need_a_namespa
             .await,
         Err(SourceError::NamespaceRequired)
     ));
-    assert!(
-        registry
-            .attach_source(
-                ToolOrigin::extension(""),
-                SourceTrust::Trusted,
-                Arc::<Remote>::clone(&source)
-            )
-            .await
-            .is_err()
-    );
-    let origin = ToolOrigin::extension("empty");
+    let origin = ToolOrigin::extension("empty".parse().unwrap());
     registry
         .attach_source(
             origin.clone(),
@@ -214,14 +205,14 @@ proptest! {
         runtime.block_on(async {
             let mut registry = ToolRegistry::new();
             let (source, tx) = Remote::new("dynamic", &[]);
-            let origin = ToolOrigin::mcp("dynamic");
+            let origin = ToolOrigin::mcp("dynamic".parse().unwrap());
             registry.attach_source(origin.clone(),SourceTrust::Untrusted,Arc::<Remote>::clone(&source)).await.expect("attach");
             for names in snapshots {
                 *source.catalog.lock().expect("catalog") = names.iter().cloned().collect();
                 tx.send(()).expect("notify");
                 registry.refresh_source(&origin).await.expect("refresh");
                 let actual: BTreeSet<_> = registry.names().map(str::to_owned).collect();
-                let expected = names.iter().map(|n| origin.qualify(n)).collect::<BTreeSet<_>>();
+                let expected = names.iter().map(|n| String::from(origin.qualify(n))).collect::<BTreeSet<_>>();
                 prop_assert_eq!(actual, expected);
             }
             Ok(())
@@ -264,7 +255,7 @@ async fn notifications_racing_with_initial_and_subsequent_listing_survive() {
         tx,
         lists: 0.into(),
     });
-    let origin = ToolOrigin::mcp("race");
+    let origin = ToolOrigin::mcp("race".parse().unwrap());
     registry
         .attach_source(origin.clone(), SourceTrust::Untrusted, source)
         .await
@@ -292,7 +283,7 @@ async fn an_attached_source_cannot_replace_an_independent_tool() {
         .expect("local");
     let first = Arc::clone(local.get("first").expect("installed").tool());
 
-    let origin = ToolOrigin::extension("local");
+    let origin = ToolOrigin::extension("local".parse().unwrap());
     let mut registry = ToolRegistry::new();
     registry
         .register(origin.clone(), first)
@@ -316,7 +307,7 @@ async fn an_attached_source_cannot_replace_an_independent_tool() {
     assert!(registry.detach_source(&origin));
     assert_eq!(registry.names().collect::<Vec<_>>(), ["local__first"]);
 
-    let fixed = ToolOrigin::mcp("fixed");
+    let fixed = ToolOrigin::mcp("fixed".parse().unwrap());
     registry
         .attach_source(fixed.clone(), SourceTrust::Trusted, Arc::new(local))
         .await

@@ -22,13 +22,14 @@ use verona_config::{
 use verona_credentials::environment::SecretEnvironment;
 use verona_tools::{
     context::ToolContext,
-    registry::{RegistryError, ToolOrigin, ToolRegistry},
+    registry::{ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
     source::{SourceError, SourceListing, SourceTrust, ToolSource},
     tool::ToolDefinition,
 };
 use verona_types::{
-    ByteSize, ConfigRoot, error::ErrorChain, escape::Escaped, layout::PROJECT_MCP_MANIFEST,
+    ByteSize, ConfigRoot, InvalidToolNamespace, ToolNamespace, error::ErrorChain, escape::Escaped,
+    layout::PROJECT_MCP_MANIFEST,
 };
 
 use verona_types::{EnvVarName, HttpEndpoint, InvalidEndpoint, endpoint::McpServerUrl};
@@ -127,7 +128,7 @@ pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// Approved, enabled declarations in stable server-name order. Discovery performs no launches.
 #[derive(Default)]
-pub struct Servers(BTreeMap<String, Server>);
+pub struct Servers(BTreeMap<ToolNamespace, Server>);
 
 impl std::fmt::Debug for Servers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -162,7 +163,7 @@ pub enum ServersError {
     #[error("starting MCP server {name}")]
     Start {
         /// The server's name.
-        name: String,
+        name: ToolNamespace,
         /// Why no connection was made. The server can write part of it.
         source: Escaped<ToolError>,
     },
@@ -171,7 +172,7 @@ pub enum ServersError {
     #[error("starting MCP server {name}")]
     Catalogue {
         /// The server's name.
-        name: String,
+        name: ToolNamespace,
         /// Why its tools were not attached. The server can write part of it.
         source: Escaped<SourceError>,
     },
@@ -183,7 +184,7 @@ pub enum ServersError {
     #[error("MCP server {name} timed out")]
     TimedOut {
         /// The server's name.
-        name: String,
+        name: ToolNamespace,
         /// The deadline that passed.
         source: tokio::time::error::Elapsed,
     },
@@ -225,15 +226,15 @@ pub struct InvalidServer {
 }
 
 impl InvalidServer {
-    fn native(settings: &Config, name: &str, source: ServerError) -> Box<Self> {
+    fn native(settings: &Config, name: &str, source: ServerError) -> Self {
         let server = MCP.key(["servers", name]);
         let key = source.field().map_or(server.clone(), |f| server.child(f));
         let at = settings.locate(&key).map(Source::without_override_value);
-        Box::new(Self {
+        Self {
             key,
             at: at.map(DeclaredAt::Settings),
             source,
-        })
+        }
     }
 }
 
@@ -316,8 +317,8 @@ impl Servers {
         configure(&mut entries, &settings, root, host_dir)?;
         let mut servers = BTreeMap::new();
         for (name, entry) in entries {
-            if let Some(server) = entry?.resolve(&name, &settings, secrets)? {
-                servers.insert(name, server);
+            if let Some((namespace, server)) = entry?.resolve(&name, &settings, secrets)? {
+                servers.insert(namespace, server);
             }
         }
         Ok(Self(servers))
@@ -422,7 +423,7 @@ impl Servers {
 
     /// Names that can be started under this checkout's current decision.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.0.keys().map(ToolNamespace::as_str)
     }
 
     /// Connect approved servers and publish their filtered catalogues together.
@@ -457,7 +458,11 @@ impl Servers {
                     filter: server.filter,
                 });
                 staged
-                    .attach_source(ToolOrigin::mcp(&name), SourceTrust::Untrusted, filtered)
+                    .attach_source(
+                        ToolOrigin::mcp(name.clone()),
+                        SourceTrust::Untrusted,
+                        filtered,
+                    )
                     .await
                     .map_err(|source| ServersError::Catalogue {
                         name: name.clone(),
@@ -533,7 +538,7 @@ fn configure(
             let error = ServerError::declaration("MCP declaration must be a table");
             entries.insert(
                 name.clone(),
-                Err(InvalidServer::native(settings, name, error)),
+                Err(Box::new(InvalidServer::native(settings, name, error))),
             );
             continue;
         };
@@ -562,7 +567,7 @@ fn configure(
                 };
                 entries.insert(
                     name.clone(),
-                    Err(InvalidServer::native(settings, name, error)),
+                    Err(Box::new(InvalidServer::native(settings, name, error))),
                 );
                 continue;
             }
@@ -602,24 +607,27 @@ impl Entry {
         name: &str,
         settings: &Config,
         secrets: &SecretEnvironment,
-    ) -> Result<Option<Server>, Box<InvalidServer>> {
-        verona_tools::registry::validate_namespace(name)
+    ) -> Result<Option<(ToolNamespace, Server)>, Box<InvalidServer>> {
+        let invalid = |error| Box::new(self.invalid(name, settings, error));
+        let namespace = ToolNamespace::new(name)
             .map_err(ServerError::Namespace)
-            .and_then(|()| match self.source {
-                Some(_) => server(&self.cwd, &self.fields, secrets),
-                None => validate_options(&self.fields).map(|()| None),
-            })
-            .map_err(|error| self.invalid(name, settings, error))
+            .map_err(invalid)?;
+        let resolved = match self.source {
+            Some(_) => server(&self.cwd, &self.fields, secrets),
+            None => validate_options(&self.fields).map(|()| None),
+        }
+        .map_err(invalid)?;
+        Ok(resolved.map(|server| (namespace, server)))
     }
 
-    fn invalid(&self, name: &str, settings: &Config, source: ServerError) -> Box<InvalidServer> {
+    fn invalid(&self, name: &str, settings: &Config, source: ServerError) -> InvalidServer {
         let overridden = source.field().is_some_and(|f| self.overrides.contains(f));
         match &self.file {
-            Some(file) if !overridden => Box::new(InvalidServer {
+            Some(file) if !overridden => InvalidServer {
                 key: KeyPath::new(["mcpServers", name].into_iter().chain(source.field())),
                 at: Some(DeclaredAt::Manifest(file.clone())),
                 source,
-            }),
+            },
             _ => InvalidServer::native(settings, name, source),
         }
     }
@@ -895,7 +903,7 @@ pub enum ServerError {
     },
     /// The server name is not a valid tool namespace.
     #[error(transparent)]
-    Namespace(RegistryError),
+    Namespace(InvalidToolNamespace),
     /// The named enablement flag is not a boolean.
     #[error("enablement must be a boolean")]
     Enablement(&'static str),
@@ -1824,7 +1832,13 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 let checkout = format!("[mcp.servers.lab]\n{entry}\n[mcp.servers.other]\n");
                 let lab = Lab::new([user, &checkout, "", state], false);
                 let servers = lab.discover().unwrap().0;
-                assert_eq!(servers.keys().collect::<Vec<_>>(), ["lab"]);
+                assert_eq!(
+                    servers
+                        .keys()
+                        .map(ToolNamespace::as_str)
+                        .collect::<Vec<_>>(),
+                    ["lab"]
+                );
                 assert!(servers["lab"].filter.permits("search"), "{entry}");
                 let inspection = lab.inspect();
                 let shown = &inspection.servers["lab"];
