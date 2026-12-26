@@ -154,6 +154,10 @@ pub(super) fn show(
         "session {session_id} has no event at sequence {at}"
     );
     // A malformed event can contain private data in the decoder diagnostic.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the decoder's error can quote private data of a malformed event"
+    )]
     let view = Decisions::read(&reader, at)
         .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))
         .with_context(|| reading(project, session_id))?;

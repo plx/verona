@@ -187,7 +187,10 @@ fn a_cleared_pin_stays_visible_at_its_event_and_the_catalog_stays_fixed() {
     let failed = f.run(&["settings"]);
     assert!(!failed.status.success());
     assert_eq!(failed.stdout, b"");
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("cannot read recorded settings"));
+    let shown = String::from_utf8_lossy(&failed.stderr);
+    assert!(shown.contains("cannot read recorded settings"), "{shown}");
+    let cause = format!(": object {} not found\n", missing.as_digest());
+    assert!(shown.ends_with(&cause), "{shown}");
     assert_eq!(f.json(&["settings", "--through", &selected]), old);
 }
 

@@ -187,6 +187,10 @@ impl Broker {
                 .remove(&operation)
                 .expect("validated pending question");
             self.publish(&pending);
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a send fails only when the question is gone, which the message says, and its error holds the answer"
+            )]
             entry
                 .reply
                 .send(Submission {
@@ -196,6 +200,10 @@ impl Broker {
                 })
                 .map_err(|_| invalid("question has been withdrawn"))?;
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the receipt fails only when its sender is gone, which the message says"
+        )]
         receipt
             .await
             .map_err(|_| invalid("question was interrupted before recording its answer"))?

@@ -19,6 +19,11 @@
 //! The table is also printed at the end of `verona --help`, from
 //! [`EXIT_CODES_HELP`]. Keep the two in step with [`Exit`].
 
+#![warn(
+    clippy::map_err_ignore,
+    reason = "on in one crate after another until #791 turns it on for the workspace"
+)]
+
 mod args;
 mod commands;
 mod config;

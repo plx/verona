@@ -210,6 +210,10 @@ impl AgentLoop {
                     .ok_or_else(FailedRun::interrupted)?
             }
         };
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, and a panic's error can hold any text of the handler"
+        )]
         let mut outcome = result
             .map_err(|_| FailedRun::out_of_time())?
             .map_err(|_| FailedRun::panicked())??;

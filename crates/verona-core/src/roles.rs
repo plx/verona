@@ -685,6 +685,10 @@ pub(crate) fn model_config(
                 // The request cap is wider, but the Anthropic and OpenAI APIs
                 // take 32 bits, so a larger value is refused here, as a
                 // configuration error, rather than when a request lowers.
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "the conversion error says only that the number does not fit, which the message says with the limit"
+                )]
                 let max = u32::try_from(*max)
                     .map_err(|_| invalid("expected a nonnegative 32-bit integer"))?;
                 model.output.max_output_tokens = Some(BilledTokens::new(max.into()));
