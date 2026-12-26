@@ -36,7 +36,12 @@ fn fixture_runs_as_a_versioned_verona_command() {
     let home = tmp.path().join("personal");
     fs::create_dir_all(home.join("commands")).unwrap();
     fs::write(home.join("commands/plain.md"), "\nPlain prompt").unwrap();
-    let found = discover_commands(&config_root(&project), Some(&home), &Sources::default());
+    let found = discover_commands(
+        &config_root(&project),
+        Some(&home),
+        &Sources::default(),
+        &|_, _| Ok(()),
+    );
     assert_eq!(found.problems.len(), 1);
     assert_eq!(found.problems[0].path, commands.join("bad.md"));
     assert_eq!(found.definitions.len(), 2);
@@ -144,6 +149,7 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
         &[tmp.path().to_owned()],
         None,
         &sources,
+        &|_, _| Ok(()),
     );
     assert!(report.problems.is_empty());
     let profile = &report.definitions[0].agent;
@@ -559,7 +565,9 @@ fn discovery_skips_linked_directories_and_rejects_an_escaping_file() {
     symlink(&commands, commands.join("cycle")).unwrap();
     symlink(tmp.path().join("external.md"), commands.join("outside.md")).unwrap();
     fs::write(commands.join("good.md"), "good").unwrap();
-    let found = discover_commands(&config_root(&repo), None, &Sources::default());
+    let found = discover_commands(&config_root(&repo), None, &Sources::default(), &|_, _| {
+        Ok(())
+    });
     assert_eq!(found.definitions.len(), 1);
     assert_eq!(found.problems.len(), 1);
     assert_eq!(found.problems[0].path, commands.join("outside.md"));

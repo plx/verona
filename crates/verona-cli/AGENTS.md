@@ -7,12 +7,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Owns the `verona` binary: arguments (`crates/verona-cli/src/args.rs`),
   exit codes (`Exit`), settings loading and the commands.
 - Only this crate may print to stdout or, with `output::tell`, to stderr.
-- Put each setting's reader in `settings::offline::SETTINGS`, which `doctor`
-  and `config validate` share. Inspect effective servers once with
-  `settings::inspect_mcp_servers`.
-- Share `settings::mcp_servers` (`crates/verona-cli/src/settings.rs`) between
-  startup and `config validate`. Offline discovery needs only credential
-  variable names. Never resolve credentials or attach clients to validate.
+- Share `settings::offline::SETTINGS` readers across `doctor` and
+  `config validate`. Inspect servers once with `settings::inspect_mcp_servers`.
+- Share `settings::mcp_servers` across startup and validation. Validate with
+  credential variable names only, without credentials or clients.
+- Use `settings::ProjectFiles` (`crates/verona-cli/src/settings.rs`) to
+  discover skills, commands and agent profiles.
 - Use `BuiltinProvider::base_url_var` for provider variables and
   `BuiltinProvider::cataloged` to restore the catalog and reuse the pool
   (`crates/verona-cli/src/settings/providers.rs`).

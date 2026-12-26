@@ -10,7 +10,7 @@ use std::{
 };
 use thiserror::Error;
 use verona_config::{
-    boundary::{Located, PathBoundary},
+    boundary::{DiscoveryGate, Located, PathBoundary},
     canonical::CanonicalPath,
     load::PROJECT_DIR,
     paths::StorageLayout,
@@ -171,9 +171,14 @@ fn yaml_without_values(error: &serde_saphyr::Error) -> String {
 
 /// Discovers immediate Markdown files in `.verona/commands` and the user
 /// config's `commands` directory. Both definitions retain their source when
-/// names coincide. Missing optional directories are skipped.
+/// names coincide. Missing optional directories are skipped. Each definition
+/// must pass the host's `gate` before its text is read.
 #[must_use]
-pub fn discover(layout: &StorageLayout, project: &ConfigRoot) -> Discovery {
+pub fn discover(
+    layout: &StorageLayout,
+    project: &ConfigRoot,
+    gate: &DiscoveryGate<'_>,
+) -> Discovery {
     let mut commands = Vec::new();
     let directories = [project.as_path().to_owned()];
     let problems = files(
@@ -181,6 +186,7 @@ pub fn discover(layout: &StorageLayout, project: &ConfigRoot) -> Discovery {
         project,
         &directories,
         "commands",
+        gate,
         |origin, path, text| {
             commands.push(LocatedCommand {
                 origin,
@@ -225,6 +231,7 @@ pub fn discover_agents(
     layout: &StorageLayout,
     project: &ConfigRoot,
     directories: &[PathBuf],
+    gate: &DiscoveryGate<'_>,
 ) -> AgentDiscovery {
     let mut agents = Vec::new();
     let problems = files(
@@ -232,6 +239,7 @@ pub fn discover_agents(
         project,
         directories,
         "agents",
+        gate,
         |origin, path, text| {
             agents.push(LocatedAgent {
                 origin,
@@ -249,9 +257,10 @@ fn files(
     project: &ConfigRoot,
     directories: &[PathBuf],
     subdir: &str,
+    gate: &DiscoveryGate<'_>,
     mut load: impl FnMut(Origin, &Path, &str) -> Result<(), Cause>,
 ) -> Vec<Problem> {
-    let mut search = Search::new(Kind::Native);
+    let mut search = Search::new(Kind::Native, gate);
     let local = directories.iter().map(|directory| {
         let directory = directory.join(PROJECT_DIR).join(subdir);
         (Origin::Project, project.as_path(), directory)
@@ -281,22 +290,24 @@ pub(crate) enum Kind {
 /// A search for Markdown definitions through several directories, the one that
 /// wins first. It loads each file once, even if two of the directories are the
 /// same one or if links lead to the file from several places.
-pub(crate) struct Search {
+pub(crate) struct Search<'a> {
     /// What could not be loaded or searched.
     pub(crate) problems: Vec<Problem>,
     kind: Kind,
+    gate: &'a DiscoveryGate<'a>,
     /// Each directory searched so far, and the boundary for its files.
-    searched: Vec<(CanonicalPath, CanonicalPath)>,
+    searched: Vec<(PathBuf, CanonicalPath)>,
     /// Each file read so far, with its path below the searched directory if
     /// that gives the name. A file whose path is no valid name is not here.
     loaded: HashSet<(CanonicalPath, Option<PathBuf>)>,
 }
 
-impl Search {
-    pub(crate) fn new(kind: Kind) -> Self {
+impl<'a> Search<'a> {
+    pub(crate) fn new(kind: Kind, gate: &'a DiscoveryGate<'a>) -> Self {
         Self {
             problems: Vec::new(),
             kind,
+            gate,
             searched: Vec::new(),
             loaded: HashSet::new(),
         }
@@ -330,22 +341,24 @@ impl Search {
             return Ok(());
         }
         let boundary = PathBoundary::resolve(boundary)?;
-        let physical = match boundary.locate(directory)? {
-            Located::Inside(physical) => physical,
+        match boundary.locate(directory)? {
+            Located::Inside(_) => {}
             Located::Outside(_) => return Err(Cause::Outside),
             Located::Missing(_) => return Ok(()),
-        };
+        }
         // If the home directory is the project, its files for Claude Code are
         // the project's and the user's. Search again only if this boundary
-        // allows a file that the earlier one refused.
+        // allows a file that the earlier one refused, or a different spelling
+        // may pass the host's check. Only a successful check can consume a name.
         if self
             .searched
             .iter()
-            .any(|(dir, wider)| *dir == physical && boundary.path().is_within(wider))
+            .any(|(dir, wider)| dir == directory && boundary.path().is_within(wider))
         {
             return Ok(());
         }
-        self.searched.push((physical, boundary.path().clone()));
+        self.searched
+            .push((directory.to_owned(), boundary.path().clone()));
         for path in self.files(directory) {
             #[expect(
                 clippy::map_err_ignore,
@@ -358,6 +371,7 @@ impl Search {
                 if self.loaded.contains(&key) {
                     return Ok(());
                 }
+                (self.gate)(&path, &key.0)?;
                 let text = fs::read_to_string(&key.0).map_err(Cause::from);
                 let result = text.and_then(|text| load(&path, &text));
                 // Another path to the file can still have a valid name.

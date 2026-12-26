@@ -3,6 +3,7 @@
 use super::{Imported, Sources, agent, command};
 use crate::discover::{Cause, Kind, LocatedAgent, LocatedCommand, Origin, Problem, Search};
 use std::path::{Path, PathBuf};
+use verona_config::boundary::DiscoveryGate;
 use verona_types::{ConfigRoot, layout::CLAUDE_DIR};
 
 /// Imported files and path-specific diagnostics. Ordering is project first,
@@ -36,6 +37,7 @@ pub fn discover_commands(
     project: &ConfigRoot,
     personal: Option<&Path>,
     sources: &Sources,
+    gate: &DiscoveryGate<'_>,
 ) -> Report<LocatedCommand> {
     collect(
         project,
@@ -43,6 +45,7 @@ pub fn discover_commands(
         personal,
         "commands",
         Kind::ClaudeCommand,
+        gate,
         |origin, base, path, text| {
             #[expect(
                 clippy::map_err_ignore,
@@ -77,6 +80,7 @@ pub fn discover_agents(
     directories: &[PathBuf],
     personal: Option<&Path>,
     sources: &Sources,
+    gate: &DiscoveryGate<'_>,
 ) -> Report<LocatedAgent> {
     collect(
         project,
@@ -84,6 +88,7 @@ pub fn discover_agents(
         personal,
         "agents",
         Kind::ClaudeAgent,
+        gate,
         |origin, _, path, text| {
             let Imported { value, warnings } = agent(path, text, sources)?;
             Ok(Imported {
@@ -104,11 +109,12 @@ fn collect<T>(
     personal: Option<&Path>,
     subdir: &str,
     kind: Kind,
+    gate: &DiscoveryGate<'_>,
     mut parse: impl FnMut(Origin, &Path, &Path, &str) -> Result<Imported<T>, Cause>,
 ) -> Report<T> {
     let mut definitions = Vec::new();
     let mut warnings = Vec::new();
-    let mut search = Search::new(kind);
+    let mut search = Search::new(kind, gate);
     let local = directories.iter().map(|directory| {
         let directory = directory.join(CLAUDE_DIR).join(subdir);
         (Origin::Project, project.as_path(), directory)

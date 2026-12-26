@@ -113,6 +113,8 @@ settings, and what it runs and serves.
   Startup and `doctor` find the instruction files of a new session with
   `settings::start_instructions` and the settings from `settings::reads`, so
   that both leave out the same ones.
+  `settings::ProjectFiles` gives startup, doctor and `verona commands` the
+  same read check for skills, commands and agent profiles (#1392).
   `layouts::check` (`src/doctor/layouts.rs`) and `config validate` get the
   servers from `settings::inspect_mcp_servers`, so both report the same entries
   without a server (#1512).

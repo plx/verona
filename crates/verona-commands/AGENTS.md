@@ -29,8 +29,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   host offers (omitted is all, `[]` is none).
 - Precedence is fixed: a built-in beats a file, the first file wins, and
   the rest stay in `shadowed`. A rejected file stays in the report.
-- Check each discovered file with `verona_config::boundary::PathBoundary`,
-  and open the path it returns. `verona-skills` shares it.
+- Check each discovered file with `verona_config::boundary::PathBoundary`.
+  Give the original and resolved paths to the host's `DiscoveryGate` before
+  opening the resolved path, including for Claude Code and agent files.
 
 ## Types
 

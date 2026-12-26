@@ -435,6 +435,10 @@ A given path is a `PathBuf` or `&Path`.
   path of something that was there when it was resolved. `ProjectIdentity`
   holds its root as one, and `PathBoundary` gives one to command and skill
   discovery for each path that it finds.
+- **Discovery gate**: `DiscoveryGate` (`crates/verona-config/src/boundary.rs`),
+  the host's read check on a definition as found and its `CanonicalPath`.
+  `SchedulerConfig::discovery_gate` uses the read rules for startup instructions
+  on project skills, commands and agent profiles.
 - **Link hop**: one path that resolving a path passes through, a `Hop`
   (`crates/verona-types/src/links.rs`): the path as spelled, each symbolic
   link, where each link points, and where the path finally leads. `LinkWalk`
@@ -1123,6 +1127,7 @@ by line, so every row keeps this format:
 | Advisory lock held on an open file | `FileLock` | `crates/verona-config/src/lock.rs` |  |  |  |
 | Path with its links followed, of something that was there | `CanonicalPath` | `crates/verona-config/src/canonical.rs` |  | in memory only |  |
 | Directory that a discovered file must stay inside | `PathBoundary` | `crates/verona-config/src/boundary.rs` |  | in memory only |  |
+| Host read check on a discovered definition | `DiscoveryGate` | `crates/verona-config/src/boundary.rs` |  | in memory only |  |
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
 | Name of an ignore file that the settings list | `IgnoreFileName` | `crates/verona-types/src/ignore_file.rs` |  | 1 to 64 ASCII letters, digits, `.`, `_` and `-`, except `.` and `..`, such as `.veronaignore` |  |
 | Patterns in one ignore file | `IgnorePatterns` | `crates/verona-config/src/ignore_patterns.rs` |  | in memory only |  |

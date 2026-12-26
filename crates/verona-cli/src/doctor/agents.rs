@@ -4,7 +4,7 @@
 use super::{Report, Status};
 use crate::{
     run::profiles,
-    settings::{catalog, providers::chat::Clients},
+    settings::{ProjectFiles, catalog, providers::chat::Clients},
 };
 use std::collections::BTreeSet;
 use verona_config::{load::Config, paths::StorageLayout};
@@ -22,6 +22,7 @@ pub(super) fn check(
     report: &mut Report,
     cwd: &AbsolutePath,
     layout: &StorageLayout,
+    files: &ProjectFiles,
     host: &Config,
     claude: bool,
 ) -> Result<(), DiscoverError> {
@@ -54,7 +55,7 @@ pub(super) fn check(
         );
         None
     };
-    let found = profiles::discover(layout, cwd, sources.as_ref())?;
+    let found = profiles::discover(layout, cwd, files, sources.as_ref())?;
     for problem in found.native.iter().chain(&found.claude) {
         let reason = problem.cause.without_values();
         let message = format!("{} (skipped: {reason})", problem.path.display());

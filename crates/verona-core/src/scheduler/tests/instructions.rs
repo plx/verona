@@ -146,6 +146,32 @@ fn session() -> Session {
     .unwrap()
 }
 
+#[cfg(unix)]
+#[test]
+fn discovery_refuses_a_link_that_changed_since_the_boundary_check() {
+    use verona_config::boundary::{Located, PathBoundary};
+    let checkout = Checkout::new(&[("one", "first"), ("two", "second")]);
+    let root = &checkout.root;
+    let link = root.join("guide");
+    std::os::unix::fs::symlink("one", &link).unwrap();
+    let boundary = PathBoundary::resolve(root).unwrap();
+    let Located::Inside(target) = boundary.locate(&link).unwrap() else {
+        panic!("the target is in the project");
+    };
+    let gate = SchedulerConfig::default()
+        .discovery_gate(
+            &verona_testkit::checkout::config_root(root),
+            &Roots::new(root).unwrap(),
+        )
+        .unwrap();
+    gate(&link, &target).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("two", &link).unwrap();
+    let error = gate(&link, &target).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("changed during discovery"));
+}
+
 fn read(path: &str) -> (&'static str, Value) {
     ("read", json!({"path": path}))
 }

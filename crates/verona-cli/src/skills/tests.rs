@@ -33,7 +33,7 @@ fn check(
     expected: &[&Path],
 ) -> Snapshot {
     let paths = plan.harness_layouts(homes, sources);
-    let found = discover(layout, plan, homes, &paths);
+    let found = discover(layout, plan, homes, &paths, &|_, _| Ok(()));
     let snapshot = Snapshot::capture(&found, DEFAULT_LISTING_BYTES, |manual, _| {
         Ok::<_, std::convert::Infallible>(ObjectRef::of(manual.body.as_bytes()))
     })

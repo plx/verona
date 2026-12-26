@@ -58,9 +58,11 @@
 //! nothing says which files it has.
 
 use std::borrow::Cow;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use verona_config::canonical::CanonicalPath;
 use verona_exec::env::{EnvError, Roots};
 use verona_instructions::{
     Candidate, FileGate, InstructionLoad, InstructionLoader, InstructionScope, LoadError, Verdict,
@@ -83,7 +85,7 @@ use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolResult;
 use verona_tools_fs::visibility::PathVisibility;
 use verona_tools_patch::tool::PatchAccess;
-use verona_types::{AbsolutePath, BuiltinTool};
+use verona_types::{AbsolutePath, BuiltinTool, ConfigRoot};
 
 use super::reads::{NotUnasked, UnaskedReads};
 use super::{AgentLoop, Arc, LoopError, Pending, ScheduleError, SchedulerConfig, ToolInfo};
@@ -167,6 +169,31 @@ impl SchedulerConfig {
         let access = Access::new(self, &self.rules, loader, roots, When::Start)?;
         Ok(loader.load_at_start(&access)?)
     }
+
+    /// The [read check](verona_config::boundary::DiscoveryGate) for skills,
+    /// commands and agent profiles (#1392). A file in the checkout, or one
+    /// reached through a link there, must pass the same checks as an
+    /// instruction file at startup. `external_imports` only applies to
+    /// instructions. The check does file I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the path policy or permission rules cannot be
+    /// prepared. The check itself returns a reason for the host to report.
+    pub fn discovery_gate(
+        &self,
+        project: &ConfigRoot,
+        roots: &Roots,
+    ) -> Result<impl Fn(&Path, &CanonicalPath) -> io::Result<()> + use<>, InstructionError> {
+        let access = Access::for_project(
+            self,
+            &self.rules,
+            project.as_path().to_owned(),
+            roots,
+            When::Start,
+        )?;
+        Ok(move |path: &Path, target: &CanonicalPath| access.discovered(path, target))
+    }
 }
 
 /// When a load happens, which says how far it may read.
@@ -204,6 +231,23 @@ impl Access {
         when: When,
     ) -> Result<Self, InstructionError> {
         let project = loader.plan()?.root;
+        let mut access = Self::for_project(config, rules, project, roots, when)?;
+        // The loader asks for the verdict on each entry, and reports why one
+        // allows nothing.
+        access.listed = loader
+            .external_imports()
+            .filter_map(|entry| listed_file(&entry, &access.project).ok())
+            .collect();
+        Ok(access)
+    }
+
+    fn for_project(
+        config: &SchedulerConfig,
+        rules: &RuleSet,
+        project: PathBuf,
+        roots: &Roots,
+        when: When,
+    ) -> Result<Self, InstructionError> {
         let mut roots = roots.clone();
         let mut paths = Arc::unwrap_or_clone(config.path_policy(&roots)?);
         let (also, observations) = match when {
@@ -214,11 +258,6 @@ impl Access {
             }
             When::Reached => (None, Observations::Present),
         };
-        // The loader asks for the verdict on each entry, and reports why one
-        // allows nothing.
-        let entries = loader.external_imports();
-        let listed = entries.filter_map(|entry| listed_file(&entry, &project).ok());
-        let listed = listed.collect();
         let home = config.home.as_deref();
         let reads = UnaskedReads::new(rules, home, Arc::new(paths), also, observations)?;
         Ok(Self {
@@ -226,7 +265,7 @@ impl Access {
             visibility: config.visibility.clone(),
             roots,
             project,
-            listed,
+            listed: Vec::new(),
             when,
             secrets: Arc::clone(&config.secrets),
         })
@@ -249,22 +288,59 @@ impl Access {
         }
     }
 
-    /// Why the `read` tool could not read `path` without asking. Every hop on
-    /// the way to the file counts. The reason is for a person, who sees it in
-    /// `verona doctor`.
-    fn refusal(&self, path: &Path) -> Option<String> {
-        let checked = match self.reads.check(path) {
-            Ok(checked) => checked,
-            Err(NotUnasked::Path(PathViolation::OutsideWorkspace { path: outside })) => {
-                return Some(self.outside(path, &outside));
-            }
-            Err(refusal) => return Some(refusal.reason()),
-        };
+    /// The path that `read` could read without asking. Every hop on the way
+    /// to the file counts.
+    fn check(&self, path: &Path) -> Result<CheckedPath, NotUnasked> {
+        let checked = self.reads.check(path)?;
         let route = checked.route().iter().map(PathBuf::as_path);
         let names = route.chain([checked.canonical()]);
         let shown = path.display().to_string();
-        self.visibility
+        if let Some(reason) = self
+            .visibility
             .reason_for_person(&self.roots, names, &shown)
+        {
+            return Err(NotUnasked::Hidden(reason));
+        }
+        Ok(checked)
+    }
+
+    /// Checks a skill, command or agent file before discovery opens it. The
+    /// path and the resolved file must still agree after checking access.
+    fn discovered(&self, path: &Path, target: &CanonicalPath) -> io::Result<()> {
+        use io::ErrorKind::PermissionDenied;
+        let changed = || io::Error::new(PermissionDenied, "the source changed during discovery");
+        let name = if path.starts_with(&self.project) {
+            path.to_owned()
+        } else if let Some(name) = first_inside(path, &self.project).map_err(io::Error::other)? {
+            name
+        } else if target.as_path().starts_with(&self.project) {
+            return Err(changed());
+        } else {
+            // A personal file with no link in the checkout.
+            return Ok(());
+        };
+        let checked = self.check(&name).map_err(|refusal| match refusal {
+            NotUnasked::Path(error) => io::Error::new(PermissionDenied, error),
+            NotUnasked::Rules(refusal) => {
+                io::Error::new(PermissionDenied, refusal.reason().to_owned())
+            }
+            NotUnasked::Hidden(reason) => io::Error::new(PermissionDenied, reason),
+        })?;
+        if !checked.exists() || checked.canonical() != target.as_path() {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    /// Why a session skips an instruction file, for `verona doctor`.
+    fn refusal(&self, path: &Path) -> Option<String> {
+        match self.check(path) {
+            Ok(_) => None,
+            Err(NotUnasked::Path(PathViolation::OutsideWorkspace { path: outside })) => {
+                Some(self.outside(path, &outside))
+            }
+            Err(refusal) => Some(refusal.reason()),
+        }
     }
 
     /// Says that `outside`, where `path` leads or a link on the way there, is

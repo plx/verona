@@ -10,7 +10,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   child also read the environment. Pass values to `verona-instructions`.
 - Wrap a locked `File` in `FileLock` (`crates/verona-config/src/lock.rs`) at
   once.
-- Keep discovered files inside a directory with `PathBoundary`
+- Check definitions with `PathBoundary` and `DiscoveryGate`
   (`crates/verona-config/src/boundary.rs`).
 - Resolve native exports and aliases with `ResourceBindings`
   (`crates/verona-config/src/resources.rs`).

@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 use thiserror::Error;
-use verona_config::paths::StorageLayout;
+use verona_config::{boundary::DiscoveryGate, paths::StorageLayout};
 use verona_tools::result::ToolError;
 use verona_types::{ConfigRoot, error::ErrorChain};
 
@@ -371,8 +371,9 @@ pub fn discover_local(
     layout: &StorageLayout,
     project: &ConfigRoot,
     claude: Option<(Option<&Path>, &claude::Sources)>,
+    gate: &DiscoveryGate<'_>,
 ) -> (Registry, Vec<String>) {
-    let native = discover::discover(layout, project);
+    let native = discover::discover(layout, project, gate);
     let mut files = native.commands;
     let mut issues = native
         .problems
@@ -380,7 +381,7 @@ pub fn discover_local(
         .map(|p| ErrorChain::new(&p).to_string())
         .collect::<Vec<_>>();
     if let Some((personal, sources)) = claude {
-        let imported = claude::discover_commands(project, personal, sources);
+        let imported = claude::discover_commands(project, personal, sources, gate);
         files.extend(imported.definitions);
         issues.extend(
             imported

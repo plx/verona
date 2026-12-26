@@ -19,6 +19,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Every file discovery or `resolve_resource` returns is canonical, a regular
   file and inside its boundary. Check it with
   `verona_config::boundary::PathBoundary`, which `verona-commands` shares.
+- Ask the host's `DiscoveryGate` about every manifest before reading it.
+  Only an eligible manifest can take a name or enter the snapshot.
 - `Permit`, `Activation` and `Snapshot` are stored: keep their JSON, and the
   `verona_skill_activation` tag that `verona-core` reads them by.
 - Look a skill up by a `SkillName` parsed from the caller's text, never by

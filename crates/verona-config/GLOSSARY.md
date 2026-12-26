@@ -82,6 +82,8 @@ Shared terms and the Types table are in the
   it. `Located` says where a path leads: inside, outside or nowhere. The
   boundary and the paths inside and outside it are each a `CanonicalPath`
   (`crates/verona-config/src/canonical.rs`), and only this crate makes one.
+  Before opening a definition, discovery also asks the host's
+  [discovery gate](../../GLOSSARY.md#paths) about the route to that path.
 - **Project root**: the directory whose `.verona/` holds the project and
   local files (`Loader::project_root`, `crates/verona-config/src/load.rs`).
   It is a `ConfigRoot`, the [config root](../../GLOSSARY.md#paths).

@@ -616,7 +616,9 @@ fn assemble(
             settings::reads(rules, visibility),
         )?
     };
-    let instructions = Instructions::load(cwd.as_path(), &layout, instructions, &scheduler)?;
+    let files = settings::ProjectFiles::new(&cwd, &scheduler)?;
+    let instructions =
+        Instructions::load(cwd.as_path(), &layout, instructions, &scheduler, &files)?;
     if instructions.nested {
         scheduler.instructions = Some(instructions.loader.clone());
     }
@@ -624,7 +626,6 @@ fn assemble(
     // it starts are new sessions, so they need a current one (#1282).
     let prompts = Prompts::load(
         cwd.as_path(),
-        &layout,
         &config,
         tools,
         instructions,
@@ -640,12 +641,12 @@ fn assemble(
         config: LoopConfig::new(ModelConfig::new(selection.model.clone())),
     }
     .with_scope_tools()?;
-    let profiles = super::profiles::load(&layout, &cwd, claude, &setup.tools, aliases)?;
+    let profiles = super::profiles::load(&layout, &cwd, &files, claude, &setup.tools, aliases)?;
     let assignment = assignment(&source, &paths, &cwd)?;
     let (opening, structured) = opening(recorded, &args, &selection, paths);
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if matches!(launch, Launch::Server) || args.command.is_some() {
-        let (registry, diagnostics) = crate::commands::discover(&layout, &cwd, claude)?;
+        let (registry, diagnostics) = crate::commands::discover(&layout, &files, claude);
         // The registry supplies rendered diagnostics for `verona commands`.
         // They can contain file contents, even under private disclosure.
         if !diagnostics.is_empty() {
@@ -944,6 +945,7 @@ fn load_instructions(
 struct Instructions {
     loader: InstructionLoader,
     load: InstructionLoad,
+    skills: Discovery,
     /// Whether a session also loads the files that it reaches later.
     nested: bool,
 }
@@ -954,14 +956,24 @@ impl Instructions {
         layout: &StorageLayout,
         settings: verona_instructions::imports::InstructionSettings,
         reads: &SchedulerConfig,
+        files: &settings::ProjectFiles,
     ) -> Result<Self> {
         let nested = settings.nested;
         let homes = settings::harness_homes();
-        let loader = settings::instruction_loader(cwd, layout, settings, homes);
+        let loader = settings::instruction_loader(cwd, layout, settings, homes.clone())
+            .with_root(files.root.as_path());
         let load = load_instructions(&loader, reads, cwd)?;
+        let skills = crate::skills::discover(
+            layout,
+            &loader.plan()?,
+            &homes,
+            &loader.harness_layouts()?,
+            files.gate.as_ref(),
+        );
         Ok(Self {
             loader,
             load,
+            skills,
             nested,
         })
     }
@@ -1248,7 +1260,6 @@ struct Prompts {
 impl Prompts {
     fn load(
         cwd: &Path,
-        layout: &StorageLayout,
         config: &verona_config::load::Config,
         tools: ToolRegistry,
         instructions: Instructions,
@@ -1261,10 +1272,7 @@ impl Prompts {
             date: prompt_date(store.clock().now())?,
             git: git_state(cwd),
         };
-        let Instructions { loader, load, .. } = instructions;
-        let homes = settings::harness_homes();
-        let skills =
-            crate::skills::discover(layout, &loader.plan()?, &homes, &loader.harness_layouts()?);
+        let Instructions { skills, load, .. } = instructions;
         for problem in &skills.problems {
             use super::DiscoveryFailure;
             use verona_skills::discover::Cause;
@@ -1499,10 +1507,13 @@ mod tests {
             directory.join("sample/SKILL.md"),
             "---\nname: sample\ndescription: Example\n---\nLiteral text.",
         )?;
-        let skills = discover(&[Root {
-            directory,
-            boundary: root.to_owned(),
-        }]);
+        let skills = discover(
+            &[Root {
+                directory,
+                boundary: root.to_owned(),
+            }],
+            &|_, _| Ok(()),
+        );
         preamble.index_skills(
             store.objects().as_ref(),
             &skills,
