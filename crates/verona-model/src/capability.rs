@@ -113,6 +113,11 @@ impl Index {
         }
     }
 
+    /// Omit a listing before freezing an epoch's index.
+    pub fn remove(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+
     /// The advertised manual for an exact capability name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Listing> {

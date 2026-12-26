@@ -15,6 +15,7 @@ use verona_model::{
     transition::{self, Append},
 };
 use verona_provider::request::{PreambleSource, RequestItem, SystemBlock, ToolLoad};
+use verona_skills::snapshot::{Inclusion, Snapshot};
 use verona_store::objects::{ObjectError, ObjectStore};
 use verona_types::MediaType;
 
@@ -100,7 +101,6 @@ impl RequestPreamble {
         discovery: &verona_skills::discover::Discovery,
         max_listing_bytes: usize,
     ) -> Result<ObjectRef, CapabilityRecordError> {
-        use verona_skills::snapshot::{Inclusion, Snapshot};
         if self.skill_catalog_ref.is_some() {
             return Err(CapabilityRecordError::AlreadyIndexed);
         }
@@ -123,8 +123,25 @@ impl RequestPreamble {
         Ok(reference)
     }
 
+    /// A host can supply a single preamble for all sessions. Keep its other
+    /// manuals when a new child cannot load installed skills (#1403).
+    pub(crate) fn omit_skills(&mut self, catalog: &Snapshot) {
+        let mut next = std::mem::take(&mut self.capability_index);
+        for skill in &catalog.available {
+            if skill.inclusion == Inclusion::Listed {
+                next.remove(skill.name.as_str());
+            }
+        }
+        self.set_index(next);
+        self.skill_catalog_ref = None;
+    }
+
     fn set_index(&mut self, next: Index) {
-        if !next.is_empty() {
+        if next.is_empty() {
+            self.base
+                .system
+                .retain(|block| block.source.as_preamble() != Some(INDEX_SOURCE));
+        } else {
             let block =
                 SystemBlock::new(INDEX_SOURCE, format!("{}{}", Index::HEADING, next.lines()));
             if let Some(old) = self

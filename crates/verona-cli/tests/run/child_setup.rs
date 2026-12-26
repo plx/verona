@@ -2,7 +2,7 @@
 //! a session that already has a preamble replays it (#1282). The preamble of a
 //! child is for the model that the child starts on (#1294), and so is the
 //! preamble of a session that a client starts on a server (#1329). A Claude agent with
-//! `disallowedTools` loses only those (#1328, #1383).
+//! `disallowedTools` loses only those and their guidance (#1328, #1383, #1403).
 
 use super::catalog_resume::resume_and_send;
 use super::search_epoch::{check, later_epochs};
@@ -123,6 +123,26 @@ impl Sent {
             Wire::Chat => &tool["function"]["name"],
         });
         names.filter_map(Value::as_str).collect()
+    }
+
+    /// The installed guide and the scoped way to load it travel together
+    /// when the agent has both scope tools (#1403).
+    fn check_skills(&self, allowed: bool) {
+        let prefix = self.preamble().concat();
+        assert_eq!(prefix.contains("guide: First guide."), allowed);
+        assert_eq!(prefix.contains("Available capabilities:"), allowed);
+        let mut tools = self.body["tools"].as_array().expect("tools").iter();
+        let enter = tools.find_map(|tool| {
+            let (tool, schema) = match self.wire {
+                Wire::Anthropic => (tool, "input_schema"),
+                Wire::OpenAi => (tool, "parameters"),
+                Wire::Chat => (&tool["function"], "parameters"),
+            };
+            (tool["name"] == "scope_enter").then_some(&tool[schema]["properties"])
+        });
+        let properties = enter.expect("scope_enter");
+        assert!(properties.get("goal").is_some());
+        assert_eq!(properties.get("skill").is_some(), allowed);
     }
 
     /// The bytes of the tools and of each part of the system prompt.
@@ -623,6 +643,7 @@ async fn a_child_of_a_child_gets_the_tools_that_its_parent_may_pass_on() {
         children[0].undated()
     };
     let new = last(&run);
+    assert!(!new["system"].to_string().contains("Current guide."));
     let tools = new["tools"].as_array().expect("tools").iter();
     let tools: Vec<_> = tools.map(|tool| &tool["name"]).collect();
     assert_eq!(tools, ["read", "child_spawn", "child_wait"]);
@@ -1069,6 +1090,7 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
         // On a larger window, Verona holds nothing back from this child.
         ("anthropic", "anthropic", "", &[][..]),
         ("anthropic", "anthropic", "Edit", edit),
+        ("anthropic", "anthropic", "Skill", &["load_skill"]),
         ("anthropic", LOCAL, "", &[]),
         ("anthropic", LOCAL, "Edit", edit),
         ("anthropic", LOCAL, "archive_load", &["archive_load"]),
@@ -1091,6 +1113,7 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
         let agent = format!("---\nname: worker\ndescription: Work\n{limit}\n---\nWork.");
         project.write(".claude/agents/worker.md", agent);
         let (_, sent) = project.send(start, DELEGATE).await;
+        sent[0].check_skills(true);
         let sent: Vec<_> = sent.iter().filter(|sent| sent.is_child()).collect();
         let [first, .., last] = &sent[..] else {
             panic!("{} requests, {denial}", sent.len());
@@ -1103,6 +1126,7 @@ async fn a_claude_agent_loses_only_the_tools_that_it_disallows() {
         }
         let tools = first.tools();
         assert!(denied.iter().all(|tool| !tools.contains(tool)), "{denial}");
+        first.check_skills(!denied.contains(&"load_skill"));
         let searches = !["tool_search", "call_tool"]
             .iter()
             .any(|tool| denied.contains(tool));

@@ -13,7 +13,7 @@ use verona_testkit::scripted::Matcher;
 const MARKER: &str = "Private guide instructions.";
 const EXTRA: &str = "Check each fixture carefully. ";
 
-fn install(f: &Fixture, extra: usize) -> Discovery {
+pub(super) fn install(f: &Fixture, extra: usize) -> Discovery {
     install_skill(f, extra, "")
 }
 
