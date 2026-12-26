@@ -16,7 +16,10 @@ use verona_credentials::{
 use verona_types::secret::Secret;
 use verona_types::{HttpEndpoint, endpoint::OAuthUrl, error::ErrorChain};
 
-use crate::{args::EndpointParser, output::shown_after};
+use crate::{
+    args::EndpointParser,
+    output::{shown_after, tell},
+};
 
 #[derive(Debug, Args)]
 pub(crate) struct CredentialArgs {
@@ -112,12 +115,13 @@ impl LoginArgs {
 
 /// Tells the person who waits why no token can come at the moment (#1496).
 fn show_waiting(failure: &OAuthError) {
-    // The sign-in can still succeed if nobody reads standard error any more,
-    // so a failed write is dropped. `eprintln!` would panic.
-    let _ = writeln!(
-        io::stderr(),
-        "verona credentials: {}. Verona asks the --token-url endpoint again until the code expires.",
-        ErrorChain::new(failure)
+    // Each of these errors has a fixed text, so there is nothing to escape.
+    tell(
+        "credentials",
+        format_args!(
+            "{}. Verona asks the --token-url endpoint again until the code expires.",
+            ErrorChain::new(failure)
+        ),
     );
 }
 
