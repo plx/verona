@@ -25,6 +25,7 @@ use monty_types::MONTY_VERSION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use snapshot::SnapshotKey;
+use verona_process::RunError;
 
 use crate::{
     HostCall, HostReply, Limits, Resource, Runtime, RuntimeError, Snapshot, Step, Suspension,
@@ -110,19 +111,24 @@ fn check_version(path: &Path, timeout: Duration) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let version = verona_process::run(command, Some(timeout)).map_err(|error| match error {
-        verona_process::RunError::Spawn(e) | verona_process::RunError::Io(e) => {
-            RuntimeError::Script(format!("cannot start Monty worker: {e}"))
-        }
-        verona_process::RunError::TimedOut { timeout, .. } => RuntimeError::Script(format!(
-            "Monty worker did not report its version within {timeout:?}"
-        )),
-    })?;
+    let version = verona_process::run(command, Some(timeout)).map_err(probe_error)?;
     let expected = format!("monty-runtime {MONTY_VERSION}");
     if !version.status.success() || String::from_utf8_lossy(&version.stdout).trim() != expected {
         return Err(RuntimeError::Script(format!("install {expected}")));
     }
     Ok(())
+}
+
+/// Why the version check got no answer. Only a worker that did not start
+/// points at its program or path.
+fn probe_error(error: RunError) -> RuntimeError {
+    RuntimeError::Script(match error {
+        RunError::Spawn(e) => format!("cannot start Monty worker: {e}"),
+        RunError::Io(e) => format!("Monty worker started, but its version check failed: {e}"),
+        RunError::TimedOut { timeout, .. } => {
+            format!("Monty worker did not report its version within {timeout:?}")
+        }
+    })
 }
 
 impl Runtime for MontyRuntime {
