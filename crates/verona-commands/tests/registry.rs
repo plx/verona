@@ -123,7 +123,7 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
         .register_mcp(
             "fixture",
             vec![prompt("summarize"), prompt("error")],
-            server.clone(),
+            Arc::<Server>::clone(&server),
         )
         .unwrap();
     let name = "mcp__fixture__summarize";
@@ -176,7 +176,7 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
             .register_mcp(
                 "fixture",
                 vec![prompt("new"), prompt("new")],
-                server.clone()
+                Arc::<Server>::clone(&server)
             )
             .is_err()
     );
@@ -191,7 +191,11 @@ async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
         .unwrap();
     assert!(
         registry
-            .register_mcp("fixture", vec![prompt("taken")], server.clone())
+            .register_mcp(
+                "fixture",
+                vec![prompt("taken")],
+                Arc::<Server>::clone(&server)
+            )
             .is_err()
     );
     assert!(registry.list().any(|e| e.name.as_str() == name));

@@ -23,7 +23,7 @@ use verona_model::{
     transition::{Append, NewEntry, append},
 };
 use verona_permissions::provenance::mark_tool_results;
-use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::FsObjectStore};
 use verona_tokens::{estimator::TokenEstimator, heuristic::HeuristicEstimator};
 
 use super::{Fixture, NoProtocolGroups, cache, diffs, diffs::commit};
@@ -88,7 +88,10 @@ fn only_cost(context: &Value) -> u64 {
 fn a_tool_result_costs_the_notice_only_in_an_epoch_that_labels_results() {
     let fixture = Fixture::new();
     let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    );
     let mut s = Session::create(env).unwrap();
     // Preambles stored before Verona labeled tool results have no label field.
     let unlabeled: RequestPreamble = serde_json::from_str(r#"{"system":[],"tools":[]}"#).unwrap();

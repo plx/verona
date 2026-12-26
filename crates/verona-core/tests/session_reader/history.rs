@@ -44,8 +44,11 @@ fn scope_agent(writer: Session, adapter: Arc<ScriptedProvider>, model: ModelConf
 fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap());
-    let mut writer =
-        Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
+    let mut writer = Session::create(SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    ))
+    .unwrap();
     let id = writer.id();
     let db = store.session_path(&id);
     writer
@@ -74,7 +77,7 @@ fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() {
             .turn(Turn::new().tool_call("end", "scope_finish", json!({"narrative":"Verified."}))),
     ));
     let model = ModelConfig::new("demo");
-    let mut agent = scope_agent(writer, provider.clone(), model.clone());
+    let mut agent = scope_agent(writer, Arc::clone(&provider), model.clone());
     agent.submit(&Item::text(Role::User, "Inspect")).unwrap();
     block_on(agent.run()).unwrap();
     let reader = agent.session().reader();
@@ -278,7 +281,10 @@ fn a_concurrent_change_cannot_move_the_selected_position() {
     let events = agent.session().reader().transcript(Seq::ZERO, at).unwrap();
     drop(agent);
     let objects = Arc::new(MemoryObjectStore::new());
-    let read_env = SessionEnv::new(Arc::new(Advancing(env.clone())), objects.clone());
+    let read_env = SessionEnv::new(
+        Arc::new(Advancing(env.clone())),
+        Arc::<MemoryObjectStore>::clone(&objects),
+    );
     let reader = SessionReader::open(&read_env, id).unwrap();
     assert_eq!(reader.state_at(at).unwrap(), expected);
     let advanced = at.next().unwrap();
@@ -352,7 +358,10 @@ fn invisible_transitions_need_no_objects_but_visible_messages_require_their_own(
     let reference = s.state().inbox.get(id).unwrap().received.content_ref;
     let selected = s.reader().object(reference).unwrap();
     let objects = Arc::new(MemoryObjectStore::new());
-    let restricted = SessionEnv::new(env.journal.clone(), objects.clone());
+    let restricted = SessionEnv::new(
+        Arc::clone(&env.journal),
+        Arc::<MemoryObjectStore>::clone(&objects),
+    );
     let reader = SessionReader::open(&restricted, s.id()).unwrap();
     let receipt = mid.next().unwrap();
     assert!(receipt < through);

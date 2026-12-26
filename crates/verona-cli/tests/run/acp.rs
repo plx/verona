@@ -475,7 +475,7 @@ async fn slow_attachment_can_be_cancelled_while_the_same_editor_opens_another_se
     let provider = write_provider(0).await;
     let attachment = MockServer::start().await;
     let requested = std::sync::Arc::new(tokio::sync::Notify::new());
-    let started = requested.clone();
+    let started = std::sync::Arc::clone(&requested);
     Mock::given(method("GET"))
         .respond_with(move |_: &wiremock::Request| {
             started.notify_one();

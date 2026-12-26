@@ -156,7 +156,7 @@ impl CompactRequest<'_> {
         .await?;
         conversation.prefix = Some(Prefix::new(
             request,
-            Material::Window(result.output.clone()),
+            Material::Window(Arc::clone(&result.output)),
         ));
         Ok(result)
     }

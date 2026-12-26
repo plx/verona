@@ -11,7 +11,8 @@ use verona_catalog::{
     snapshot::{SNAPSHOT_CHANGED, from_models_dev_value},
 };
 use verona_core::session::{Session, SessionEnv};
-use verona_store::objects::ObjectStore;
+use verona_store::layout::ProjectStore;
+use verona_store::objects::{FsObjectStore, ObjectStore};
 
 /// The model of the parent, which only the older catalog has.
 const PARENT: &str = "claude-opus-5-5";
@@ -70,7 +71,10 @@ fn feed(missing: &str, alias: &str) -> Value {
 /// The catalog that `session` recorded.
 pub(super) fn recorded(fixture: &Fixture, session: &str) -> Catalog {
     let store = Arc::new(project_store(fixture));
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    );
     let session = Session::open(env, session.parse().expect("session id")).expect("open session");
     let reference = session.settings().expect("settings").catalog_ref();
     let digest = reference.expect("a recorded catalog");

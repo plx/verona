@@ -183,7 +183,7 @@ mod tests {
         }));
         let ticks = Arc::new(AtomicUsize::new(0));
         let timer = tokio::spawn({
-            let ticks = ticks.clone();
+            let ticks = Arc::clone(&ticks);
             async move {
                 loop {
                     tokio::time::sleep(Duration::from_millis(5)).await;

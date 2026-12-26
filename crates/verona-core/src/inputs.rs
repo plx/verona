@@ -330,7 +330,7 @@ mod tests {
         std::fs::write(dir.path().join("big"), big).unwrap();
         let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
         let attach = |parts: Vec<InputPart>| {
-            let env = env.clone();
+            let env = Arc::clone(&env);
             async move { Incoming::user(parts, Some(&env)).await }
         };
         let literal = |path: &str, start, end| InputPart::AttachmentPath {

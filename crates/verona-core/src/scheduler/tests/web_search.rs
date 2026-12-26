@@ -81,7 +81,7 @@ fn hosted_with(script: Script, config: LoopConfig) -> (AgentLoop, Arc<ScriptedPr
         )])
         .unwrap();
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         config,
         ..setup
     }

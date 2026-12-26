@@ -91,7 +91,11 @@ async fn notification_invalidates_fresh_pages_and_failed_refresh_preserves_the_s
         let origin = ToolOrigin::mcp("notes");
         let mut registry = ToolRegistry::new();
         registry
-            .attach_source(origin.clone(), SourceTrust::Untrusted, source.clone())
+            .attach_source(
+                origin.clone(),
+                SourceTrust::Untrusted,
+                Arc::<McpSource>::clone(&source),
+            )
             .await
             .unwrap();
         let original = registry.clone();
@@ -145,7 +149,11 @@ async fn a_change_sent_before_a_result_is_pending_when_the_call_returns() {
         let origin = ToolOrigin::mcp("notes");
         let mut registry = ToolRegistry::new();
         registry
-            .attach_source(origin.clone(), SourceTrust::Untrusted, source.clone())
+            .attach_source(
+                origin.clone(),
+                SourceTrust::Untrusted,
+                Arc::<McpSource>::clone(&source),
+            )
             .await
             .unwrap();
         let pending = tokio::spawn(async move {

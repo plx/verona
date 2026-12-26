@@ -215,6 +215,16 @@ unreachable = "warn"
 use_debug = "warn"
 future_not_send = "warn"
 collection_is_never_read = "warn"
+# Ratchet batch 6, second part (#855), measured with clippy 0.1.100 (toolchain
+# 1.100.1) on 2026-12-26 as hits in all targets / in library and binary
+# targets: clone_on_ref_ptr 365 / 99 (and three more in tests with
+# verona-provider-cloud's optional transports). All were fixed, with no
+# exceptions.
+# - Write Arc::clone(&x), so that the reader sees that only the pointer is
+#   copied. Where the copy becomes an Arc<dyn Trait>, that form does not
+#   compile. Name the concrete type: Arc::<Concrete>::clone(&x).
+# - clippy only suggests the change, so `just clippy-fix` does not make it.
+clone_on_ref_ptr = "warn"
 
 # Cargo's dependency lints. The scaffold (#49) turned them off while crates
 # declared dependencies ahead of the code that would use them. That reason has

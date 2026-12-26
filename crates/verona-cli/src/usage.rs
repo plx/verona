@@ -202,7 +202,7 @@ fn read_session(
         &StoreOptions::default(),
     )?
     .ok_or(ApiError::Missing(id))?;
-    let env = SessionEnv::new(Arc::new(db), objects.clone());
+    let env = SessionEnv::new(Arc::new(db), Arc::<FsObjectStore>::clone(objects));
     SessionReader::open(&env, id)?.usage_and_catalog_version()
 }
 

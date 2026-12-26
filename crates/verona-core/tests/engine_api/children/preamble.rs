@@ -67,7 +67,7 @@ fn builder_with_roles(
 /// of its session.
 fn recording(builder: EngineBuilder) -> (EngineBuilder, Built) {
     let built = Built::default();
-    let log = built.clone();
+    let log = Arc::clone(&built);
     let builder = builder.preambles(move |session: NewSession<'_>| {
         let model = session.model.model.to_string();
         log.lock()

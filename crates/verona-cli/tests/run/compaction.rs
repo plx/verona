@@ -14,7 +14,10 @@ use verona_model::{
     transition::ContextTransition,
 };
 use verona_store::{
-    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
+    catalog::ModelIndexer,
+    journal::Journal,
+    layout::ProjectStore,
+    objects::{FsObjectStore, ObjectStore},
 };
 
 fn object<T: serde::de::DeserializeOwned>(s: &ProjectStore, r: ObjectRef) -> T {
@@ -610,7 +613,10 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
         .project_data(&ProjectIdentity::resolve(&f.root).unwrap())
         .unwrap();
     let store = Arc::new(ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap());
-    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let env = SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    );
     let reader = SessionReader::open(&env, id).unwrap();
     let mut transcript = reader.subscribe(Seq::ZERO).await.unwrap();
     let mut saw_partial = false;

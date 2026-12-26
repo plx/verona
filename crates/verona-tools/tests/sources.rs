@@ -131,7 +131,11 @@ async fn invalid_refresh_is_atomic_and_retried_without_another_notification() {
     let (source, tx) = Remote::new("plugin", &["before"]);
     let origin = ToolOrigin::extension("plugin");
     registry
-        .attach_source(origin.clone(), SourceTrust::Trusted, source.clone())
+        .attach_source(
+            origin.clone(),
+            SourceTrust::Trusted,
+            Arc::<Remote>::clone(&source),
+        )
         .await
         .expect("attach");
     *source.catalog.lock().expect("catalog") = vec!["after".into(), "after".into()];
@@ -156,7 +160,11 @@ async fn empty_sources_reserve_their_origin_and_untrusted_sources_need_a_namespa
     let (source, _tx) = Remote::new("empty", &[]);
     assert!(matches!(
         registry
-            .attach_source(ToolOrigin::Builtin, SourceTrust::Untrusted, source.clone())
+            .attach_source(
+                ToolOrigin::Builtin,
+                SourceTrust::Untrusted,
+                Arc::<Remote>::clone(&source)
+            )
             .await,
         Err(SourceError::NamespaceRequired)
     ));
@@ -165,19 +173,27 @@ async fn empty_sources_reserve_their_origin_and_untrusted_sources_need_a_namespa
             .attach_source(
                 ToolOrigin::extension(""),
                 SourceTrust::Trusted,
-                source.clone()
+                Arc::<Remote>::clone(&source)
             )
             .await
             .is_err()
     );
     let origin = ToolOrigin::extension("empty");
     registry
-        .attach_source(origin.clone(), SourceTrust::Untrusted, source.clone())
+        .attach_source(
+            origin.clone(),
+            SourceTrust::Untrusted,
+            Arc::<Remote>::clone(&source),
+        )
         .await
         .expect("empty is valid");
     assert!(matches!(
         registry
-            .attach_source(origin.clone(), SourceTrust::Trusted, source.clone())
+            .attach_source(
+                origin.clone(),
+                SourceTrust::Trusted,
+                Arc::<Remote>::clone(&source)
+            )
             .await,
         Err(SourceError::Attached(_))
     ));
@@ -199,7 +215,7 @@ proptest! {
             let mut registry = ToolRegistry::new();
             let (source, tx) = Remote::new("dynamic", &[]);
             let origin = ToolOrigin::mcp("dynamic");
-            registry.attach_source(origin.clone(),SourceTrust::Untrusted,source.clone()).await.expect("attach");
+            registry.attach_source(origin.clone(),SourceTrust::Untrusted,Arc::<Remote>::clone(&source)).await.expect("attach");
             for names in snapshots {
                 *source.catalog.lock().expect("catalog") = names.iter().cloned().collect();
                 tx.send(()).expect("notify");
@@ -274,7 +290,7 @@ async fn an_attached_source_cannot_replace_an_independent_tool() {
         .attach_source(ToolOrigin::Builtin, SourceTrust::Trusted, static_source)
         .await
         .expect("local");
-    let first = local.get("first").expect("installed").tool().clone();
+    let first = Arc::clone(local.get("first").expect("installed").tool());
 
     let origin = ToolOrigin::extension("local");
     let mut registry = ToolRegistry::new();
@@ -283,7 +299,11 @@ async fn an_attached_source_cannot_replace_an_independent_tool() {
         .expect("separate entry");
     let (source, tx) = Remote::new("other", &["second"]);
     registry
-        .attach_source(origin.clone(), SourceTrust::Trusted, source.clone())
+        .attach_source(
+            origin.clone(),
+            SourceTrust::Trusted,
+            Arc::<Remote>::clone(&source),
+        )
         .await
         .expect("mount");
     *source.catalog.lock().expect("catalog") = vec!["first".into()];

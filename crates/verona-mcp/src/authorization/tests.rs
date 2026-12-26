@@ -189,10 +189,10 @@ async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rej
     let prompts = Arc::new(AtomicUsize::new(0));
     let rejected = Arc::new(AtomicUsize::new(0));
     let revoked = Arc::new(AtomicBool::new(false));
-    resource(&web, revoked.clone(), rejected.clone()).await;
+    resource(&web, Arc::clone(&revoked), Arc::clone(&rejected)).await;
 
     let first = McpSource::connect(
-        host.endpoint(browser(prompts.clone())),
+        host.endpoint(browser(Arc::clone(&prompts))),
         Lifecycle::Discover,
         LIMIT,
     )
@@ -201,7 +201,7 @@ async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rej
     assert_eq!(first.list().await.unwrap()[0].name, "probe");
     first.shutdown().await;
     let second = McpSource::connect(
-        host.endpoint(browser(prompts.clone())),
+        host.endpoint(browser(Arc::clone(&prompts))),
         Lifecycle::Discover,
         LIMIT,
     )
@@ -352,7 +352,7 @@ async fn a_second_unauthorized_response_stops_without_a_second_login_or_replay()
     let prompts = Arc::new(AtomicUsize::new(0));
     assert!(
         McpSource::connect(
-            host.endpoint(browser(prompts.clone())),
+            host.endpoint(browser(Arc::clone(&prompts))),
             Lifecycle::Discover,
             LIMIT
         )

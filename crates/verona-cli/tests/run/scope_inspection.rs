@@ -9,6 +9,7 @@ use std::sync::Arc;
 use verona_content::item::{Item, Role};
 use verona_core::session::{Session, SessionEnv};
 use verona_permissions::provenance::TOOL_NOTICE;
+use verona_store::{layout::ProjectStore, objects::FsObjectStore};
 use verona_tokens::estimator::{EstimatorRegistry, TokenizerFamily};
 use verona_tokens::heuristic::MESSAGE_OVERHEAD_TOKENS;
 use verona_types::MediaType;
@@ -356,8 +357,11 @@ async fn check_display(
 // of a model's scope records as a literal report. The first media type sticks.
 fn write_literals(fixture: &Fixture, expected: &MediaType) {
     let store = Arc::new(project_store(fixture));
-    let writer = Session::create(SessionEnv::new(store.clone(), store.objects().clone()))
-        .expect("open plain-text writer");
+    let writer = Session::create(SessionEnv::new(
+        Arc::<ProjectStore>::clone(&store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    ))
+    .expect("open plain-text writer");
     for raw in [
         serde_json::to_vec(GOAL).expect("serialized goal"),
         serde_json::to_vec(RESULT).expect("serialized narrative"),
@@ -381,7 +385,7 @@ pub(crate) async fn check_repair_display(
     attempt: &Value,
     check: &str,
 ) {
-    use verona_store::objects::{FsObjectStore, ObjectStore};
+    use verona_store::objects::ObjectStore;
 
     let brief = format!("Repair the failed check: {check}");
     let headline = format!("Check passed: {check}");

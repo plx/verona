@@ -36,7 +36,7 @@ impl Rig {
         let clock = Arc::new(ManualClock::new(Timestamp::from_millis(1_700_000_000_000)));
         let journal = SqliteJournal::open_in_memory().expect("open a journal");
         let env = SessionEnv::new(Arc::new(journal), Arc::new(MemoryObjectStore::new()))
-            .with_clock(clock.clone());
+            .with_clock(Arc::<ManualClock>::clone(&clock));
         let session = Session::create(env.clone()).expect("create a session");
         let (server, url) = Server::start(replies, env.clone(), session.id()).await;
         let rig = Self {
@@ -86,7 +86,10 @@ impl Rig {
         let client = AnthropicClient::with_http(http.clone().with_rate_limits(limits));
         let mut tools = ToolRegistry::new();
         tools
-            .register(ToolOrigin::Builtin, Arc::new(Mark(self.tool_runs.clone())))
+            .register(
+                ToolOrigin::Builtin,
+                Arc::new(Mark(Arc::clone(&self.tool_runs))),
+            )
             .expect("register the tool");
         let setup = LoopSetup {
             adapter: Arc::new(client.with_base_url(&*self.url).expect("a base URL")),
@@ -122,7 +125,7 @@ impl Time {
     fn stop() -> Self {
         let (open, closed) = mpsc::channel::<()>();
         let stuck = Arc::new(AtomicBool::new(false));
-        let report = stuck.clone();
+        let report = Arc::clone(&stuck);
         tokio::task::spawn_blocking(move || {
             if closed.recv_timeout(LIMIT) == Err(RecvTimeoutError::Timeout) {
                 report.store(true, Ordering::Relaxed);

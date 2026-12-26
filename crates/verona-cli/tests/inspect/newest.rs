@@ -23,7 +23,7 @@ fn open(fixture: &Fixture, clock: &Arc<ManualClock>, indexed: bool) -> Arc<Proje
         };
         ProjectStore::open(fixture.project(), Arc::new(fails))
     };
-    let clock: Arc<dyn Clock> = clock.clone();
+    let clock: Arc<dyn Clock> = Arc::<ManualClock>::clone(clock);
     Arc::new(store.expect("open the project").with_clock(clock))
 }
 

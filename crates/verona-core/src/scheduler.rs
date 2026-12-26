@@ -166,7 +166,7 @@ impl SchedulerConfig {
     /// that is derived from them.
     fn path_policy(&self, roots: &Roots) -> Result<Arc<PathPolicy>, PathPolicyError> {
         if let Some(paths) = &self.paths {
-            return Ok(paths.clone());
+            return Ok(Arc::clone(paths));
         }
         let mut builder = PathPolicy::builder(roots.primary());
         for root in roots.additional() {
@@ -692,7 +692,7 @@ impl AgentLoop {
 
     fn result_spiller(&self) -> Spiller {
         Spiller::new(
-            self.session.env().store.clone(),
+            Arc::clone(&self.session.env().store),
             Arc::new(HeuristicEstimator::default()),
             self.scheduler.spill.clone(),
         )
@@ -1049,7 +1049,7 @@ impl AgentLoop {
                 })
                 .collect());
         }
-        let tools = self.setup.tools.clone();
+        let tools = Arc::clone(&self.setup.tools);
         let session = self.session.id();
         let mut updates = progress::listen(pending, &self.scheduler.secrets);
         let running = join_all(pending.iter().map(|op| {
@@ -1134,7 +1134,7 @@ impl AgentLoop {
 
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
         if let Some(paths) = &self.scheduler.paths {
-            return Ok(Some(paths.clone()));
+            return Ok(Some(Arc::clone(paths)));
         }
         let Some(env) = self.shared_environment() else {
             return Ok(None);
@@ -1221,8 +1221,8 @@ impl AgentLoop {
             && matches!(call.name.as_str(), "list" | "glob" | "grep" | LSP)
         {
             context = WalkPolicy {
-                paths: paths.clone(),
-                matcher: matcher.clone(),
+                paths: Arc::clone(paths),
+                matcher: Arc::clone(matcher),
                 info,
                 args,
                 decision: decision.clone(),
@@ -1382,9 +1382,9 @@ impl AgentLoop {
         {
             let access = match call.arguments.get("egress").and_then(Value::as_str) {
                 Some(domain) => {
-                    sandbox.bind_egress(environment.clone(), mode, domain, id, approval)
+                    sandbox.bind_egress(Arc::clone(environment), mode, domain, id, approval)
                 }
-                None => sandbox.bind(environment.clone(), mode),
+                None => sandbox.bind(Arc::clone(environment), mode),
             };
             return Ok(Some(EnvironmentHandle::new(access)));
         }
@@ -1445,9 +1445,9 @@ impl AgentLoop {
 
     fn question_host(&self) -> crate::questions::Host {
         crate::questions::Host {
-            broker: self.questions.clone(),
+            broker: Arc::clone(&self.questions),
             writer: self.steering(),
-            secrets: self.scheduler.secrets.clone(),
+            secrets: Arc::clone(&self.scheduler.secrets),
         }
     }
 
@@ -1484,7 +1484,7 @@ impl AgentLoop {
                     cause,
                     server: server.clone(),
                     tool: name.to_owned(),
-                    permissions: matcher.clone(),
+                    permissions: Arc::clone(matcher),
                     mode,
                     control_revision: state.controls.revision.or(state.session.created_by),
                 });

@@ -115,7 +115,7 @@ fn configured(
     let agent = AgentLoop::start(
         session,
         LoopSetup {
-            adapter: provider.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&provider),
             credentials: Credentials::None,
             preamble: RequestPreamble::default(),
             tools: Arc::new(ToolRegistry::new()),
@@ -471,8 +471,16 @@ fn pressure_fixture() -> (AgentLoop, Arc<ScriptedProvider>, Arc<ScriptedProvider
             .turn(Turn::new().text("Finished the revised task.")),
     ));
     let mut providers = RoleProviders::new(catalog);
-    providers.register("one", first.clone(), Credentials::None);
-    providers.register("two", next.clone(), Credentials::None);
+    providers.register(
+        "one",
+        Arc::<ScriptedProvider>::clone(&first),
+        Credentials::None,
+    );
+    providers.register(
+        "two",
+        Arc::<ScriptedProvider>::clone(&next),
+        Credentials::None,
+    );
     let config = host(
         r#"
 [roles.main]
@@ -494,7 +502,7 @@ model = "beta"
     ))
     .unwrap();
     let loop_setup = LoopSetup {
-        adapter: first.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&first),
         credentials: Credentials::None,
         preamble: RequestPreamble::default(),
         tools: Arc::new(ToolRegistry::new()),

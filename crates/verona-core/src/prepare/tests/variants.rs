@@ -56,7 +56,10 @@ async fn native_requests_share_one_tool_and_record_the_actual_variant() {
     let implementation = Arc::new(Echo::default());
     let mut registry = ToolRegistry::new();
     registry
-        .register(ToolOrigin::extension("demo"), implementation.clone())
+        .register(
+            ToolOrigin::extension("demo"),
+            Arc::<Echo>::clone(&implementation),
+        )
         .unwrap();
     let mut fixture = Fixture::new();
     fixture.add(&Item::user(vec![ContentBlock::text("echo")]));

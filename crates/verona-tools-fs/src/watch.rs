@@ -162,7 +162,7 @@ impl FileWatch {
     #[must_use]
     pub fn new(tracker: Arc<FileStateTracker>) -> Self {
         let signals = Arc::new(Mutex::new(Signals::default()));
-        let sink = signals.clone();
+        let sink = Arc::clone(&signals);
         let watcher = notify::recommended_watcher(move |event| {
             sink.lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -366,7 +366,7 @@ mod tests {
             let env = LocalEnvironment::new(root.path()).unwrap();
             let path = env.resolve(Path::new("seen")).unwrap();
             let tracker = Arc::new(FileStateTracker::new());
-            let watch = FileWatch::new(tracker.clone());
+            let watch = FileWatch::new(Arc::clone(&tracker));
             Self {
                 root,
                 env,
@@ -514,7 +514,7 @@ mod tests {
     async fn old_observer_does_not_invalidate_another_sessions_new_read() {
         let mut f = Fixture::new();
         f.enroll(b"first", true).await;
-        let mut other = FileWatch::new(f.tracker.clone());
+        let mut other = FileWatch::new(Arc::clone(&f.tracker));
         fs::write(&f.path, b"longer revision").unwrap();
         let latest = FileSnapshot::new(
             b"longer revision",

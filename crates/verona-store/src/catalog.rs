@@ -1102,7 +1102,7 @@ mod tests {
         let (locked, lock_taken) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let holder = std::thread::spawn({
-            let (path, journal) = (path.clone(), journal.clone());
+            let (path, journal) = (path.clone(), Arc::clone(&journal));
             move || {
                 let elsewhere = Catalog::open(&path, &StoreOptions::default()).expect("catalog");
                 let released = Mutex::new(released);
@@ -1119,7 +1119,7 @@ mod tests {
             .recv()
             .expect("the other connection holds the lock");
         let update = std::thread::spawn({
-            let (catalog, journal) = (catalog.clone(), journal.clone());
+            let (catalog, journal) = (Arc::clone(&catalog), Arc::clone(&journal));
             move || {
                 catalog.catch_up(
                     &waiting,
@@ -1134,7 +1134,7 @@ mod tests {
 
         let (read, reading) = mpsc::channel();
         std::thread::spawn({
-            let catalog = catalog.clone();
+            let catalog = Arc::clone(&catalog);
             move || read.send(catalog.indexed_head(&other))
         });
         let unindexed = reading

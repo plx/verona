@@ -80,7 +80,7 @@ impl Engine {
         command: ClientCommand,
         sources: BTreeMap<String, Arc<dyn ToolSource>>,
     ) -> Result<SessionHandle, Rejection> {
-        let mut tools = self.builder.setup.tools.clone();
+        let mut tools = Arc::clone(&self.builder.setup.tools);
         let registry = Arc::make_mut(&mut tools);
         let mut origins = Vec::new();
         for (name, source) in sources {

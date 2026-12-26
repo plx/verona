@@ -102,7 +102,7 @@ async fn only_a_child_answer_can_enter_the_parent_inbox() {
             .turn(summary)
             .turn(Turn::new().text("child answer"));
         let provider = ScriptedProvider::new(script);
-        let engine = engine(store.clone(), provider.clone(), limit);
+        let engine = engine(Arc::clone(&store), provider.clone(), limit);
         let parent = engine
             .open(ClientCommand::new(
                 "start/1",

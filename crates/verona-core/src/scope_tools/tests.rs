@@ -126,7 +126,7 @@ fn configured_in(
         .index_manuals(session.store(), manuals)
         .expect("fixture capability index");
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         credentials: Credentials::None,
         preamble,
         tools: Arc::new(registry),
@@ -733,7 +733,7 @@ async fn interrupt_before_scope_dispatch_or_during_lifecycle_approval_cannot_ope
         }
         let waiting = Arc::new(Waiting::default());
         agent.scheduler.approvals =
-            ApprovalFlow::interactive(ApprovalConfig::default(), waiting.clone());
+            ApprovalFlow::interactive(ApprovalConfig::default(), Arc::<Waiting>::clone(&waiting));
         let steer = agent.steering();
         let (run, ()) = tokio::join!(agent.run(), async {
             waiting.0.notified().await;

@@ -45,7 +45,7 @@ fn engine(fixture: &Fixture, clock: &Arc<ManualClock>, providers: &[&ScriptedPro
         .expect("configure the role");
     let store = ProjectStore::open(fixture.root.join("data"), Arc::new(ModelIndexer))
         .expect("open project")
-        .with_clock(clock.clone());
+        .with_clock(Arc::<ManualClock>::clone(clock));
     let project = SessionProjectAssigned {
         project_id: "demo".into(),
         basis: ProjectBasis::Declared,

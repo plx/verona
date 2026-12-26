@@ -46,7 +46,7 @@ pub(super) fn listen(
     for op in pending.iter_mut().filter(|op| op.denied.is_none()) {
         op.context = op.context.clone().with_progress(Arc::new(Updates {
             operation: op.id,
-            secrets: secrets.clone(),
+            secrets: Arc::clone(secrets),
             send: send.clone(),
         }));
     }

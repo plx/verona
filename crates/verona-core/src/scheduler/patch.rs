@@ -105,7 +105,7 @@ fn evaluate(
             .iter()
             .map(|t| (t.given.clone(), t.checked.canonical().to_path_buf()))
             .collect::<BTreeMap<_, _>>();
-        Ok((PatchAccess::new(env.clone(), allowed), targets))
+        Ok((PatchAccess::new(Arc::clone(env), allowed), targets))
     };
     let checked = checked();
     let arguments = match checked {

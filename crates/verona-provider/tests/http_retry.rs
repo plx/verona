@@ -234,7 +234,7 @@ async fn retry_after_dates_are_measured_from_the_client_clock() {
     let clock = Arc::new(ManualClock::new(Timestamp::from_unix_secs(1_735_689_600)));
     let limits = RateLimits::new(Limits::default(), Duration::ZERO);
     let client = client(HttpConfig::default())
-        .with_clock(clock.clone())
+        .with_clock(Arc::<ManualClock>::clone(&clock))
         .with_rate_limits(limits.clone());
     let url = format!("{}/v1/messages", server.uri());
     let budget = TokenBudget {

@@ -257,7 +257,7 @@ impl DiagnosticFeedback {
         shown: String,
     ) -> EnvironmentHandle {
         EnvironmentHandle::new(ScopedReports {
-            feedback: self.clone(),
+            feedback: Arc::clone(self),
             session,
             path,
             shown,

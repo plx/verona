@@ -1252,7 +1252,7 @@ mod tests {
         providers.register("fixture", scripted("startup"), Credentials::None);
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         providers.bind_catalog("fixture", {
-            let seen = seen.clone();
+            let seen = Arc::clone(&seen);
             move |catalog| {
                 seen.lock().unwrap().push(catalog);
                 scripted("rebuilt")
@@ -1285,7 +1285,7 @@ mod tests {
         ));
         let mut agent = AgentLoop::start_configured(
             session,
-            setup(provider.clone(), "original"),
+            setup(Arc::clone(&provider), "original"),
             Some(&config("plan")),
         )
         .expect("start");
@@ -1306,7 +1306,7 @@ mod tests {
 
         let reopened = Session::open(env, id).expect("replay");
         assert_eq!(reopened.state(), original.state());
-        let mut next_setup = setup(provider.clone(), "ambient");
+        let mut next_setup = setup(Arc::clone(&provider), "ambient");
         next_setup.config.max_iterations = NonZeroUsize::MAX;
         let mut agent = AgentLoop::start_configured(reopened, next_setup, Some(&config("bypass")))
             .expect("resume");
