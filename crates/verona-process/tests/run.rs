@@ -156,28 +156,37 @@ fn no_process_outlives_a_tree_that_is_starting_processes() {
     let timed_out = format!("echo started; {starting}");
     let completed = format!("({starting}) & echo started");
     for _ in 0..20 {
-        for (script, timeout) in [
+        for (script, mut timeout) in [
             (&timed_out, Duration::from_millis(20)),
             (&completed, MINUTE),
         ] {
-            // Every process of the tree holds the write end of this pipe.
-            let (mut reader, writer) = std::io::pipe().expect("pipe");
-            let mut command = sh(script);
-            command.stderr(writer);
-            let result = run(command, Some(timeout));
-            let output = match &result {
-                Ok(output) | Err(RunError::TimedOut { output, .. }) => output,
-                Err(error) => panic!("unexpected error: {error:?}"),
-            };
-            assert_eq!(result.is_ok(), timeout == MINUTE, "{result:?}");
-            assert_eq!(output.stdout, b"started\n");
-            // `run` has dropped the command, and the write end with it.
-            let (gone, all_gone) = mpsc::channel();
-            thread::spawn(move || gone.send(std::io::copy(&mut reader, &mut std::io::sink())));
-            all_gone
-                .recv_timeout(Duration::from_secs(10))
-                .expect("a process outlived its tree")
-                .expect("read");
+            loop {
+                // Every process of the tree holds the write end of this pipe.
+                let (mut reader, writer) = std::io::pipe().expect("pipe");
+                let mut command = sh(script);
+                command.stderr(writer);
+                let result = run(command, Some(timeout));
+                let output = match &result {
+                    Ok(output) | Err(RunError::TimedOut { output, .. }) => output,
+                    Err(error) => panic!("unexpected error: {error:?}"),
+                };
+                assert_eq!(result.is_ok(), timeout == MINUTE, "{result:?}");
+                // `run` has dropped the command, and the write end with it.
+                let (gone, all_gone) = mpsc::channel();
+                thread::spawn(move || gone.send(std::io::copy(&mut reader, &mut std::io::sink())));
+                all_gone
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("a process outlived its tree")
+                    .expect("read");
+                // On a busy machine the timeout can pass before the shell runs its
+                // script (#1550). Such a round had no tree yet, so repeat it.
+                if result.is_ok() || !output.stdout.is_empty() {
+                    assert_eq!(output.stdout, b"started\n");
+                    break;
+                }
+                timeout *= 2;
+                assert!(timeout < MINUTE, "the shell never started");
+            }
         }
     }
 }
