@@ -6,7 +6,7 @@ use serde_json::json;
 use std::io::{Read, Write};
 use verona_commands::command::CommandName;
 use verona_core::{
-    api::{Engine, SessionReader},
+    api::{Engine, SessionHandle, SessionReader},
     r#loop::{LoopStop, RunOutcome},
 };
 use verona_model::id::{
@@ -162,7 +162,8 @@ fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -
             &mut Output::new(std::io::stdout().lock()),
             interrupt,
         )
-        .await
+        .await?
+        .tell()
     })
 }
 
@@ -186,6 +187,57 @@ fn refused_start(refused: &Rejection, project: &std::path::Path) -> anyhow::Erro
     }
 }
 
+/// What [`drive`] leaves to say on standard error.
+struct Driven {
+    /// Why the turn failed, unless a notice has already said it.
+    failure: Option<String>,
+    /// The exit code, or why the command could not finish its output.
+    exit: Result<Exit>,
+}
+
+impl Driven {
+    /// A run that ended before it had a turn.
+    const fn interrupted() -> Self {
+        Self {
+            failure: None,
+            exit: Ok(Exit::Interrupted),
+        }
+    }
+
+    /// Says why the turn failed, also if the output failed after it. The two
+    /// have different causes, so each has a message of its own (#1507).
+    fn tell(self) -> Result<Exit> {
+        if let Some(message) = &self.failure {
+            show_error(message);
+        }
+        self.exit
+    }
+}
+
+/// Opens the session. Returns the position after which its events are new.
+async fn open(engine: &Engine, opening: Opening) -> Result<(SessionHandle, Seq)> {
+    Ok(match opening {
+        Opening::New { controls, project } => (
+            engine
+                .open(command(Command::StartSession {
+                    cwd: None,
+                    controls,
+                }))
+                .await
+                .map_err(|e| refused_start(&e, &project))?,
+            Seq::ZERO,
+        ),
+        Opening::Resume(session) => {
+            let handle = engine
+                .open(command(Command::ResumeSession { session }))
+                .await
+                .map_err(|e| rejection(&e))?;
+            let head = handle.reader().offload(SessionReader::head).await?;
+            (handle, head)
+        }
+    })
+}
+
 async fn drive(
     engine: &Engine,
     opening: Opening,
@@ -194,31 +246,9 @@ async fn drive(
     require_structured: bool,
     out: &mut Output<impl Write>,
     interrupt: &mut Interrupt,
-) -> Result<Exit> {
-    let open = async {
-        Ok(match opening {
-            Opening::New { controls, project } => (
-                engine
-                    .open(command(Command::StartSession {
-                        cwd: None,
-                        controls,
-                    }))
-                    .await
-                    .map_err(|e| refused_start(&e, &project))?,
-                Seq::ZERO,
-            ),
-            Opening::Resume(session) => {
-                let handle = engine
-                    .open(command(Command::ResumeSession { session }))
-                    .await
-                    .map_err(|e| rejection(&e))?;
-                let head = handle.reader().offload(SessionReader::head).await?;
-                (handle, head)
-            }
-        })
-    };
-    let Some((handle, after)) = interrupt.until(open).await? else {
-        return Ok(Exit::Interrupted);
+) -> Result<Driven> {
+    let Some((handle, after)) = interrupt.until(open(engine, opening)).await? else {
+        return Ok(Driven::interrupted());
     };
     let session = handle.id();
     let is_command = matches!(&input, RunInput::Command { .. });
@@ -232,7 +262,7 @@ async fn drive(
         submitted.map_err(|e| rejection(&e))
     };
     if interrupt.until(submit).await?.is_none() {
-        return Ok(Exit::Interrupted);
+        return Ok(Driven::interrupted());
     }
     let mut shown = Shown::default();
     let done = async {
@@ -268,40 +298,115 @@ async fn drive(
             // A pipe can close while the writer is still running. Let it
             // record cancellation and finish the outstanding tool group.
             let _ = handle.submit(command(Command::Interrupt { session })).await;
-            let _ = handle.wait_idle().await;
-            return Err(error);
+            // The turn can have failed before the interruption. One without a
+            // recorded result has no reason to add to this error.
+            let ended = Ended::new(handle.wait_idle().await).ok();
+            return Ok(Driven {
+                failure: ended.and_then(|ended| ended.unnoticed(&shown)),
+                exit: Err(error),
+            });
         }
     };
-    let command_result = if is_command {
-        reader.offload(command_result).await?
-    } else {
-        CommandResult::Plain
-    };
-    drop(handle);
-    while let Some(event) = stream.next().await {
-        unless_shown(session, render_event(&event?, format, out, &mut shown))?;
+    let mut ended = Ended::new(done)?;
+    let finished = async {
+        let command_result = if is_command {
+            reader.offload(command_result).await?
+        } else {
+            CommandResult::Plain
+        };
+        let incomplete =
+            matches!(command_result, CommandResult::Incomplete) && ended.exit == Exit::Success;
+        if incomplete {
+            ended = Ended::incomplete();
+        }
+        drop(handle);
+        while let Some(event) = stream.next().await {
+            unless_shown(session, render_event(&event?, format, out, &mut shown))?;
+        }
+        let final_text = match shown.reply.take() {
+            Some(reply) if !incomplete => reader.offload(move |r| reply.visible_text(r)).await?,
+            _ => String::new(),
+        };
+        let result = render_result(
+            session,
+            &ended,
+            format,
+            require_structured,
+            command_result,
+            final_text,
+            out,
+        );
+        unless_shown(session, result)
     }
-    let final_text = match shown.reply {
-        Some(reply) => reader.offload(move |r| reply.visible_text(r)).await?,
-        None => String::new(),
-    };
-    let (exit, error) = render_result(
-        session,
-        done,
-        format,
-        require_structured,
-        command_result,
-        final_text,
-        out,
-    )?;
-    // The journal keeps a notice with the reason why a budget stopped the
-    // turn, and the turn ends with the same text.
-    if let Some(message) = error
-        && !shown.notices.contains(&message)
-    {
-        show_error(&message);
+    .await;
+    Ok(Driven {
+        exit: finished.map(|()| ended.exit),
+        failure: ended.unnoticed(&shown),
+    })
+}
+
+/// How the turn ended.
+struct Ended {
+    exit: Exit,
+    /// The `status` of the JSON result.
+    status: &'static str,
+    /// Why the turn failed.
+    error: Option<String>,
+    structured_output: Option<serde_json::Value>,
+}
+
+impl Ended {
+    fn new(done: Result<Option<RunOutcome>, ErrorInfo>) -> Result<Self> {
+        let mut structured_output = None;
+        let (exit, status, error) = match done {
+            Ok(Some(outcome)) => match outcome.stop {
+                LoopStop::EndTurn => {
+                    structured_output = outcome.structured_output;
+                    (Exit::Success, "completed", None)
+                }
+                LoopStop::Interrupted => (Exit::Interrupted, "interrupted", None),
+                LoopStop::Stopped(reason) => (
+                    Exit::Failure,
+                    "stopped",
+                    Some(format!("model stopped: {reason:?}")),
+                ),
+                LoopStop::BudgetLimit(reason) => {
+                    (Exit::Failure, "budget_limit", Some(reason.to_string()))
+                }
+                LoopStop::IterationLimit => (
+                    Exit::Failure,
+                    "iteration_limit",
+                    Some("iteration limit reached".to_owned()),
+                ),
+            },
+            Ok(None) => bail!("turn finished without a recorded result"),
+            Err(error) => (Exit::Failure, "failed", Some(error.message)),
+        };
+        Ok(Self {
+            exit,
+            status,
+            error,
+            structured_output,
+        })
     }
-    Ok(exit)
+
+    /// A completed turn of a command that has no validated result, which is a
+    /// failure.
+    fn incomplete() -> Self {
+        Self {
+            exit: Exit::Failure,
+            status: "incomplete",
+            error: Some("The command ended without a validated scope result.".to_owned()),
+            structured_output: None,
+        }
+    }
+
+    /// Why the turn failed, unless a notice has said it. The journal keeps a
+    /// notice with the reason why a budget stopped the turn, and the turn ends
+    /// with the same text.
+    fn unnoticed(self, shown: &Shown) -> Option<String> {
+        self.error.filter(|error| !shown.notices.contains(error))
+    }
 }
 
 /// Names the session in the error if the run could not write its output. The
@@ -353,76 +458,45 @@ fn command_result(reader: &SessionReader) -> Result<CommandResult> {
     Ok(CommandResult::Incomplete)
 }
 
-/// Writes the result to standard output. Returns the exit code and the error
-/// of the run, which belongs on standard error.
+/// Writes the result of the turn to standard output.
 fn render_result(
     session: SessionId,
-    done: Result<Option<RunOutcome>, ErrorInfo>,
+    ended: &Ended,
     format: OutputFormat,
     require_structured: bool,
     command_result: CommandResult,
     mut final_text: String,
     out: &mut Output<impl Write>,
-) -> Result<(Exit, Option<String>)> {
-    let mut structured_output = None;
-    let (exit, status, error) = match done {
-        Ok(Some(outcome)) => match outcome.stop {
-            LoopStop::EndTurn => {
-                if matches!(command_result, CommandResult::Incomplete) {
-                    final_text.clear();
-                    (
-                        Exit::Failure,
-                        "incomplete",
-                        Some("The command ended without a validated scope result.".to_owned()),
-                    )
-                } else {
-                    structured_output = outcome.structured_output;
-                    (Exit::Success, "completed", None)
-                }
-            }
-            LoopStop::Interrupted => (Exit::Interrupted, "interrupted", None),
-            LoopStop::Stopped(reason) => (
-                Exit::Failure,
-                "stopped",
-                Some(format!("model stopped: {reason:?}")),
-            ),
-            LoopStop::BudgetLimit(reason) => {
-                (Exit::Failure, "budget_limit", Some(reason.to_string()))
-            }
-            LoopStop::IterationLimit => (
-                Exit::Failure,
-                "iteration_limit",
-                Some("iteration limit reached".to_owned()),
-            ),
-        },
-        Ok(None) => bail!("turn finished without a recorded result"),
-        Err(error) => (Exit::Failure, "failed", Some(error.message)),
-    };
+) -> Result<()> {
+    let structured_output = ended.structured_output.as_ref();
     if require_structured && structured_output.is_none() {
         final_text.clear();
     }
-    let shown = match format {
+    match format {
         OutputFormat::Text if require_structured => {
-            structured_output.map_or(Ok(()), |value| write_json(out, &value))
-        }
-        OutputFormat::Text if !final_text.is_empty() => out
-            .write_original(final_text.as_bytes())
-            .map_err(Into::into),
-        OutputFormat::Json => {
-            let mut result =
-                json!({"session":session,"status":status,"text":final_text,"error":error});
             if let Some(value) = structured_output {
-                result["structured_output"] = value;
+                write_json(out, value)?;
+            }
+        }
+        OutputFormat::Text if !final_text.is_empty() => {
+            out.write_original(final_text.as_bytes())?;
+        }
+        OutputFormat::Json => {
+            let mut result = json!({
+                "session":session,"status":ended.status,"text":final_text,"error":ended.error
+            });
+            if let Some(value) = structured_output {
+                result["structured_output"] = value.clone();
             }
             if let CommandResult::Valid(value) = command_result {
                 result["command_result"] = value;
             }
-            write_json(out, &result)
+            write_json(out, &result)?;
         }
-        OutputFormat::Text | OutputFormat::StreamJson => Ok(()),
-    };
-    unless_shown(session, shown.and_then(|()| Ok(out.flush()?)))?;
-    Ok((exit, error))
+        OutputFormat::Text | OutputFormat::StreamJson => {}
+    }
+    out.flush()?;
+    Ok(())
 }
 
 /// What the text and JSON formats keep from the events they have seen.
@@ -534,7 +608,10 @@ mod tests {
         prepare::{ModelConfig, RequestPreamble},
     };
     use verona_model::session::{ProjectBasis, SessionProjectAssigned};
-    use verona_provider::adapter::Credentials;
+    use verona_provider::{
+        adapter::Credentials,
+        error::{ErrorDetail, ProviderError},
+    };
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
     use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
     use verona_tools::registry::ToolRegistry;
@@ -565,26 +642,10 @@ mod tests {
         limit: usize,
     ) -> (Exit, Vec<u8>) {
         let root = tempfile::tempdir().unwrap();
-        let store = Arc::new(ProjectStore::open(root.path(), Arc::new(ModelIndexer)).unwrap());
         let provider = Arc::new(ScriptedProvider::new(script));
-        let project = SessionProjectAssigned {
-            project_id: "test".into(),
-            basis: ProjectBasis::Declared,
-            working_directory: None,
-            source: None,
-        };
-        let setup = LoopSetup {
-            adapter: provider.clone(),
-            credentials: Credentials::None,
-            tools: Arc::new(ToolRegistry::new()),
-            preamble: RequestPreamble::default(),
-            environment: None,
-            config: LoopConfig::new(ModelConfig::new("script"))
-                .with_max_iterations(std::num::NonZeroUsize::new(limit).unwrap()),
-        };
-        let engine = EngineBuilder::new(store, project, setup).build();
+        let engine = scripted_engine(root.path(), &provider, limit);
         let mut bytes = vec![];
-        let exit = drive(
+        let driven = drive(
             &engine,
             Opening::New {
                 controls: vec![],
@@ -601,7 +662,92 @@ mod tests {
         provider.assert_finished();
         drop(engine);
         root.close().unwrap();
-        (exit, bytes)
+        (driven.exit.unwrap(), bytes)
+    }
+
+    fn scripted_engine(
+        root: &std::path::Path,
+        provider: &Arc<ScriptedProvider>,
+        limit: usize,
+    ) -> Engine {
+        let store = Arc::new(ProjectStore::open(root, Arc::new(ModelIndexer)).unwrap());
+        let project = SessionProjectAssigned {
+            project_id: "test".into(),
+            basis: ProjectBasis::Declared,
+            working_directory: None,
+            source: None,
+        };
+        let setup = LoopSetup {
+            adapter: provider.clone(),
+            credentials: Credentials::None,
+            tools: Arc::new(ToolRegistry::new()),
+            preamble: RequestPreamble::default(),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("script"))
+                .with_max_iterations(std::num::NonZeroUsize::new(limit).unwrap()),
+        };
+        EngineBuilder::new(store, project, setup).build()
+    }
+
+    /// An output that fails on the first event, but not before the turn has
+    /// ended. The model answers only once this output has the event.
+    struct LostEvent {
+        waiting_model: Option<std::sync::mpsc::Sender<()>>,
+        session: SessionHandle,
+    }
+
+    impl Write for LostEvent {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            self.waiting_model = None;
+            let _ = futures::executor::block_on(self.session.wait_idle());
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // The output blocks the test's own thread, so the turn needs another one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lost_event_does_not_hide_why_the_turn_failed() {
+        let (waiting_model, model) = std::sync::mpsc::channel::<()>();
+        let model = std::sync::Mutex::new(model);
+        let shown = Matcher::new("a request after the first event", move |_| {
+            model.lock().unwrap().recv().is_err()
+        });
+        let refusal = ProviderError::InvalidRequest(ErrorDetail::new("fixture refusal"));
+        let script = Script::new().turn(Turn::error(refusal).expect(shown));
+        let provider = Arc::new(ScriptedProvider::new(script));
+        let root = tempfile::tempdir().unwrap();
+        let engine = scripted_engine(root.path(), &provider, 1);
+        let start = Command::StartSession {
+            cwd: None,
+            controls: vec![],
+        };
+        let session = engine.open(command(start)).await.unwrap();
+        let id = session.id();
+        let out = LostEvent {
+            waiting_model: Some(waiting_model),
+            session,
+        };
+        let driven = drive(
+            &engine,
+            Opening::Resume(id),
+            RunInput::Message(vec![InputPart::text("scripted input")]),
+            OutputFormat::StreamJson,
+            false,
+            &mut Output::for_test(out, false),
+            &mut Interrupt::never(),
+        )
+        .await
+        .unwrap();
+        provider.assert_finished();
+        let failure = driven.failure.expect("why the turn failed");
+        assert!(failure.contains("fixture refusal"), "{failure}");
+        let error = format!("{:#}", driven.exit.unwrap_err());
+        let lost = format!("saved session {id}, but could not show its output: ");
+        assert!(error.starts_with(&lost), "{error}");
     }
 
     fn mixed_tool_call() -> Script {

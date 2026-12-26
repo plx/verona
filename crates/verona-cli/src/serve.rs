@@ -87,17 +87,30 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
                 result = stop => result,
             }
         };
-        if let Some(server) = host.engine.get() {
-            server
-                .engine
-                .suspend()
-                .await
-                .map_err(|err| anyhow::anyhow!("{}", err.message))?;
-        }
+        let suspended = match host.engine.get() {
+            Some(server) => server.engine.suspend().await,
+            None => Ok(()),
+        };
         // Connection tasks have ended and `suspend` settled the session
         // writers, as `runtime::serve` requires before it stops the runtime.
-        result.context("serving session protocol")
+        stopped(result, suspended)
     })?
+}
+
+/// The result of a server that has stopped. If it failed and a session then
+/// did not stop cleanly either, the error tells both (#1507).
+fn stopped(served: std::io::Result<Exit>, suspended: Result<(), ErrorInfo>) -> Result<Exit> {
+    let served = served.context("serving session protocol");
+    let Err(unsettled) = suspended else {
+        return served;
+    };
+    Err(match served {
+        Ok(_) => anyhow::anyhow!("{}", unsettled.message),
+        Err(failure) => failure.context(format!(
+            "could not stop the sessions ({}) after an earlier failure",
+            unsettled.message
+        )),
+    })
 }
 
 struct Host {
@@ -391,7 +404,8 @@ async fn listen(
 
 #[cfg(test)]
 mod tests {
-    use super::BuildCell;
+    use super::{BuildCell, stopped};
+    use crate::Exit;
     use futures::poll;
     use std::{
         pin::pin,
@@ -401,6 +415,28 @@ mod tests {
         },
     };
     use tokio::sync::watch;
+    use verona_protocol::event::{ErrorInfo, ErrorKind};
+
+    #[test]
+    fn a_server_that_fails_and_cannot_stop_its_sessions_tells_both() {
+        let served = || Err(std::io::Error::other("accept failed"));
+        let unsettled = || Err(ErrorInfo::new(ErrorKind::Storage, "disk full"));
+        for (served, suspended, expected) in [
+            (served(), Ok(()), "serving session protocol: accept failed"),
+            (Ok(Exit::Success), unsettled(), "disk full"),
+            (
+                served(),
+                unsettled(),
+                "could not stop the sessions (disk full) after an earlier failure: \
+                 serving session protocol: accept failed",
+            ),
+        ] {
+            let error = stopped(served, suspended).unwrap_err();
+            assert_eq!(format!("{error:#}"), expected);
+        }
+        let exit = stopped(Ok(Exit::Interrupted), Ok(())).unwrap();
+        assert_eq!(exit, Exit::Interrupted);
+    }
 
     impl<T: Clone + Send + Sync + 'static, E: Clone + Send> BuildCell<T, E> {
         /// For callers that every value and every error suits.

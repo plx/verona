@@ -77,6 +77,11 @@ settings, and what it runs and serves.
   the session. A command that changed nothing this time does not claim it
   ([tests](tests/exit_codes.rs), [runs](tests/run/unread_output.rs), #1489,
   #1498).
+- If a step fails after another step has changed something or has failed, the
+  command tells both. `credentials remove` says that the key is gone if the
+  grant stays. `Driven` (`src/run.rs`) holds why a turn failed beside the error
+  of its output, and `stopped` (`src/serve.rs`) joins the errors of a server
+  and of its sessions (#1507).
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes

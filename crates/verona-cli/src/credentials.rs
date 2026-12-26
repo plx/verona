@@ -5,7 +5,7 @@ use std::{
     io::{self, IsTerminal, Read, Write},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use verona_config::paths::StorageLayout;
 use verona_credentials::{
@@ -126,17 +126,26 @@ pub(crate) fn run(args: &CredentialArgs, out: &mut impl Write) -> Result<()> {
                 writeln!(out, "{name}")?;
             }
         }
-        Action::Remove { name } => {
-            let key = store.remove(name)?;
-            let oauth = OAuthAccount::new(&store, name.clone()).remove()?;
-            if !key && !oauth {
-                bail!("credential was not found");
-            }
-            let shown = writeln!(out, "Removed {name}.");
-            shown_after("removed the credential", "the answer", shown)?;
-        }
+        Action::Remove { name } => remove(&store, name, out)?,
     }
     Ok(())
+}
+
+/// Removes the stored key and the OAuth grant with this name. If only the key
+/// could be removed, the error says that it is gone (#1507).
+fn remove(store: &CredentialStore, name: &CredentialName, out: &mut impl Write) -> Result<()> {
+    let key = store.remove(name)?;
+    let grant = OAuthAccount::new(store, name.clone()).remove();
+    let grant = if key {
+        grant.context("removed the stored key, but could not remove the OAuth grant")?
+    } else {
+        grant?
+    };
+    if !key && !grant {
+        bail!("credential was not found");
+    }
+    let shown = writeln!(out, "Removed {name}.");
+    shown_after("removed the credential", "the answer", shown)
 }
 
 #[cfg(test)]
@@ -168,6 +177,30 @@ mod tests {
             self.ended = true;
             Ok(())
         }
+    }
+
+    #[test]
+    fn remove_says_that_the_key_is_gone_if_the_grant_cannot_be_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = StorageLayout::under_home(home.path());
+        let store = CredentialStore::simulated(&layout);
+        let name: CredentialName = "fixture".parse().unwrap();
+        store.add(&name, &Secret::new("synthetic-key")).unwrap();
+        // A file in the place of the directory of the grants.
+        std::fs::write(layout.data_dir().join("oauth"), "").unwrap();
+
+        let mut out = Vec::new();
+        let error = format!("{:#}", remove(&store, &name, &mut out).unwrap_err());
+        let cause = "cannot access private credential storage: ";
+        let gone = "removed the stored key, but could not remove the OAuth grant: ";
+        assert!(error.starts_with(&format!("{gone}{cause}")), "{error}");
+        assert!(!error.contains("synthetic-key"), "{error}");
+        assert_eq!(store.list().unwrap(), []);
+
+        // This time there was no key to remove, so the error names none.
+        let error = format!("{:#}", remove(&store, &name, &mut out).unwrap_err());
+        assert!(error.starts_with(cause), "{error}");
+        assert_eq!(out, b"");
     }
 
     #[tokio::test]
