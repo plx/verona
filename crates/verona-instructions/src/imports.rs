@@ -503,6 +503,11 @@ fn imports(markdown: &str) -> Vec<PathBuf> {
             preceding = visible.chars().next_back();
         }
         match boundary {
+            // An HTML block and an indented code block take in the end of their
+            // last line, so what follows them is at the start of a line.
+            Boundary::Literal if markdown[span.clone()].ends_with('\n') => {
+                preceding = Some('\n');
+            }
             Boundary::Literal => preceding = Some('`'),
             Boundary::Formatting => {}
             Boundary::BlockQuote => preceding = Some(' '),
@@ -626,6 +631,31 @@ mod tests {
             "> <b> @a.md</b>",
         ] {
             assert_eq!(imports(text), [PathBuf::from("a.md")], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_reference_on_the_line_after_a_block_is_at_the_start_of_a_line() {
+        for block in [
+            "<!-- @no.md -->",
+            "<!--\n@no.md\n@no.md -->",
+            "<div>@no.md</div>\n@no.md\n",
+            "<pre>\n@no.md\n@no.md</pre>",
+            "    @no.md",
+            "\t@no.md\n\n    @no.md",
+        ] {
+            for end in ["\n", "\r\n"] {
+                for (line, expected) in [
+                    ("@a.md", &["a.md"][..]),
+                    ("@a.md @b.md", &["a.md", "b.md"]),
+                    ("*@a.md* @b.md", &["a.md", "b.md"]),
+                    ("x@a.md", &[]),
+                ] {
+                    let text = format!("{block}\n{line}").replace('\n', end);
+                    let expected: Vec<_> = expected.iter().map(PathBuf::from).collect();
+                    assert_eq!(imports(&text), expected, "{text:?}");
+                }
+            }
         }
     }
 
