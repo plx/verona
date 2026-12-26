@@ -671,6 +671,18 @@ const SOURCE: &[Boundary] = &[
         ],
     },
     Boundary {
+        file: "crates/verona-telemetry/src/init/gate/tests.rs",
+        reason: "each test logs through a scoped subscriber with a gate of its own",
+        count: 1,
+        keys: &[
+            "test file / use tracing::dispatcher::with_default",
+            "test fn a_panic_ends_its_line / call with_default 16188476a429e7dac95426a9027d6d791bef8ff63c1c1d5d2c61eba7124237c8",
+            "test fn both_sinks_end_together / call with_default 61488e62d4dc79d3f083a02ebca5b60deeb67eb0aca31e561b5905d794c535b5",
+            "test fn closing_finishes_the_line_in_progress_and_starts_no_other / call with_default a087c0cd3133676d92dfdab50a1f72fd32a0d57824e08d71b9746ac4a39f266b",
+            "test fn closing_finishes_the_line_in_progress_and_starts_no_other / call with_default cc5f53adf4da796e94800f7e9ed62b8962d2b448f4978bf1408371ed1f6a6a54",
+        ],
+    },
+    Boundary {
         file: "crates/verona-telemetry/src/init/json_tests.rs",
         reason: "native stimuli verify structured redaction and the absence of a scoped log bridge",
         count: 1,
@@ -759,6 +771,15 @@ const SOURCE: &[Boundary] = &[
             "test impl Observer::fn on_event / method record 543854bf01c30e21556aea2759bf9644b77b45301d30c29fb1890b78c8b385dc",
             "test impl Observer::fn on_new_span / method record f4d8a737800a3047c841e35b065e87dddce8c9e24473aa616759c99f1f04dc74",
             "test impl Observer::fn on_record / method record a68a57e9fbac471561cab7d45e3bcdff5b90bbcba3acacc8077a9375e8c6ef3a",
+        ],
+    },
+    Boundary {
+        file: "crates/verona-telemetry/tests/finish.rs",
+        reason: "a fresh process checks that a scoped subscriber outlives the global log",
+        count: 1,
+        keys: &[
+            "test file / use tracing::dispatcher::with_default",
+            "test fn finish_ends_only_the_global_log / call with_default d6a25e6e5051ba3462b87245b1d5d9649e5d43d8e1afdd66252a15321321b5df",
         ],
     },
     Boundary {

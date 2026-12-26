@@ -1121,6 +1121,52 @@ async fn a_blocked_disconnect_log_does_not_stall_socket_clients_or_shutdown() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_log_line_that_nobody_reads_does_not_keep_the_server_from_ending() {
+    use tokio::net::unix::pipe::OpenOptions;
+    let fixture = Fixture::new();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("verona.sock");
+    let pipe = dir.path().join("log");
+    serve_resume::mkfifo(&pipe).unwrap();
+    let reader = OpenOptions::new().open_receiver(&pipe).unwrap();
+    let filler = OpenOptions::new().open_sender(&pipe).unwrap();
+    let mut child = fixture
+        .subcommand("http://127.0.0.1:1", "serve")
+        .env(verona_types::LOG_ENV_VAR, "verona::serve=warn")
+        .arg("--socket")
+        .arg(&path)
+        .arg("--log-file")
+        .arg(&pipe)
+        .spawn()
+        .unwrap();
+    disconnect_before_reply(&path).await;
+    let mut log = BufReader::new(reader).lines();
+    timeout(DEADLINE, log.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the server logs to the pipe");
+    // Leave no room for the next line, which then never ends.
+    for chunk in [&[0; 4096][..], &[0]] {
+        while filler.try_write(chunk).is_ok() {}
+    }
+    // Several, so that this line is in progress when the server stops.
+    for _ in 0..4 {
+        disconnect_before_reply(&path).await;
+        socket_client(socket_stream(&path).await).initialize().await;
+    }
+    signal(&child, "-TERM");
+    assert!(
+        timeout(DEADLINE, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn socket_disconnects_use_the_same_sink_before_and_after_engine_start() {
     let fixture = Fixture::new();
     let dir = tempfile::tempdir_in("/tmp").unwrap();

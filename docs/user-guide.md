@@ -1447,6 +1447,19 @@ The same metadata appears in text logs. These events exclude prompts,
 model responses, arguments, results and raw errors. Resuming a session
 logs new work only. Local logs work without a collector.
 
+Each event is one whole line, also the last one of a command that has
+ended. Before `verona` exits, it finishes the line that it is writing and
+starts no other. An event that comes later is left out. A program that
+reads a log should still expect a cut line, because three things can leave
+one:
+
+- The process was killed before it could finish the line, for example with
+  `kill -9` or by a crash. For every command but `verona serve`, that is
+  also what `SIGTERM` does.
+- The destination took more than a second for the last line, such as a pipe
+  that nobody reads. Verona then exits without waiting longer.
+- The disk was full.
+
 Session, attempt, scope, invocation and operation IDs keep their full
 spelling. Anyone with the logs can link these IDs across restarts, match
 them to exported traces and sometimes infer creation times. Treat logs
@@ -1542,6 +1555,11 @@ For strict privacy and a global subscriber in one call, use
 only the global subscriber. Building a scoped dispatcher leaves process
 privacy unchanged. A second privacy installation fails. If subscriber
 setup or the warning fails, the process stays strict.
+
+If threads can still log while your process exits, call
+`verona_telemetry::init::finish` as its last step. It finishes the line in
+progress and ends the log that `init` or `init_strict` set up. The log
+cannot start again. Scoped dispatchers are not affected.
 
 ## Export session traces
 
