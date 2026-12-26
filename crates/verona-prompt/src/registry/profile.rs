@@ -10,7 +10,7 @@ use std::fmt;
 
 use minijinja::machinery::{Instruction, Span, Token, get_compiled_template, tokenize};
 use minijinja::{Environment, ErrorKind, value::Serde};
-use verona_types::{Blake3Digest, ByteSize, FrontMatter, resource::ResourceLabel};
+use verona_types::{Blake3Digest, ByteSize, FrontMatter, escape::Escaped, resource::ResourceLabel};
 
 use crate::template::{
     Limited, OUTPUT_BYTES, RenderProfile, TemplateDigest, TemplateId, TemplateRef, fits_context,
@@ -59,7 +59,7 @@ pub enum ProfilePhase {
 /// A diagnostic with no source text, dynamic names, parameters or output.
 /// Even a nested `MiniJinja` error can carry values, so retain only its kind
 /// and coordinates in the declared source.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub struct ProfileError {
     /// Selected by the host.
     pub profile: RenderProfile,
@@ -81,19 +81,33 @@ pub struct ProfileError {
     pub reason: &'static str,
 }
 
+impl fmt::Debug for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Apply the same disclosure and size limits to either spelling.
+        f.debug_tuple("ProfileError")
+            .field(&format_args!("{self}"))
+            .finish()
+    }
+}
+
 impl fmt::Display for ProfileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} {} failed for {} at {} in {}",
+            "{} {} failed for @{:.48}//{:.96}:{:.48} at {} in {}",
             self.profile.version(),
             match self.phase {
                 ProfilePhase::Registration => "registration",
                 ProfilePhase::Rendering => "rendering",
             },
-            self.label,
+            self.label.package.root.as_str(),
+            self.label.package.path.as_str(),
+            self.label.name.as_str(),
             self.revision,
-            self.template,
+            // Structured fields retain exact identities. A caller can
+            // supply long or multi-line template ids even on a failed
+            // registration, so bound and escape the displayed preview.
+            Escaped::line(format_args!("{:.160}", self.template.as_str())),
         )?;
         if let Some(line) = self.line {
             write!(f, ":{line}")?;

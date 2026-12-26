@@ -203,6 +203,31 @@ fn diagnostics_point_to_the_original_source_without_quoting_values() {
 }
 
 #[test]
+fn diagnostics_bound_long_names_and_escape_untrusted_template_ids() {
+    let label = format!("@workspace//{}:review", "r".repeat(4096));
+    let id = TemplateId::new(format!("detail\n\u{1b}[2J{}TAIL", "é".repeat(2048))).unwrap();
+    let error = ProfileTemplate::register(
+        Command,
+        label.parse().unwrap(),
+        Blake3Digest::of(b"revision"),
+        TemplateSource {
+            id: &id,
+            text: "{{ missing }}",
+        },
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(error.label.to_string(), label);
+    assert_eq!(&*error.template, &id);
+    for text in [format!("{error}"), format!("{error:?}")] {
+        assert!(text.len() < 1024);
+        assert!(!text.contains("TAIL"));
+        assert!(!text.chars().any(char::is_control));
+        assert!(text.contains(r"detail\n\u001B[2J"));
+    }
+}
+
+#[test]
 fn native_operators_cannot_supply_a_lazy_sequence_to_a_filter_or_macro() {
     for (profile, field) in [(Command, "params"), (View, "result")] {
         for text in [
