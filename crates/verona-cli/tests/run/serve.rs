@@ -1358,3 +1358,140 @@ async fn retry_recorded_answer(
             .success()
     );
 }
+
+/// Temporary measurement of what a server sees of a client that leaves at
+/// once. Not for main.
+#[cfg(unix)]
+mod measure {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::io::Write as _;
+    use tokio::io::AsyncReadExt as _;
+    use verona_protocol::wire::LocalListener;
+
+    fn report(line: &str) {
+        writeln!(std::io::stderr(), "measure disconnect: {line}").expect("stderr");
+    }
+
+    /// What the server's side of one connection sees.
+    async fn seen(listener: &LocalListener) -> String {
+        let accepted = timeout(Duration::from_secs(3), listener.accept()).await;
+        let mut stream = match accepted {
+            Err(_) => return "accept: nothing for 3 s".to_owned(),
+            Ok(Err(error)) => {
+                return format!("accept: {:?} {:?}", error.kind(), error.raw_os_error());
+            }
+            Ok(Ok(stream)) => stream,
+        };
+        let mut bytes = vec![0; 4096];
+        let mut got = 0;
+        let read = loop {
+            match timeout(Duration::from_secs(3), stream.read(&mut bytes)).await {
+                Err(_) => break "read: nothing for 3 s".to_owned(),
+                Ok(Err(error)) => break format!("read: {:?}", error.kind()),
+                Ok(Ok(0)) => break "read: end".to_owned(),
+                Ok(Ok(n)) => {
+                    got += n;
+                    if bytes[..n].contains(&b'\n') {
+                        break "read: line".to_owned();
+                    }
+                }
+            }
+        };
+        let write = match stream.write_all(b"{\"reply\":1}\n").await {
+            Ok(()) => "write: ok".to_owned(),
+            Err(error) => format!("write: {:?}", error.kind()),
+        };
+        let some = if got > 0 { "some bytes" } else { "no bytes" };
+        format!("{read}, {some}, {write}")
+    }
+
+    async fn library(before_accept: bool, rounds: usize) {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("verona.sock");
+        let listener = LocalListener::bind(&path).unwrap();
+        let mut counts = BTreeMap::<String, usize>::new();
+        for _ in 0..rounds {
+            let outcome = if before_accept {
+                disconnect_before_reply(&path).await;
+                seen(&listener).await
+            } else {
+                tokio::join!(seen(&listener), disconnect_before_reply(&path)).0
+            };
+            *counts.entry(outcome).or_default() += 1;
+        }
+        report(&format!(
+            "library, client gone before accept: {before_accept}: {counts:?}"
+        ));
+    }
+
+    /// The test that failed, many times, with a look at the server when no
+    /// line comes.
+    async fn program(rounds: usize) {
+        let mut counts = BTreeMap::<String, usize>::new();
+        for round in 0..rounds {
+            let fixture = Fixture::new();
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let path = dir.path().join("verona.sock");
+            let mut child = fixture
+                .subcommand("http://127.0.0.1:1", "serve")
+                .env(verona_types::LOG_ENV_VAR, "verona::serve=warn")
+                .args(["--log-format=json", "--socket"])
+                .arg(&path)
+                .spawn()
+                .unwrap();
+            let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
+            for opened in [false, true] {
+                if opened {
+                    let mut client = socket_client(socket_stream(&path).await);
+                    client.initialize().await;
+                    client
+                        .send(2, "session/start_session", json!({"command_id":"start"}))
+                        .await;
+                    client.reply(2).await;
+                }
+                let start = std::time::Instant::now();
+                disconnect_before_reply(&path).await;
+                let outcome = match timeout(Duration::from_secs(8), log.next_line()).await {
+                    Ok(Ok(Some(line))) if line.contains("client disconnected") => {
+                        let slow = start.elapsed() > Duration::from_secs(1);
+                        format!(
+                            "line, broken pipe: {}, slow: {slow}",
+                            line.contains("broken pipe")
+                        )
+                    }
+                    Ok(other) => format!("other: {other:?}"),
+                    Err(_) => {
+                        let alive = child.try_wait().unwrap().is_none();
+                        let serves = timeout(Duration::from_secs(5), async {
+                            socket_client(socket_stream(&path).await).initialize().await;
+                        })
+                        .await
+                        .is_ok();
+                        disconnect_before_reply(&path).await;
+                        let next = timeout(Duration::from_secs(5), log.next_line())
+                            .await
+                            .is_ok();
+                        report(&format!(
+                            "round {round}, opened {opened}: no line; server runs: {alive}, serves: {serves}, line for the next client: {next}"
+                        ));
+                        "no line for 8 s".to_owned()
+                    }
+                };
+                *counts
+                    .entry(format!("opened {opened}: {outcome}"))
+                    .or_default() += 1;
+            }
+            signal(&child, "-TERM");
+            timeout(DEADLINE, child.wait()).await.unwrap().unwrap();
+        }
+        report(&format!("program: {counts:?}"));
+    }
+
+    #[tokio::test]
+    async fn what_a_server_sees_of_a_client_that_leaves() {
+        library(true, 3_000).await;
+        library(false, 3_000).await;
+        program(250).await;
+    }
+}
