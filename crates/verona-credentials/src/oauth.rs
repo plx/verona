@@ -211,7 +211,7 @@ impl OAuthClient {
     /// next one only if the reason changed or the token endpoint has answered in between.
     ///
     /// The pause between two polls is never shorter than the one that the service asked for, and
-    /// is 5 seconds if the service asked for none or for zero.
+    /// is at least 5 seconds if the service asked for none or for zero.
     ///
     /// # Errors
     /// Reports invalid configuration, a denied or expired grant, transport or storage errors.

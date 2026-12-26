@@ -90,7 +90,9 @@ pub(super) struct Pace {
 
 impl Pace {
     /// `interval` is the pause that the service asks for. One of zero asks for
-    /// no pause, and counts as unstated.
+    /// no pause, and starts with that of an unstated one. `oauth2` still counts
+    /// from zero, and twice zero is no raise, so a failure alone leaves the
+    /// pause as it is.
     pub(super) fn new(interval: Duration) -> Self {
         Self {
             pause: Cell::new(if interval.is_zero() {
