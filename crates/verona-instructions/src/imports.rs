@@ -480,8 +480,11 @@ fn imports(markdown: &str) -> Vec<PathBuf> {
                 if markdown[span.clone()].contains('@') =>
             {
                 let width = if tag == Tag::Strong { 2 } else { 1 };
+                // In a heading that ends in a tab, the parser's span takes in
+                // the whitespace after the closing marker.
+                let end = span.start + markdown[span.clone()].trim_end().len();
                 hidden.push((span.start..span.start + width, Boundary::Formatting));
-                hidden.push((span.end - width..span.end, Boundary::Formatting));
+                hidden.push((end - width..end, Boundary::Formatting));
             }
             _ => {}
         }
@@ -554,6 +557,17 @@ mod tests {
             imports(text),
             ["rules.md", "more_rules.md", "nested.md"].map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn whitespace_after_a_formatted_import_in_a_heading_is_not_its_marker() {
+        for (marker, end) in ["*", "_", "**", "__", "***"]
+            .into_iter()
+            .flat_map(|marker| ["", " ", "\t", " \t ", "\t\t", "\u{b}"].map(|end| (marker, end)))
+        {
+            let text = format!("# {marker}@é.md{marker}{end}\nnext");
+            assert_eq!(imports(&text), [PathBuf::from("é.md")], "{text:?}");
+        }
     }
 
     #[test]
