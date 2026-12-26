@@ -25,10 +25,18 @@ const SOURCE: PreambleSource<'static> = PreambleSource::Builtin("load_skill");
 pub(crate) fn install_skill_tool(
     session: &Session,
     setup: &mut LoopSetup,
+    allowed: bool,
 ) -> Result<Option<Arc<Snapshot>>, LoopError> {
     let Some(reference) = setup.preamble.skill_catalog_ref() else {
         return Ok(None);
     };
+    // Apply the child's limit before adding the skill argument. A recorded
+    // epoch keeps its original listing and schema, even from before #1403.
+    if !allowed && session.epoch().is_none() {
+        let catalog = read_object(session, reference)?;
+        setup.preamble.omit_skills(&catalog);
+        return Ok(None);
+    }
     let recorded = setup
         .preamble
         .base

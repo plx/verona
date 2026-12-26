@@ -332,6 +332,53 @@ async fn a_child_gets_a_way_to_load_tools_only_if_one_on_its_list_is_deferred() 
     assert_eq!(sent("talker"), Preamble::default());
 }
 
+/// A host can use one preamble for all sessions, with its own manuals and
+/// installed skills in the same index. Only the latter depend on the child's
+/// access to the skill loader (#1403).
+#[tokio::test]
+async fn a_child_without_the_skill_tool_keeps_the_hosts_other_manuals() {
+    let f = Fixture::new();
+    let skills = scoped_skills::install(&f, 0);
+    let manual = verona_model::capability::Manual {
+        name: "overview".into(),
+        description: "Host guide.".into(),
+        body: "Read this before making changes.".into(),
+    };
+    let main = ScriptedProvider::new(
+        Script::new()
+            .turn(delegate(&["reader"]))
+            .turn(Turn::new().text("Done.")),
+    );
+    let other = answers(1);
+    let engine = builder_with_roles(&main, &other, |main| {
+        f.builder_with_catalog(main, true, &[manual], Some(&skills))
+    })
+    .with_child_tools([agent("reader", "[scope_enter, scope_finish]")])
+    .build();
+    let parent = engine.open(start()).await.unwrap();
+    ask(&parent, 1).await;
+    let children = replayed(&parent).await.session.children;
+    let id = children.keys().next().expect("reader");
+    if let Some(reader) = engine.active(*id) {
+        reader.wait_idle().await.unwrap();
+    }
+    let listing = |request: &CanonicalRequest| {
+        let blocks = &request.preamble.system;
+        let index = blocks
+            .iter()
+            .find(|block| block.text.starts_with("Available capabilities:"));
+        index.expect("capability index").text.clone()
+    };
+    assert_eq!(
+        listing(&main.canonical_requests()[0]),
+        "Available capabilities:\nguide: Test package\noverview: Host guide."
+    );
+    assert_eq!(
+        listing(&other.canonical_requests()[0]),
+        "Available capabilities:\noverview: Host guide."
+    );
+}
+
 /// A profile's denial of a tool for loading others holds for its child and for
 /// the children of that child. The host then defers nothing, so that each child
 /// starts with every tool on its list (#1328).

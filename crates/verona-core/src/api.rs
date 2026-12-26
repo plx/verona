@@ -753,7 +753,7 @@ pub use engine::{
     NewSession, SessionHandle,
 };
 pub(crate) use engine::{
-    apply_child_profile, blocking, child_permission_ceiling, recorded_child_ceiling,
+    apply_child_profile, blocking, child_permission_ceiling, child_policy, recorded_child_ceiling,
 };
 
 #[cfg(test)]

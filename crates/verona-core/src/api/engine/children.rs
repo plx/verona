@@ -167,7 +167,7 @@ impl<'de> Deserialize<'de> for ProfileName {
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
-struct Policy {
+pub(crate) struct Policy {
     profile: Option<Profile>,
     tools: Option<BTreeSet<String>>,
 }
@@ -450,7 +450,7 @@ fn reserve(
         selection: Some(selection.clone()),
         verona_child_tools: Policy {
             profile: profile.cloned(),
-            tools: intersect_tools(stored_policy(s).map_err(storage)?.tools, tools),
+            tools: intersect_tools(child_policy(s).map_err(storage)?.tools, tools),
         },
         overrides: if selection.inherit_overrides {
             settings.overrides
@@ -546,17 +546,19 @@ pub(crate) fn recorded_child_ceiling(
     Ok(initial_policy(state, store)?.parent_mode)
 }
 
-fn stored_policy(s: &Session) -> Result<Policy, crate::controls::SettingsError> {
+pub(crate) fn child_policy(s: &Session) -> Result<Policy, crate::controls::SettingsError> {
     Ok(initial_policy(s.state(), s.store())?.verona_child_tools)
+}
+
+impl Policy {
+    pub(crate) fn allows(&self, name: &str) -> bool {
+        self.tools.as_ref().is_none_or(|tools| tools.contains(name))
+    }
 }
 
 /// Apply the task's recorded tool ceiling to both declarations and dispatch.
 /// This also restores restrictions when the host reopens an existing child.
-pub(crate) fn apply_child_profile(
-    s: &Session,
-    setup: &mut crate::r#loop::LoopSetup,
-) -> Result<(), crate::controls::SettingsError> {
-    let task = stored_policy(s)?;
+pub(crate) fn apply_child_profile(task: Policy, s: &Session, setup: &mut crate::r#loop::LoopSetup) {
     if let Some(mut tools) = task.tools {
         let registry = Arc::make_mut(&mut setup.tools);
         for name in registry
@@ -607,7 +609,6 @@ pub(crate) fn apply_child_profile(
                 profile.prompt,
             ));
     }
-    Ok(())
 }
 
 /// Freeze the original turn result on its writer before reporting it idle.
