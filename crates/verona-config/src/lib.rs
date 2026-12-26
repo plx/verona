@@ -14,5 +14,6 @@ pub mod load;
 pub mod lock;
 pub mod paths;
 pub mod personal;
+pub mod resources;
 pub mod schema;
 pub mod watch;

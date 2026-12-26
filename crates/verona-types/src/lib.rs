@@ -168,6 +168,8 @@ pub use provider::{
     ProviderRequestId, ReasoningItemId,
 };
 
+pub mod resource;
+
 mod role;
 pub use role::RoleId;
 
