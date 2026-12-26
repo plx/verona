@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+
+[workspace.dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+thiserror = "2.0"
+tui-lipan = { version = "=0.62.0", default-features = false }
+unicode-segmentation = "1.14"
+unicode-width = "0.2.3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_crate_dependencies = "deny"
+
+[package]
+name = "inspector"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tui-lipan.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
