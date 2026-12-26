@@ -24,6 +24,23 @@ fn tool(endpoint: String) -> WebSearch {
 }
 
 #[test]
+fn a_client_that_cannot_be_built_says_why() {
+    let config = HttpConfig {
+        user_agent: "private\nagent".into(),
+        ..HttpConfig::default()
+    };
+    let settings = Settings {
+        hosted: false,
+        searxng_url: Some("https://example.org/private".parse().unwrap()),
+    };
+    let error = WebSearch::build(settings, config).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "Could not configure web search transport: invalid HTTP client configuration: builder error: failed to parse header value"
+    );
+}
+
+#[test]
 fn frozen_search_registration_keeps_the_original_endpoint_array() {
     let hosted = WebSearch::configured(Settings {
         hosted: true,

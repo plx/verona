@@ -294,6 +294,10 @@ fn parse_rules<'a>(
             destination = Some(name);
         }
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the error is the value itself, and the check above found a table"
+    )]
     let effective = match destination {
         None => doc.clone(),
         Some(name) => doc["profiles"][name]

@@ -362,6 +362,7 @@ impl CredentialError {
                 format!("{self}: {}", source.kind())
             }
             Self::Layout(source @ PathsError::NoHomeDir) => format!("{self}: {source}"),
+            Self::OAuth(OAuthError::Transport(source)) => format!("{self}: {source}"),
             Self::OAuth(_) | Self::Layout(_) | Self::Store(_) | Self::EmptyHelper { .. } => {
                 self.to_string()
             }
@@ -748,13 +749,14 @@ fn not_found(provider: &ProviderId, checked: Vec<KeySource>) -> CredentialError 
     }
 }
 
-/// Trims `raw` and wraps it, or returns `None` if it is blank. When trimming
-/// copies the value, the untrimmed original is zeroed before it is dropped.
+/// Trims `raw` and wraps it, or returns `None` if it is blank. `raw` is
+/// zeroed before it is dropped.
+///
+/// The key is always a copy of its exact size. Wrapping `raw` itself would
+/// give up its spare capacity, and an allocator that moves the bytes for that
+/// leaves the old ones unwiped.
 fn non_blank(mut raw: String) -> Option<Secret> {
     let trimmed = raw.trim();
-    if trimmed.len() == raw.len() {
-        return (!raw.is_empty()).then(|| Secret::new(raw));
-    }
     let key = (!trimmed.is_empty()).then(|| Secret::new(trimmed));
     raw.zeroize();
     key
@@ -847,6 +849,7 @@ fn helper_error(provider: &ProviderId, program: &str, error: RunError) -> Creden
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oauth::TransportFailure;
     use std::thread;
     use std::time::Instant;
     use verona_types::InvalidEnvVarName;
@@ -880,6 +883,20 @@ mod tests {
     fn resolved(resolver: &CredentialResolver<Env>, provider: &str) -> (String, KeySource) {
         let r = resolver.resolve(&provider.into()).expect("resolves");
         (r.key.expose_secret().to_owned(), r.source)
+    }
+
+    #[test]
+    fn a_key_never_takes_over_the_buffer_that_it_was_read_into() {
+        for text in ["made-up-key", " made-up-key\n"] {
+            let mut raw = String::with_capacity(256);
+            raw.push_str(text);
+            let address = raw.as_ptr();
+            let key = non_blank(raw).expect("not blank");
+            assert_eq!(key.expose_secret(), "made-up-key");
+            // The copy is made while the buffer still exists, so the two can
+            // only have one address if the key took the buffer over.
+            assert_ne!(key.expose_secret().as_ptr(), address, "{text:?}");
+        }
     }
 
     #[test]
@@ -967,6 +984,11 @@ mod tests {
         }
         let empty = not_found(&provider(), vec![]);
         assert_eq!(empty.without_paths(), empty.to_string());
+        let refused = OAuthError::Transport(TransportFailure::Refused);
+        assert_eq!(
+            CredentialError::OAuth(refused).without_paths(),
+            "the request to the OAuth endpoint failed: connection refused"
+        );
     }
 
     #[test]

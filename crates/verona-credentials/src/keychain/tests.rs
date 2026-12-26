@@ -77,7 +77,7 @@ fn a_headless_session_bus_may_have_a_service_no_service_or_a_locked_collection()
     for (absent, locked, expected) in [
         (true, false, Ok(Backend::PrivateFile)),
         (false, false, Ok(Backend::Keychain)),
-        (false, true, Err(())),
+        (false, true, Err(KeychainFailure::NoAccess)),
     ] {
         let home = TempDir::new().unwrap();
         let native = Arc::new(Memory::default());
@@ -88,7 +88,10 @@ fn a_headless_session_bus_may_have_a_service_no_service_or_a_locked_collection()
         assert_eq!(
             store
                 .add(&n("custom"), &Secret::new("synthetic"))
-                .map_err(|_| ()),
+                .map_err(|error| match error {
+                    StoreError::Keychain(failure) => failure,
+                    other => panic!("{other:?}"),
+                }),
             expected
         );
         if expected.is_err() {

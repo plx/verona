@@ -48,6 +48,10 @@ verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHO
 
 The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant. If the key is removed but the grant cannot be, for example because the keychain is locked, the error says so.
 
+If a sign-in cannot reach the service, the error ends with the reason, such
+as `connection refused`. A device sign-in that you declined or that expired
+says so. The error leaves out the endpoint's URL and the service's answer.
+
 Embedded hosts can also authorize a remote MCP server with its approved OAuth issuer and resource. Verona reuses the resource’s native-keychain grant across connections and invokes the host’s browser presenter when the server requests sign-in. [Connecting a remote MCP server with OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth)
 
 ## Inspecting configuration
@@ -303,18 +307,18 @@ If both spellings of a name are set, the upper-case one counts.
 | `NO_PROXY`, `no_proxy` | A comma-separated list of hosts, domains and IP ranges to reach directly |
 
 A proxy's address starts with `http://` or `https://`, for example
-`http://proxy.example:3128`. It can include a user name and a password. An
+`http://proxy.example:3128`, or with the scheme of a [SOCKS
+proxy](#socks-proxies). It can include a user name and a password. In these,
+write `@` as `%40`, `/` as `%2F`, `?` as `%3F`, `#` as `%23` and `%` as `%25`. An
 address without a scheme gets `http://`. An empty value counts as unset, but an
 empty upper-case variable still hides the lower-case one. On macOS, the proxies
 in the system settings apply to `http` and `https` if the variable is unset.
-SOCKS proxies are not supported. A request that needs one fails with
-`unsupported scheme`.
 
 If one of the first three variables holds something else, such as
-`socks9://proxy.example` or `http://[bad`, Verona does not connect past the
-proxy. Every request from a client that uses these variables fails before
-anything is sent. The error names the variable. It leaves out the value, which
-can hold a password:
+`socks9://proxy.example`, `http://[bad` or a password with a plain `@`, Verona
+does not connect past the proxy. Every request from a client that uses these
+variables fails before anything is sent. The error names the variable. It
+leaves out the value, which can hold a password:
 
 ```text
 verona run: invalid request: cannot read a proxy address in `HTTPS_PROXY`; correct the value or unset the variable
@@ -332,6 +336,28 @@ network access](user-guide.md#allow-a-domain-for-one-shell-command). They
 ignore these variables and keep working. If `REQUEST_METHOD` is set, as it is
 in a CGI script, Verona uses none of these variables.
 [Source](../crates/verona-provider/src/http/proxy.rs)
+
+#### SOCKS proxies
+
+Each of the first three variables can name a SOCKS proxy, for example
+`HTTPS_PROXY=socks5h://proxy.example:1080`. The scheme says who looks up the
+name of the server that Verona connects to:
+
+| Scheme | Who looks up the name | User name and password |
+| --- | --- | --- |
+| `socks5h://` | The proxy | Sent to the proxy |
+| `socks5://` | Verona, on your machine | Sent to the proxy |
+| `socks4a://` | The proxy | Ignored |
+| `socks4://` | Verona, on your machine | Ignored |
+
+Use `socks5h` if your machine cannot look up public names, or if your name
+server must not see them. When Verona looks a name up, it gives the proxy only
+the first address. With `socks4` the request fails if that is an IPv6 address.
+
+Always give the port. Without one, Verona uses port 80, not the usual 1080.
+SOCKS does not encrypt the user name and the password on the way to the proxy.
+A request to an `https` address is still encrypted up to the server.
+[Source](../crates/verona-provider/tests/socks_proxies.rs)
 
 ### Host-only sections
 

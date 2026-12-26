@@ -347,7 +347,10 @@ impl Search {
         }
         self.searched.push((physical, boundary.path().clone()));
         for path in self.files(directory) {
-            // Each path starts with `directory`, so this cannot fail.
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "each path starts with the directory that was searched, so this cannot fail"
+            )]
             let relative = path.strip_prefix(directory).map_err(|_| Cause::Outside)?;
             let relative = (self.kind != Kind::ClaudeAgent).then(|| relative.to_owned());
             let result = locate(&path, &boundary).and_then(|file| {
