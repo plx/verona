@@ -6,9 +6,10 @@ to `verona-tools-fs`.
 - Every change to a file passes `FileStateTracker::check_write` and then
   records the write. Replacing a whole file needs a `ReadRange::Full` record,
   an exact edit needs any record, and a `DocumentView` (PDF pages, notebook
-  cells) never counts as a full read. Records are keyed by the path
-  `Environment::resolve` returns. `apply_patch` shares the tracker, so a change
-  to these rules changes `verona-tools-patch` too. ([GLOSSARY.md](GLOSSARY.md))
+  cells) never counts as a full read. Records are keyed by the
+  `ResolvedPath` that `Environment::resolve` returns. `apply_patch` shares the
+  tracker, so a change to these rules changes `verona-tools-patch` too.
+  ([GLOSSARY.md](GLOSSARY.md))
 - File access goes through the call's `Environment` (`resolve`, `metadata`,
   `read`, `write_atomic`), never `std::fs` on a path the model gave. Only glob,
   list and grep walk host files, after `Environment::has_host_files` and after

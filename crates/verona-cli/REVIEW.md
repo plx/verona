@@ -120,7 +120,9 @@ settings, and what it runs and serves.
   starts a server or prints its values. A declaration that stops a session
   fails its check, and so does Claude's state file. One that only a checkout
   without approval supplies is a warning (`unapproved`, `src/doctor.rs`), also
-  if it is invalid, because no session reads it (#1472).
+  if it is invalid, because no session reads it (#1472). If the approval would
+  make a server of the user invalid, a second check of the same name has that
+  warning, and the first one still says what the server is now (#1517).
   `agents::check` (`src/doctor/agents.rs`) finds agent files with the
   function that startup uses, `profiles::discover`
   (`src/run/profiles.rs`), so each file in a startup warning has a check.

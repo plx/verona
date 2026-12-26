@@ -165,7 +165,7 @@ One report covers all sections. A check stops at the first invalid value that it
 
 `verona config validate` stops at the first invalid setting. It gives the reason, which can quote the value. It also checks `checkpoints.ignore_files` and the parts of `[decision]` that a session does not need when it starts. Doctor does not report those.
 
-The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. So is an [entry under `mcp.servers`](configuration.md#mcp-servers) that has only flags or filters and belongs to no server. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning, also if its declaration is invalid, because no session uses it yet. The same holds for a `.mcp.json` that Verona cannot read. A `~/.claude.json` that stops a session fails the check `servers.claude`. Session startup connects enabled servers.
+The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. So is an [entry under `mcp.servers`](configuration.md#mcp-servers) that has only flags or filters and belongs to no server. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning, also if its declaration is invalid, because no session uses it yet. So does a checkout that would make one of your own servers invalid once you approve it. The same holds for a `.mcp.json` that Verona cannot read. A `~/.claude.json` that stops a session fails the check `servers.claude`. Session startup connects enabled servers.
 
 ## Run a prompt
 
@@ -879,8 +879,11 @@ does not matter for `.veronaignore`, `glob`, `list` and `grep` also ignore the
 case of the patterns in `.gitignore` and `.ignore`.
 
 A path that goes through more than 40 links, such as a loop of links, is
-refused because it cannot be checked. The check happens before the tool opens
-the file, so it does not see a link that changes in the meantime.
+refused because it cannot be checked. If a name up to that point is excluded,
+Verona refuses the path as it refuses any other excluded one, and the error does
+not mention the links. This also holds for a call that Verona refuses before it
+asks for approval. The check happens before the tool opens the file, so it does
+not see a link that changes in the meantime.
 
 Verona refuses a call that names an excluded path before it asks for approval,
 so nobody has to answer a question that changes nothing. The file tools and
