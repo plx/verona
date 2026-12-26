@@ -11,8 +11,10 @@ to `verona-process`.
   `wait` and `try_wait` kill what is left of the tree before they reap the main
   process, and after that no method of it signals the group. `run` kills what
   is left of the group once the main process exits or the timeout passes, then
-  reads output for at most `DRAIN_GRACE`. A change keeps `tests/run.rs` and
-  `tests/tree.rs` passing and adds a test that fails without it.
+  reads output for at most `DRAIN_GRACE`. If the system has already reaped the
+  main process, `run` and `stop_runs` signal nothing (#1544). A change keeps
+  `tests/run.rs` and `tests/tree.rs` passing and adds a test that fails
+  without it.
 - Code that sends `SIGKILL` to a group sends `SIGSTOP` first, through
   `kill_group` or `begin_kill` (`crates/verona-process/src/tree.rs`). On macOS
   that also kills the leader before the rest, but only in launchd's session: in
@@ -32,8 +34,8 @@ to `verona-process`.
   signalled (`crates/verona-process/src/running.rs`).
 - A host that can exit while a thread is in `run` calls `stop_runs` first.
 - The crate does not change what its host does with `SIGCHLD` to make a wait
-  succeed. The crate documentation says what a host does if its launcher can
-  ignore the signal (#1540).
+  succeed. The crate documentation says when a status is lost on Linux and on
+  macOS, and what a host does about it (#1540).
 - `Leader::Group` and `run` set the process group with
   `CommandExt::process_group`, so the standard library keeps `posix_spawn`.
   A new `pre_exec` hook, or a setting that makes the standard library `fork`,

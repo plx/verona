@@ -1,5 +1,6 @@
-//! A launcher that ignores `SIGCHLD` passes that on to Verona, and the system
-//! then drops the exit status of every command that Verona starts (#1540).
+//! A launcher that ignores `SIGCHLD` passes that on to Verona, which must not
+//! pass it on to its commands (#1540). While Verona ignores the signal, Linux
+//! also drops the exit status of each command that ends. macOS keeps it.
 
 use super::*;
 
