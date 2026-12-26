@@ -11,8 +11,10 @@ to `verona-process`.
   `wait` and `try_wait` kill what is left of the tree before they reap the main
   process, and after that no method of it signals the group. `run` kills what
   is left of the group once the main process exits or the timeout passes, then
-  reads output for at most `DRAIN_GRACE`. A change keeps `tests/run.rs` and
-  `tests/tree.rs` passing and adds a test that fails without it.
+  reads output for at most `DRAIN_GRACE`. If the system has already reaped the
+  main process, `run` and `stop_runs` signal nothing (#1544). A change keeps
+  `tests/run.rs` and `tests/tree.rs` passing and adds a test that fails
+  without it.
 - Code that sends `SIGKILL` to a group sends `SIGSTOP` first, through
   `kill_group` or `begin_kill` (`crates/verona-process/src/tree.rs`). On macOS
   that also kills the leader before the rest, but only in launchd's session: in

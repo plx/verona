@@ -14,7 +14,7 @@ use std::time::Duration;
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
 #[cfg(unix)]
-use crate::tree::{finish_kill, kill_group};
+use crate::tree::{finish_kill, has_exited, kill_group};
 
 /// The commands of this process.
 pub(crate) static RUNS: Runs = Runs::new();
@@ -36,8 +36,10 @@ const START_GRACE: Duration = Duration::from_secs(2);
 /// main process and what it had written. Every later `run` returns
 /// [`RunError::Spawn`](crate::RunError::Spawn) without starting its command,
 /// so a caller that tries several commands in turn does not start the next
-/// one. A command whose `run` has already killed its tree is not signalled. A
-/// command that is being started during this call is killed as well: this
+/// one. A command whose `run` has already killed its tree is not signalled, and
+/// neither is one whose main process the system has already reaped, as it can in
+/// [a host that ignores `SIGCHLD`](crate#a-host-whose-launcher-ignores-sigchld).
+/// A command that is being started during this call is killed as well: this
 /// waits up to 2 seconds for it to start. On macOS this returns once the
 /// killed processes are gone, or after about a second for each command with a
 /// process that cannot be killed.
@@ -181,7 +183,12 @@ impl Tree {
     }
 
     fn kill(self) {
-        kill_group(self.0);
+        // Otherwise the ID can belong to another group by now. `run` drops the
+        // record before it reaps the main process, but in a host that ignores
+        // `SIGCHLD` the system reaps it, maybe before `run` has noticed.
+        if has_exited(self.0, false).is_ok() {
+            kill_group(self.0);
+        }
     }
 
     /// Wait for the end of [`kill`](Self::kill), up to about a second.
@@ -233,6 +240,7 @@ impl Runs {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
+    use std::io::{Read, Write};
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
     use std::sync::mpsc;
@@ -331,6 +339,41 @@ mod tests {
             let (mut child, _running) = start.join().expect("join").expect("start");
             assert_eq!(child.wait().expect("wait").signal(), Some(SIGKILL));
         });
+    }
+
+    /// The system can reap the main process of a recorded command, in a host
+    /// that ignores `SIGCHLD`. Here the test reaps it.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts a command as verona_process::run does"
+    )]
+    fn stopping_does_not_signal_a_group_whose_main_process_has_been_reaped() {
+        let (input, mut to_background) = io::pipe().expect("pipe");
+        let (mut from_background, output) = io::pipe().expect("pipe");
+        let mut command = Command::new("/bin/sh");
+        // The background process keeps the group, and so its ID, in use.
+        command
+            .args(["-c", "exec 3<&0; cat <&3 & exit 3"])
+            .stdin(input)
+            .stdout(output);
+        let mut command = CommandWrap::from(command);
+        command.wrap(ProcessGroup::leader());
+        let runs = Runs::new();
+        let (mut child, _running) = runs.start(&mut command).expect("start");
+        // Closes the test's copies of the background process's pipe ends.
+        drop(command);
+        assert_eq!(child.wait().expect("reap").code(), Some(3));
+
+        runs.stop(Duration::ZERO);
+
+        to_background
+            .write_all(b"alive")
+            .expect("the background process still reads");
+        drop(to_background);
+        let mut answer = String::new();
+        from_background.read_to_string(&mut answer).expect("read");
+        assert_eq!(answer, "alive");
     }
 
     #[test]
