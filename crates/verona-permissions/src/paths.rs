@@ -662,8 +662,8 @@ impl PathPolicy {
             return None;
         }
         let without = Followed {
-            // For a caller that only words a refusal, a file that is gone by
-            // now is as good as none.
+            // absent-ok: for a caller that only words a refusal, a file that is
+            // gone by now is as good as none.
             canonical: std::fs::canonicalize(&walked.existing).ok()?.join(&below),
             exists: false,
             hops: walked.hops,
@@ -929,7 +929,7 @@ fn check_spelling(path: &Path) -> Result<(), PathViolation> {
                 source,
             })
         }
-        // The walk has reported any other error, or the tool will.
+        // absent-ok: the walk has reported any other error, or the tool will.
         Ok(_) | Err(_) => Ok(()),
     }
 }
