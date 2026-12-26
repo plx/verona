@@ -34,6 +34,9 @@ to `verona-mcp`.
   before `rmcp` logs or returns it. It also drops the body of an HTTP failure
   and the `WWW-Authenticate` header, which often repeat the path. After an
   update of `rmcp` or `reqwest`, check their new error variants there. The
+  reason why Verona has no OAuth token goes into an `Auth` error (`refused`,
+  `src/authorization.rs`), because `Client` takes an owned
+  `UnexpectedServerResponse` for the body of a response (#791). The
   message of a JSON-RPC error is the server's own text and stays.
   `ServersError` (`src/config.rs`) holds it as `Escaped`, because a command
   prints that error (#1404).

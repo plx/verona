@@ -121,6 +121,10 @@ impl Proposal<'_> {
             .revision
             .or(state.session.created_by)
             .ok_or(NoContext)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "applied events always derive a stack, so the only error is that no epoch has started"
+        )]
         let stack = state.context.stack().map_err(|_| NoContext)?;
         let (scope, attempt_id) = match stack.top() {
             Some(top) => {

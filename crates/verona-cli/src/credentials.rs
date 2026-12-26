@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    fmt,
     io::{self, IsTerminal, Read, Write},
 };
 
@@ -69,30 +70,40 @@ impl LoginArgs {
             client = client.with_scope(scope);
         }
         let account = OAuthAccount::new(store, self.name.clone());
-        if let Some(endpoint) = &self.authorization_url {
-            client.sign_in_browser(&account, endpoint.clone(), |url| {
-                writeln!(
-                    out,
-                    "Open this URL in your browser to authorize Verona.\n{url}"
-                )
+        // `Presentation` has no cause, so keep it here.
+        let mut unshown = None;
+        let mut show = |instructions: fmt::Arguments<'_>| {
+            writeln!(out, "{instructions}")
                 .and_then(|()| out.flush())
-                .map_err(|_| OAuthError::Presentation)
-            })?;
+                .map_err(|error| {
+                    unshown = Some(error);
+                    OAuthError::Presentation
+                })
+        };
+        let signed_in = if let Some(endpoint) = &self.authorization_url {
+            client.sign_in_browser(&account, endpoint.clone(), |url| {
+                show(format_args!(
+                    "Open this URL in your browser to authorize Verona.\n{url}"
+                ))
+            })
         } else if let Some(endpoint) = &self.device_url {
             client.sign_in_device(
                 &account,
                 endpoint.clone(),
                 |url, code| {
-                    writeln!(
-                        out,
+                    show(format_args!(
                         "Open {url} in your browser and enter {}.",
                         code.escape_default()
-                    )
-                    .and_then(|()| out.flush())
-                    .map_err(|_| OAuthError::Presentation)
+                    ))
                 },
                 show_waiting,
-            )?;
+            )
+        } else {
+            Ok(())
+        };
+        match (signed_in, unshown) {
+            (Err(error), Some(cause)) => return Err(anyhow::Error::new(cause).context(error)),
+            (signed_in, _) => signed_in?,
         }
         let shown = writeln!(out, "Authorized {}.", self.name);
         shown_after("saved the authorization", "the answer", shown)
@@ -219,21 +230,8 @@ mod tests {
         assert_eq!(out, b"");
     }
 
-    #[tokio::test]
-    async fn login_says_that_it_saved_an_authorization_that_it_cannot_show() {
-        let server = MockServer::start().await;
-        let device = json!({
-            "device_code": "synthetic-device", "user_code": "USER-123",
-            "verification_uri": format!("{}/verify", server.uri()), "expires_in": 60,
-        });
-        let token = json!({"access_token": "synthetic-access", "token_type": "bearer"});
-        for (at, body) in [("/device", device), ("/token", token)] {
-            Mock::given(path(at))
-                .respond_with(ResponseTemplate::new(200).set_body_json(body))
-                .expect(1)
-                .mount(&server)
-                .await;
-        }
+    /// `verona credentials login` by device code against `server`.
+    fn device_login(server: &MockServer) -> Box<LoginArgs> {
         let [device_url, token_url] =
             ["device", "token"].map(|at| format!("{}/{at}", server.uri()));
         let command = ["verona", "credentials", "login", "fixture"];
@@ -246,6 +244,58 @@ mod tests {
         else {
             panic!("expected a login");
         };
+        login
+    }
+
+    /// The answer of the device endpoint.
+    fn device(server: &MockServer) -> serde_json::Value {
+        json!({
+            "device_code": "synthetic-device", "user_code": "USER-123",
+            "verification_uri": format!("{}/verify", server.uri()), "expires_in": 60,
+        })
+    }
+
+    #[tokio::test]
+    async fn login_says_why_it_cannot_show_the_instructions() {
+        let server = MockServer::start().await;
+        Mock::given(path("/device"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(device(&server)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let login = device_login(&server);
+        let home = tempfile::tempdir().unwrap();
+        let store = CredentialStore::simulated(&StorageLayout::under_home(home.path()));
+        let (store, error) = tokio::task::spawn_blocking(move || {
+            let mut out = Instructions {
+                ended: true,
+                ..Instructions::default()
+            };
+            let error = login.authorize(&store, &mut out).unwrap_err();
+            (store, error)
+        })
+        .await
+        .unwrap();
+        let cause = io::Error::from(io::ErrorKind::BrokenPipe);
+        assert_eq!(
+            format!("{error:#}"),
+            format!("could not present OAuth authorization instructions: {cause}")
+        );
+        assert_eq!(OAuthAccount::names(&store).unwrap(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn login_says_that_it_saved_an_authorization_that_it_cannot_show() {
+        let server = MockServer::start().await;
+        let token = json!({"access_token": "synthetic-access", "token_type": "bearer"});
+        for (at, body) in [("/device", device(&server)), ("/token", token)] {
+            Mock::given(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let login = device_login(&server);
 
         let home = tempfile::tempdir().unwrap();
         let store = CredentialStore::simulated(&StorageLayout::under_home(home.path()));

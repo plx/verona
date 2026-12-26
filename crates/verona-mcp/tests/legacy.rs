@@ -132,10 +132,11 @@ async fn only_an_approved_directory_is_shared_while_it_remains_accessible() {
         .tempdir_in(dir.path())
         .unwrap();
     assert!(LegacyOptions::default().with_root("relative").is_err());
-    assert!(
-        LegacyOptions::default()
-            .with_root(dir.path().join("missing"))
-            .is_err()
+    let missing = LegacyOptions::default().with_root(dir.path().join("missing"));
+    let cause = std::fs::metadata(dir.path().join("missing")).unwrap_err();
+    assert_eq!(
+        missing.unwrap_err().to_string(),
+        format!("Invalid arguments: MCP root is not an accessible directory: {cause}")
     );
     let options = LegacyOptions::default()
         .with_root(root.path())

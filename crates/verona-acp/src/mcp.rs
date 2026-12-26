@@ -58,8 +58,10 @@ impl McpServers {
             if value.get("type").is_some_and(|kind| kind != "stdio") {
                 return Err(invalid("this agent accepts only stdio MCP servers"));
             }
-            // Serde errors can contain the offending value. Do not send those
-            // diagnostics back over the editor connection.
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "serde's error can quote a value of the declaration, such as a secret in `env`, and the reply goes to the editor"
+            )]
             let decl: Declaration = serde_json::from_value(value)
                 .map_err(|_| invalid("invalid MCP server declaration"))?;
             if validate_namespace(&decl.name).is_err() || servers.contains_key(&decl.name) {
@@ -120,6 +122,10 @@ impl McpServers {
                 cwd: cwd.to_owned(),
                 secrets: secrets.clone(),
             };
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error can hold text of the server, which can repeat a value of `env`, and the reply goes to the editor"
+            )]
             let source =
                 McpSource::with_environment(endpoint, Lifecycle::Auto, timeout, server.env.clone())
                     .await
