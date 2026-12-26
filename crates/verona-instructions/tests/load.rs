@@ -902,6 +902,35 @@ fn external_files_require_host_authorization_after_symlink_resolution() {
 }
 
 #[test]
+fn an_import_on_the_line_after_a_comment_needs_the_same_authorization() {
+    use verona_instructions::imports::InstructionSettings;
+    let tmp = TempRoot::new();
+    let root = tmp.write(
+        "repo/CLAUDE.md",
+        "<!-- @hidden.md -->\n@rules.md\n\n<!-- c -->\n@../other.md\n",
+    );
+    let rules = tmp.write("repo/rules.md", "Rules fixture");
+    tmp.write("repo/hidden.md", "Hidden fixture");
+    let other = tmp.write("other.md", "Outside fixture");
+    let loader = InstructionLoader::new(root.parent().unwrap());
+    let denied = loader.load().unwrap();
+    assert_eq!(paths(&denied), [root.clone(), rules.clone()]);
+    assert_eq!(denied.skipped.len(), 1);
+    assert_eq!(denied.skipped[0].path, tmp.path().join("repo/../other.md"));
+    assert!(denied.skipped[0].reason.contains("host authorization"));
+    let allowed = loader
+        .with_settings(InstructionSettings {
+            external_imports: vec![other.try_into().unwrap()],
+            ..InstructionSettings::default()
+        })
+        .load()
+        .unwrap();
+    assert_eq!(allowed.files.len(), 3);
+    assert!(allowed.text.contains("Outside fixture"));
+    assert_eq!(allowed.skipped, []);
+}
+
+#[test]
 fn home_imports_expand_against_the_host_supplied_home_only() {
     use verona_instructions::{imports::InstructionSettings, layouts::HarnessHomes};
     let tmp = TempRoot::new();
