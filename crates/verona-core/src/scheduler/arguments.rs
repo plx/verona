@@ -284,8 +284,6 @@ impl AgentLoop {
         };
         let envelope = &calls[index].arguments;
         if let Some(text) = envelope.as_str()
-            && (!presented.native.is_empty()
-                || self.setup.preamble.native_names().next().is_some())
             // Recognize a native target even when the rest of its quoted
             // envelope is invalid. A parse failure leaves no target and the
             // ordinary envelope validator below reports the malformed call.
