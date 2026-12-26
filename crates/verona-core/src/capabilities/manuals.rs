@@ -21,6 +21,18 @@ use verona_types::{
 /// Invalid or unavailable reference material.
 #[derive(Debug, thiserror::Error)]
 pub enum ManualBindingError {
+    /// A skill invocation name failed normalization.
+    #[error(transparent)]
+    SkillName(#[from] verona_skills::skill::SkillNameError),
+    /// The requested guidance is outside the current selection.
+    #[error("manual is unavailable in this session")]
+    Unavailable,
+    /// The immutable package selection cannot be restored.
+    #[error(transparent)]
+    Packages(#[from] crate::prepare::packages::FreezeError),
+    /// An invalid selection or journal conflict prevented a load.
+    #[error(transparent)]
+    Session(#[from] crate::session::SessionError),
     /// The caller cannot use this public name.
     #[error(transparent)]
     Binding(#[from] BindingError),

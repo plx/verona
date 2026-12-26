@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use verona_content::block::ToolResultBlock;
 use verona_content::item::Item;
 use verona_model::cut::protocol_group;
-use verona_model::entry::{ContextEntry, EntryBody};
+use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
 use verona_model::id::{EntryId, EpochId, ProtocolGroupId};
 use verona_model::refs::SourceRef;
 use verona_provider::request::{Provenance, RequestItem};
@@ -73,6 +73,7 @@ pub(crate) fn materialize(
         }
         segments.push(segment);
     }
+    show_manuals_once(sequence, &mut segments);
     if !segments.iter().any(|s| s.trace) {
         return Ok(segments.into_iter().map(|s| s.items).collect());
     }
@@ -100,6 +101,42 @@ pub(crate) fn materialize(
         *count += 1;
     }
     Ok(segments.into_iter().map(|s| s.items).collect())
+}
+
+/// A command opening records even the guidance it inherits, for rebuilds
+/// (#1320). Keep the inherited placement when the body actually materialized.
+/// An explicit retry after an omission uses the fresh placement instead
+/// (#1586). A retained trace is neither an activation nor a removal.
+fn show_manuals_once(sequence: &[&ContextEntry], segments: &mut [Segment]) {
+    let mut shown = HashMap::new();
+    let mut opening = None;
+    for (index, entry) in sequence.iter().enumerate() {
+        if entry.body.is_scope_marker() {
+            opening = Some(entry.base.defined_by);
+        }
+        let EntryBody::Capability {
+            action,
+            capability_ref,
+        } = entry.body
+        else {
+            continue;
+        };
+        if action == CapabilityAction::Remove {
+            shown.remove(&capability_ref);
+            continue;
+        }
+        let [item] = segments[index].items.as_slice() else {
+            continue;
+        };
+        if item.request.tool_load.is_some() {
+            continue;
+        }
+        if opening == Some(entry.base.defined_by) && shown.contains_key(&capability_ref) {
+            segments[index].items.clear();
+        } else if let Some(earlier) = shown.insert(capability_ref, index) {
+            segments[earlier].items.clear();
+        }
+    }
 }
 
 fn call_ids(items: &[MaterializedItem]) -> Vec<ToolCallId> {

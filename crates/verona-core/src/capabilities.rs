@@ -1,6 +1,9 @@
 //! Snapshot capability manuals and materialize scoped loads as content (spec 11.1–11.2, #217).
 
+mod coverage;
 mod manuals;
+pub use coverage::command_manuals;
+pub(crate) use coverage::visible_manuals;
 pub use manuals::{ManualBindingError, store_fragments};
 
 use crate::{
@@ -190,17 +193,29 @@ impl Session {
         actor: ActorRef,
     ) -> Result<EntryId, CapabilityRecordError> {
         read_manual(self.store(), reference)?;
+        let entry = self.next_id();
+        self.commit_capabilities(
+            vec![capability::entry(entry, reference, action, retention)],
+            actor,
+        )?;
+        Ok(entry)
+    }
+
+    fn commit_capabilities(
+        &mut self,
+        added: Vec<transition::NewEntry>,
+        actor: ActorRef,
+    ) -> Result<(), SessionError> {
         if self.epoch().is_none() {
-            return Err(SessionError::NoEpoch.into());
+            return Err(SessionError::NoEpoch);
         }
         let event = self.next_id();
-        let entry = self.next_id();
         let change = transition::load_capability(
             self.state(),
             Append {
                 expected_head: self.state().head_revision_id,
                 revision_id: self.next_id(),
-                added: vec![capability::entry(entry, reference, action, retention)],
+                added,
                 defined_by: self.event_ref(event),
             },
         )
@@ -210,7 +225,7 @@ impl Session {
             actor,
             Payload::ContextTransitionCommitted(Box::new(change)),
         )])?;
-        Ok(entry)
+        Ok(())
     }
 }
 
