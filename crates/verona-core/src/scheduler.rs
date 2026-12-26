@@ -70,7 +70,7 @@ use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{EnvironmentHandle, ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
-use verona_tools::registry::ToolRegistry;
+use verona_tools::registry::{RegisteredTool, ToolRegistry};
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_fs::visibility::PathVisibility;
 use verona_types::{BuiltinTool, McpDescriptionId, PermissionMode, ToolCallId};
@@ -213,13 +213,14 @@ struct WalkPolicy {
     info: ToolInfo,
     args: Value,
     decision: Decision,
+    also_read: bool,
 }
 
 /// Whether `tool` gets the read filter, because its answer can name files that
 /// the call did not.
-fn takes_read_filter(tool: &str) -> bool {
+fn takes_read_filter(tool: Option<&RegisteredTool>) -> bool {
     matches!(
-        BuiltinTool::from_name(tool),
+        tool.and_then(|t| BuiltinTool::from_name(t.name())),
         Some(
             BuiltinTool::Read
                 | BuiltinTool::ViewImage
@@ -228,6 +229,29 @@ fn takes_read_filter(tool: &str) -> bool {
                 | BuiltinTool::Grep
                 | BuiltinTool::Lsp
         )
+    )
+}
+
+/// A patch has separate, authorized targets for each touched path.
+fn single_file_diagnostics(tool: Option<&RegisteredTool>) -> bool {
+    tool.is_some_and(|t| {
+        t.origin() == &verona_tools::registry::ToolOrigin::Builtin
+            && matches!(
+                BuiltinTool::from_name(t.name()),
+                Some(
+                    BuiltinTool::Write
+                        | BuiltinTool::Edit
+                        | BuiltinTool::MultiEdit
+                        | BuiltinTool::LspDiagnostics
+                )
+            )
+    })
+}
+
+fn also_read(tool: Option<&RegisteredTool>) -> bool {
+    matches!(
+        tool.and_then(|t| BuiltinTool::from_name(t.name())),
+        Some(BuiltinTool::ViewImage | BuiltinTool::Lsp)
     )
 }
 
@@ -293,8 +317,7 @@ impl ReadPathFilter for WalkPolicy {
                     || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
             };
             // The read rules hold for `view_image` too, as in `call_decision`.
-            permitted(&self.info)
-                && (self.info.name != BuiltinTool::ViewImage.name() || permitted(&read))
+            permitted(&self.info) && (!self.also_read || permitted(&read))
         })
     }
 }
@@ -730,7 +753,8 @@ impl AgentLoop {
             self.observe_local_file(op.call, &result);
             self.note_reached(op, &result);
         }
-        let edited = matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
+        let edited = matches!(end, End::Known)
+            && crate::checks::changed_file(&self.setup.tools, op.call, &result);
         let source = self.session.archive.as_ref().and_then(|archive| {
             archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
         });
@@ -1240,9 +1264,10 @@ impl AgentLoop {
             context = context.with_environment(handle);
         }
         if let Some(paths) = paths
-            && takes_read_filter(&call.name)
+            && takes_read_filter(self.setup.tools.get(&call.name))
         {
             context = WalkPolicy {
+                also_read: also_read(self.setup.tools.get(&call.name)),
                 paths: Arc::clone(paths),
                 matcher: Arc::clone(matcher),
                 info,
@@ -1567,20 +1592,7 @@ impl AgentLoop {
                 }));
             }
             targets
-        } else if matches!(
-            BuiltinTool::from_name(&call.name),
-            Some(
-                BuiltinTool::Write
-                    | BuiltinTool::Edit
-                    | BuiltinTool::MultiEdit
-                    | BuiltinTool::LspDiagnostics
-            )
-        ) && self
-            .setup
-            .tools
-            .get(&call.name)
-            .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
-        {
+        } else if single_file_diagnostics(self.setup.tools.get(&call.name)) {
             self.diagnostic_path(&call.arguments, env, paths, matcher, mode)
                 .await
                 .into_iter()
@@ -2086,7 +2098,7 @@ async fn observed_execute(
     }
     let (result, end) = execute(tools, op, timeout).await;
     let mut reports = Vec::new();
-    if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
+    if matches!(end, End::Known) && crate::checks::changed_file(tools, op.call, &result) {
         for (target, baseline) in baselines {
             let action = patch::last_action(&result, &target.named);
             if op.call.name == BuiltinTool::ApplyPatch.name() && action.is_none() {
@@ -2266,6 +2278,7 @@ fn with_path(args: &Value, field: &str, path: &Path) -> Value {
 // Aliases that reveal the same file bytes honor both the named tool rule
 // and the underlying read rule, at every hop of the path's resolution.
 fn call_decision(
+    tool: Option<&RegisteredTool>,
     matcher: &Matcher,
     info: &ToolInfo,
     call: &ToolCallBlock,
@@ -2287,10 +2300,7 @@ fn call_decision(
             matcher.decide(&load, &serde_json::json!({"name":skill}), mode),
         );
     }
-    if !matches!(
-        BuiltinTool::from_name(&call.name),
-        Some(BuiltinTool::ViewImage | BuiltinTool::Lsp)
-    ) {
+    if !also_read(tool) {
         return named;
     }
     stricter(

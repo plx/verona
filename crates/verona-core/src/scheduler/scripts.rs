@@ -303,7 +303,7 @@ impl AgentLoop {
         if matches!(end, End::Known) {
             self.observe_local_file(op.call, &result);
             self.note_reached(op, &result);
-            effects.edited |= crate::checks::changed_file(op.call, &result);
+            effects.edited |= crate::checks::changed_file(&self.setup.tools, op.call, &result);
         }
         // A data-heavy script gets the whole redacted result, even when
         // the journal uses a spill handle. No provider tool result is due.

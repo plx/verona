@@ -4,9 +4,26 @@ use super::reads::UnaskedReads;
 use super::{AgentLoop, LoopError, Path, ScheduleError, SharedEnvironment, ToolCallBlock};
 use verona_permissions::provenance::Observations;
 use verona_prompt::notices::Notice;
-use verona_tools::registry::ToolOrigin;
+use verona_tools::registry::{RegisteredTool, ToolOrigin};
 use verona_tools_fs::watch::FileWatch;
 use verona_types::BuiltinTool;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) enum Watch {
+    Read,
+    Write,
+    Patch,
+}
+
+pub(super) fn watch(tool: Option<&RegisteredTool>) -> Option<Watch> {
+    let tool = tool.filter(|t| t.origin() == &ToolOrigin::Builtin)?;
+    match BuiltinTool::from_name(tool.name())? {
+        BuiltinTool::Read | BuiltinTool::ViewImage => Some(Watch::Read),
+        BuiltinTool::Write | BuiltinTool::Edit | BuiltinTool::MultiEdit => Some(Watch::Write),
+        BuiltinTool::ApplyPatch => Some(Watch::Patch),
+        _ => None,
+    }
+}
 
 impl AgentLoop {
     pub(super) fn observe_local_file(
@@ -17,14 +34,9 @@ impl AgentLoop {
         let Some(tracker) = self.scheduler.file_tracker.as_ref() else {
             return;
         };
-        if self
-            .setup
-            .tools
-            .get(&call.name)
-            .is_none_or(|t| t.origin() != &ToolOrigin::Builtin)
-        {
+        let Some(action) = watch(self.setup.tools.get(&call.name)) else {
             return;
-        }
+        };
         let Some(env) = self
             .setup
             .environment
@@ -34,7 +46,7 @@ impl AgentLoop {
         else {
             return;
         };
-        if call.name == BuiltinTool::ApplyPatch.name() {
+        if action == Watch::Patch {
             if let Some(watch) = self.file_watch.as_mut()
                 && let Some(files) = result
                     .structured
@@ -59,15 +71,10 @@ impl AgentLoop {
         if result.is_error {
             return;
         }
-        let read = match BuiltinTool::from_name(&call.name) {
-            Some(BuiltinTool::Read | BuiltinTool::ViewImage) => true,
-            Some(BuiltinTool::Write | BuiltinTool::Edit | BuiltinTool::MultiEdit)
-                if self.file_watch.is_some() =>
-            {
-                false
-            }
-            _ => return,
-        };
+        let read = action == Watch::Read;
+        if !read && self.file_watch.is_none() {
+            return;
+        }
         let Some(path) = call.arguments["path"]
             .as_str()
             .and_then(|p| env.resolve(Path::new(p)).ok())

@@ -42,6 +42,21 @@ fn scripted(dir: &Path, script: Script) -> EngineBuilder {
     EngineBuilder::new(store(dir), project, setup(script))
 }
 
+impl Engine {
+    /// Include the tools installed at session start in scheduler tests (#766).
+    pub(crate) fn test_registry(
+        dir: &Path,
+        session: Session,
+        setup: LoopSetup,
+    ) -> Arc<ToolRegistry> {
+        let mut host = builder(dir);
+        host.setup = setup;
+        let engine = host.with_child_tools([]).with_archive_tools().build();
+        let agent = engine.start(session, None, None).unwrap();
+        Arc::clone(&agent.setup.tools)
+    }
+}
+
 fn setup(script: Script) -> LoopSetup {
     LoopSetup {
         adapter: Arc::new(ScriptedProvider::new(script)),

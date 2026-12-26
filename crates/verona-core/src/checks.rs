@@ -42,7 +42,11 @@ pub(crate) const CHECK_FAILED: &str = "check_failed";
 /// its check passes. Like [`CHECK_FAILED`], it is a [`TriggerKind::Other`].
 pub(crate) const CHECK_PASSED: &str = "check_passed";
 
-pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
+pub(crate) fn changed_file(
+    _tools: &verona_tools::registry::ToolRegistry,
+    call: &ToolCallBlock,
+    result: &ToolResult,
+) -> bool {
     if call.name == BuiltinTool::ApplyPatch.name()
         && let Some(files) = result
             .structured

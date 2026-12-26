@@ -4,6 +4,7 @@ mod arguments;
 mod assessments;
 mod diagnostics;
 mod edit_tools;
+mod file_facts;
 mod handoff;
 mod hidden;
 mod instructions;
