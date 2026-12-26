@@ -430,6 +430,36 @@ async fn a_visible_loop_keeps_the_words_of_the_policy() {
     }
 }
 
+/// A path that the policy refuses before a visible loop keeps its own words,
+/// as in a patch without the loop.
+#[tokio::test]
+async fn a_visible_loop_does_not_change_the_words_for_another_path() {
+    let ws = Workspace::new();
+    symlink("loop", ws.root.join("loop")).unwrap();
+    symlink(&ws.outside, ws.root.join("out")).unwrap();
+    for path in ["out/new.txt", "plain.txt/x"] {
+        let patch = format!(
+            "*** Begin Patch\n*** Add File: {path}\n+a\n*** Add File: loop\n+x\n*** End Patch"
+        );
+        let with_loop = ws.refusal_of("apply_patch", json!({"patch": patch})).await;
+        assert_eq!(with_loop, ws.refusal("apply_patch", path).await, "{path}");
+    }
+}
+
+/// A loop that an unreadable ignore file might hide reads as nothing there.
+#[tokio::test]
+async fn a_loop_beside_an_unreadable_ignore_file_reads_as_nothing_there() {
+    let ws = Workspace::new();
+    std::fs::write(ws.root.join("docs/.veronaignore"), b"\xff\n").unwrap();
+    put(&ws, &ws.root.join("docs/x"), "link to itself");
+    for tool in ["read", "write", "apply_patch"] {
+        let text = ws.message(tool, "docs/x").await;
+        assert!(text.contains("`docs/x` cannot be checked"), "{text}");
+        let nothing = ws.message(tool, "docs/y").await;
+        assert_eq!(text, nothing.replace("docs/y", "docs/x"));
+    }
+}
+
 /// The model reads that a looped path is hidden, and the record keeps the loop.
 #[tokio::test]
 async fn a_hidden_loop_is_recorded_as_a_loop() {
