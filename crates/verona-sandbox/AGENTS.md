@@ -9,8 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   retry (`crates/verona-sandbox/src/escalation.rs`), the egress proxy
   (`crates/verona-sandbox/src/proxy.rs`) and the `verona-nono` worker
   (`crates/verona-sandbox/nono/`).
-- Never confines the harness. Only the worker applies a policy, once, and
-  then becomes `/bin/sh`.
+- Never confine the harness. The worker applies one policy and becomes
+  `/bin/sh` or the host-staged packaged executable.
 - Does not decide permission: modes and approval answers come from
   `verona-permissions`, path checks from `PathPolicy::check`
   (`crates/verona-permissions/src/paths.rs`), and launches go through
@@ -26,9 +26,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   its operation only with `answers` (`crates/verona-sandbox/src/lib.rs`).
 - Plan mode gets the read profile and no egress, bypass never widens the
   writable root, and a proxy and a retry grant never combine.
-- Change the worker arguments (`--verona-nono-v2-*`) in `Sandbox::bind`,
+- Give `Sandbox::run_packaged` no workspace, egress or retry grant.
+  Check both the file and working directory before and after confinement.
+- Change the worker arguments (`--verona-nono-v3-*`) in `Sandbox::bind`,
   `approved_retry`, the proxy's `open` and
-  `crates/verona-sandbox/nono/src/platform.rs` together, and bump `v2`.
+  `crates/verona-sandbox/nono/src/platform.rs` together, and bump `v3`.
   Exit code 125 is a setup failure, never a denial (`likely_denial`).
 - Keep `nono` out of the main workspace: it would bring
   `serde_json/preserve_order` into protocol and provider JSON.

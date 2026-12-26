@@ -117,7 +117,7 @@ search still leaves a configured SearXNG endpoint active.
 A successful check does not verify credentials, contact a provider,
 negotiate an MCP connection or start a language server. It checks the
 configuration of hooks and after-edit commands without running them.
-Only session startup probes the configured sandbox worker. Use
+The CLI probes the configured sandbox worker at session startup. Use
 `verona doctor` for credential and local setup diagnostics.
 
 ## Named profiles and live changes
@@ -384,8 +384,8 @@ Other sections can still take individual keys from host settings only, without a
 
 `verona config validate` and `verona doctor` check the host's `[sandbox]`
 settings against the working directory. An enabled sandbox requires an
-absolute `sandbox.worker` path to a file outside the workspace. Only
-session startup runs the worker to check OS support. If that probe fails,
+absolute `sandbox.worker` path to a file outside the workspace. At
+session startup the CLI runs the worker to check OS support. If that probe fails,
 startup stops.
 
 On Unix, when the sandbox is off, validation and startup both read
@@ -1586,6 +1586,33 @@ dependency revisions. Moving the installation preserves that revision.
 Use `FrozenPackages::for_invocation` for a response to an earlier request.
 A missing object causes an error even if a newer package is available.
 The stored registration grants no authority to run it.
+
+### Run one captured helper
+
+An embedding host can bind a [`PackagedTool`](../crates/verona-core/src/scheduler/packaged.rs)
+for one frozen executable on macOS or Linux. Supply the identity of the
+available runtime, an enabled [sandbox](user-guide.md#confine-the-local-shell)
+and a deadline. The host checks the operating system, architecture and
+runtime identity and probes worker protocol v3 before registration.
+Install the matching worker outside the checkout.
+
+The scheduler checks the final arguments and authorizes the call before
+the helper can run. Each call stages the captured bytes outside the workspace
+and starts a process with a fresh empty working directory. The worker
+grants read access to the executable, that directory and the system
+runtime. It grants no workspace, network, credential or write access.
+The worker executes the program directly with its fixed argument vector
+and clears the environment. Only stdin carries the model's arguments.
+
+Each process handles one [JSON exchange](../crates/verona-tools/README.md#one-call-to-a-packaged-helper).
+Up to four helpers of at most 8 MiB each can run at once per host process.
+A full host refuses another launch. The supervisor limits stdout to 1 MiB
+and stderr to 64 KiB. Exceeding either limit, cancellation or timeout
+stops the process tree. A helper may have acted before an interruption or
+invalid response.
+Verona records that uncertainty and never retries automatically. The
+[process tree limits](../crates/verona-process/src/lib.rs) apply, including
+the macOS cleanup caveat tracked by [#1446](https://github.com/plx/verona/issues/1446).
 
 ### Native schema registration
 

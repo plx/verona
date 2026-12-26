@@ -3,6 +3,8 @@
 //! [`run`] starts a command described by a [`CommandSpec`], captures its
 //! output with a byte cap, and returns a [`ProcessOutput`] once the command
 //! and everything it started are gone.
+//! [`run_piped`] uses the same tree owner for a bounded protocol. Any
+//! overflow interrupts the operation instead of returning truncated data.
 //!
 //! # Process tree
 //!
@@ -53,6 +55,9 @@ use verona_process::Leader;
 pub use verona_process::{ChildWrapper, CommandWrap};
 
 use crate::output::{self, CaptureMode, CapturedStreams, OutputLimit};
+
+mod piped;
+pub use piped::{PipeError, PipeLimits, PipeOutput, run_piped};
 
 /// How long capture keeps reading after the process tree has ended. Pipes
 /// normally close at once; this bounds the wait when a process that escaped

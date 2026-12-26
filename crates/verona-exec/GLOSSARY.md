@@ -7,6 +7,13 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
 
 ## Terms
 
+- A **staged helper** uses `StagedHelper` in
+  `crates/verona-exec/src/env/package.rs` to own one private copy of the
+  frozen executable and an empty working directory.
+- For **protocol pipes**, `run_piped` in
+  `crates/verona-exec/src/process/piped.rs` returns a `PipeOutput` only
+  after successful tree cleanup and complete, separate reads within
+  `PipeLimits`. `PipeError::started` distinguishes pre-launch failures.
 - **Backend contract**: the rules every `Environment` implementation meets,
   in the module doc of `crates/verona-exec/src/env.rs`. Tools rely on them.
 - **Environment id and kind**: `EnvironmentId`, a hand-written newtype over

@@ -57,6 +57,10 @@ conversions to the client protocol.
   scheduler never repairs native arguments or accepts a stale binding.
   For native modes compare the package index and exact mode identity even
   if an updated implementation accepts the same arguments.
+- The `PackagedTool` callback binds the host's runtime and a frozen
+  executable. Verify the package revision and final arguments before
+  launch. No worker starts on a denied operation. An interrupted helper
+  can have made changes even when no valid response exists.
 - The scheduler journals each call's permission decision before the tool
   runs, gives only allowed calls `operation.started`, and commits results
   in the model's call order, even when a batch of reads finishes out of

@@ -1,6 +1,6 @@
 # Agent notes: verona-exec
 
-The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
@@ -8,17 +8,14 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-exec/src/env.rs`), `Roots`, the local and mounted
   backends, the process manager (`process::run`, `CommandSpec`), the login
   environment capture and the `shell` tool.
-- Owns spawning child processes; other crates call it. The process tree
-  is `verona-process`'s (`verona_process::wrap`), and crates below this
-  one call `verona_process::run`. MCP stdio and language servers take
-  their commands from `process::long_lived_command`.
+- Own child launches. Spawn with `verona_process::wrap`. Lower crates call
+  `verona_process::run`. MCP stdio and language servers use
+  `process::long_lived_command`.
 - The `FileType` to `FileKind` mapping is this crate's `From` impl.
   Lexical normalization is `verona_types::NormalizedPath`'s, shared with
   `verona-permissions`.
-- Takes the user's environment from its caller: the host passes the
-  user's shell to `LocalEnvironment::with_user_shell`. Copying named parent
-  variables into a cleared child (`crates/verona-exec/src/login.rs`) is
-  allowed.
+- Take the user's shell via `LocalEnvironment::with_user_shell`. Login
+  capture can copy named variables into a cleared child.
 
 ## Rules
 
@@ -29,6 +26,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A command's whole tree dies on exit, timeout, cancellation or drop
   (`verona_process::wrap`); keep `background_jobs_do_not_outlive_the_command`
   and `dropping_the_run_kills_the_tree` passing.
+- Stage packaged bytes with `StagedHelper`. Keep `process::run_piped`
+  streams separate and interrupt on overflow.
 - In shell and process events, keep commands, descriptions and pipe data
   out of logs. Pass typed durations with `_ns` keys and `io::Error` for
   its kind and optional OS code.

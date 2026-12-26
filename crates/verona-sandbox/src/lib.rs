@@ -1,7 +1,8 @@
 //! Host-selected OS confinement for local shell calls (#215).
 //!
 //! Never install a sandbox in the harness. The independently built nono
-//! worker applies an irreversible policy and replaces itself with /bin/sh.
+//! worker applies an irreversible policy and replaces itself with /bin/sh
+//! or a host-staged executable.
 //! Keeping that dependency in its own Cargo workspace also keeps its JSON
 //! ordering feature out of provider requests and the client protocol.
 
@@ -11,6 +12,8 @@
 )]
 
 pub mod escalation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod package;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod proxy;
 
@@ -199,7 +202,7 @@ impl Sandbox {
     ///
     /// Returns an error if the worker cannot run or fails the policy probe.
     pub async fn probe(&self) -> io::Result<()> {
-        let probe = CommandSpec::program(&self.worker, ["--verona-nono-v2-probe"])
+        let probe = CommandSpec::program(&self.worker, ["--verona-nono-v3-probe"])
             .env_clear()
             .cwd("/")
             .limit(OutputLimit::new(512))
@@ -209,7 +212,7 @@ impl Sandbox {
             .map_err(io::Error::other)?;
         if result.success()
             && let CapturedStreams::Separate { stdout, .. } = result.output
-            && stdout.head() == b"verona-nono-v2\n"
+            && stdout.head() == b"verona-nono-v3\n"
         {
             return Ok(());
         }
@@ -313,9 +316,9 @@ impl Sandbox {
     #[must_use]
     pub fn bind(&self, environment: SharedEnvironment, mode: PermissionMode) -> ConfinedShell {
         let option = match mode {
-            PermissionMode::Plan => "--verona-nono-v2-read",
+            PermissionMode::Plan => "--verona-nono-v3-read",
             PermissionMode::Default | PermissionMode::AcceptEdits | PermissionMode::Bypass => {
-                "--verona-nono-v2-write"
+                "--verona-nono-v3-write"
             }
         };
         let args = [

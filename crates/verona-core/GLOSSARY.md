@@ -5,6 +5,10 @@ Shared terms and the Types table are in the
 
 ## Terms
 
+- A **packaged tool** uses `PackagedTool` in
+  `crates/verona-core/src/scheduler/packaged.rs` to bind a frozen
+  executable to a probed sandbox. Each authorized invocation gets one
+  supervised exchange with the final arguments.
 - **Engine**: `Engine` (`crates/verona-core/src/api/engine.rs`) serves one
   project's sessions. `Engine::open` starts or resumes a session, runs
   reconciliation, and returns the original session for a repeated start,
