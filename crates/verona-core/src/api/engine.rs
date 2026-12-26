@@ -151,6 +151,14 @@ fn run_error(error: LoopError) -> ErrorInfo {
 fn invalid(message: impl Into<String>) -> ErrorInfo {
     ErrorInfo::new(ErrorKind::InvalidCommand, message)
 }
+/// Waits until the phase of the session's writer changes.
+async fn phase_change(phase: &mut watch::Receiver<RunState>) -> Result<(), ErrorInfo> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a watch fails only when its sender is gone, which the message says"
+    )]
+    phase.changed().await.map_err(|_| invalid("writer closed"))
+}
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1050,6 +1058,10 @@ impl SessionHandle {
             if let RunState::Idle(result) = phase.borrow_and_update().clone() {
                 return result;
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a watch fails only when its sender is gone, which the message says"
+            )]
             phase
                 .changed()
                 .await
@@ -1152,6 +1164,10 @@ impl SessionHandle {
         } else {
             drop(place);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the reply fails only when its sender is gone, which the message says"
+        )]
         rx.await.map_err(|_| invalid("command driver closed"))?
     }
 
@@ -1253,10 +1269,7 @@ impl SessionHandle {
                 Ok(_) => return Ok(()),
                 // The turn ended first. Wait until the writer is idle again,
                 // because a command in front can start another turn.
-                Err(SteeringError::RunEnded) => phase
-                    .changed()
-                    .await
-                    .map_err(|_| invalid("writer closed"))?,
+                Err(SteeringError::RunEnded) => phase_change(&mut phase).await?,
                 Err(error) => return Err(storage(error)),
             }
         }
@@ -1322,10 +1335,7 @@ impl SessionHandle {
             let id = Some(command_id.clone());
             let result = match &*action {
                 Action::Command(_) => {
-                    phase
-                        .changed()
-                        .await
-                        .map_err(|_| invalid("writer closed"))?;
+                    phase_change(&mut phase).await?;
                     continue;
                 }
                 Action::Message(item) => {
@@ -1339,10 +1349,7 @@ impl SessionHandle {
                 Err(SteeringError::RunEnded) => {
                     // Finishing the old run may race an accepted caller. Try
                     // the same untouched command against the next idle writer.
-                    phase
-                        .changed()
-                        .await
-                        .map_err(|_| invalid("writer closed"))?;
+                    phase_change(&mut phase).await?;
                 }
                 Err(e) => return Err(storage(e)),
                 Ok(()) => return Ok(()),

@@ -114,6 +114,10 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 
 fn policy_id<'de, D: Deserializer<'de>>(de: D) -> Result<PolicyId, D::Error> {
     let text = String::deserialize(de)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the id's error repeats the text, which this error has with the expected form"
+    )]
     text.parse().map_err(|_| {
         D::Error::invalid_value(
             Unexpected::Str(&text),

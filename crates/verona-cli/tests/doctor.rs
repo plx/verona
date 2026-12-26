@@ -746,7 +746,7 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
         check(&checks, "servers.project")["message"],
         format!(
             "Awaits checkout approval. After that, no session can start: \
-             {} has no valid mcpServers object.",
+             Cannot use {}: invalid MCP JSON on line 1.",
             manifest.display()
         )
     );
@@ -1149,6 +1149,34 @@ fn openai_only_install_has_healthy_roles_and_marks_anthropic_optional() {
         .expect("fix");
     assert!(!fix.contains("GOOGLE_BASE_URL"), "{fix}");
     assert!(!bad.iter().any(|c| c["name"] == "transport.anthropic"));
+}
+
+#[test]
+fn a_codex_configuration_that_cannot_be_listed_says_why_without_its_content() {
+    let setup = Setup::new();
+    let file = setup.root.join("project/.codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for (content, reason) in [
+        (
+            &b"[mcp_servers.alpha]\napi_key = PRIVATE-SENTINEL\n"[..],
+            "invalid Codex configuration TOML on line 2",
+        ),
+        (
+            b"[mcp_servers.PRIVATE-SENTINEL\xff]\n",
+            "cannot read configuration: stream did not contain valid UTF-8",
+        ),
+    ] {
+        fs::write(&file, content).unwrap();
+        let checks = report(&mut setup.doctor(), 1);
+        let codex = check(&checks, "layouts.codex.mcp");
+        assert_eq!(codex["status"], "warning");
+        let message = codex["message"].as_str().unwrap();
+        assert!(
+            message.ends_with(&format!("config.toml ({reason})")),
+            "{message}"
+        );
+        assert!(!format!("{checks:?}").contains("PRIVATE-SENTINEL"));
+    }
 }
 
 #[test]
@@ -1797,7 +1825,11 @@ fn claude_state_declarations_are_read_with_the_session_startup_rules() {
     assert_eq!(failed["status"], "failed");
     assert_eq!(
         failed["message"],
-        format!("Cannot use {}: the file is not UTF-8", file.display())
+        format!(
+            "Cannot use {}: the file is not UTF-8: \
+             invalid utf-8 sequence of 1 bytes from index 14",
+            file.display()
+        )
     );
     let state = &check(&checks, "layouts.claude.mcp")["message"];
     assert!(state.as_str().unwrap().contains(checked), "{state}");
