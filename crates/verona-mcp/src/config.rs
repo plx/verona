@@ -5,6 +5,7 @@ use std::{
     fs::File,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
+    str::Utf8Error,
     sync::Arc,
     time::Duration,
 };
@@ -253,6 +254,10 @@ impl Filter {
             fields
                 .get(key)
                 .map(|value| {
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "serde's error can quote the value, and an error about a declaration names only the key"
+                    )]
                     serde_json::from_value(value.clone()).map_err(|_| ServerError::Filter(key))
                 })
                 .transpose()
@@ -710,10 +715,13 @@ pub enum ManifestError {
     Read(#[source] std::io::Error),
     /// The file is not UTF-8, so it cannot be JSON.
     #[error("the file is not UTF-8")]
-    NotUtf8,
+    NotUtf8(#[source] Utf8Error),
     /// The file is not valid JSON.
-    #[error("invalid MCP JSON")]
-    InvalidJson,
+    #[error("invalid MCP JSON on line {line}")]
+    InvalidJson {
+        /// The line where the parser stopped, starting at 1.
+        line: usize,
+    },
     /// A project manifest has no top-level `mcpServers` member.
     #[error("project MCP manifest requires mcpServers")]
     MissingServers,
@@ -812,10 +820,10 @@ fn manifest(path: &Path) -> Result<Option<Value>, ManifestError> {
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(ManifestError::TooLarge);
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| ManifestError::NotUtf8)?;
+    let text = std::str::from_utf8(&bytes).map_err(ManifestError::NotUtf8)?;
     serde_json::from_str(text)
         .map(Some)
-        .map_err(|_| ManifestError::InvalidJson)
+        .map_err(|error| ManifestError::InvalidJson { line: error.line() })
 }
 
 fn import(declarations: &mut Declarations, data: Option<&Value>) -> Result<(), ManifestError> {
@@ -982,8 +990,11 @@ fn server(
     for key in FLAGS {
         transport.remove(key);
     }
-    // Serde's error can quote a private value, so find the field without it. No
-    // field depends on another one here.
+    // No field depends on another one here, so each can be checked by itself.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote a private value, so the closure finds the field without it"
+    )]
     let decl = Declaration::deserialize(&transport).map_err(|_| ServerError::Declaration {
         field: transport
             .iter()
@@ -1065,7 +1076,7 @@ mod tests {
     use verona_config::load::Loader;
     use verona_testkit::checkout::config_root;
 
-    fn chain(error: &ServersError) -> String {
+    fn chain(error: &(dyn std::error::Error + 'static)) -> String {
         ErrorChain::new(error).to_string()
     }
 
@@ -1114,7 +1125,7 @@ mod tests {
         assert!(
             matches!(
                 &err,
-                ServersError::Manifest { path, source: ManifestError::InvalidJson }
+                ServersError::Manifest { path, source: ManifestError::InvalidJson { line: 1 } }
                     if *path == root.join(".mcp.json")
             ),
             "{err:?}"
@@ -1122,7 +1133,7 @@ mod tests {
         assert_eq!(
             chain(&err),
             format!(
-                "reading MCP manifest {}: invalid MCP JSON",
+                "reading MCP manifest {}: invalid MCP JSON on line 1",
                 root.join(".mcp.json").display()
             )
         );
@@ -2026,7 +2037,10 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         let path = dir.path().join(".mcp.json");
         let sentinel = "PRIVATE-SENTINEL";
         for (text, expected) in [
-            (format!("not JSON {sentinel}"), ManifestError::InvalidJson),
+            (
+                format!("{{\n\"x\": {sentinel}\n}}"),
+                ManifestError::InvalidJson { line: 2 },
+            ),
             (
                 json!({"servers":{sentinel:{}}}).to_string(),
                 ManifestError::MissingServers,
@@ -2046,19 +2060,19 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         ] {
             std::fs::write(&path, &text).unwrap();
             let err = inspect_project_manifest(&path).unwrap_err();
-            assert_eq!(
-                std::mem::discriminant(&err),
-                std::mem::discriminant(&expected)
-            );
-            assert!(!err.to_string().contains(sentinel));
+            assert_eq!(err.to_string(), expected.to_string());
+            assert!(!format!("{} {err:?}", chain(&err)).contains(sentinel));
         }
         let mut bytes = b"{\"mcpServers\":{\"\xff".to_vec();
         bytes.extend_from_slice(sentinel.as_bytes());
         bytes.extend_from_slice(b"\":{}}}");
         std::fs::write(&path, bytes).unwrap();
         let err = inspect_project_manifest(&path).unwrap_err();
-        assert!(matches!(err, ManifestError::NotUtf8), "{err:?}");
-        assert!(!err.to_string().contains(sentinel));
+        assert_eq!(
+            chain(&err),
+            "the file is not UTF-8: invalid utf-8 sequence of 1 bytes from index 16"
+        );
+        assert!(!format!("{err:?}").contains(sentinel));
         std::fs::remove_file(&path).unwrap();
         assert!(inspect_project_manifest(&path).unwrap().is_none());
         std::fs::create_dir(&path).unwrap();

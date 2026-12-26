@@ -107,6 +107,10 @@ impl Boundary {
             session_id: s.id(),
             epoch_id: state.epoch_id.ok_or(ConsultationError::NoContext)?,
             revision: state.head_revision_id.ok_or(ConsultationError::NoContext)?,
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "applied events always derive a stack, so the only error is that no epoch has started"
+            )]
             attempt_id: state
                 .context
                 .stack()
