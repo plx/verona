@@ -300,7 +300,16 @@ async fn drive(
             let _ = handle.submit(command(Command::Interrupt { session })).await;
             // The turn can have failed before the interruption. One without a
             // recorded result has no reason to add to this error.
-            let ended = Ended::new(handle.wait_idle().await).ok();
+            let mut ended = Ended::new(handle.wait_idle().await).ok();
+            // If the session cannot be read here, the lost output is still
+            // the error to report.
+            if is_command
+                && let Some(turn) = &mut ended
+                && let Ok(result) = reader.offload(command_result).await
+                && turn.lacks(&result)
+            {
+                *turn = Ended::incomplete();
+            }
             return Ok(Driven {
                 failure: ended.and_then(|ended| ended.unnoticed(&shown)),
                 exit: Err(error),
@@ -314,8 +323,7 @@ async fn drive(
         } else {
             CommandResult::Plain
         };
-        let incomplete =
-            matches!(command_result, CommandResult::Incomplete) && ended.exit == Exit::Success;
+        let incomplete = ended.lacks(&command_result);
         if incomplete {
             ended = Ended::incomplete();
         }
@@ -388,6 +396,11 @@ impl Ended {
             error,
             structured_output,
         })
+    }
+
+    /// Whether the turn completed, but its command has no validated result.
+    fn lacks(&self, result: &CommandResult) -> bool {
+        self.exit == Exit::Success && matches!(result, CommandResult::Incomplete)
     }
 
     /// A completed turn of a command that has no validated result, which is a
@@ -602,6 +615,10 @@ fn show_notice(notice: &Notice, shown: &mut Shown) {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use verona_commands::{
+        discover::{LocatedCommand, Origin},
+        registry::Registry,
+    };
     use verona_core::{
         api::EngineBuilder,
         r#loop::{LoopConfig, LoopSetup},
@@ -643,7 +660,7 @@ mod tests {
     ) -> (Exit, Vec<u8>) {
         let root = tempfile::tempdir().unwrap();
         let provider = Arc::new(ScriptedProvider::new(script));
-        let engine = scripted_engine(root.path(), &provider, limit);
+        let engine = scripted_engine(root.path(), &provider, limit).build();
         let mut bytes = vec![];
         let driven = drive(
             &engine,
@@ -669,7 +686,7 @@ mod tests {
         root: &std::path::Path,
         provider: &Arc<ScriptedProvider>,
         limit: usize,
-    ) -> Engine {
+    ) -> EngineBuilder {
         let store = Arc::new(ProjectStore::open(root, Arc::new(ModelIndexer)).unwrap());
         let project = SessionProjectAssigned {
             project_id: "test".into(),
@@ -686,7 +703,7 @@ mod tests {
             config: LoopConfig::new(ModelConfig::new("script"))
                 .with_max_iterations(std::num::NonZeroUsize::new(limit).unwrap()),
         };
-        EngineBuilder::new(store, project, setup).build()
+        EngineBuilder::new(store, project, setup.with_scope_tools().unwrap())
     }
 
     /// An output that fails on the first event, but not before the turn has
@@ -708,19 +725,31 @@ mod tests {
         }
     }
 
-    // The output blocks the test's own thread, so the turn needs another one.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_lost_event_does_not_hide_why_the_turn_failed() {
+    /// Drives `input` with stream JSON through a [`LostEvent`]. The model gives
+    /// `turn` once the event is lost. Returns why the turn failed.
+    async fn failure_after_a_lost_event(input: RunInput, turn: Turn) -> Option<String> {
         let (waiting_model, model) = std::sync::mpsc::channel::<()>();
         let model = std::sync::Mutex::new(model);
         let shown = Matcher::new("a request after the first event", move |_| {
             model.lock().unwrap().recv().is_err()
         });
-        let refusal = ProviderError::InvalidRequest(ErrorDetail::new("fixture refusal"));
-        let script = Script::new().turn(Turn::error(refusal).expect(shown));
-        let provider = Arc::new(ScriptedProvider::new(script));
+        let provider = Arc::new(ScriptedProvider::new(
+            Script::new().turn(turn.expect(shown)),
+        ));
+        let mut commands = Registry::new();
+        let path = std::path::PathBuf::from("review.md");
+        let review = "---\ndescription: Review\nresult_contract: {type: boolean}\n---\nReview.";
+        commands
+            .register_file(LocatedCommand {
+                command: verona_commands::command::Command::parse(&path, review).unwrap(),
+                path,
+                origin: Origin::Project,
+            })
+            .unwrap();
         let root = tempfile::tempdir().unwrap();
-        let engine = scripted_engine(root.path(), &provider, 1);
+        let engine = scripted_engine(root.path(), &provider, 1)
+            .with_commands(commands)
+            .build();
         let start = Command::StartSession {
             cwd: None,
             controls: vec![],
@@ -734,7 +763,7 @@ mod tests {
         let driven = drive(
             &engine,
             Opening::Resume(id),
-            RunInput::Message(vec![InputPart::text("scripted input")]),
+            input,
             OutputFormat::StreamJson,
             false,
             &mut Output::for_test(out, false),
@@ -743,11 +772,33 @@ mod tests {
         .await
         .unwrap();
         provider.assert_finished();
-        let failure = driven.failure.expect("why the turn failed");
-        assert!(failure.contains("fixture refusal"), "{failure}");
         let error = format!("{:#}", driven.exit.unwrap_err());
         let lost = format!("saved session {id}, but could not show its output: ");
         assert!(error.starts_with(&lost), "{error}");
+        driven.failure
+    }
+
+    // The output blocks the test's own thread, so the turn needs another one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lost_event_does_not_hide_why_the_turn_failed() {
+        let message = || RunInput::Message(vec![InputPart::text("scripted input")]);
+        let refusal = ProviderError::InvalidRequest(ErrorDetail::new("fixture refusal"));
+        let failure = failure_after_a_lost_event(message(), Turn::error(refusal)).await;
+        let failure = failure.expect("why the turn failed");
+        assert!(failure.contains("fixture refusal"), "{failure}");
+
+        // A turn that completed has nothing to add, unless it is a command
+        // without its result.
+        let answer = || Turn::new().text("Done.");
+        assert_eq!(failure_after_a_lost_event(message(), answer()).await, None);
+        let review = RunInput::Command {
+            name: "review".parse().unwrap(),
+            arguments: vec![],
+            grants: vec![],
+        };
+        let failure = failure_after_a_lost_event(review, answer()).await;
+        let failure = failure.expect("why the command failed");
+        assert!(failure.contains("without a validated"), "{failure}");
     }
 
     fn mixed_tool_call() -> Script {

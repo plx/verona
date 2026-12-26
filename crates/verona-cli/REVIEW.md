@@ -85,7 +85,7 @@ settings, and what it runs and serves.
 - `Exit`, the table in the crate docs and `EXIT_CODES_HELP` (`src/main.rs`)
   change together; `exit_codes_match_the_table` and `tests/exit_codes.rs` check
   them. The `status` values of `--output-format json` and their exit codes
-  (`render_result`, `src/run.rs`) are documented in the
+  (`Ended`, `src/run.rs`) are documented in the
   [user guide](../../docs/user-guide.md), so a change updates it.
   A stop sequence ends a turn through `StopReason::ends_turn`. The CLI
   handles it as `LoopStop::EndTurn`, including the incomplete command check.
