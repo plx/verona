@@ -1,5 +1,5 @@
-//! The proxy variables of the environment, and what a client does when it
-//! cannot read one.
+//! The proxy variables of the environment, what a client does when it cannot
+//! read one, and how it reads the address in [`ProxyConfig::Url`].
 //!
 //! Owned by #1497.
 //!
@@ -24,6 +24,7 @@ use http::Uri;
 use http::uri::Authority;
 use hyper_util::client::proxy::matcher::Matcher;
 use tower::filter::FilterLayer;
+use verona_types::secret::{ExposeSecret, Secret};
 
 use super::ProxyConfig;
 
@@ -118,6 +119,45 @@ fn check(
     } else {
         Err(ProxyVariableError { names })
     }
+}
+
+/// The proxy at the address in [`ProxyConfig::Url`], or `None` if the address
+/// cannot be read.
+///
+/// `reqwest` parses such an address as a URL first, and then gives the
+/// normalized URL to the matcher. So that URL must pass [`is_readable`], as a
+/// variable must. One difference is left. The URL parser ends the user name
+/// and password at the last `@` and percent-encodes an earlier one. So a
+/// password can have a plain `@` here, but not in a variable.
+///
+/// The parser also resolves `..` in the path. That can drop the `@` after a
+/// password with a plain `/`, and then [`is_readable`] cannot see it. So the
+/// proxy must also be the one that stands after the last `@` of the address as
+/// it was given.
+///
+/// The reason for `None` is left out on purpose. An error of `reqwest` can
+/// quote the whole address with its password.
+pub(super) fn from_address(address: &Secret) -> Option<reqwest::Proxy> {
+    let address = address.expose_secret();
+    let parse = |address: &str| {
+        let url = reqwest::Url::parse(address).ok()?;
+        url.has_host().then_some(url)
+    };
+    let url = match parse(address) {
+        // As in a variable, an address without a scheme is one of an HTTP
+        // proxy. `proxy.example:3128` alone parses as a URL with the scheme
+        // `proxy.example` and no host.
+        None if !address.contains("://") => parse(&format!("http://{address}")),
+        url => url,
+    }
+    .filter(|url| is_readable(url.as_str()))?;
+    if let Some((_, place)) = address.rsplit_once('@') {
+        let place = parse(&format!("{}://{place}", url.scheme()))?;
+        if (place.host_str(), place.port()) != (url.host_str(), url.port()) {
+            return None;
+        }
+    }
+    reqwest::Proxy::all(url).ok()
 }
 
 /// Whether the matcher gets the proxy that `value` names.
@@ -314,10 +354,43 @@ mod tests {
         );
     }
 
+    /// `tests/proxy_address.rs` has the addresses that are refused.
+    #[test]
+    fn an_address_in_the_configuration_is_read_as_a_url() {
+        for (case, address) in [
+            GOOD,
+            "proxy.example",
+            "proxy.example:3128",
+            "user:synthetic-password@proxy.example:3128",
+            "127.0.0.1:3128",
+            "[::1]:3128",
+            "HTTPS://proxy.example/path?query#fragment",
+            "http://user@proxy.example:80",
+            "http://:@proxy.example:3128",
+            "http://user:synthetic-password@proxy.example:3128/a/../b",
+            "socks5h://user:synthetic-password@proxy.example/..",
+            " user:synthetic-password@proxy.example:3128\n",
+            "socks4://proxy.example",
+            "socks5h://user:synthetic-password@proxy.example",
+            // The URL has these percent-encoded.
+            "http://user:synthetic@password@proxy.example",
+            "socks5://user:synthetic@password@proxy.example",
+            "http://user:synthetic pässword@proxy.example",
+            "http://user:100%@proxy.example",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // The number of the case stands for the address, which no failure
+            // shows.
+            assert!(from_address(&address.into()).is_some(), "case {case}");
+        }
+    }
+
     #[test]
     fn only_a_client_that_uses_the_environment_reads_it() {
         assert_eq!(ProxyConfig::Disabled.check(), Ok(()));
-        let url = ProxyConfig::Url("http://127.0.0.1:9".to_owned());
+        let url = ProxyConfig::Url("http://127.0.0.1:9".into());
         assert_eq!(url.check(), Ok(()));
     }
 }
