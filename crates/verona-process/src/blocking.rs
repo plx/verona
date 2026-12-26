@@ -256,9 +256,13 @@ fn end(
     #[cfg(not(unix))]
     let _ = watched;
     // Kill whether or not the main process exited on its own, so a background
-    // job stops and closes the pipes it holds. An empty tree is not an error.
+    // job stops and closes the pipes it holds.
     #[cfg(unix)]
     begin_kill(running.group());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "an empty tree is not an error, and on Unix `finish_kill` reports a tree that is left"
+    )]
     let _ = child.start_kill();
     #[cfg(unix)]
     let killed = finish_kill(running.group());
@@ -474,6 +478,10 @@ impl Capture {
         thread::Builder::new()
             .name("verona-process-output".to_owned())
             .spawn(move || {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the send fails only when nobody waits for the output any more"
+                )]
                 let _ = sender.send(read_into(&mut source, &shared));
             })?;
         Ok(Self {

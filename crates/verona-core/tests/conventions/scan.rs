@@ -19,13 +19,16 @@
 //! - what the public functions return, with the type aliases and imports that
 //!   say what those types are, which R10 looks at ([`returns`], #790);
 //! - every path to a constructor of Tokio's runtime builder, which R11 looks
-//!   at (#909), or to `ConfigRoot::new`, which R13 looks at (#770).
+//!   at (#909), or to `ConfigRoot::new`, which R13 looks at (#770);
+//! - every file, object or Git read whose error is dropped, and whether a
+//!   comment says why, which R14 looks at ([`absent`], #791).
 //!
 //! [`ledger`] records migrations before the definition checks skip deprecated
 //! items. Literals in attributes, such as doc comments, serde
 //! renames and error messages, are not collected, and neither are literals
 //! inside `env!`, `option_env!`, `concat!` and `include_*`.
 
+pub(crate) mod absent;
 pub(crate) mod ledger;
 pub(crate) mod logging;
 pub(crate) mod names;
@@ -352,6 +355,7 @@ pub(crate) struct Facts {
     pub(crate) error_impls: Vec<ErrorImpl>,
     pub(crate) runtime_builders: Vec<Constructor>,
     pub(crate) config_roots: Vec<Constructor>,
+    pub(crate) discards: Vec<absent::Discard>,
     pub(crate) signatures: returns::Signatures,
     /// The names each crate's code uses, added as the walk assigns each file
     /// to the crates that compile it, for R12.
@@ -416,6 +420,11 @@ impl Facts {
                 c.test |= file_is_test;
                 c
             }));
+        self.discards
+            .extend(other.discards.into_iter().map(|mut d| {
+                d.test |= file_is_test;
+                d
+            }));
         if !file_is_test {
             self.signatures.extend(other.signatures);
         }
@@ -456,7 +465,7 @@ impl Facts {
         let mut facts = Self::default();
         for (krate, path, code) in sources {
             let ast = syn::parse_file(code).expect("test source parses");
-            facts.extend(file(Source { krate, path }, &ast), false);
+            facts.extend(file(Source { krate, path }, code, &ast), false);
         }
         facts.resolve();
         facts
@@ -662,8 +671,8 @@ fn imports(prefix: &str, tree: &syn::UseTree, each: &mut impl FnMut(String, Opti
     }
 }
 
-/// Visits one file. See the module docs.
-pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
+/// Visits one file, `ast`, parsed from `text`. See the module docs.
+pub(crate) fn file(src: Source<'_>, text: &str, ast: &syn::File) -> Facts {
     let mut scan = FileScan {
         src,
         external_expectation: ledger::external_expectation(src, ast),
@@ -673,6 +682,7 @@ pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
         facts: Facts::default(),
     };
     scan.visit_file(ast);
+    scan.absent_marks(text);
     // R9 keeps only its own candidates, so take the constructors first.
     scan.facts.runtime_builders = Constructor::among(&scan.facts.logging, r11::reserves);
     scan.facts.config_roots = Constructor::among(&scan.facts.logging, r13::reserves);
@@ -903,7 +913,13 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
 
     fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
         self.logging_method(i);
+        self.absent_method(i);
         visit::visit_expr_method_call(self, i);
+    }
+
+    fn visit_expr_match(&mut self, i: &'ast syn::ExprMatch) {
+        self.absent_match(i);
+        visit::visit_expr_match(self, i);
     }
 
     fn visit_item(&mut self, i: &'ast Item) {

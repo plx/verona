@@ -112,8 +112,11 @@ before they ask for review.
   `git_state` in [CLI setup](crates/verona-cli/src/run/setup.rs) distinguishes
   `GitFacts::NoRepository` from `GitFacts::Unavailable`.
 - A deliberate discard says why at the site, in a comment or an
-  `#[expect(.., reason = "...")]`. Today most do not.
-  ([#791](https://github.com/plx/verona/issues/791))
+  `#[expect(.., reason = "...")]`. Clippy finds `map_err(|_| ..)` and
+  `let _ =`, and the conventions test an `.ok()` or `Err(_) =>` on a file,
+  object-store or Git read. No check finds the other forms, such as
+  `let Ok(..) else`, or judges a reason.
+  ([R14](crates/verona-core/tests/conventions/rules/r14.rs))
 - An error keeps its cause as `source()`. Its message describes only its own
   layer and does not interpolate the value `source()` returns. A wrapper that
   adds nothing is `#[error(transparent)]`. Code that shows an error to a

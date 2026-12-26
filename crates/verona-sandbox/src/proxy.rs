@@ -82,6 +82,10 @@ impl Proxy {
                 .max_buf_size(8192)
                 .max_headers(32)
                 .serve_connection(TokioIo::new(socket), handler);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a failed connection concerns only its client, which sees that itself, and the time limit bounds each one"
+            )]
             let _ = tokio::time::timeout(Duration::from_secs(10), connection).await;
         }
     }

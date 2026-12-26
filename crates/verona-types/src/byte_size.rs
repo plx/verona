@@ -255,12 +255,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "the byte size overflows u64")]
     fn a_kib_count_that_overflows_panics() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = ByteSize::from_kib(u64::MAX / 1024 + 1);
     }
 
     #[test]
     #[should_panic(expected = "the byte size overflows u64")]
     fn a_mib_count_that_overflows_panics() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = ByteSize::from_mib(u64::MAX / (1024 * 1024) + 1);
     }
 

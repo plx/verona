@@ -355,6 +355,8 @@ pub fn ignores_case_in(dir: &Path, name: &str) -> bool {
         other = name.to_ascii_lowercase();
     }
     let entry = |name: &str| {
+        // absent-ok: a name that cannot be looked up is not known to be the
+        // same file.
         let entry = fs::symlink_metadata(dir.join(name)).ok()?;
         Some((entry.dev(), entry.ino()))
     };

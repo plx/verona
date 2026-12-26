@@ -298,6 +298,10 @@ async fn drive(
         Err(error) => {
             // A pipe can close while the writer is still running. Let it
             // record cancellation and finish the outstanding tool group.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the lost output is the error to report, whether or not the turn can still be interrupted"
+            )]
             let _ = handle.submit(command(Command::Interrupt { session })).await;
             // The turn can have failed before the interruption. One without a
             // recorded result has no reason to add to this error.
@@ -725,6 +729,10 @@ mod tests {
     impl Write for LostEvent {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
             self.waiting_model = None;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test waits for the end of the turn, whatever it is"
+            )]
             let _ = futures::executor::block_on(self.session.wait_idle());
             Err(std::io::ErrorKind::BrokenPipe.into())
         }

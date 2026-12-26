@@ -216,6 +216,10 @@ impl Connection {
             .as_mut()
             .and_then(|p| p.replies.remove(&id))
         {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody waits for the answer any more"
+            )]
             let _ = tx.send(result);
         }
         Ok(())

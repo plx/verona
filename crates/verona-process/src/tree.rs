@@ -105,8 +105,10 @@ pub async fn main_process_exited(child: &mut dyn ChildWrapper) -> io::Result<()>
         // a look and the wait that follows it.
         let mut children = signal(SignalKind::child())?;
         while !has_exited(main, false)? {
-            // Whether one came or not. A harness that was started with
-            // `SIGCHLD` blocked never gets one.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the loop looks again whether a signal came or not. A harness that was started with `SIGCHLD` blocked never gets one"
+            )]
             let _ = tokio::time::timeout(LOOK_AGAIN, children.recv()).await;
         }
         return Ok(());
@@ -168,8 +170,10 @@ pub async fn terminate(child: &mut dyn ChildWrapper, grace: Duration) -> io::Res
     #[cfg(unix)]
     {
         if !grace.is_zero() && child.signal(SIGTERM).is_ok() {
-            // Whether it exits, stays or cannot be waited for, the kill
-            // comes next.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "whether it exits, stays or cannot be waited for, the kill comes next"
+            )]
             let _ = tokio::time::timeout(grace, main_process_exited(child)).await;
         }
         // The outermost layer that `wrap` adds. Its `start_kill` blocks.
@@ -375,7 +379,10 @@ impl Drop for GroupGuard {
             if !self.begun {
                 kill_group(group);
             }
-            // There is no one to report a failure to.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "there is no one to report a failure to"
+            )]
             let _ = finish_kill(group);
         }
     }
@@ -416,8 +423,10 @@ impl Drop for GroupGuard {
 /// difference.
 #[cfg(unix)]
 pub(crate) fn begin_kill(group: rustix::process::Pid) -> bool {
-    // The kill that follows meets the same failure, such as an empty group,
-    // and its caller decides what to do about it.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the kill that follows meets the same failure, such as an empty group, and its caller decides what to do about it"
+    )]
     let _ = rustix::process::kill_process_group(group, rustix::process::Signal::STOP);
     cfg!(target_vendor = "apple") && in_launchds_session(group) && kill_leader(group)
 }
@@ -448,6 +457,10 @@ fn kill_leader(group: rustix::process::Pid) -> bool {
 #[cfg(unix)]
 pub(crate) fn kill_group(group: rustix::process::Pid) {
     begin_kill(group);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a group that is already gone is no failure, and a drop or a shutdown has no one to report another one to"
+    )]
     let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
 }
 
@@ -566,12 +579,20 @@ fn kill_again(group: rustix::process::Pid) -> Found {
         // could then end by `SIGHUP`, as in `begin_kill`. Until it has
         // exited, it can also still be starting a process.
         Ok(false) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the caller tries again until the leader has exited, and gives up with an error"
+            )]
             let _ = kill_process_group(group, Signal::KILL);
             Found::Someone
         }
         // The leader's exit has orphaned the group, so stopping a process
         // brings no `SIGHUP` any more.
         Ok(true) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the kill below meets the same failure, and decides"
+            )]
             let _ = kill_process_group(group, Signal::STOP);
             match kill_process_group(group, Signal::KILL) {
                 Ok(()) => Found::Someone,
@@ -736,6 +757,10 @@ mod tests {
                 inner: Box::new(NobodyLeft(inner)),
             };
             // The leader is about to be reaped, and its ID to be free.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the inner child fails on purpose, and the test looks at the guard"
+            )]
             let _ = if waits {
                 tree.kill_tree().await
             } else {

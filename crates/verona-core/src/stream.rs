@@ -50,11 +50,19 @@ impl InvocationEvents {
     pub(crate) fn preview(&self, session: &crate::session::Session, event: Ephemeral) {
         let preview: ClientEvent = EphemeralEvent::new(session.id(), event).into();
         if session.notices.receiver_count() != 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens any more"
+            )]
             let _ = session.notices.send(crate::api::Notice::Preview {
                 at: session.head(),
                 event: std::sync::Arc::new(preview.clone()),
             });
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody listens"
+        )]
         let _ = self.0.send(preview);
     }
 
@@ -62,6 +70,10 @@ impl InvocationEvents {
         if self.0.receiver_count() != 0 {
             let event =
                 DurableEvent::new(row.session_id, row.seq, row.id, row.recorded_at, build());
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens any more"
+            )]
             let _ = self.0.send(event.into());
         }
     }

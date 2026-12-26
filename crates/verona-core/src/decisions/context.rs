@@ -253,6 +253,8 @@ fn matches_output(session: &Session, id: InvocationId, selected: &[ContentBlock]
         .invocations
         .get(id)
         .and_then(|record| record.output_ref)
+        // absent-ok: `Context::unavailable` records a target that cannot be
+        // read.
         .and_then(|object| crate::controls::read_object::<DecodedResponse>(session, object).ok())
         .is_some_and(|output| output.is_complete() && output.blocks == selected)
 }

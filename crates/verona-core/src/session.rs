@@ -411,6 +411,10 @@ impl Session {
         self.state = state;
         self.epoch = epoch;
         if count != 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens"
+            )]
             let _ = self
                 .notices
                 .send(crate::api::Notice::Committed(self.head()));
@@ -468,9 +472,15 @@ impl Session {
         self.epoch = epoch;
         if let Some(trace) = &mut self.trace {
             trace.commit(spans, |key| {
+                // absent-ok: a trace can leave out a counter or a label, and
+                // the commit has succeeded.
                 self.env.store.get(key.as_digest()).ok().map(|o| o.bytes)
             });
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody listens"
+        )]
         let _ = self
             .notices
             .send(crate::api::Notice::Committed(self.head()));

@@ -488,6 +488,10 @@ async fn read(
             Message::Ping(_) | Message::Pong(_) => {}
             Message::Close(frame) => {
                 // Tungstenite queued the close reply while reading the frame.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the stream has ended for the caller, whether or not the server reads this answer"
+                )]
                 let _ = socket.flush().await;
                 if frame.is_some_and(|f| f.code != CloseCode::Normal) {
                     return Err(network("abnormal WebSocket close", id));

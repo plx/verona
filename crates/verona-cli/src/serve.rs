@@ -383,7 +383,10 @@ async fn listen(
                     },
                 };
                 let sender = warnings.get_or_insert_with(|| socket_warnings(host.logging.clone()));
-                // Diagnostics are best effort when a slow sink fills the queue.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "diagnostics are best effort when a slow sink fills the queue"
+                )]
                 let _ = sender.try_send(warning);
             }
         }
@@ -459,6 +462,10 @@ mod tests {
         outcome: Result<u32, &'static str>,
     ) -> Result<u32, &'static str> {
         runs.fetch_add(1, Ordering::SeqCst);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a dropped gate counts as open"
+        )]
         let _ = gate.wait_for(|open| *open).await;
         outcome
     }

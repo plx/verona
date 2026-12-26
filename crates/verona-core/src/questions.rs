@@ -281,6 +281,10 @@ impl QuestionHost for Host {
         }
         let saved = self.writer.send_input(Arc::new(input), command).await;
         if let Some(receipt) = receipt {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody waits for the answer any more, and the error is returned below"
+            )]
             let _ = receipt.send(saved.as_ref().map(|_| ()).map_err(|error| {
                 ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(error).to_string())
             }));

@@ -142,6 +142,10 @@ impl ServerError {
             // so this can be the first event. Without a log there is nowhere
             // to report that the log cannot be opened, or that this could not
             // run. The client has the reason in any case.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "there is nowhere to report that the log cannot be opened, or that this could not run"
+            )]
             let _ = blocking(move || {
                 server_logging(&logging)?;
                 verona_log::warn!(

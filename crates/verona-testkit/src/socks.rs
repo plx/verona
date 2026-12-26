@@ -210,6 +210,10 @@ async fn text_to_zero(client: &mut TcpStream) -> io::Result<String> {
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the source holds the bytes, which can be a password"
+)]
 fn text(bytes: Vec<u8>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| ErrorKind::InvalidData.into())
 }

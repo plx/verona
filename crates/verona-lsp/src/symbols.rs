@@ -207,10 +207,10 @@ impl Scope {
     fn visible(&self, uri: &Uri) -> Option<String> {
         let path = uri::to_path(uri)?;
         path.strip_prefix(&self.root).ok()?;
-        // Where an unresolved location leads cannot be checked against the
-        // ignore files, so treat it as hidden and leave it out. Say nothing of
-        // it: a note or a count would tell that a file which may be hidden
-        // mentions the symbol (`REVIEW.md`).
+        // absent-ok: where an unresolved location leads cannot be checked
+        // against the ignore files, so treat it as hidden and leave it out. Say
+        // nothing of it: a note or a count would tell that a file which may be
+        // hidden mentions the symbol (`REVIEW.md`).
         let real = path.canonicalize().ok()?;
         let relative = real.strip_prefix(&self.root).ok()?;
         if (path != self.file || real != self.file)
@@ -342,6 +342,10 @@ struct OpenBuffer<'a> {
 }
 impl Drop for OpenBuffer<'_> {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drop cannot report a failure, and `synchronize` replaces the text of a buffer that stayed open"
+        )]
         let _ = self.manager.close(self.path);
     }
 }

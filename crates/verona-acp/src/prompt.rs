@@ -182,7 +182,7 @@ impl<H: SessionHost> Project<H> {
         let result = loop {
             tokio::select! {
                 biased;
-                () = async { let _ = cancelled.wait_for(|cancel| *cancel).await; }, if !interrupted => {
+                () = stopped(&mut cancelled), if !interrupted => {
                     interrupted = true;
                     // The submit completed before we interrupt the writer. If the turn
                     // already settled in the meantime, the outcome below is authoritative.
@@ -256,6 +256,15 @@ impl<H: SessionHost> Project<H> {
         }
         Ok(json!({"stopReason":result.map_err(engine_error)?}))
     }
+}
+
+/// Waits until the editor cancels the turn.
+async fn stopped(cancelled: &mut tokio::sync::watch::Receiver<bool>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a sender that is gone stops the turn as well"
+    )]
+    let _ = cancelled.wait_for(|cancel| *cancel).await;
 }
 
 fn input(block: Input) -> Result<InputPart> {
@@ -471,6 +480,10 @@ mod tests {
 
         async fn wait_turn(&self, _: &Session) -> std::result::Result<StopReason, ErrorInfo> {
             let end = self.end.lock().await.take().expect("one turn");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a dropped sender ends the turn too"
+            )]
             let _ = end.await;
             Ok(StopReason::EndTurn)
         }

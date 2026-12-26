@@ -324,6 +324,10 @@ fn hold_start_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
             .expect("open the start lock");
         lock.lock().expect("take the start lock");
         locked.send(()).expect("report the held lock");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a dropped sender and a wait that is over both release the lock"
+        )]
         let _ = released.recv_timeout(Duration::from_secs(10));
         drop(lock);
     });
@@ -410,10 +414,18 @@ fn hold_catalog_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
         let index = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {
             locked.send(()).expect("report the held lock");
             let released = released.lock().expect("the release channel");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a dropped sender and a wait that is over both release the lock"
+            )]
             let _ = released.recv_timeout(Duration::from_secs(10));
             Err("the other process stopped".into())
         };
         let other = std::path::Path::new("other.db");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the index function fails on purpose, to roll back"
+        )]
         let _ = catalog.catch_up(&session, other, &journal, &index);
     });
     wait.recv().expect("the catalog lock is held");
@@ -516,8 +528,16 @@ fn hold_session_lock(f: &Fixture, session: SessionId) -> std::sync::mpsc::Sender
     std::thread::spawn(move || {
         let journal = SqliteJournal::open(&path).expect("open the session's journal");
         let head = journal.head(&session).expect("the session's head");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the append fails on purpose, to roll back"
+        )]
         let _ = journal.append_with(&session, head, &[], &mut |_, _| {
             locked.send(()).expect("report the held lock");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a dropped sender and a wait that is over both release the lock"
+            )]
             let _ = released.recv_timeout(Duration::from_secs(10));
             Err(JournalError::OutOfRange("the other process stopped"))
         });

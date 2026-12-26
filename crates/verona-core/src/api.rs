@@ -923,6 +923,10 @@ mod subscription_tests {
         ) -> Result<Vec<RawEvent>, JournalError> {
             let held = self.held.lock().expect("the held read").take();
             if let Some(held) = held {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a sender that is gone and a wait that is over both release the read"
+                )]
                 let _ = held.recv_timeout(Duration::from_secs(10));
             }
             self.ranges

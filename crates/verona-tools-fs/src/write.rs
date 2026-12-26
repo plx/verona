@@ -440,11 +440,11 @@ pub(crate) async fn commit(
     env.write_atomic(&target.path, bytes)
         .await
         .map_err(|error| env_error(env.roots(), "write", &target.display, error))?;
-    // Without a modification time the record still holds the digest, which
-    // is what write checks compare.
     let modified = env
         .metadata(&target.path)
         .await
+        // absent-ok: without a modification time the record still holds the
+        // digest, which is what write checks compare.
         .ok()
         .and_then(|metadata| metadata.modified);
     let snapshot = FileSnapshot::new(bytes, modified);
