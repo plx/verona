@@ -11,6 +11,7 @@ use std::{
 use thiserror::Error;
 use verona_config::{
     boundary::{Located, PathBoundary},
+    canonical::CanonicalPath,
     load::PROJECT_DIR,
     paths::StorageLayout,
 };
@@ -284,13 +285,11 @@ pub(crate) struct Search {
     /// What could not be loaded or searched.
     pub(crate) problems: Vec<Problem>,
     kind: Kind,
-    /// Each directory searched so far, and the boundary for its files. Both
-    /// are canonical.
-    searched: Vec<(PathBuf, PathBuf)>,
-    /// The canonical path of each file read so far, with its path below the
-    /// searched directory if that gives the name. A file whose path is no valid
-    /// name is not here.
-    loaded: HashSet<(PathBuf, Option<PathBuf>)>,
+    /// Each directory searched so far, and the boundary for its files.
+    searched: Vec<(CanonicalPath, CanonicalPath)>,
+    /// Each file read so far, with its path below the searched directory if
+    /// that gives the name. A file whose path is no valid name is not here.
+    loaded: HashSet<(CanonicalPath, Option<PathBuf>)>,
 }
 
 impl Search {
@@ -342,11 +341,11 @@ impl Search {
         if self
             .searched
             .iter()
-            .any(|(dir, wider)| *dir == physical && boundary.path().starts_with(wider))
+            .any(|(dir, wider)| *dir == physical && boundary.path().is_within(wider))
         {
             return Ok(());
         }
-        self.searched.push((physical, boundary.path().to_owned()));
+        self.searched.push((physical, boundary.path().clone()));
         for path in self.files(directory) {
             // Each path starts with `directory`, so this cannot fail.
             let relative = path.strip_prefix(directory).map_err(|_| Cause::Outside)?;
@@ -431,14 +430,14 @@ impl Search {
     }
 }
 
-/// The canonical path of a regular file inside `boundary`.
-fn locate(path: &Path, boundary: &PathBoundary) -> Result<PathBuf, Cause> {
+/// The regular file inside `boundary` that `path` leads to.
+fn locate(path: &Path, boundary: &PathBoundary) -> Result<CanonicalPath, Cause> {
     let file = match boundary.locate(path)? {
         Located::Inside(file) => file,
         Located::Outside(_) => return Err(Cause::Outside),
         Located::Missing(err) => return Err(err.into()),
     };
-    if !file.metadata()?.is_file() {
+    if !file.as_path().metadata()?.is_file() {
         return Err(Cause::NotFile);
     }
     Ok(file)
