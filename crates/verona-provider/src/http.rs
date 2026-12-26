@@ -126,7 +126,7 @@ pub const SHOULD_RETRY_HEADER: &str = "x-should-retry";
 pub const RETRY_AFTER_MS_HEADER: &str = "retry-after-ms";
 
 /// How the client chooses a proxy.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub enum ProxyConfig {
     /// Use `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` from the
     /// environment (and the system proxy settings where the platform has
@@ -136,8 +136,10 @@ pub enum ProxyConfig {
     Environment,
     /// Connect directly, ignoring the environment.
     Disabled,
-    /// Send every request through this proxy URL.
-    Url(String),
+    /// Send every request through the proxy at this address, which can hold a
+    /// user name and a password. No client is built with an address that
+    /// cannot be read ([`HttpError::ProxyAddress`]).
+    Url(Secret),
 }
 
 /// Configuration for an [`HttpClient`].
@@ -228,6 +230,15 @@ pub enum HttpError {
     /// The client could not be built from its configuration.
     #[error("invalid HTTP client configuration")]
     Config(#[source] reqwest::Error),
+    /// The address in [`ProxyConfig::Url`] cannot be read, so no client was
+    /// built. This has no part of the address and no source, which could quote
+    /// it with its password.
+    #[error(
+        "cannot read the proxy address in the HTTP client's configuration; use an address such \
+         as http://proxy.example:3128, with `/`, `?` and `#` percent-encoded in a user name or \
+         password"
+    )]
+    ProxyAddress,
     /// The request could not be built, for example because of a bad URL.
     #[error("invalid HTTP request")]
     Request(#[source] reqwest::Error),
@@ -279,6 +290,7 @@ impl HttpError {
             }
             Self::Admission(_)
             | Self::Config(_)
+            | Self::ProxyAddress
             | Self::Request(_)
             | Self::Proxy(_)
             | Self::Connect(_)
@@ -361,7 +373,11 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
 impl Retryable for HttpError {
     fn is_retryable(&self) -> bool {
         match self {
-            Self::Admission(_) | Self::Config(_) | Self::Request(_) | Self::Proxy(_) => false,
+            Self::Admission(_)
+            | Self::Config(_)
+            | Self::ProxyAddress
+            | Self::Request(_)
+            | Self::Proxy(_) => false,
             Self::Connect(_)
             | Self::FirstByteTimeout { .. }
             | Self::IdleTimeout { .. }
@@ -387,9 +403,9 @@ impl Retryable for HttpError {
 /// rustls, the connect timeout, the user agent and the proxy choice from an
 /// [`HttpConfig`]. It runs after the caller's own settings, so they cannot
 /// drop or override it. Evaluates to the builder, or returns
-/// [`HttpError::Config`] from the enclosing function for a bad proxy URL. An
-/// unreadable proxy variable is no error yet. The client then refuses each
-/// connection with a [`ProxyVariableError`].
+/// [`HttpError::ProxyAddress`] from the enclosing function for a proxy address
+/// that cannot be read. An unreadable proxy variable is no error yet. The
+/// client then refuses each connection with a [`ProxyVariableError`].
 macro_rules! client_policy {
     ($builder:expr, $config:expr) => {{
         let config: &HttpConfig = $config;
@@ -405,8 +421,8 @@ macro_rules! client_policy {
                 Err(error) => builder.no_proxy().connector_layer(proxy::refuse(error)),
             },
             ProxyConfig::Disabled => builder.no_proxy(),
-            ProxyConfig::Url(url) => {
-                builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(HttpError::Config)?)
+            ProxyConfig::Url(address) => {
+                builder.proxy(proxy::from_address(address).ok_or(HttpError::ProxyAddress)?)
             }
         }
     }};
@@ -429,8 +445,9 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
-    /// for example an unparsable proxy URL or user agent.
+    /// Returns [`HttpError::ProxyAddress`] if the address in
+    /// [`ProxyConfig::Url`] cannot be read, and [`HttpError::Config`] if
+    /// reqwest rejects the configuration, for example the user agent.
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
         Self::with_redirect_policy(config, reqwest::redirect::Policy::none())
     }
@@ -672,8 +689,9 @@ impl BlockingHttpClient {
     ///
     /// # Errors
     ///
-    /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
-    /// for example an unparsable proxy URL or user agent.
+    /// Returns [`HttpError::ProxyAddress`] if the address in
+    /// [`ProxyConfig::Url`] cannot be read, and [`HttpError::Config`] if
+    /// reqwest rejects the configuration, for example the user agent.
     #[expect(
         clippy::disallowed_methods,
         reason = "BlockingHttpClient is where blocking reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
@@ -1270,7 +1288,7 @@ mod tests {
         for proxy in [
             ProxyConfig::Environment,
             ProxyConfig::Disabled,
-            ProxyConfig::Url("http://127.0.0.1:9".to_owned()),
+            ProxyConfig::Url("http://127.0.0.1:9".into()),
         ] {
             let config = HttpConfig {
                 proxy,
@@ -1347,7 +1365,7 @@ mod tests {
         for proxy in [
             ProxyConfig::Environment,
             ProxyConfig::Disabled,
-            ProxyConfig::Url("http://127.0.0.1:9".to_owned()),
+            ProxyConfig::Url("http://127.0.0.1:9".into()),
         ] {
             let config = HttpConfig {
                 proxy,

@@ -160,6 +160,7 @@ impl FailureKind {
             HttpError::Status(error) => Self::HttpStatus(error.status.as_u16()),
             HttpError::Admission(_)
             | HttpError::Config(_)
+            | HttpError::ProxyAddress
             | HttpError::Request(_)
             | HttpError::Proxy(_)
             | HttpError::Transport { .. } => Self::NoResponse,
