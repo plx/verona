@@ -283,6 +283,17 @@ impl AgentLoop {
             Refusal::other("a native dispatch needs an exact name and arguments object")
         };
         let envelope = &calls[index].arguments;
+        if let Some(text) = envelope.as_str()
+            && (!presented.native.is_empty()
+                || self.setup.preamble.native_names().next().is_some())
+            // Recognize a native target even when the rest of its quoted
+            // envelope is invalid. A parse failure leaves no target and the
+            // ordinary envelope validator below reports the malformed call.
+            && serde_json::from_str::<Value>(text.trim())
+                .is_ok_and(|value| presented.native_envelope(self, &value))
+        {
+            return Err(refused(envelopes));
+        }
         if presented.native_envelope(self, envelope) {
             // Do not echo invalid arguments via a legacy validation error.
             let checked = envelope
@@ -306,7 +317,7 @@ impl AgentLoop {
         match self.verdict(schema, &calls[index].arguments) {
             Verdict::Passed { repaired, .. } => {
                 if let Some(checked) = repaired {
-                    // A stringified envelope can conceal a native target.
+                    // Future repair rules must also leave native targets alone.
                     if presented.native_envelope(self, &checked.arguments) {
                         return Err(refused(envelopes));
                     }

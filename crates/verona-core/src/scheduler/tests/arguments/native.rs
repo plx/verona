@@ -121,6 +121,11 @@ async fn direct_and_fallback_validate_before_hooks_and_authorize_only_final_valu
                     "stringified",
                     "call_tool",
                     json!(r#"{"name":"configure","arguments":{"before":1}}"#),
+                )
+                .tool_call(
+                    "malformed",
+                    "call_tool",
+                    json!(r#"{"name":"configure","arguments":"private malformed input"}"#),
                 );
         }
         for (id, count) in [
@@ -171,12 +176,18 @@ async fn direct_and_fallback_validate_before_hooks_and_authorize_only_final_valu
                 request.get("authorization").is_some() && request["name"] != "tool_search"
             })
             .collect();
-        assert_eq!(requests.len(), if deferred { 6 } else { 4 });
+        assert_eq!(requests.len(), if deferred { 7 } else { 4 });
         let (last, refused) = requests.split_last().unwrap();
         assert_eq!(last["name"], "configure");
         assert_eq!(last["arguments"], json!({"before":3}));
         for request in refused {
             assert!(request["authorization"]["denial"].is_string());
+            assert!(
+                !request["authorization"]["denial"]
+                    .as_str()
+                    .unwrap()
+                    .contains("private malformed input")
+            );
             assert!(request["authorization"].get("argument_repairs").is_none());
         }
     }
