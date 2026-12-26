@@ -178,6 +178,7 @@ resources:
         };
         let file = "file.json".parse().unwrap();
         let missing = "undeclared.json".parse().unwrap();
+        let declaration = "args.json".parse().unwrap();
         for source in [
             SchemaSource::Inline(br#"{"type":"object","additionalProperties":false}"#),
             SchemaSource::File(&file),
@@ -211,7 +212,7 @@ resources:
         // A schema export is addressable by label but does not become
         // a file binding unless the package explicitly lists the asset.
         assert!(matches!(
-            input(SchemaSource::File(&"args.json".parse().unwrap())),
+            input(SchemaSource::File(&declaration)),
             Err(SchemaBindingError::MissingSource)
         ));
         assert!(matches!(
