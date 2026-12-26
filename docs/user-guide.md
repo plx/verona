@@ -812,8 +812,9 @@ Some build tools keep a tree of links outside the workspace that lead back to
 its source files. Name the source files themselves instead.
 
 When the agent asks to read a file that does not exist, the answer can suggest
-files with a similar name. It leaves out a file that the agent may not read,
-and one that another rule would ask you about.
+files with a similar name. It leaves out a protected or
+[hidden](#keep-the-agent-away-from-files) file, and one whose path a deny or
+ask rule for reading covers.
 
 This is a check by Verona's own tools, not a sandbox. It sees the links as
 they are at that moment, and commands that the shell tool runs do not go

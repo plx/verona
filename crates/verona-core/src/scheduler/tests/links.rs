@@ -178,8 +178,9 @@ async fn a_walk_leaves_out_a_link_that_passes_through_a_denied_path() {
     }
 }
 
-/// For a missing file, `read` and `view_image` suggest only names that a
-/// listing shows, in bypass mode too.
+/// For a missing file, `read` and `view_image` suggest only names that they
+/// may read, in bypass mode too. A listing leaves out the same files, but not
+/// one that a rule for `read` alone denies.
 #[tokio::test]
 async fn a_suggestion_names_no_file_that_the_rules_keep_from_a_read() {
     let chains = Chains::new();
@@ -190,6 +191,7 @@ async fn a_suggestion_names_no_file_that_the_rules_keep_from_a_read() {
         "server.md",
         "report.log",
         "ledger.log",
+        "plan.log",
     ] {
         std::fs::write(root.join(name), "marker\n").unwrap();
     }
@@ -205,6 +207,8 @@ async fn a_suggestion_names_no_file_that_the_rules_keep_from_a_read() {
         // A rule denies `report.log`, and one asks about `ledger.log`.
         ("report.txt", ""),
         ("ledger.txt", ""),
+        // A rule for `read` alone denies `plan.log`. `view_image` obeys it too.
+        ("plan.txt", ""),
         // `door.md` leads to `.env`, and `trail.md` through `private/`.
         ("door.txt", ""),
         ("trail.txt", ""),
@@ -237,6 +241,8 @@ async fn a_suggestion_names_no_file_that_the_rules_keep_from_a_read() {
                 rule(Effect::Deny, "private/**"),
                 rule(Effect::Deny, "report.log"),
                 rule(Effect::Ask, "ledger.log"),
+                Rule::new(Effect::Deny, ToolSelector::name("read"))
+                    .with_arg(ArgPattern::workspace_path("plan.log")),
             ] {
                 agent.scheduler.rules.push(Layer::User, rule);
             }
@@ -248,7 +254,7 @@ async fn a_suggestion_names_no_file_that_the_rules_keep_from_a_read() {
                 .map(|text| text.as_str().unwrap().to_owned())
                 .collect();
             let (listing, answers) = texts.split_first().unwrap();
-            for name in ["server.md", "guide.md"] {
+            for name in ["server.md", "guide.md", "plan.log"] {
                 assert!(listing.contains(name), "{mode:?}: {listing}");
             }
             for name in [
