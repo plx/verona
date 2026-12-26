@@ -1569,7 +1569,7 @@ or a cycle leaves the previous registration available.
 An embedding host calls `PreparedPackages::freeze` with the selected
 implementations, then `RequestPreamble::pin_packages` before opening the
 epoch. A tool with no implementation can be inspected. An executable must
-be among the captured files. Its fixed arguments are public package data,
+be a declared private asset. Its fixed arguments are public package data,
 limited to 64 arguments of at most 4096 bytes each. Keep credentials out
 of the package.
 

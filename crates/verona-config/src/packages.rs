@@ -71,6 +71,9 @@ pub enum PackageError {
     /// A file or link leaves the chosen directory.
     #[error("a native resource leaves its package or source root")]
     Outside,
+    /// A stored package does not match the recorded source decision.
+    #[error("inconsistent native package provenance")]
+    Provenance,
     /// The path passed through too many symlinks.
     #[error(transparent)]
     Links(#[from] verona_types::links::TooManyLinks),
@@ -410,6 +413,11 @@ impl PackageInventory {
     ) -> Result<Self, PackageError> {
         let mut packages = BTreeMap::new();
         let mut budget = Budget::default();
+        for (name, source) in &roots {
+            if (name.as_str() == WORKSPACE) != (source.origin == PackageOrigin::Project) {
+                return Err(PackageError::Workspace);
+            }
+        }
         for CapturedPackage {
             id,
             directory,
@@ -417,11 +425,14 @@ impl PackageInventory {
         } in captured
         {
             let source = roots.get(&id.root).ok_or(BindingError::UnknownRoot)?;
-            if (id.root.as_str() == WORKSPACE) != (source.origin == PackageOrigin::Project) {
-                return Err(PackageError::Workspace);
-            }
-            if !directory.as_path().starts_with(source.boundary.as_path()) {
-                return Err(PackageError::Outside);
+            // Discovery admits real directories only. Check that exact
+            // spelling offline, without opening a path from the snapshot.
+            if directory.as_path().as_os_str()
+                != source.boundary.as_path().join(id.path.as_str()).as_os_str()
+                || matches!(source.candidates, Candidates::Immediate)
+                    && id.path.as_str().contains('/')
+            {
+                return Err(PackageError::Provenance);
             }
             if packages.len() >= MAX_ENTRIES || id.path.as_str().split('/').count() > MAX_DEPTH {
                 return Err(PackageError::Limit);
@@ -440,6 +451,19 @@ impl PackageInventory {
             .ok_or(PackageError::Missing)?;
             if !files.is_empty() || packages.insert(id, package).is_some() {
                 return Err(PackageError::Duplicate);
+            }
+        }
+        // Every named candidate is required at discovery. Comparing in
+        // canonical order also rejects duplicates and unsorted selections.
+        for (name, source) in &roots {
+            if let Candidates::Named(expected) = &source.candidates
+                && packages
+                    .keys()
+                    .filter(|id| &id.root == name)
+                    .map(|id| &id.path)
+                    .ne(expected)
+            {
+                return Err(PackageError::Provenance);
             }
         }
         Ok(Self { roots, packages })
