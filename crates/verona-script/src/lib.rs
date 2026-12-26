@@ -4,6 +4,11 @@
 //! authorization, journal records and dispatch. Consuming the suspended
 //! execution resumes it exactly once with the outcome of that operation.
 
+#![warn(
+    clippy::map_err_ignore,
+    reason = "on in one crate after another until #791 turns it on for the workspace"
+)]
+
 pub mod fixture;
 #[cfg(feature = "monty")]
 pub mod monty;

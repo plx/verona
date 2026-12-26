@@ -15,10 +15,11 @@ pub mod mcp;
 #[cfg(test)]
 mod tests;
 
-use std::{sync::Arc, thread, time::Duration};
+use std::{io, sync::Arc, thread, time::Duration};
 
 use oauth2::{
-    AuthType, ClientId, DeviceAuthorizationUrl, RefreshToken, Scope,
+    AuthType, ClientId, DeviceAuthorizationUrl, DeviceCodeErrorResponse,
+    DeviceCodeErrorResponseType, ErrorResponse, RefreshToken, RequestTokenError, Scope,
     StandardDeviceAuthorizationResponse, TokenResponse, TokenUrl,
     basic::{BasicClient, BasicTokenResponse, BasicTokenType},
 };
@@ -45,8 +46,8 @@ pub enum OAuthError {
     Configuration,
     /// The local redirect could not be served.
     #[error("could not receive the OAuth callback on loopback")]
-    Callback,
-    /// Sign-in expired while waiting for the browser callback.
+    Callback(#[source] io::Error),
+    /// Sign-in expired while waiting for the browser callback, or the device code expired.
     #[error("OAuth sign-in timed out")]
     Timeout,
     /// The resource owner declined the authorization request.
@@ -56,8 +57,8 @@ pub enum OAuthError {
     #[error("could not present OAuth authorization instructions")]
     Presentation,
     /// The HTTP request failed or its response exceeded the body limit.
-    #[error("the OAuth endpoint could not be reached or returned an oversized response")]
-    Transport,
+    #[error("the request to the OAuth endpoint failed")]
+    Transport(#[source] TransportFailure),
     /// The client cannot read a proxy variable, so no request was sent.
     #[error(transparent)]
     Proxy(#[from] ProxyVariableError),
@@ -82,6 +83,34 @@ pub enum OAuthError {
     /// Native storage or its account-level lock could not be used.
     #[error(transparent)]
     Storage(#[from] StoreError),
+}
+
+/// Why an OAuth request got no usable response.
+///
+/// It stands in for the HTTP client's error, which can hold the URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TransportFailure {
+    /// The HTTP client or the request could not be built.
+    #[error("the request could not be built")]
+    Build,
+    /// Nothing listens at the address of the endpoint, or of the proxy before it.
+    #[error("connection refused")]
+    Refused,
+    /// The connection could not be made for another reason, such as an unknown host or TLS.
+    #[error("could not connect")]
+    Connect,
+    /// The response did not arrive in time.
+    #[error("the server did not answer in time")]
+    TimedOut,
+    /// The connection failed after it was made.
+    #[error("the connection failed")]
+    Interrupted,
+    /// The response is over the body limit.
+    #[error("the response is too large")]
+    TooLarge,
+    /// The thread that made the request panicked.
+    #[error("the request stopped unexpectedly")]
+    Panicked,
 }
 
 type PublicClient = BasicClient<
@@ -169,7 +198,7 @@ impl OAuthClient {
     /// This is a blocking operation. Async hosts should run it on a blocking worker.
     ///
     /// # Errors
-    /// Reports invalid configuration, a denied or expired grant, or storage errors.
+    /// Reports invalid configuration, a denied or expired grant, transport or storage errors.
     pub fn sign_in_device(
         &self,
         account: &OAuthAccount,
@@ -184,13 +213,13 @@ impl OAuthClient {
             request = request.add_scope(Scope::new(scope.clone()));
         }
         let grant: StandardDeviceAuthorizationResponse =
-            request.request(&http).map_err(|_| OAuthError::Exchange)?;
+            request.request(&http).map_err(sign_in_error)?;
         let verification = HttpEndpoint::<OAuthUrl>::new(grant.verification_uri().as_str())?;
         present(verification.as_url(), grant.user_code().secret())?;
         let tokens = client
             .exchange_device_access_token(&grant)
             .request(&http, thread::sleep, None)
-            .map_err(|_| OAuthError::Exchange)?;
+            .map_err(device_error)?;
         account.replace(self, &tokens)
     }
 
@@ -286,6 +315,10 @@ impl OAuthAccount {
         let previous = record.refresh_token.ok_or(OAuthError::Expired)?;
         // The OAuth client takes ownership of a String on this boundary.
         let token = RefreshToken::new(previous.expose_secret().to_owned());
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the join error is the panic's payload, which the panic hook has reported"
+        )]
         let tokens = thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -297,7 +330,7 @@ impl OAuthAccount {
                     refresh.request(&http::Http::new()?).map_err(refresh_error)
                 })
                 .join()
-                .map_err(|_| OAuthError::Transport)?
+                .map_err(|_| OAuthError::Transport(TransportFailure::Panicked))?
         })?;
         let replacement =
             Record::from_response(&client, &tokens, Some(previous), self.clock.now())?;
@@ -305,6 +338,10 @@ impl OAuthAccount {
         Ok(Some(replacement.access_token))
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote a token from the record"
+    )]
     fn read(&self) -> Result<Option<Record>, OAuthError> {
         self.store
             .get(&self.name)?
@@ -321,16 +358,46 @@ impl OAuthAccount {
     }
 
     fn save(&self, record: &Record) -> Result<(), OAuthError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a record has only text and numbers, so it always serializes"
+        )]
         let value = serde_json::to_string(record).map_err(|_| OAuthError::Record)?;
         self.store.add(&self.name, &Secret::new(value))?;
         Ok(())
     }
 }
 
-fn refresh_error(
-    error: oauth2::RequestTokenError<OAuthError, oauth2::basic::BasicErrorResponse>,
+/// Why a sign-in request failed. An answer that is an error or does not parse
+/// is only [`OAuthError::Exchange`], because its text is the server's.
+fn sign_in_error<T: ErrorResponse + 'static>(
+    error: RequestTokenError<OAuthError, T>,
 ) -> OAuthError {
-    use oauth2::RequestTokenError;
+    match error {
+        RequestTokenError::Request(error) => error,
+        RequestTokenError::ServerResponse(_)
+        | RequestTokenError::Parse(..)
+        | RequestTokenError::Other(_) => OAuthError::Exchange,
+    }
+}
+
+/// Why no token came for a device code.
+fn device_error(error: RequestTokenError<OAuthError, DeviceCodeErrorResponse>) -> OAuthError {
+    if let RequestTokenError::ServerResponse(response) = &error {
+        match response.error() {
+            DeviceCodeErrorResponseType::AccessDenied => return OAuthError::Denied,
+            DeviceCodeErrorResponseType::ExpiredToken => return OAuthError::Timeout,
+            DeviceCodeErrorResponseType::AuthorizationPending
+            | DeviceCodeErrorResponseType::SlowDown
+            | DeviceCodeErrorResponseType::Basic(_) => {}
+        }
+    }
+    sign_in_error(error)
+}
+
+fn refresh_error(
+    error: RequestTokenError<OAuthError, oauth2::basic::BasicErrorResponse>,
+) -> OAuthError {
     use oauth2::basic::BasicErrorResponseType;
     match error {
         RequestTokenError::Request(error) => error,

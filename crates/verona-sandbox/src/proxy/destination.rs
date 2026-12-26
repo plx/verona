@@ -76,6 +76,10 @@ impl Proxy {
         // Absolute DNS lookup. The exact same addresses go into the client,
         // so a second lookup cannot select a different destination.
         let host = format!("{}.", self.domain);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the sandboxed command gets only a status, and the resolver's error can tell it about the host's network"
+        )]
         let addresses = tokio::net::lookup_host((host.as_str(), 443))
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
@@ -87,6 +91,10 @@ impl Proxy {
         reason = "the sandbox egress client forwards a sandboxed command's own request, not one Verona makes: it pins the checked public addresses with resolve_to_addrs, bypasses proxies and makes a single attempt with no redirects, which HttpClient's policy cannot express"
     )]
     pub(super) async fn destination(&self, uri: &hyper::Uri) -> Result<(Client, Url), StatusCode> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "valid_domain has parsed this same URL, so this cannot fail"
+        )]
         let mut url =
             Url::parse(&format!("https://{}/", self.domain)).map_err(|_| StatusCode::FORBIDDEN)?;
         // The request contributes only path and query, never an authority.
@@ -98,6 +106,10 @@ impl Proxy {
             url.set_port(Some(local.port())).unwrap();
         }
         let addresses = self.addresses().await?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the sandboxed command gets only a status, and a client that cannot be built is a fault of the host"
+        )]
         let client = Client::builder()
             .no_proxy()
             .https_only(url.scheme() == "https")

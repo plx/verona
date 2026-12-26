@@ -477,7 +477,7 @@ fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError
     use verona_credentials::oauth::OAuthError;
     use verona_provider::error::ErrorDetail;
     match error {
-        OAuthError::Transport => ProviderError::Network {
+        OAuthError::Transport(_) => ProviderError::Network {
             detail: ErrorDetail::new("OAuth connection failed"),
             should_retry: None,
         },
@@ -494,7 +494,7 @@ fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError
         | OAuthError::Endpoint(_)
         | OAuthError::Configuration
         | OAuthError::Exchange
-        | OAuthError::Callback
+        | OAuthError::Callback(_)
         | OAuthError::Presentation
         | OAuthError::Timeout
         | OAuthError::Cancelled => ProviderError::InvalidRequest(ErrorDetail::new(format!(
@@ -2482,8 +2482,9 @@ mod tests {
 
     #[test]
     fn transient_oauth_refresh_errors_enter_the_transport_retry_policy() {
-        use verona_credentials::oauth::OAuthError;
-        for error in [OAuthError::Transport, OAuthError::Unavailable] {
+        use verona_credentials::oauth::{OAuthError, TransportFailure};
+        let refused = OAuthError::Transport(TransportFailure::Refused);
+        for error in [refused, OAuthError::Unavailable] {
             assert!(oauth_failure(&error).is_retryable());
         }
         for error in [OAuthError::Denied, OAuthError::Expired, OAuthError::Refresh] {

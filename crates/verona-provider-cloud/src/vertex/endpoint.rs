@@ -184,8 +184,10 @@ pub(super) fn root(project: &GcpProject, location: &Location) -> Result<Url, Cli
         "us" | "eu" => format!("aiplatform.{location}.rep.googleapis.com"),
         _ => format!("{location}-aiplatform.googleapis.com"),
     };
-    // A checked location keeps the host one valid DNS label, so these
-    // conversions cannot fail in practice.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a checked location keeps the host one valid DNS label, so this cannot fail"
+    )]
     let mut root = Url::parse(&format!("https://{host}")).map_err(|_| ClientError::Location)?;
     root.path_segments_mut()
         .map_err(|()| ClientError::Location)?

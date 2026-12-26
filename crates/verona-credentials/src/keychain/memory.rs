@@ -24,8 +24,11 @@ pub(super) struct Memory {
 }
 
 impl Memory {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the poison error says only that another test thread panicked"
+    )]
     fn entries(&self) -> Result<MutexGuard<'_, Entries>, StoreError> {
-        // The poison error would only say that another test thread panicked.
         self.entries
             .lock()
             .map_err(|_| StoreError::Keychain(KeychainFailure::Platform))

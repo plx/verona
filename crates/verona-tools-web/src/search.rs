@@ -26,6 +26,7 @@ use verona_types::{
     ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, HttpEndpoint,
     InvalidEndpoint, ModelId, ModelIdParts, OPENAI_ADAPTER, OPENAI_NAMESPACE, ReasoningEffort,
     endpoint::{EndpointPolicy, PlainHttp, TlsOrLoopback},
+    error::ErrorChain,
 };
 
 /// The shared name for native and harness web search.
@@ -234,8 +235,13 @@ impl WebSearch {
     fn build(settings: Settings, mut config: HttpConfig) -> Result<Option<Self>, ToolError> {
         let fallback = if let Some(url) = settings.searxng_url {
             config.max_error_body_bytes = 0;
-            let client = HttpClient::single_request(config)
-                .map_err(|_| ToolError::failed("Could not configure web search transport."))?;
+            // An HttpError can hold a proxy's URL, but `configured` sets no proxy.
+            let client = HttpClient::single_request(config).map_err(|error| {
+                ToolError::failed(format!(
+                    "Could not configure web search transport: {}",
+                    ErrorChain::new(&error)
+                ))
+            })?;
             Some((url, client))
         } else if settings.hosted {
             None
@@ -301,6 +307,10 @@ impl WebSearch {
 
 fn results(body: &[u8]) -> Result<ToolResult, ToolError> {
     let invalid = || ToolError::failed("Expected SearXNG JSON results.");
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the response"
+    )]
     let response: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
     let mut results = Vec::new();
     for item in response["results"].as_array().ok_or_else(invalid)? {
@@ -372,7 +382,12 @@ impl Tool for WebSearch {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
             result = tokio::time::timeout(TIMEOUT, self.search(query)) => {
-                result.map_err(|_| ToolError::timeout(TIMEOUT))?
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which this error says with its length"
+                )]
+                let found = result.map_err(|_| ToolError::timeout(TIMEOUT))?;
+                found
             }
         }
     }
