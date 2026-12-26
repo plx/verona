@@ -32,7 +32,8 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - name: Measure alone
-        run: cargo test --locked -p verona-cli --test run measure:: -- --nocapture
+        run: |
+          cargo test --locked -p verona-cli --test run measure:: -- --nocapture
       - name: Measure under load
         if: always()
         run: |
@@ -41,4 +42,5 @@ jobs:
           kill $(jobs -p)
       - name: The whole file of tests, several times
         if: always()
-        run: for i in 1 2 3 4; do cargo test --locked --no-fail-fast -p verona-cli --test run serve:: -- --skip measure:: 2>&1 | grep -E "^test result|FAILED|panicked"; done
+        run: |
+          for i in 1 2 3 4; do cargo test --locked --no-fail-fast -p verona-cli --test run serve:: -- --skip measure:: 2>&1 | grep -E "^test result|FAILED|panicked"; done
