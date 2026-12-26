@@ -21,6 +21,7 @@
 //! therefore stays stable as servers come and go, which keeps provider
 //! prompt caches warm.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -30,7 +31,7 @@ use serde_json::Value;
 use verona_types::escape::Escaped;
 
 use crate::context::ToolContext;
-use crate::meta::ToolMeta;
+use crate::meta::{FileAccess, ToolMeta};
 use crate::result::{ToolError, ToolResult};
 use crate::source::{Mounted, SourceTrust};
 use crate::tool::{Tool, ToolDefinition};
@@ -193,6 +194,28 @@ impl RegisteredTool {
     #[must_use]
     pub const fn meta(&self) -> &ToolMeta {
         &self.definition.meta
+    }
+
+    /// Only the host's built-ins can claim the file handling that allows
+    /// edits in `accept_edits` and interprets structured patch results.
+    #[must_use]
+    pub fn builtin_files(&self) -> Option<FileAccess> {
+        match self.origin {
+            ToolOrigin::Builtin => self.meta().files,
+            ToolOrigin::Mcp { .. } | ToolOrigin::Extension { .. } => None,
+        }
+    }
+
+    /// The pre-#766 definition used by script bindings and old deferred
+    /// catalogs. The scheduler used to derive these facts by name. They
+    /// do not change the callable contract. Keep all other fields intact.
+    #[must_use]
+    pub fn legacy_definition(&self) -> Cow<'_, ToolDefinition> {
+        let mut definition = Cow::Borrowed(self.definition());
+        if self.builtin_files().is_some() {
+            definition.to_mut().meta.files = None;
+        }
+        definition
     }
 
     /// The tool itself.

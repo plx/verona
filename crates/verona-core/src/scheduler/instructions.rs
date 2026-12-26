@@ -79,11 +79,12 @@ use verona_permissions::paths::{
 use verona_permissions::provenance::Observations;
 use verona_permissions::rule::RuleSet;
 use verona_telemetry::init::{Redact as _, SecretList};
-use verona_tools::registry::ToolOrigin;
+use verona_tools::meta::FileAccess;
+use verona_tools::registry::RegisteredTool;
 use verona_tools::result::ToolResult;
 use verona_tools_fs::visibility::PathVisibility;
 use verona_tools_patch::tool::PatchAccess;
-use verona_types::{AbsolutePath, BuiltinTool};
+use verona_types::AbsolutePath;
 
 use super::reads::{NotUnasked, UnaskedReads};
 use super::{AgentLoop, Arc, LoopError, Pending, ScheduleError, SchedulerConfig, ToolInfo};
@@ -426,26 +427,20 @@ impl AgentLoop {
     /// that takes one, and each target of a patch in `edits`. Both are the
     /// canonical paths that the path policy allowed.
     ///
-    /// A file tool is a built-in one that takes a path and runs no command. A
-    /// question to a language server is not a use of the file. #766 has the
-    /// tools declare this.
+    /// A language server query does not enter a directory for instructions.
     pub(super) fn reached_by(
         &self,
         info: &ToolInfo,
         path: Option<&CheckedPath>,
         edits: Option<&PatchAccess>,
     ) -> Vec<PathBuf> {
-        let is_file_tool = !info.path_args.is_empty()
-            && info.command_arg.is_none()
-            && !matches!(
-                BuiltinTool::from_name(&info.name),
-                Some(BuiltinTool::Lsp | BuiltinTool::LspDiagnostics)
-            )
-            && self
-                .setup
+        let is_file_tool = matches!(
+            self.setup
                 .tools
                 .get(&info.name)
-                .is_some_and(|tool| tool.origin() == &ToolOrigin::Builtin);
+                .and_then(RegisteredTool::builtin_files),
+            Some(FileAccess::Read | FileAccess::Walk | FileAccess::Edit | FileAccess::Patch)
+        );
         if self.scheduler.instructions.is_none() || !is_file_tool {
             return Vec::new();
         }

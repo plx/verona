@@ -59,6 +59,7 @@ struct Timeline {
 }
 
 struct Probe {
+    meta: ToolMeta,
     name: &'static str,
     timeline: Arc<Timeline>,
 }
@@ -75,11 +76,7 @@ impl Tool for Probe {
         json!({"type":"object"})
     }
     fn meta(&self) -> ToolMeta {
-        if self.name == "change" {
-            ToolMeta::conservative()
-        } else {
-            ToolMeta::read_only()
-        }
+        self.meta
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let label = args["label"].as_str().unwrap_or(self.name);
@@ -119,6 +116,11 @@ fn probes(timeline: &Arc<Timeline>) -> Vec<Arc<dyn Tool>> {
     ["probe", "change"]
         .map(|name| -> Arc<dyn Tool> {
             Arc::new(Probe {
+                meta: if name == "change" {
+                    ToolMeta::conservative()
+                } else {
+                    ToolMeta::read_only()
+                },
                 name,
                 timeline: Arc::clone(timeline),
             })

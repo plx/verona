@@ -28,9 +28,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
 - What `verona-core` must know about a tool goes in `ToolMeta`, or in a
-  method of `Tool` if it depends on the call (`missing_path_text`). Today
-  `tool_info` (`crates/verona-core/src/scheduler.rs`) matches tool names
-  to find file edits and path arguments (#766).
+  method of `Tool` if it depends on the call (`missing_path_text`).
+  Declare file behavior with `ToolMeta::with_files` and read it through
+  `RegisteredTool::builtin_files` (`crates/verona-tools/src/registry.rs`).
 - Remove a source with `detach_source`, which keeps the host's own
   registrations.
 

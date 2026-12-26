@@ -1087,6 +1087,8 @@ by line, so every row keeps this format:
 | Built-in tool | `BuiltinTool` | `crates/verona-types/src/builtin_tool.rs` |  | exact registered name, such as `read` or `apply_patch` |  |
 | Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |
 | Qualified tool name, as the model calls it | `String` | `crates/verona-tools/src/registry.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` | #767 |
+| Built-in file behavior | `FileAccess` | `crates/verona-tools/src/meta.rs` |  |  |  |
+| File policy argument | `PathArgument` | `crates/verona-tools/src/meta.rs` |  |  |  |
 | Tool definition the registry snapshots at registration | `ToolDefinition` | `crates/verona-tools/src/tool.rs` |  |  |  |
 | Tool declared in a canonical request | `ToolDefinition` | `crates/verona-provider/src/request.rs` |  |  |  |
 | Model-facing content block of a tool result | `ToolContent` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `type`, such as `text`; the protocol form is tagged by `kind` |  |

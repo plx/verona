@@ -151,3 +151,62 @@ fn file_tools_keep_their_script_binding() {
         "9f255fe95ba5218a0156d6001721a8c9328429fa37f4a1da9e7bfe68443e3053"
     );
 }
+
+#[test]
+fn claude_rules_and_registered_file_facts_agree() {
+    use std::collections::BTreeSet;
+    use verona_permissions::claude::{EDIT_RULE_TOOLS, READ_ASK_TOOLS, READ_TOOLS};
+    let dir = tempfile::tempdir().unwrap();
+    let tools = all_tools(dir.path());
+    let files = |builtin: BuiltinTool| tools.get(builtin.name()).unwrap().builtin_files();
+    let edits: BTreeSet<_> = BuiltinTool::ALL
+        .into_iter()
+        .filter(|&b| files(b).is_some_and(FileAccess::edits_files))
+        .collect();
+    assert_eq!(edits, EDIT_RULE_TOOLS.iter().copied().collect());
+    for &tool in READ_TOOLS.iter().chain(READ_ASK_TOOLS) {
+        let access = files(tool).unwrap();
+        assert!(
+            access.reveals_contents() || access.lists_paths(),
+            "{}",
+            tool.name()
+        );
+    }
+}
+
+#[test]
+fn an_older_deferred_file_tool_matches_only_if_the_rest_of_its_definition_does() {
+    let tracker = Arc::new(verona_tools_fs::state::FileStateTracker::new());
+    let read = Arc::new(verona_tools_fs::read::ReadTool::new(tracker));
+    let agent = agent_with_preamble(Script::new(), vec![read], None, |prompt, tools| {
+        RequestPreamble::assemble_with_deferred(prompt, tools, |_| true)
+    });
+    let mut old = agent.setup.preamble.deferred_tools().definitions()[0].clone();
+    assert_eq!(old.meta.files.take(), Some(FileAccess::Read));
+    assert!(agent.still_offered(&old));
+    old.meta.files = Some(FileAccess::Edit);
+    assert!(!agent.still_offered(&old));
+    old.meta.files = None;
+    old.meta.read_only = false;
+    assert!(!agent.still_offered(&old));
+}
+
+#[test]
+fn an_extension_cannot_claim_the_hosts_edit_policy() {
+    let tracker = Arc::new(verona_tools_fs::state::FileStateTracker::new());
+    let edit = Arc::new(verona_tools_fs::edit::EditTool::new(tracker));
+    let mut tools = ToolRegistry::new();
+    let name = tools
+        .register(ToolOrigin::extension("external"), edit)
+        .unwrap();
+    let info = tool_info(&tools, &name, None);
+    assert!(!info.edits_files && info.path_args.is_empty());
+    assert!(file_changes::watch(tools.get(&name)).is_none());
+    assert!(!single_file_diagnostics(tools.get(&name)));
+    let call = ToolCallBlock::new("test", name, json!({}));
+    assert!(!crate::checks::changed_file(
+        &tools,
+        &call,
+        &ToolResult::text("ok")
+    ));
+}

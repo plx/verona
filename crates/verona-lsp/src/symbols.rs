@@ -26,7 +26,7 @@ use verona_exec::env::Roots;
 use verona_permissions::paths::{Access, CheckedPath, PathPolicy};
 use verona_tools::{
     context::{ReadPathFilter, ToolContext},
-    meta::ToolMeta,
+    meta::{FileAccess, ToolMeta},
     result::{ToolError, ToolResult},
     tool::Tool,
 };
@@ -427,7 +427,7 @@ impl Tool for SymbolTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Symbols)
     }
 
     fn missing_path_text(&self, _given: &str, _displayed: &str) -> Option<String> {

@@ -55,8 +55,8 @@ Agent Client Protocol adapter between an editor and a served project.
   engine gives each question its own
   (`the_editor_gets_the_second_question_of_a_call_without_a_snapshot_between_the_two`,
   `a_late_reply_to_the_first_question_of_a_call_does_not_answer_the_second`).
-- A tool call's ACP `kind` comes from metadata the tool declares. Today
-  [`tool_kind`](src/events.rs) still looks up built-in names (#766).
+- [`tool_kind`](src/events.rs) maps every `BuiltinTool` explicitly for
+  display and uses `other` for names outside that set.
 - `just acp-conformance` passes for a change to ACP behavior. It runs in
   CI's test job, not in `just ci`. The pinned SDK client in
   `tests/sdk-client` stays its own Cargo workspace with its own lock file,

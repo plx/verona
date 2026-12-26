@@ -70,6 +70,7 @@ use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{EnvironmentHandle, ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
+use verona_tools::meta::{FileAccess, PathArgument};
 use verona_tools::registry::{RegisteredTool, ToolRegistry};
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_fs::visibility::PathVisibility;
@@ -219,40 +220,24 @@ struct WalkPolicy {
 /// Whether `tool` gets the read filter, because its answer can name files that
 /// the call did not.
 fn takes_read_filter(tool: Option<&RegisteredTool>) -> bool {
-    matches!(
-        tool.and_then(|t| BuiltinTool::from_name(t.name())),
-        Some(
-            BuiltinTool::Read
-                | BuiltinTool::ViewImage
-                | BuiltinTool::List
-                | BuiltinTool::Glob
-                | BuiltinTool::Grep
-                | BuiltinTool::Lsp
-        )
-    )
+    tool.and_then(RegisteredTool::builtin_files)
+        .is_some_and(|files| files.reveals_contents() || files.lists_paths())
 }
 
 /// A patch has separate, authorized targets for each touched path.
 fn single_file_diagnostics(tool: Option<&RegisteredTool>) -> bool {
-    tool.is_some_and(|t| {
-        t.origin() == &verona_tools::registry::ToolOrigin::Builtin
-            && matches!(
-                BuiltinTool::from_name(t.name()),
-                Some(
-                    BuiltinTool::Write
-                        | BuiltinTool::Edit
-                        | BuiltinTool::MultiEdit
-                        | BuiltinTool::LspDiagnostics
-                )
-            )
-    })
+    tool.and_then(RegisteredTool::builtin_files)
+        .is_some_and(|files| {
+            files == FileAccess::Diagnostics
+                || (files.edits_files() && files.argument() == PathArgument::Path)
+        })
 }
 
 fn also_read(tool: Option<&RegisteredTool>) -> bool {
-    matches!(
-        tool.and_then(|t| BuiltinTool::from_name(t.name())),
-        Some(BuiltinTool::ViewImage | BuiltinTool::Lsp)
-    )
+    tool.is_some_and(|t| {
+        t.name() != BuiltinTool::Read.name()
+            && t.builtin_files().is_some_and(FileAccess::reveals_contents)
+    })
 }
 
 impl WalkPolicy {
@@ -1263,11 +1248,10 @@ impl AgentLoop {
         {
             context = context.with_environment(handle);
         }
-        if let Some(paths) = paths
-            && takes_read_filter(self.setup.tools.get(&call.name))
-        {
+        let tool = self.setup.tools.get(&call.name);
+        if let Some(paths) = paths.filter(|_| takes_read_filter(tool)) {
             context = WalkPolicy {
-                also_read: also_read(self.setup.tools.get(&call.name)),
+                also_read: also_read(tool),
                 paths: Arc::clone(paths),
                 matcher: Arc::clone(matcher),
                 info,
@@ -2191,40 +2175,29 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
 /// registries are qualified, so they cannot claim a built-in tool's shape.
 fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) -> ToolInfo {
     let mut info = ToolInfo::new(name);
-    if tools
-        .get(name)
-        .is_some_and(|registered| registered.meta().read_only)
-    {
+    let Some(tool) = tools.get(name) else {
+        return info;
+    };
+    if tool.meta().read_only {
         info = info.read_only();
     }
-    match BuiltinTool::from_name(name) {
-        Some(
-            BuiltinTool::Read
-            | BuiltinTool::ViewImage
-            | BuiltinTool::Glob
-            | BuiltinTool::List
-            | BuiltinTool::Grep
-            | BuiltinTool::Lsp
-            | BuiltinTool::LspDiagnostics,
-        ) => info.path_arg("path"),
-        Some(BuiltinTool::Write | BuiltinTool::Edit | BuiltinTool::MultiEdit) => {
-            info.path_arg("path").edits_files()
+    if let Some(files) = tool.builtin_files() {
+        info = info.path_arg(files.argument().name());
+        if files.edits_files() {
+            info = info.edits_files();
         }
-        Some(BuiltinTool::ApplyPatch) => info.path_arg("paths").edits_files(),
-        Some(BuiltinTool::Shell) => {
-            let mut info = info.path_arg("cwd").command_arg("command");
-            info.opaque_shell = !env.is_some_and(|env| {
-                let shell = env.shell();
-                let executable = Path::new(&shell.program)
-                    .file_name()
-                    .and_then(|n| n.to_str());
-                matches!(executable, Some("bash" | "sh" | "dash"))
-                    && matches!(shell.args.as_slice(), [flag] if flag == "-c")
-            });
-            info
-        }
-        _ => info,
+    } else if name == BuiltinTool::Shell.name() {
+        info = info.path_arg("cwd").command_arg("command");
+        info.opaque_shell = !env.is_some_and(|env| {
+            let shell = env.shell();
+            let executable = Path::new(&shell.program)
+                .file_name()
+                .and_then(|n| n.to_str());
+            matches!(executable, Some("bash" | "sh" | "dash"))
+                && matches!(shell.args.as_slice(), [flag] if flag == "-c")
+        });
     }
+    info
 }
 
 fn stricter(current: Decision, other: Decision) -> Decision {

@@ -41,7 +41,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::{BuiltinTool, ByteSize, LineNumber};
@@ -661,7 +661,9 @@ impl Tool for EditTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
+            .with_open_world(false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -795,7 +797,9 @@ impl Tool for MultiEditTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
+            .with_open_world(false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {

@@ -272,7 +272,35 @@ pub(super) fn tool_kind(name: &str) -> &'static str {
         Some(BuiltinTool::Glob | BuiltinTool::Grep) => "search",
         Some(BuiltinTool::Shell) => "execute",
         Some(BuiltinTool::WebFetch) => "fetch",
-        _ => "other",
+        Some(
+            BuiltinTool::ArchiveLoad
+            | BuiltinTool::ArchiveSearch
+            | BuiltinTool::AskUser
+            | BuiltinTool::CallTool
+            | BuiltinTool::ChildSend
+            | BuiltinTool::ChildSpawn
+            | BuiltinTool::ChildWait
+            | BuiltinTool::LoadSkill
+            | BuiltinTool::Lsp
+            | BuiltinTool::LspDiagnostics
+            | BuiltinTool::ReadSpill
+            | BuiltinTool::RunScript
+            | BuiltinTool::ScopeEnter
+            | BuiltinTool::ScopeExport
+            | BuiltinTool::ScopeFinish
+            | BuiltinTool::ScopeFold
+            | BuiltinTool::ScopeNote
+            | BuiltinTool::ScopeRaise
+            | BuiltinTool::ScopeRetry
+            | BuiltinTool::ScopeRewind
+            | BuiltinTool::ScopeSucceed
+            | BuiltinTool::ScriptTools
+            | BuiltinTool::SubmitPlan
+            | BuiltinTool::ToolSearch
+            | BuiltinTool::UpdatePlan
+            | BuiltinTool::WebSearch,
+        )
+        | None => "other",
     }
 }
 

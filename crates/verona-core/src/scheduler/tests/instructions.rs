@@ -398,6 +398,7 @@ async fn a_call_that_a_script_makes_loads_instructions_too() {
     // The fixture runtime gives each call an argument that `list` has not.
     let probe = Probe {
         name: "list",
+        meta: ToolMeta::read_only().with_files(FileAccess::Walk),
         timeline: Arc::default(),
     };
     let setup = checkout

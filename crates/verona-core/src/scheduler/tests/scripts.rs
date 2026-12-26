@@ -561,6 +561,7 @@ async fn child_hooks_cannot_turn_a_read_into_a_provider_invocation() {
         MemoryRuntime,
         vec![Arc::new(Probe {
             name: "web_fetch",
+            meta: ToolMeta::read_only(),
             timeline: Arc::clone(&trace),
         })],
     );

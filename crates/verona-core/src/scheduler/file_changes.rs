@@ -4,9 +4,9 @@ use super::reads::UnaskedReads;
 use super::{AgentLoop, LoopError, Path, ScheduleError, SharedEnvironment, ToolCallBlock};
 use verona_permissions::provenance::Observations;
 use verona_prompt::notices::Notice;
-use verona_tools::registry::{RegisteredTool, ToolOrigin};
+use verona_tools::meta::FileAccess;
+use verona_tools::registry::RegisteredTool;
 use verona_tools_fs::watch::FileWatch;
-use verona_types::BuiltinTool;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(super) enum Watch {
@@ -16,12 +16,11 @@ pub(super) enum Watch {
 }
 
 pub(super) fn watch(tool: Option<&RegisteredTool>) -> Option<Watch> {
-    let tool = tool.filter(|t| t.origin() == &ToolOrigin::Builtin)?;
-    match BuiltinTool::from_name(tool.name())? {
-        BuiltinTool::Read | BuiltinTool::ViewImage => Some(Watch::Read),
-        BuiltinTool::Write | BuiltinTool::Edit | BuiltinTool::MultiEdit => Some(Watch::Write),
-        BuiltinTool::ApplyPatch => Some(Watch::Patch),
-        _ => None,
+    match tool?.builtin_files()? {
+        FileAccess::Read => Some(Watch::Read),
+        FileAccess::Edit => Some(Watch::Write),
+        FileAccess::Patch => Some(Watch::Patch),
+        FileAccess::Walk | FileAccess::Symbols | FileAccess::Diagnostics => None,
     }
 }
 

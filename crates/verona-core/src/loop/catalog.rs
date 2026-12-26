@@ -131,6 +131,10 @@ impl AgentLoop {
                 expected.description.clone_from(&current.description);
                 expected.mcp_description_id = current.mcp_description_id;
                 current == &expected
+            } else if tool.meta.files.is_none() && entry.builtin_files().is_some() {
+                // The old epoch predates explicit file facts. Only those
+                // hints may differ. Permissions use the live registration.
+                entry.legacy_definition().as_ref() == tool
             } else {
                 current == tool
             }
