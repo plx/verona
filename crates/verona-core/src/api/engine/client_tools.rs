@@ -85,6 +85,10 @@ impl Engine {
         let mut origins = Vec::new();
         for (name, source) in sources {
             let origin = ToolOrigin::mcp(name);
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error can hold text of the server, such as the name of a tool, and the reply goes to the client"
+            )]
             registry
                 .attach_source(origin.clone(), SourceTrust::Untrusted, source)
                 .await

@@ -211,6 +211,10 @@ fn notes(
         .flatten()
         .filter_map(Value::as_str)
     {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the id's error repeats the text, which the message has"
+        )]
         wanted.insert(
             value
                 .parse::<NoteId>()

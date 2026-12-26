@@ -109,10 +109,18 @@ impl Peer {
     }
     async fn write(&self, frame: &Value) -> io::Result<()> {
         let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "ACP output closed");
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a semaphore fails only once it is closed, which the message says"
+        )]
         let slot = Arc::clone(&self.slots)
             .acquire_owned()
             .await
             .map_err(|_| closed())?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a send fails only once the writer is gone, which the message says, and its error holds the frame"
+        )]
         self.output
             .send(Line::new(frame, Some(slot))?)
             .map_err(|_| closed())
@@ -151,6 +159,10 @@ impl Peer {
             .insert(question.id.clone(), tx);
         self.write(&json!({"jsonrpc":"2.0","id":question.id,"method":"session/request_permission","params":params})).await?;
         question.asked = true;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the reply fails only when its sender is gone, which the message says"
+        )]
         rx.await
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "permission connection closed"))
     }

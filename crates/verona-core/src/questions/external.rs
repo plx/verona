@@ -215,6 +215,10 @@ impl QuestionHost for External {
             check(answer)
         });
         let (_registration, reply) = self.host.broker.register(waiting.id, question, Some(safe));
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, and a reply fails only when its question is withdrawn"
+        )]
         let submission = tokio::time::timeout(deadline, reply)
             .await
             .map_err(|_| ToolError::timeout(deadline))?

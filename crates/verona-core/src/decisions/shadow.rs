@@ -95,6 +95,10 @@ impl Config {
         }
         let point = Point {
             purpose: super::Purpose::ApprovalAssessment,
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the id is a constant that is valid, so this cannot fail"
+            )]
             policy_id: PolicyId::new("approval.shadow", 1)
                 .map_err(|_| ConsultationError::Configuration(KEY.to_string()))?,
             policy: DecisionPolicy::new(DecisionMode::Assist, settings.min_confidence),

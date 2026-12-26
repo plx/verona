@@ -1,5 +1,10 @@
 //! Agent Client Protocol v1 adapter for a configured Verona project (#287).
 
+#![warn(
+    clippy::map_err_ignore,
+    reason = "on in one crate after another until #791 turns it on for the workspace"
+)]
+
 mod events;
 mod mcp;
 mod prompt;
@@ -338,6 +343,10 @@ async fn send_revision(peer: &Peer, id: SessionId, revision: Option<RevisionId>)
 }
 
 fn session_id(id: &str) -> Result<SessionId> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the id's error repeats the text that the editor sent"
+    )]
     id.parse().map_err(|_| invalid("invalid Verona session ID"))
 }
 fn invalid(message: impl Into<String>) -> Error {

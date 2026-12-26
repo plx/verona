@@ -245,6 +245,10 @@ impl SessionHandle {
             if let Ok(result) = steering.with_writer(move |s| task(s)).await {
                 return result;
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a watch fails only when its sender is gone, which the message says"
+            )]
             phase
                 .changed()
                 .await

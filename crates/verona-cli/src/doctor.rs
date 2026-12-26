@@ -705,10 +705,11 @@ fn check_manifest(
                     ),
                     "Reduce the size of the project MCP manifest.",
                 ),
-                ManifestError::NotUtf8
-                | ManifestError::InvalidJson
-                | ManifestError::MissingServers
-                | ManifestError::InvalidServers => (
+                ManifestError::NotUtf8(_) | ManifestError::InvalidJson { .. } => (
+                    format!("Cannot use {}: {}.", path.display(), ErrorChain::new(err)),
+                    "Use JSON with a top-level mcpServers object.",
+                ),
+                ManifestError::MissingServers | ManifestError::InvalidServers => (
                     format!("{} has no valid mcpServers object.", path.display()),
                     "Use JSON with a top-level mcpServers object.",
                 ),
