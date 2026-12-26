@@ -124,7 +124,7 @@ verona config explain providers.anthropic.roles.main.effort -c profile=careful
 VERONA_PROFILE=careful verona config watch --json
 ```
 
-The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. It waits for two matching samples before reporting a change or an error, so a file briefly emptied during a rewrite can produce no event.
+The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. It waits for two matching samples before reporting a change or an error, so a file briefly emptied during a rewrite can produce no event. If a program empties the file and takes longer to fill it, the watcher first reports the empty file: its keys as changed, or an unknown profile if the file defined the selected one. The finished edit follows as a second event.
 
 If a settled edit is malformed, the watcher reports the diagnostic once and keeps the last valid configuration. A different diagnostic or a valid snapshot allows the same error to be reported again. A valid edit produces a change event when its keys differ from the last valid snapshot. Press Ctrl-C to stop.
 
