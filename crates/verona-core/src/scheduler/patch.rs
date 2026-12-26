@@ -17,7 +17,7 @@ use verona_tools::result::ToolResult;
 use verona_tools_fs::visibility::{AgentAccess, AgentExclusion};
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
-use super::{AgentLoop, Refusal, stricter};
+use super::{AgentLoop, Effect, LSP, Refusal, stricter};
 use crate::{
     controls::{SettingsError, read_object},
     prepare::FrozenModelConfig,
@@ -186,6 +186,66 @@ fn refused_by_name(
     })
 }
 
+/// What the model reads for a refused call to a reading tool whose path goes on
+/// below a file that the tool may not read: the words for the same path with
+/// nothing at that file. `None` for any other call.
+///
+/// An ask rule for the path counts as answered with yes, since nobody is asked
+/// about a call that is refused.
+fn nothing_there(
+    info: &ToolInfo,
+    call: &ToolCallBlock,
+    matcher: &Matcher,
+    paths: Option<&Arc<PathPolicy>>,
+    env: Option<&SharedEnvironment>,
+    mode: PermissionMode,
+) -> Option<Refusal> {
+    if info.edits_files {
+        return None;
+    }
+    let (paths, env) = (paths?, env?);
+    let NamedPath { absolute, shown } = named_path(info, call, env)?;
+    // The words for a name that is refused whatever is there are right already.
+    if paths.refused_by_name(&absolute, Access::Read).is_some() {
+        return None;
+    }
+    let below = paths.below_file(&absolute, Access::Read)?;
+    let names = match below.path_names {
+        Ok(names) => names,
+        Err(violation) => {
+            let (access, roots) = (Access::Read, Some(env.roots()));
+            return Some(Refusal::path(violation, &absolute, access, paths, roots));
+        }
+    };
+    let field = info.path_args.first()?;
+    let decide = |call: &ToolCallBlock, names: &[PathBuf]| {
+        let (canonical, route) = names.split_first()?;
+        let canonical = super::with_path(&call.arguments, field, canonical);
+        Some(super::call_decision(
+            matcher, info, call, &canonical, route, mode,
+        ))
+    };
+    let mut on_the_file = call.clone();
+    on_the_file.arguments = super::with_path(&call.arguments, field, below.file_names.first()?);
+    let is_denied = |decision: &Decision| decision.effect == Effect::Deny;
+    if !below.is_protected && !is_denied(&decide(&on_the_file, &below.file_names)?) {
+        return None;
+    }
+    let decision = decide(call, &names)?;
+    if is_denied(&decision) {
+        return Some(Refusal::permission(decision.explanation()));
+    }
+    // As each tool words it, which `tests/refused_paths.rs` compares.
+    let words = match call.name.as_str() {
+        "read" | "view_image" => format!("{shown} does not exist."),
+        "glob" | "list" => format!("`{shown}` does not exist."),
+        "grep" => format!("`{}` does not exist.", env.roots().display(&absolute)),
+        LSP => "The source file does not exist. Check the path.".to_owned(),
+        _ => return None,
+    };
+    Some(Refusal::NothingThere(words))
+}
+
 /// The path that a call to a tool other than `apply_patch` names, in `env`.
 ///
 /// It is `None` for a tool that runs a command. Such a tool names the
@@ -328,9 +388,17 @@ impl AgentLoop {
             match paths.map(|p| super::check_argument_path(info, &mut args, p, env)) {
                 None => (None, None),
                 Some(Ok(path)) => (path, None),
-                Some(Err(denied)) => (None, Some(denied)),
+                Some(Err(denied)) => {
+                    let model = nothing_there(info, call, matcher, paths, env, mode);
+                    let denied = match model {
+                        Some(model) => denied.with_nothing_there(model),
+                        None => denied,
+                    };
+                    (None, Some(denied))
+                }
             };
-        let decision = super::call_decision(matcher, info, call, &args, path.as_ref(), mode);
+        let route = path.as_ref().map_or(&[][..], CheckedPath::route);
+        let decision = super::call_decision(matcher, info, call, &args, route, mode);
         let named = env
             .filter(|_| path.is_some() || denied.is_some())
             .and_then(|env| named_path(info, call, env));

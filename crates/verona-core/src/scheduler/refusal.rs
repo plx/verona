@@ -28,6 +28,9 @@ pub(super) enum Refusal {
     /// unavailable or unloaded tool, arguments that do not match the
     /// schema, a hook's refusal, or the order of the calls in a response.
     Other(String),
+    /// What a reading tool says itself about a path with nothing there. It is
+    /// only ever the words of a [`Refusal::Path`], whose record has the reason.
+    NothingThere(String),
     /// A path that the path policy or the environment refused. The record names
     /// it in full, with where its links lead, and the model reads other words.
     Path {
@@ -54,7 +57,10 @@ impl Refusal {
     /// The reason alone, as the authorization and the result record it.
     pub(super) fn reason(&self) -> &str {
         match self {
-            Self::Permission(reason) | Self::Other(reason) | Self::Path { reason, .. } => reason,
+            Self::Permission(reason)
+            | Self::Other(reason)
+            | Self::NothingThere(reason)
+            | Self::Path { reason, .. } => reason,
         }
     }
 
@@ -63,6 +69,7 @@ impl Refusal {
         match self {
             Self::Permission(reason) => format!("Permission denied for {tool}: {reason}"),
             Self::Other(reason) => format!("{tool} was not run: {reason}"),
+            Self::NothingThere(words) => words.clone(),
             Self::Path { model, .. } => model.message(tool),
         }
     }
@@ -204,6 +211,17 @@ impl Refusal {
         Self::Path {
             reason: self.reason().to_owned(),
             tells_what_is_there: model.tells_what_is_there(),
+            model: Box::new(model),
+        }
+    }
+
+    /// This refusal, recorded as it is, which the model reads as `model`, the
+    /// words for the same path with nothing there. The filter for what the
+    /// model may see is still asked first, as it is for such a path.
+    pub(super) fn with_nothing_there(self, model: Self) -> Self {
+        Self::Path {
+            reason: self.reason().to_owned(),
+            tells_what_is_there: true,
             model: Box::new(model),
         }
     }

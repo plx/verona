@@ -630,6 +630,57 @@ impl PathPolicy {
             })
     }
 
+    /// Where `path` goes on below a file, what [`check`](Self::check) would say
+    /// with nothing at that file. `None` when `path` is not below a file.
+    ///
+    /// This is for a caller that words a refusal, as
+    /// [`refused_by_name`](Self::refused_by_name) is, and authorizes nothing.
+    /// It is also `None` for a link that leaves the file with `..`.
+    #[must_use]
+    pub fn below_file(&self, path: &Path, access: Access) -> Option<BelowFile> {
+        let path = self.workspace.join(path);
+        let (walk, followed) = walk_links(&path, self.root_of(&path).map(|(root, _)| root));
+        if !matches!(&followed, Err(PathViolation::Unresolvable { source, .. })
+            if source.kind() == io::ErrorKind::NotADirectory)
+        {
+            return None;
+        }
+        let walked = walk.finish();
+        let below = walked.missing;
+        if !below
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        {
+            return None;
+        }
+        let without = Followed {
+            // For a caller that only words a refusal, a file that is gone by
+            // now is as good as none.
+            canonical: std::fs::canonicalize(&walked.existing).ok()?.join(&below),
+            exists: false,
+            hops: walked.hops,
+        };
+        let path_names = self.check_followed(without, access).map(|checked| {
+            let mut names = vec![checked.canonical];
+            names.extend(checked.route);
+            names
+        });
+        let file_names: Vec<PathBuf> = path_names
+            .iter()
+            .flatten()
+            .filter(|name| name.ends_with(&below))
+            .filter_map(|name| name.ancestors().nth(below.components().count()))
+            .map(Path::to_path_buf)
+            .collect();
+        Some(BelowFile {
+            is_protected: file_names
+                .iter()
+                .any(|name| self.check_protection(name, access).is_err()),
+            file_names,
+            path_names,
+        })
+    }
+
     /// Follows `path`, an absolute path, from below the root that holds it.
     fn follow(&self, path: &Path) -> Result<Followed, PathViolation> {
         follow(path, self.root_of(path).map(|(root, _)| root))
@@ -756,6 +807,21 @@ impl PathPolicy {
             }),
         }
     }
+}
+
+/// A path that goes on below a file, as [`PathPolicy::below_file`] finds it.
+///
+/// The names are absolute, the canonical one first and then those on the way,
+/// as [`CheckedPath::route`] has them.
+#[derive(Debug)]
+pub struct BelowFile {
+    /// Whether a protected pattern refuses the file under one of its names.
+    pub is_protected: bool,
+    /// The names of the file.
+    pub file_names: Vec<PathBuf>,
+    /// The names of the whole path, or why the policy would refuse it with
+    /// nothing at the file.
+    pub path_names: Result<Vec<PathBuf>, PathViolation>,
 }
 
 /// Where a path leads, and how it gets there.
@@ -1484,6 +1550,47 @@ mod tests {
             assert_eq!(protected("src/main.rs"), None);
             // Git internals are readable.
             assert_eq!(protected(".git/config"), None);
+        }
+
+        #[test]
+        fn a_path_below_a_file_has_the_names_of_one_with_nothing_there() {
+            let (_tmp, ws, outside) = fixture();
+            let policy = policy(&ws);
+            fs::write(ws.join(".env"), "").expect("write");
+            symlink(".env", ws.join("link")).expect("symlink");
+            symlink("src/main.rs/../lib.rs", ws.join("climb")).expect("symlink");
+            symlink(outside.join("secret.txt"), ws.join("out")).expect("symlink");
+            let below = |path: &str| policy.below_file(Path::new(path), Access::Read);
+            for (path, files, is_protected) in [
+                (".env/x/y", vec![".env"], true),
+                ("link/x/y", vec![".env", "link"], true),
+                ("src/main.rs/x/y", vec!["src/main.rs"], false),
+            ] {
+                let found = below(path).expect(path);
+                let files: Vec<PathBuf> = files.iter().map(|file| ws.join(file)).collect();
+                let whole: Vec<PathBuf> = files.iter().map(|file| file.join("x/y")).collect();
+                assert_eq!(found.is_protected, is_protected, "{path}");
+                assert_eq!(found.file_names, files, "{path}");
+                assert_eq!(found.path_names.expect(path), whole, "{path}");
+            }
+            assert!(matches!(
+                below("out/x").expect("below a file").path_names,
+                Err(PathViolation::OutsideWorkspace { path }) if path == outside.join("secret.txt/x")
+            ));
+            for path in [".env", "src/new.rs", "missing/x", "climb"] {
+                assert!(below(path).is_none(), "{path}");
+            }
+
+            // Letter case counts as it does for the protected names.
+            fs::write(ws.join("API.KEY"), "").expect("write");
+            for ignores_case in [false, true] {
+                let policy = PathPolicy::builder(&ws).case_insensitive(ignores_case);
+                let found = policy
+                    .build()
+                    .expect("policy")
+                    .below_file(Path::new("API.KEY/x"), Access::Read);
+                assert_eq!(found.expect("below a file").is_protected, ignores_case);
+            }
         }
 
         #[test]
