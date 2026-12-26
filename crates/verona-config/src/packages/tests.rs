@@ -325,3 +325,29 @@ assets: [bin/reader]
         Err(PackageError::Duplicate)
     ));
 }
+
+#[test]
+fn native_declaration_decoding_is_bounded_and_never_expands_yaml() {
+    type Fields = BTreeMap<String, String>;
+    for bytes in [
+        b"name: a\nname: b".as_slice(),
+        b"name: &x secret\ncopy: *x",
+        b"name: hidden\n---\nname: replaced",
+        b"name: !!unknown hidden",
+        b"name: \xff",
+    ] {
+        assert!(matches!(
+            decode_manifest::<Fields>(bytes),
+            Err(PackageError::Manifest)
+        ));
+    }
+    let large = vec![b'x'; 64 * 1024 + 1];
+    assert!(matches!(
+        decode_manifest::<String>(&large),
+        Err(PackageError::Limit)
+    ));
+    assert_eq!(
+        decode_manifest::<Fields>(b"name: reader").unwrap()["name"],
+        "reader"
+    );
+}

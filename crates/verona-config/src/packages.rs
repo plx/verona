@@ -486,6 +486,24 @@ fn scan(
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
+    let manifest: Manifest = decode_manifest(bytes)?;
+    if manifest.version != 1 {
+        return Err(PackageError::Version);
+    }
+    Ok(manifest)
+}
+
+/// Decode one native YAML declaration under the package manifest limits.
+/// Use a typed, closed declaration and check its version at the caller.
+///
+/// # Errors
+///
+/// Refuses invalid UTF-8, input over 64 KiB, duplicate keys, aliases, merge
+/// keys, unsupported tags and malformed declarations without quoting content.
+pub fn decode_manifest<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, PackageError> {
+    if ByteSize::from_len(bytes.len()) > MANIFEST_LIMIT {
+        return Err(PackageError::Limit);
+    }
     let options = serde_saphyr::options! {
         merge_keys: serde_saphyr::MergeKeyPolicy::Error,
         alias_limits: serde_saphyr::alias_limits! { max_total_replayed_events: 0 },
@@ -498,11 +516,8 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
         return Err(PackageError::Manifest);
     };
     // Keep YAML values and fragments out of both Display and the source chain.
-    let Ok(manifest) = serde_saphyr::from_str_with_options::<Manifest>(text, options) else {
+    let Ok(manifest) = serde_saphyr::from_str_with_options::<T>(text, options) else {
         return Err(PackageError::Manifest);
     };
-    if manifest.version != 1 {
-        return Err(PackageError::Version);
-    }
     Ok(manifest)
 }
