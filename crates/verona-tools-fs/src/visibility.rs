@@ -60,6 +60,10 @@
 //!   that is a directory or `/dev/null` cannot block and hides nothing, so it
 //!   counts as empty. The check comes right before the file is opened, so it
 //!   does not see a file that something else takes the place of in between.
+//! - A walk goes on without the patterns of a file with only search rules that
+//!   it cannot open, and ends with a notice that names the file (#1546). It says
+//!   nothing about one that the model may not see under each name that the file
+//!   has on the way.
 //! - A refusal or a notice names the unreadable file, never what is in it,
 //!   since a pattern can spell out a hidden name. It names one only in a
 //!   directory that the model may see.
@@ -98,6 +102,7 @@
 //! `verona-checkpoint` reads only at the root of the checkout.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::iter;
@@ -107,6 +112,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ::ignore::{DirEntry, WalkBuilder};
 use verona_config::ignore_patterns::{IgnorePatterns, Reading, ignores_case_in};
 use verona_exec::env::{Environment, FileKind, Roots};
+use verona_tools::context::ReadPathFilter;
 use verona_tools::result::ToolError;
 use verona_types::layout::GIT_MARKER;
 use verona_types::links::{Hop, LinkWalk, MAX_LINK_HOPS, TooManyLinks};
@@ -115,6 +121,9 @@ use verona_types::{IgnoreFileName, NormalizedPath};
 use crate::ignore::GIT_EXCLUDE;
 
 mod spelling;
+
+/// How many files a notice names when the patterns of several do not apply.
+const MAX_NAMED_FILES: usize = 3;
 
 /// Which paths the model may see. See the [module documentation](self).
 ///
@@ -489,6 +498,8 @@ impl PathVisibility {
                 names: Arc::new(Mutex::new(names)),
                 closed: Arc::default(),
                 unreadable: Arc::default(),
+                passed_over: Arc::default(),
+                unread_rules: Arc::default(),
             }),
             Err(exclusion) => Err(self.refusal(shown, exclusion, AgentAccess::Read, true)),
         }
@@ -978,7 +989,7 @@ fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<IgnorePa
 
 /// Whether the error means that there is no such file, and could not be one
 /// at that path.
-fn is_absence(error: &io::Error) -> bool {
+pub(crate) fn is_absence(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         ErrorKind::NotFound
@@ -991,16 +1002,24 @@ fn is_absence(error: &io::Error) -> bool {
 /// Whether `dir`, a path on the local disk, goes through more than
 /// [`MAX_LINK_HOPS`] links, so that it leads to no directory.
 fn has_too_many_links(dir: &Path) -> bool {
-    let mut walk = LinkWalk::new(dir, None);
+    local_link_hops(dir, None).1.is_err()
+}
+
+/// Every path that resolving `path` on the local disk passes through, as
+/// [`link_hops`] finds them in an environment.
+fn local_link_hops(path: &Path, root: Option<&Path>) -> (Vec<Hop>, Result<(), TooManyLinks>) {
+    let mut followed = Ok(());
+    let mut walk = LinkWalk::new(path, root);
     while let Some(entry) = walk.entry() {
         // absent-ok: an entry that is missing or cannot be read is no link to
         // follow.
         let target = fs::read_link(entry).ok();
-        if let Err(TooManyLinks) = walk.found(target) {
-            return true;
+        followed = walk.found(target);
+        if followed.is_err() {
+            break;
         }
     }
-    false
+    (walk.finish().hops, followed)
 }
 
 /// The filter for the entries of one walk, from [`PathVisibility::walk`].
@@ -1020,6 +1039,11 @@ pub(crate) struct VisibleWalk {
     /// The unreadable ignore files that the walk came to, one for each
     /// directory that it left out for that, in the order of the walk.
     unreadable: Arc<Mutex<Vec<UnreadableFile>>>,
+    /// The files with search rules that the walk [passes
+    /// over](Self::pass_over) once it goes into a directory.
+    passed_over: Arc<Mutex<HashMap<PathBuf, Vec<UnreadableFile>>>>,
+    /// Those of the directories that the walk went into, in its order.
+    unread_rules: Arc<Mutex<Vec<UnreadableFile>>>,
 }
 
 impl VisibleWalk {
@@ -1112,6 +1136,46 @@ impl VisibleWalk {
         closed.insert(dir.to_path_buf(), file);
     }
 
+    /// Records that the patterns of `files`, which hold only search rules,
+    /// do not apply when the walk goes into the directory `below`, because the
+    /// files cannot be opened. The walk would read them for the directory
+    /// `dir`. [`hidden_in`](Self::hidden_in) then keeps them for the notice.
+    ///
+    /// A file is left out when the model may not see it under any name that it
+    /// has on the way, or `read_filter` does not allow one of these.
+    pub(crate) fn pass_over(
+        &self,
+        below: &Path,
+        dir: &Path,
+        files: Vec<(PathBuf, ErrorKind)>,
+        read_filter: Option<&dyn ReadPathFilter>,
+    ) {
+        for (path, problem) in files {
+            let (hops, _) = local_link_hops(&path, self.roots.deepest(&path));
+            let names: Vec<PathBuf> = hops.iter().flat_map(Hop::names).collect();
+            let hidden = self
+                .filter
+                .exclusion_of(&self.roots, names.iter().map(PathBuf::as_path));
+            let is_allowed =
+                read_filter.is_none_or(|policy| names.iter().all(|name| policy.allows(name)));
+            if hidden.is_some() || !is_allowed {
+                continue;
+            }
+            let file = UnreadableFile {
+                path: self.name_to_show(dir, path),
+                problem: problem.to_string(),
+            };
+            let mut passed_over = self
+                .passed_over
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            passed_over
+                .entry(below.to_path_buf())
+                .or_default()
+                .push(file);
+        }
+    }
+
     /// The error, worded for the model, for a walk that cannot start because
     /// of `file`.
     pub(crate) fn cannot_start(&self, file: &UnreadableFile) -> ToolError {
@@ -1154,6 +1218,21 @@ impl VisibleWalk {
             && max_depth.is_none_or(|max| entry.depth() < max);
         if !goes_in {
             return 0;
+        }
+        let passed_over = self
+            .passed_over
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(entry.path());
+        for file in passed_over.into_iter().flatten() {
+            let mut unread = self
+                .unread_rules
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // The worktrees of a repository share its exclude file.
+            if !unread.contains(&file) {
+                unread.push(file);
+            }
         }
         let closed = self
             .closed
@@ -1222,6 +1301,40 @@ impl VisibleWalk {
                 unreadable.len()
             )
         })
+    }
+
+    /// Says that the patterns of files with search rules do not apply to the
+    /// walk so far, because the files cannot be opened, and names the first of
+    /// them. `None` when there are none.
+    pub(crate) fn unread_rules_notice(&self) -> Option<String> {
+        let unread = self
+            .unread_rules
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let file = |file: &UnreadableFile| self.roots.display(&file.path);
+        match unread.as_slice() {
+            [] => None,
+            [one] => Some(format!(
+                "The patterns of `{}` do not apply, because it cannot be read: {}.",
+                file(one),
+                one.problem
+            )),
+            several => {
+                let mut notice = format!(
+                    "The patterns of {} ignore files do not apply, because they cannot be read.",
+                    several.len()
+                );
+                for one in several.iter().take(MAX_NAMED_FILES) {
+                    // Formatting into a String cannot fail.
+                    let _ = write!(notice, " `{}`: {}.", file(one), one.problem);
+                }
+                let rest = several.len().saturating_sub(MAX_NAMED_FILES);
+                if rest > 0 {
+                    let _ = write!(notice, " And {rest} more.");
+                }
+                Some(notice)
+            }
+        }
     }
 }
 
@@ -2669,6 +2782,8 @@ pub(crate) mod tests {
             names: Arc::default(),
             closed: Arc::default(),
             unreadable: Arc::default(),
+            passed_over: Arc::default(),
+            unread_rules: Arc::default(),
         };
         let one = walk(PathVisibility::default());
         assert_eq!(one.notice(0), None);

@@ -21,11 +21,15 @@
 //! `IgnoreOptions::filtered_walk` therefore checks each directory before the
 //! crate goes into it. [`crate::visibility`] has the rule for one that is not
 //! a regular file.
+//!
+//! The crate also goes on without the patterns of a file that it cannot open,
+//! and does not report it. So the same check opens each file once, and the
+//! result says which patterns do not apply (#1546).
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -34,7 +38,7 @@ use verona_tools::context::ReadPathFilter;
 use verona_tools::result::ToolError;
 use verona_types::layout::GIT_MARKER;
 
-use crate::visibility::VisibleWalk;
+use crate::visibility::{VisibleWalk, is_absence};
 
 /// Version-control metadata directories, which the tools never look inside
 /// when [`IgnoreOptions::skip_vcs_dirs`] is set.
@@ -90,7 +94,9 @@ impl IgnoreOptions {
     /// A walk over the directory `visible` was made for. It skips what
     /// these options ignore, what `visible` hides and what `read_filter`, the
     /// session's permission rules, does not allow. It shows a directory with
-    /// an ignore file that is not a regular file, and nothing in it.
+    /// an ignore file that is not a regular file, and nothing in it. A file with
+    /// search rules that cannot be opened is kept for
+    /// [`VisibleWalk::unread_rules_notice`].
     ///
     /// The walker is otherwise left at its defaults, so `set_up` can add
     /// sorting, depth limits, overrides or file types. It asks the filters
@@ -120,6 +126,10 @@ impl IgnoreOptions {
         for dir in above.chain([start]) {
             if let Some(file) = visible.irregular_in(dir, self.files_in(dir)) {
                 return Err(visible.cannot_start(&file));
+            }
+            if self.parents || dir == start {
+                let unread = self.unread_in(dir, start);
+                visible.pass_over(start, dir, unread, read_filter.as_deref());
             }
         }
 
@@ -153,6 +163,9 @@ impl IgnoreOptions {
             // from that, so `FilteredWalk` puts the entry back.
             let files = options.files_in(entry.path());
             let Some(file) = visible.irregular_in(entry.path(), files) else {
+                let dir = entry.path();
+                let unread = options.unread_in(dir, dir);
+                visible.pass_over(dir, dir, unread, read_filter.as_deref());
                 return true;
             };
             visible.close(entry.path(), file);
@@ -182,6 +195,45 @@ impl IgnoreOptions {
         }
         files
     }
+
+    /// The files with search rules in the directory `dir` that are there and
+    /// cannot be opened, if their patterns would apply to what is in the
+    /// directory `below`, which is `dir` or somewhere in it. Ask only after
+    /// [`VisibleWalk::irregular_in`], since opening a pipe would wait.
+    fn unread_in(&self, dir: &Path, below: &Path) -> Vec<(PathBuf, ErrorKind)> {
+        let mut unread = Vec::new();
+        for file in self.files_in(dir) {
+            let Err(error) = File::open(&file) else {
+                continue;
+            };
+            // A directory counts as empty, whether or not it can be opened.
+            // One that may not be searched does not tell whether it has the
+            // file.
+            if is_absence(&error)
+                || fs::symlink_metadata(&file).is_err()
+                || fs::metadata(&file).is_ok_and(|found| found.is_dir())
+            {
+                continue;
+            }
+            let is_git = !file.ends_with(".ignore");
+            if !is_git || !self.require_git || is_in_repository_of(dir, below) {
+                unread.push((file, error.kind()));
+            }
+        }
+        unread
+    }
+}
+
+/// Whether Git's rules in `dir` apply to what is in `below`. They do up to the
+/// top of the nearest repository.
+fn is_in_repository_of(dir: &Path, below: &Path) -> bool {
+    // A directory that has gone away has no rules.
+    let (Ok(dir), Ok(below)) = (dir.canonicalize(), below.canonicalize()) else {
+        return false;
+    };
+    let is_top = |at: &&Path| at.join(GIT_MARKER).exists() || at.join(".jj").exists();
+    let top = below.ancestors().find(is_top);
+    top.is_some_and(|top| dir.starts_with(top))
 }
 
 /// The `info/exclude` file of the repository whose top is `dir`, found as the
@@ -865,6 +917,173 @@ mod irregular_files {
             list.joined_text(),
             format!("rules\nsub/\nsub/c.txt\n\n{ONE_LEFT_OUT}")
         );
+    }
+
+    /// The end of a result whose walk could not read the file `file`.
+    fn one_passed_over(file: &str, problem: ErrorKind) -> String {
+        format!("[The patterns of `{file}` do not apply, because it cannot be read: {problem}.]")
+    }
+
+    /// Makes a link that leads to itself. Nobody can open it, a superuser
+    /// included. Returns the kind of the error.
+    fn link_to_itself(path: &Path) -> ErrorKind {
+        fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+        std::os::unix::fs::symlink(path.file_name().expect("name"), path).expect("link");
+        File::open(path).expect_err("a loop").kind()
+    }
+
+    /// The walk goes on without the patterns, and the result says so once.
+    #[test]
+    fn a_result_names_a_file_with_search_rules_that_cannot_be_opened() {
+        for at in ["", "sub"] {
+            for name in [".ignore", ".gitignore", ".git/info/exclude"] {
+                let repo = Workspace::new();
+                repo.mkdir(".git");
+                repo.write("a.txt", "x\n");
+                repo.write("sub/b.txt", "x\n");
+                repo.write("sub/deep/c.txt", "x\n");
+                let file = Path::new(at).join(name);
+                let problem = link_to_itself(&repo.path().join(&file));
+                let file = file.display().to_string();
+                let notice = one_passed_over(&file, problem);
+                let [glob, list, grep] = walked(repo.path(), ".");
+                let files = "a.txt\nsub/b.txt\nsub/deep/c.txt";
+                assert_eq!(glob.joined_text(), format!("{files}\n\n{notice}"));
+                assert_eq!(
+                    list.joined_text(),
+                    format!("a.txt\nsub/\nsub/b.txt\nsub/deep/\nsub/deep/c.txt\n\n{notice}")
+                );
+                assert_eq!(grep.joined_text(), format!("{files}\n{notice}"));
+                // Nothing is missing from the result.
+                for result in [glob, list] {
+                    assert_eq!(result.structured.expect("structured")["incomplete"], false);
+                }
+
+                // A call that does not need the file does not mention it.
+                let [_, (list, _), _] = walks(".");
+                let result = answer(list, repo.path(), json!({"depth": 1}));
+                let is_named = result.joined_text().contains(&notice);
+                assert_eq!(is_named, at.is_empty(), "{file}");
+                let [(glob, mut args), ..] = walks(".");
+                args["include_ignored"] = true.into();
+                let text = answer(glob, repo.path(), args).joined_text();
+                assert!(!text.contains("do not apply"), "{text}");
+            }
+        }
+    }
+
+    /// A superuser can read the file all the same, and then its patterns
+    /// apply.
+    #[test]
+    fn a_result_names_a_gitignore_without_read_permission() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for file in [".gitignore", "sub/.gitignore"] {
+            let repo = Workspace::new();
+            repo.mkdir(".git");
+            repo.write("sub/a.log", "x\n");
+            repo.write("sub/b.txt", "x\n");
+            repo.write(file, "*.log\n");
+            let path = repo.path().join(file);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("permissions");
+            let is_read = File::open(&path).is_ok();
+            let notice = one_passed_over(file, ErrorKind::PermissionDenied);
+            for result in walked(repo.path(), ".") {
+                let text = result.joined_text();
+                assert_eq!(text.contains("sub/a.log"), !is_read, "{text}");
+                assert_eq!(text.contains(&notice), !is_read, "{text}");
+            }
+        }
+    }
+
+    /// A file above the start counts when its patterns would apply there.
+    /// Those of Git end at the top of the nearest repository.
+    #[test]
+    fn a_result_names_a_file_above_the_start_only_when_its_patterns_would_apply() {
+        for (name, top, is_named) in [
+            (".gitignore", Some(".git"), true),
+            (".gitignore", Some("src/.git"), false),
+            (".gitignore", None, false),
+            (".ignore", Some("src/.git"), true),
+            (".ignore", None, true),
+        ] {
+            let repo = Workspace::new();
+            if let Some(top) = top {
+                repo.mkdir(top);
+            }
+            repo.write("src/a.txt", "x\n");
+            let problem = link_to_itself(&repo.path().join(name));
+            let notice = one_passed_over(name, problem);
+            for result in walked(repo.path(), "src") {
+                let text = result.joined_text();
+                assert!(text.starts_with("src/a.txt"), "{text}");
+                assert_eq!(text.contains(&notice), is_named, "{name} {top:?}: {text}");
+            }
+        }
+    }
+
+    /// A read rule that does not allow the files with one name.
+    #[derive(Debug)]
+    struct Without(&'static str);
+
+    impl ReadPathFilter for Without {
+        fn allows(&self, path: &Path) -> bool {
+            !path.ends_with(self.0)
+        }
+    }
+
+    /// Neither a file that the model may not see nor a link that goes through
+    /// one is named.
+    #[test]
+    fn a_result_names_no_unread_file_that_the_model_may_not_see() {
+        use std::os::unix::fs::symlink;
+
+        for (hidden, denied, is_named) in [
+            ("none", "none", true),
+            (".gitignore", "none", false),
+            ("vault/", "none", false),
+            ("none", ".gitignore", false),
+            ("none", "vault/rules", false),
+        ] {
+            let repo = Workspace::new();
+            repo.mkdir(".git");
+            repo.write(".veronaignore", &format!("{hidden}\n"));
+            repo.write("sub/b.txt", "x\n");
+            let problem = link_to_itself(&repo.path().join("vault/rules"));
+            symlink("../vault/rules", repo.path().join("sub/.gitignore")).expect("link");
+            let notice = one_passed_over("sub/.gitignore", problem);
+            for (tool, args) in walks("sub") {
+                let ctx = context(repo.path()).with_read_filter(Arc::new(Without(denied)));
+                let text = call_in_time(tool, ctx, args)
+                    .expect("a result")
+                    .joined_text();
+                assert!(text.starts_with("sub/b.txt"), "{text}");
+                assert_eq!(
+                    text.contains(&notice),
+                    is_named,
+                    "{hidden} {denied}: {text}"
+                );
+                assert_eq!(text.contains("do not apply"), is_named, "{text}");
+            }
+        }
+    }
+
+    /// However many files there are, the note stays short.
+    #[test]
+    fn a_result_names_only_the_first_unread_files() {
+        let repo = Workspace::new();
+        let [problem, ..] = ["a", "b", "c", "d", "e"].map(|dir| {
+            repo.write(&format!("{dir}/x.txt"), "x\n");
+            link_to_itself(&repo.path().join(dir).join(".ignore"))
+        });
+        let notice = format!(
+            "[The patterns of 5 ignore files do not apply, because they cannot be read. \
+             `a/.ignore`: {problem}. `b/.ignore`: {problem}. `c/.ignore`: {problem}. And 2 more.]"
+        );
+        for result in walked(repo.path(), ".") {
+            let text = result.joined_text();
+            assert!(text.ends_with(&notice), "{text}");
+        }
     }
 
     /// A read rule that waits, as a file system that does not answer would.

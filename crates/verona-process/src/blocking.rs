@@ -90,6 +90,42 @@ impl std::error::Error for RunError {
     }
 }
 
+/// The main process was reaped before this crate could read its status, as
+/// the system can do in
+/// [a host that ignores `SIGCHLD`](crate#a-host-that-ignores-sigchld).
+#[cfg(unix)]
+#[derive(Debug)]
+struct StatusLost(io::Error);
+
+#[cfg(unix)]
+impl StatusLost {
+    /// `error`, from a wait for the main process, under a [`StatusLost`] if it
+    /// says that there is no such child any more.
+    fn explain(error: io::Error) -> io::Error {
+        if rustix::io::Errno::from_io_error(&error) == Some(rustix::io::Errno::CHILD) {
+            io::Error::other(Self(error))
+        } else {
+            error
+        }
+    }
+}
+
+#[cfg(unix)]
+impl fmt::Display for StatusLost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "the exit status of the command was lost, because its main process was already reaped",
+        )
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for StatusLost {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 /// Run `command` in a process tree of its own until it exits or `timeout`
 /// passes, and return its output once the tree is gone.
 ///
@@ -121,6 +157,12 @@ impl std::error::Error for RunError {
 /// With a timeout the main process is checked every few milliseconds;
 /// without one this waits for it without polling.
 ///
+/// In a host that ignores `SIGCHLD`, the system can reap the main process as
+/// soon as it exits. Then its status is lost, and nothing is killed, because
+/// the ID of its process group can already belong to another group. Background
+/// processes that the command left behind keep running. See
+/// [when this happens and what such a host does](crate#a-host-that-ignores-sigchld).
+///
 /// All of this happens on the calling thread. If the harness exits while the
 /// command runs, that thread ends with it, and on Unix the tree is left
 /// running without a deadline. A harness that exits without waiting for this
@@ -132,6 +174,8 @@ impl std::error::Error for RunError {
 /// [`RunError::Spawn`] if the command cannot be started, [`RunError::Io`] if
 /// waiting for it, ending its tree or reading its output fails, and
 /// [`RunError::TimedOut`], with what it wrote, if `timeout` passes first.
+/// In a host that ignores `SIGCHLD`, a lost status is a [`RunError::Io`] that
+/// says so, also if `timeout` passed.
 pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunError> {
     run_among(&RUNS, command, timeout)
 }
@@ -159,7 +203,7 @@ fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result
 
     let watched = watch(child.as_mut(), deadline);
     // End the tree whether or not that failed.
-    let status = end(child, running);
+    let status = end(child, running, watched.is_ok());
     let (stdout, stderr, exited) = watched.map_err(RunError::Io)?;
     let status = status.map_err(RunError::Io)?;
 
@@ -178,7 +222,29 @@ fn run_among(runs: &Runs, command: Command, timeout: Option<Duration>) -> Result
 /// Kill what is left of `child`'s tree, reap its main process and return its
 /// status. Nothing signals the group once the main process is reaped, because
 /// another group could then get its ID.
-fn end(mut child: Box<dyn ChildWrapper>, running: Running<'_>) -> io::Result<ExitStatus> {
+///
+/// `watched` says that [`watch`] succeeded. It has then just seen that the main
+/// process is still a child of this process. If it failed, the main process can
+/// have been reaped already. The group is then left alone, and this fails.
+///
+/// If the system reaps the children of a host that ignores `SIGCHLD`, nothing
+/// holds the main process's ID if it ends between that look and the kill, as it
+/// can when a timeout passes. Only the host can rule that out, by handling the
+/// signal.
+fn end(
+    mut child: Box<dyn ChildWrapper>,
+    running: Running<'_>,
+    watched: bool,
+) -> io::Result<ExitStatus> {
+    #[cfg(unix)]
+    if !watched && let Err(error) = has_exited(child.as_ref(), false) {
+        drop(running);
+        // Without the kill-on-drop layer, as below.
+        drop(child.into_inner());
+        return Err(error);
+    }
+    #[cfg(not(unix))]
+    let _ = watched;
     // Kill whether or not the main process exited on its own, so a background
     // job stops and closes the pipes it holds.
     #[cfg(unix)]
@@ -195,6 +261,9 @@ fn end(mut child: Box<dyn ChildWrapper>, running: Running<'_>) -> io::Result<Exi
     // The tree is killed, so `stop_runs` need not see it any more.
     drop(running);
     let status = child.wait();
+    // The kill can also be what ended it in a host that ignores `SIGCHLD`.
+    #[cfg(unix)]
+    let status = status.map_err(StatusLost::explain);
     // Remove the kill-on-drop layer, so that dropping the child does not
     // signal the group again.
     drop(child.into_inner());
@@ -256,7 +325,7 @@ fn wait_until(main: &mut dyn ChildWrapper, deadline: Option<Instant>) -> io::Res
 /// being reused while [`Runs`] can still signal the group.
 #[cfg(unix)]
 fn has_exited(main: &dyn ChildWrapper, block: bool) -> io::Result<bool> {
-    crate::tree::has_exited(process_id(main)?, block)
+    crate::tree::has_exited(process_id(main)?, block).map_err(StatusLost::explain)
 }
 
 /// Whether `main` has exited. With `block` this waits until it has.
@@ -482,6 +551,24 @@ mod tests {
     use process_wrap::std::{CommandWrapper, KillOnDrop, ProcessGroup};
 
     use super::*;
+    use crate::running::Background;
+
+    /// The system can reap the main process before `run` reads its status, in a
+    /// host that ignores `SIGCHLD`. Here the test reaps it. On macOS a host does
+    /// not lose the status if only its launcher ignores the signal, so there
+    /// `tests/run.rs` cannot check this.
+    #[test]
+    fn a_group_whose_main_process_has_been_reaped_is_left_alone() {
+        let runs = Runs::new();
+        let (background, child, running) = Background::start(&runs);
+        let main = process_id(child.as_ref()).expect("its ID");
+        rustix::process::waitpid(Some(main), rustix::process::WaitOptions::empty()).expect("reap");
+
+        // `run` has seen its wait fail.
+        let error = end(child, running, false).expect_err("its status is lost");
+        assert!(error.to_string().contains("status of the command was lost"));
+        background.assert_alive();
+    }
 
     /// The commands of [`ending_a_command_never_signals_its_group_after_the_reap`],
     /// which its [`Spy`] also reads.
@@ -576,7 +663,7 @@ mod tests {
             .wrap(KillOnDrop);
         let (child, running) = SPIED.start(&mut command).expect("start");
         assert_eq!(SPIED.recorded(), 1);
-        let status = end(child, running).expect("end");
+        let status = end(child, running, true).expect("end");
         assert!(!status.success());
         // Neither `stop_runs` nor dropping the child can signal the group
         // after the reap.

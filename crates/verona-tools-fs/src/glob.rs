@@ -323,7 +323,7 @@ impl Tool for GlobTool {
             let _ = write!(text, "\n\n[{notice}]");
         }
         let unreadable = visible.unreadable_notice();
-        if let Some(notice) = &unreadable {
+        for notice in visible.unread_rules_notice().iter().chain(&unreadable) {
             let _ = write!(text, "\n\n[{notice}]");
         }
         if let Some(notice) =
