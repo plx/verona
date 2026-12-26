@@ -63,11 +63,9 @@ Shared terms and the Types table are in the
   `VERONA_HOME` puts all five under one directory.
 - **Project identity**: `ProjectIdentity`
   (`crates/verona-config/src/personal.rs`), the path the project root has in
-  its repository's main checkout. Its `key` names the personal file and
-  equals the state directory's
-  [project key](../../GLOSSARY.md#session-project-and-workspace), except in
-  a linked worktree, which shares its main checkout's personal file but has
-  its own state directory.
+  its repository's main checkout. Its `key`, a
+  [project key](../../GLOSSARY.md#session-project-and-workspace), names the
+  personal file, so a linked worktree shares its main checkout's file.
 - **Project source**: `ProjectSource` (`crates/verona-config/src/paths.rs`),
   what the project id is derived from: `Origin`, `RepositoryRoot` or
   `WorkingDirectory`. For a repository with no `.git/config`,
@@ -76,7 +74,9 @@ Shared terms and the Types table are in the
 - **Path boundary**: `PathBoundary` (`crates/verona-config/src/boundary.rs`),
   a directory that a discovered file must stay inside once every link is
   followed. `verona-commands` and `verona-skills` check what they load with
-  it. `Located` says where a path leads: inside, outside or nowhere.
+  it. `Located` says where a path leads: inside, outside or nowhere. The
+  boundary and the paths inside and outside it are each a `CanonicalPath`
+  (`crates/verona-config/src/canonical.rs`), and only this crate makes one.
 - **Project root**: the directory whose `.verona/` holds the project and
   local files (`Loader::project_root`, `crates/verona-config/src/load.rs`).
   It is a `ConfigRoot`, the [config root](../../GLOSSARY.md#paths).

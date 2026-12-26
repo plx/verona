@@ -27,8 +27,8 @@ crate::string_id! {
     /// makes the id, such as `verona-` and 16 hex digits.
     ///
     /// It is not `verona-config`'s `ProjectKey`, which names the project's
-    /// state directory and personal settings. A session does not record that
-    /// key.
+    /// personal settings and the trust record of a checkout. A session does not
+    /// record that key.
     pub struct ProjectId(String);
 }
 

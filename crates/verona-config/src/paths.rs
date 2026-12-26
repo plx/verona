@@ -26,14 +26,11 @@
 //! home directory is then unknown: the platform roots need `VERONA_HOME`, and
 //! nothing expands `~`.
 //!
-//! Each project gets a state directory, `<state>/projects/<key>`, where the
-//! key is derived from a hash of the project's canonical root (see
-//! [`project_key`]). The key depends only on that path, so it is the same on
-//! every run.
-//!
-//! Each project also has a personal settings file under the config directory,
-//! `<config>/projects/<key>/config.toml`, whose key every worktree of the
-//! project shares. [`crate::personal`] (#347) resolves that key and the file.
+//! Each project has a personal settings file under the config directory,
+//! `<config>/projects/<key>/config.toml`. The key is derived from a hash of
+//! a path (see [`project_key`]) and depends only on that path, so it is the
+//! same on every run. Every worktree of the project shares it.
+//! [`crate::personal`] (#347) resolves that key and the file.
 //!
 //! Each project also has a data directory, `<data>/projects/<project_id>`,
 //! that holds its sessions, objects and catalog (spec 3.7, #355). The
@@ -50,7 +47,6 @@
 //! Everything here is a pure path computation except [`home_dir`] and
 //! [`StorageLayout::from_env`] (which read the environment and the home
 //! directory),
-//! [`StorageLayout::project`] (which canonicalizes the root),
 //! [`ProjectSource::infer`] and [`StorageLayout::project_data`] (which read
 //! the repository's git config), and the `ensure` methods and
 //! [`create_private_dir`] (which create directories).
@@ -76,8 +72,8 @@ const APP_DIR: &str = "verona";
 /// The directory name used under `~/Library` on macOS.
 const APPLE_APP_DIR: &str = "Verona";
 
-/// The name of the directory, under the state root, that holds project state,
-/// and under the config directory, that holds personal project settings.
+/// The name of the directory that holds a directory for each project: under
+/// the data root its sessions, and under the config root its personal settings.
 pub(crate) const PROJECTS_DIR: &str = "projects";
 
 /// The file name of the database, inside the data root.
@@ -321,42 +317,6 @@ impl StorageLayout {
         self.data.join(DATABASE_FILE)
     }
 
-    /// The directory that holds every project's state directory.
-    #[must_use]
-    pub fn projects_dir(&self) -> PathBuf {
-        self.state.join(PROJECTS_DIR)
-    }
-
-    /// The state paths for a project whose root is already canonical.
-    ///
-    /// This is pure: it neither checks nor canonicalizes `canonical_root`. Use
-    /// [`StorageLayout::project`] when the root may be relative or contain
-    /// symlinks.
-    #[must_use]
-    pub fn project_for_canonical_root(&self, canonical_root: impl Into<PathBuf>) -> ProjectPaths {
-        let root = canonical_root.into();
-        let key = project_key(&root);
-        let dir = self.projects_dir().join(key.as_str());
-        ProjectPaths { root, key, dir }
-    }
-
-    /// The state paths for the project at `root`, which is canonicalized
-    /// first so that every spelling of the same directory maps to one key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathsError::Io`] if `root` cannot be canonicalized, for
-    /// example because it does not exist.
-    pub fn project(&self, root: impl AsRef<Path>) -> Result<ProjectPaths, PathsError> {
-        let root = root.as_ref();
-        let canonical = root.canonicalize().map_err(|source| PathsError::Io {
-            action: "canonicalize project root",
-            path: root.to_path_buf(),
-            source,
-        })?;
-        Ok(self.project_for_canonical_root(canonical))
-    }
-
     /// Creates every root directory that does not exist yet. On Unix new
     /// directories are readable only by the owner, because logs and the
     /// database can hold conversation content.
@@ -378,46 +338,8 @@ impl StorageLayout {
     }
 }
 
-/// The state paths for one project.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectPaths {
-    root: PathBuf,
-    key: ProjectKey,
-    dir: PathBuf,
-}
-
-impl ProjectPaths {
-    /// The project's canonical root.
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// The project's key, as [`project_key`] computes it.
-    #[must_use]
-    pub fn key(&self) -> &ProjectKey {
-        &self.key
-    }
-
-    /// The project's state directory, `<state>/projects/<key>`.
-    #[must_use]
-    pub fn state_dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Creates the project's state directory if it does not exist yet, with
-    /// the same permissions as [`StorageLayout::ensure`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PathsError::Io`] if the directory cannot be created.
-    pub fn ensure(&self) -> Result<(), PathsError> {
-        create_dir(&self.dir)
-    }
-}
-
-/// The key that names a project's state directory, its personal settings
-/// directory and the trust record of a checkout.
+/// The key that names a project's personal settings directory and the trust
+/// record of a checkout.
 ///
 /// Only [`project_key`] makes one, from a path. A session does not record it,
 /// but the project's [`ProjectId`], which is another value if it comes from an
@@ -479,7 +401,7 @@ impl fmt::Display for ProjectKey {
     }
 }
 
-/// The key for a project's state directory, derived from its canonical root.
+/// The key for a project or a checkout, derived from its canonical root.
 ///
 /// The key is `<name>-<hash>`: a readable prefix taken from the root's last
 /// component (ASCII letters, digits, `-`, `_` and `.` kept, anything else
@@ -941,7 +863,6 @@ mod tests {
         assert_eq!(layout.cache_dir(), Path::new("/opt/vh/cache"));
         assert_eq!(layout.log_dir(), Path::new("/opt/vh/logs"));
         assert_eq!(layout.database_path(), Path::new("/opt/vh/data/verona.db"));
-        assert_eq!(layout.projects_dir(), Path::new("/opt/vh/state/projects"));
     }
 
     #[test]
@@ -1157,7 +1078,9 @@ mod tests {
 
     #[test]
     fn project_key_is_stable() {
-        // Pinned values: if these change, every user's project state moves.
+        // Pinned values: if these change, Verona no longer finds anyone's
+        // personal settings and trust records, or the data of a project whose
+        // id has the text of a key.
         assert_eq!(
             project_key(Path::new("/home/ada/src/verona")).as_str(),
             "verona-691889fcb8e66f2b"
@@ -1198,37 +1121,6 @@ mod tests {
     }
 
     #[test]
-    fn project_paths_sit_under_state() {
-        let layout = StorageLayout::under_home("/vh");
-        let project = layout.project_for_canonical_root("/home/ada/src/verona");
-        assert_eq!(project.root(), Path::new("/home/ada/src/verona"));
-        assert_eq!(
-            project.key(),
-            &project_key(Path::new("/home/ada/src/verona"))
-        );
-        assert_eq!(
-            project.state_dir(),
-            Path::new("/vh/state/projects").join(project.key().as_str())
-        );
-    }
-
-    #[test]
-    fn project_canonicalizes_its_root() {
-        let tmp = tempfile::tempdir().expect("create temp dir");
-        let root = tmp.path().join("repo");
-        fs::create_dir_all(root.join("sub")).expect("mkdir");
-        let layout = StorageLayout::under_home(tmp.path().join("vh"));
-
-        let direct = layout.project(&root).expect("direct");
-        let roundabout = layout.project(root.join("sub/..")).expect("roundabout");
-        assert_eq!(direct, roundabout);
-        assert_eq!(direct.root(), root.canonicalize().expect("canonical"));
-
-        let missing = layout.project(tmp.path().join("missing"));
-        assert!(matches!(missing, Err(PathsError::Io { .. })));
-    }
-
-    #[test]
     fn ensure_creates_every_directory() {
         let tmp = tempfile::tempdir().expect("create temp dir");
         let layout = StorageLayout::under_home(tmp.path().join("vh"));
@@ -1243,10 +1135,6 @@ mod tests {
         ] {
             assert!(dir.is_dir(), "{dir:?}");
         }
-
-        let project = layout.project(tmp.path()).expect("project");
-        project.ensure().expect("project ensure");
-        assert!(project.state_dir().is_dir());
 
         #[cfg(unix)]
         {

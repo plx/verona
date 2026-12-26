@@ -186,13 +186,13 @@ pub fn resolve_resource(skill: &Available, relative: &Path) -> Result<PathBuf, R
     }
     let package = PathBoundary::resolve(&skill.package_root)?;
     let boundary = PathBoundary::resolve(&skill.boundary)?;
-    let location = boundary.locate(package.path())?;
-    if package.path() != skill.package_root || !matches!(location, Located::Inside(_)) {
+    let location = boundary.locate(package.path().as_path())?;
+    if package.path().as_path() != skill.package_root || !matches!(location, Located::Inside(_)) {
         return Err(ResourceError::Moved);
     }
-    let file = package.path().join(relative);
+    let file = package.path().as_path().join(relative);
     match package.locate(&file)? {
-        Located::Inside(file) if file.is_file() => Ok(file),
+        Located::Inside(file) if file.as_path().is_file() => Ok(file.into_path_buf()),
         Located::Inside(_) | Located::Outside(_) => Err(ResourceError::NotInside),
         Located::Missing(err) => Err(err.into()),
     }

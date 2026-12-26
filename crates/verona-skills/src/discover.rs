@@ -9,7 +9,10 @@ use std::{
 use thiserror::Error;
 
 use crate::skill::{Skill, SkillError};
-use verona_config::boundary::{Located, PathBoundary};
+use verona_config::{
+    boundary::{Located, PathBoundary},
+    canonical::CanonicalPath,
+};
 
 /// One directory of skill packages and the filesystem boundary for its links.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,7 +96,11 @@ pub fn discover(roots: &[Root]) -> Discovery {
     found
 }
 
-fn scan_root(root: &Root, seen: &mut HashSet<PathBuf>, found: &mut Discovery) -> Result<(), Cause> {
+fn scan_root(
+    root: &Root,
+    seen: &mut HashSet<CanonicalPath>,
+    found: &mut Discovery,
+) -> Result<(), Cause> {
     // Look before resolving the boundary: when there is nothing to scan, the
     // boundary need not exist either. A dangling link is no directory.
     if !root.directory.try_exists()? {
@@ -128,7 +135,7 @@ fn scan_package(
     package: &Path,
     root: &Root,
     boundary: &PathBoundary,
-    seen: &mut HashSet<PathBuf>,
+    seen: &mut HashSet<CanonicalPath>,
     found: &mut Discovery,
 ) -> Result<(), Problem> {
     let at_package = |cause| Problem {
@@ -140,7 +147,7 @@ fn scan_package(
         .map_err(|e| at_package(Cause::Io(e)))?
     {
         // Only a directory is a package, so a link to any file is ignored.
-        Located::Inside(path) | Located::Outside(path) if !path.is_dir() => return Ok(()),
+        Located::Inside(path) | Located::Outside(path) if !path.as_path().is_dir() => return Ok(()),
         Located::Inside(path) => path,
         Located::Outside(_) => return Err(at_package(Cause::Outside)),
         Located::Missing(e) => return Err(at_package(Cause::Io(e))),
@@ -159,7 +166,7 @@ fn scan_package(
         if seen.contains(&canonical) {
             return Ok(());
         }
-        if !canonical.is_file() {
+        if !canonical.as_path().is_file() {
             return Err(at_file(Cause::NotFile));
         }
         let directory = package
@@ -171,7 +178,7 @@ fn scan_package(
         seen.insert(canonical);
         found.skills.push(LocatedSkill {
             path,
-            package_root: physical,
+            package_root: physical.into_path_buf(),
             root: root.clone(),
             skill,
             source: text,
