@@ -569,17 +569,18 @@ struct Waited {
     pauses: Vec<u64>,
 }
 
-/// Signs in with a code that lives for 40 s and may be polled every 5 s. A
-/// pause takes no time, and moves the clock that the sign-in reads.
-async fn wait_for_token(token_url: String) -> Waited {
+/// Signs in with a code that lives for `lifetime` seconds and that the service
+/// lets a client poll every `interval` seconds. A pause takes no time, and
+/// moves the clock that the sign-in reads.
+async fn wait_for_token(token_url: String, lifetime: u64, interval: u64) -> Waited {
     let server = MockServer::start().await;
     Mock::given(path("/device"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "device_code": "private-device",
             "user_code": "USER-123",
             "verification_uri": format!("{}/verify", server.uri()),
-            "expires_in": 40,
-            "interval": 5
+            "expires_in": lifetime,
+            "interval": interval
         })))
         .expect(1)
         .mount(&server)
@@ -625,11 +626,43 @@ async fn wait_for_token(token_url: String) -> Waited {
     .unwrap()
 }
 
+/// [`wait_for_token`] with a token endpoint that gives `answers` in turn, and
+/// then repeats the last one.
+async fn wait_for_answers(answers: Vec<ResponseTemplate>, lifetime: u64, interval: u64) -> Waited {
+    let server = MockServer::start().await;
+    let polls = AtomicUsize::new(0);
+    Mock::given(path("/private"))
+        .respond_with(move |_: &Request| {
+            let poll = polls.fetch_add(1, Ordering::SeqCst);
+            answers[poll.min(answers.len() - 1)].clone()
+        })
+        .mount(&server)
+        .await;
+    wait_for_token(format!("{}/private", server.uri()), lifetime, interval).await
+}
+
+fn busy() -> ResponseTemplate {
+    ResponseTemplate::new(503).set_body_string("private")
+}
+
+fn pending() -> ResponseTemplate {
+    ResponseTemplate::new(400).set_body_json(json!({"error": "authorization_pending"}))
+}
+
+fn slow_down() -> ResponseTemplate {
+    ResponseTemplate::new(400).set_body_json(json!({"error": "slow_down"}))
+}
+
+fn token() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"access_token": "device-access", "token_type": "bearer"}))
+}
+
 /// It said only "OAuth sign-in timed out", and nothing before that (#1496).
 #[tokio::test]
 async fn a_device_sign_in_tells_who_waits_that_the_token_endpoint_is_unreachable() {
     let reason = "the request to the OAuth endpoint failed: connection refused";
-    let waited = wait_for_token(format!("{}/private?private", closed_port())).await;
+    let waited = wait_for_token(format!("{}/private?private", closed_port()), 40, 5).await;
     assert_eq!(
         waited,
         Waited {
@@ -642,17 +675,9 @@ async fn a_device_sign_in_tells_who_waits_that_the_token_endpoint_is_unreachable
 
 #[tokio::test]
 async fn a_device_sign_in_outlives_failed_polls_and_ends_with_the_last_result() {
-    let busy = || ResponseTemplate::new(503).set_body_string("private");
-    let pending =
-        || ResponseTemplate::new(400).set_body_json(json!({"error": "authorization_pending"}));
-    let token = || {
-        ResponseTemplate::new(200)
-            .set_body_json(json!({"access_token": "device-access", "token_type": "bearer"}))
-    };
     let large = || ResponseTemplate::new(200).set_body_string("private ".repeat(150_000));
     let unavailable = "the OAuth service is temporarily unavailable";
     let too_large = "the request to the OAuth endpoint failed: the response is too large";
-    // The last answer repeats.
     for (answers, error, told, pauses) in [
         // A failure that passes, twice.
         (
@@ -684,16 +709,7 @@ async fn a_device_sign_in_outlives_failed_polls_and_ends_with_the_last_result() 
             vec![10],
         ),
     ] {
-        let server = MockServer::start().await;
-        let polls = AtomicUsize::new(0);
-        Mock::given(path("/private"))
-            .respond_with(move |_: &Request| {
-                let poll = polls.fetch_add(1, Ordering::SeqCst);
-                answers[poll.min(answers.len() - 1)].clone()
-            })
-            .mount(&server)
-            .await;
-        let waited = wait_for_token(format!("{}/private", server.uri())).await;
+        let waited = wait_for_answers(answers, 40, 5).await;
         assert_eq!(
             waited,
             Waited {
@@ -702,6 +718,50 @@ async fn a_device_sign_in_outlives_failed_polls_and_ends_with_the_last_result() 
                 pauses,
             }
         );
+    }
+}
+
+/// One failed poll cut the pause to 10 s, and an interval of 0 gave none (#1514).
+#[tokio::test]
+async fn a_device_sign_in_never_polls_sooner_than_the_service_allows() {
+    for (interval, answers, pauses) in [
+        // A long interval, then raised.
+        (
+            30,
+            vec![busy(), pending(), slow_down(), busy(), token()],
+            vec![30, 30, 35, 35],
+        ),
+        // `slow_down` raises the pause past the limit of `oauth2`.
+        (
+            5,
+            vec![
+                slow_down(),
+                slow_down(),
+                slow_down(),
+                busy(),
+                pending(),
+                slow_down(),
+                token(),
+            ],
+            vec![10, 15, 20, 20, 20, 25],
+        ),
+        // `slow_down` raises a pause that a failure had raised already.
+        (
+            5,
+            vec![busy(), slow_down(), busy(), token()],
+            vec![10, 15, 15],
+        ),
+        // No interval to speak of.
+        (
+            0,
+            vec![pending(), busy(), busy(), slow_down(), token()],
+            vec![5, 5, 5, 10],
+        ),
+        // A short interval is still the service's choice.
+        (1, vec![pending(), busy(), token()], vec![1, 2]),
+    ] {
+        let waited = wait_for_answers(answers, 600, interval).await;
+        assert_eq!((waited.error, waited.pauses), (None, pauses), "{interval}");
     }
 }
 

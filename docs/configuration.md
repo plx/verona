@@ -57,7 +57,9 @@ for the grant. If that endpoint cannot be reached or is busy, Verona says why
 on standard error and asks again until the code expires, because a short
 failure can pass. If the last request before the code expired failed, the
 error gives that reason and does not mention the expiry. If the service sends
-too large a response, the sign-in ends at once.
+too large a response, the sign-in ends at once. Between two requests, Verona
+never waits less than the service asks for. If the service states no pause, or
+a pause of 0, Verona waits at least 5 seconds.
 
 Embedded hosts can also authorize a remote MCP server with its approved OAuth issuer and resource. Verona reuses the resource’s native-keychain grant across connections and invokes the host’s browser presenter when the server requests sign-in. [Connecting a remote MCP server with OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth)
 

@@ -55,8 +55,8 @@ fn login_rejects_bad_endpoints_without_echoing_them_or_touching_the_store() {
     }
 }
 
-/// The pause between two polls is the service's `interval` of 0, so the test
-/// waits for nothing.
+/// The binary really pauses between two polls, for 2 and then 4 seconds. An
+/// `interval` of 0 would make each pause 5 seconds (#1514).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_login_says_on_standard_error_why_no_token_comes_yet() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
@@ -69,7 +69,7 @@ async fn a_device_login_says_on_standard_error_why_no_token_comes_yet() {
             "user_code": "USER-123",
             "verification_uri": verify,
             "expires_in": 600,
-            "interval": 0
+            "interval": 1
         })))
         .mount(&server)
         .await;
