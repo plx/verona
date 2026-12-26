@@ -225,6 +225,16 @@ collection_is_never_read = "warn"
 #   compile. Name the concrete type: Arc::<Concrete>::clone(&x).
 # - clippy only suggests the change, so `just clippy-fix` does not make it.
 clone_on_ref_ptr = "warn"
+# Ratchet batch 6, last part (#855), measured the same way on 2026-12-26 and
+# left off, because most hits would need a permanent exception:
+# - string_slice (199 / 121) reports every byte range of a str, since one that
+#   ends inside a character panics. All 121 hits outside test code were read,
+#   and none can panic. The index comes from a search of the same text, a char
+#   boundary method, a count of ASCII bytes or the span of a parser, or the
+#   text is hex. About 40 could do without an index. The other 80, in about 40
+#   functions, would need an exception, and so would most of the 78 in test
+#   code, where no setting turns the lint off. When nothing proves that an
+#   index is a boundary, use get(..) or floor_char_boundary.
 
 # Cargo's dependency lints. The scaffold (#49) turned them off while crates
 # declared dependencies ahead of the code that would use them. That reason has
