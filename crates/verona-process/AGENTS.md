@@ -49,7 +49,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Tests
 
 - `crates/verona-process/tests/` and the unit tests in
-  `crates/verona-process/src/`, on Unix only.
+  `crates/verona-process/src/`, most on Unix only.
 - `cargo test -p verona-process`
 - `cargo clippy -p verona-process --all-targets -- -D warnings`
 - A change also passes `cargo test -p verona-exec`,
