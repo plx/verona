@@ -313,11 +313,6 @@ async fn a_refusal_does_not_say_whether_a_hidden_or_protected_file_exists() {
                 "link below a file",
                 "link to itself",
             ] {
-                // The scheduler calls any path that leads into a loop one, and
-                // does not ask the filter. A protected name needs no filter.
-                if what == "link to itself" && ["vault/x", "door"].contains(&asked) {
-                    continue;
-                }
                 let ws = Workspace::new();
                 put(&ws, &ws.root.join(place), what);
                 if asked != place {
@@ -371,10 +366,6 @@ async fn a_patch_with_a_hidden_link_reads_as_one_without() {
                 "link below a file",
                 "link to itself",
             ] {
-                // The filter is not asked about a loop. See the test above.
-                if what == "link to itself" && other != ".env" {
-                    continue;
-                }
                 let ws = Workspace::new();
                 put(&ws, &ws.root.join("vault/x"), what);
                 let [one, two] = paths;
@@ -389,6 +380,102 @@ async fn a_patch_with_a_hidden_link_reads_as_one_without() {
                 assert!(text.contains(expected), "{paths:?}, {what}: {text}");
             }
         }
+    }
+}
+
+/// The filter has other words for a loop. They replace the policy's words
+/// neither for the loop itself nor for another path in the same patch.
+#[tokio::test]
+async fn a_visible_loop_keeps_the_words_of_the_policy() {
+    let ws = Workspace::new();
+    symlink("loop", ws.root.join("loop")).unwrap();
+    symlink("loop", ws.root.join("near")).unwrap();
+    for path in ["loop", "near", "loop/x"] {
+        for tool in ["read", "write", "apply_patch"] {
+            let words = format!("{path} has too many levels of symbolic links");
+            assert_eq!(
+                ws.refusal(tool, path).await,
+                Some((
+                    format!("{tool} was not run: {words}"),
+                    format!("{}/{words}", ws.root.display())
+                )),
+                "{tool} {path}"
+            );
+        }
+    }
+
+    // Next to a loop, the words do not show what is at a hidden or protected
+    // path either.
+    let leads_to_env = format!("access to door is refused: {LEADS_TO_PROTECTED} \"**/.env\"");
+    for (place, paths, expected) in [
+        ("vault/x", ["vault/x", "loop"], "`vault/x` is excluded by"),
+        ("vault/x", ["loop", "vault/x"], "`vault/x` is excluded by"),
+        (".env", ["door", "loop"], leads_to_env.as_str()),
+        (".env", ["loop", "door"], "loop has too many levels"),
+    ] {
+        for what in ["nothing", "file", "link outside", "link to itself"] {
+            let ws = Workspace::new();
+            symlink("loop", ws.root.join("loop")).unwrap();
+            symlink(".env", ws.root.join("door")).unwrap();
+            put(&ws, &ws.root.join(place), what);
+            let [one, two] = paths;
+            let patch = format!(
+                "*** Begin Patch\n*** Add File: {one}\n+a\n*** Add File: {two}\n+x\n\
+                 *** End Patch"
+            );
+            let refusal = ws.refusal_of("apply_patch", json!({"patch": patch})).await;
+            let text = refusal.unwrap().0;
+            assert!(text.contains(expected), "{paths:?}, {what}: {text}");
+        }
+    }
+}
+
+/// A path that the policy refuses before a visible loop keeps its own words,
+/// as in a patch without the loop.
+#[tokio::test]
+async fn a_visible_loop_does_not_change_the_words_for_another_path() {
+    let ws = Workspace::new();
+    symlink("loop", ws.root.join("loop")).unwrap();
+    symlink(&ws.outside, ws.root.join("out")).unwrap();
+    for path in ["out/new.txt", "plain.txt/x"] {
+        let patch = format!(
+            "*** Begin Patch\n*** Add File: {path}\n+a\n*** Add File: loop\n+x\n*** End Patch"
+        );
+        let with_loop = ws.refusal_of("apply_patch", json!({"patch": patch})).await;
+        assert_eq!(with_loop, ws.refusal("apply_patch", path).await, "{path}");
+    }
+}
+
+/// A loop that an unreadable ignore file might hide reads as nothing there.
+#[tokio::test]
+async fn a_loop_beside_an_unreadable_ignore_file_reads_as_nothing_there() {
+    let ws = Workspace::new();
+    std::fs::write(ws.root.join("docs/.veronaignore"), b"\xff\n").unwrap();
+    put(&ws, &ws.root.join("docs/x"), "link to itself");
+    for tool in ["read", "write", "apply_patch"] {
+        let text = ws.message(tool, "docs/x").await;
+        assert!(text.contains("`docs/x` cannot be checked"), "{text}");
+        let nothing = ws.message(tool, "docs/y").await;
+        assert_eq!(text, nothing.replace("docs/y", "docs/x"));
+    }
+}
+
+/// The model reads that a looped path is hidden, and the record keeps the loop.
+#[tokio::test]
+async fn a_hidden_loop_is_recorded_as_a_loop() {
+    let ws = Workspace::new();
+    put(&ws, &ws.root.join("vault/x"), "link to itself");
+    for tool in ["read", "write", "apply_patch"] {
+        let (text, reason) = ws.refusal(tool, "vault/x").await.unwrap();
+        let nothing = ws.message(tool, "vault/y").await;
+        assert_eq!(text, nothing.replace("vault/y", "vault/x"));
+        assert_eq!(
+            reason,
+            format!(
+                "{}/vault/x has too many levels of symbolic links",
+                ws.root.display()
+            )
+        );
     }
 }
 
