@@ -3,8 +3,8 @@
 //! Browser sign-in uses an ephemeral loopback listener, S256 PKCE and state.
 //! Device sign-in delegates polling to the OAuth client, reports each request
 //! that gets no usable answer, and keeps the pause that the service asked for
-//! (`device`, #1496, #1514). Tokens and the endpoint that issued them share
-//! one native keychain record.
+//! until the code expires (`device`, #1496, #1514, #1543). Tokens and the
+//! endpoint that issued them share one native keychain record.
 //!
 //! An account decides whether its token is fresh, and whether a device code
 //! has expired, by the time its [`Clock`] reads
@@ -211,10 +211,14 @@ impl OAuthClient {
     /// next one only if the reason changed or the token endpoint has answered in between.
     ///
     /// The pause between two polls is never shorter than the one that the service asked for, and
-    /// is at least 5 seconds if the service asked for none or for zero.
+    /// is at least 5 seconds if the service asked for none or for zero. It grows after each poll
+    /// that timed out. A pause that would go past the end of the code ends with the code, and no
+    /// poll follows it.
     ///
     /// # Errors
     /// Reports invalid configuration, a denied or expired grant, transport or storage errors.
+    /// A service that asks for a pause of more than 136 years gets [`OAuthError::Exchange`]
+    /// before `present` is called.
     /// If the last poll before the code expired failed, the error is that failure and not
     /// [`OAuthError::Timeout`]. [`TransportFailure::Build`] and [`TransportFailure::TooLarge`]
     /// cannot pass by themselves, so they end the sign-in at once.
@@ -251,15 +255,18 @@ impl OAuthClient {
         }
         let grant: StandardDeviceAuthorizationResponse =
             request.request(&http).map_err(sign_in_error)?;
+        let terms = device::Terms::new(&grant)?;
         let verification = HttpEndpoint::<OAuthUrl>::new(grant.verification_uri().as_str())?;
         present(verification.as_url(), grant.user_code().secret())?;
-        let polls = device::Polls::new(&http, waiting);
-        let pace = device::Pace::new(grant.interval());
-        let tokens = client
-            .exchange_device_access_token(&grant)
-            .set_time_fn(|| system_time(account.clock.now()).into())
-            .request(&polls, |chosen| sleep(pace.next(chosen)), None)
-            .map_err(|error| polls.into_failure().unwrap_or_else(|| device_error(error)))?;
+        let tokens = device::poll(
+            &self.base(),
+            &grant,
+            &terms,
+            &http,
+            &*account.clock,
+            waiting,
+            sleep,
+        )?;
         account.replace(self, &tokens)
     }
 
