@@ -30,7 +30,7 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::glob::{
-    WalkLimit, environment, excluded_schema, incomplete_schema, parse_args, resolve_dir,
+    WalkLimit, environment, excluded_schema, incomplete_schema, missing, parse_args, resolve_dir,
     run_blocking, unless_cancelled, walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
@@ -214,6 +214,10 @@ impl Tool for ListTool {
 
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
+    }
+
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(missing(given))
     }
 
     #[expect(

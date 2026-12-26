@@ -3,6 +3,9 @@
 
 use std::os::unix::fs::symlink;
 
+use verona_lsp::{registry::Registry, symbols::SymbolTool};
+use verona_permissions::rule::ArgPattern;
+
 use super::hidden::tools;
 use super::*;
 
@@ -74,6 +77,18 @@ impl Workspace {
     }
 
     async fn refusal_of(&self, tool: &str, arguments: Value) -> Option<(String, String)> {
+        let mode = PermissionMode::Default;
+        self.refusal_with(tool, arguments, &RuleSet::new(), mode)
+            .await
+    }
+
+    async fn refusal_with(
+        &self,
+        tool: &str,
+        arguments: Value,
+        rules: &RuleSet,
+        mode: PermissionMode,
+    ) -> Option<(String, String)> {
         let env = self.agent.shared_environment();
         let paths = self.agent.tool_paths().unwrap().unwrap();
         let checked = self
@@ -81,14 +96,44 @@ impl Workspace {
             .checked_arguments(
                 &tool_info(&self.agent.setup.tools, tool, env),
                 &ToolCallBlock::new("call", tool, arguments),
-                &Matcher::new(&RuleSet::new(), PathBases::default()).unwrap(),
+                &Matcher::new(rules, PathBases::new(&self.root)).unwrap(),
                 Some(&paths),
                 env,
-                PermissionMode::Default,
+                mode,
             )
             .await;
-        let refusal = checked.denied?;
+        // The scheduler refuses for a deny rule after this.
+        let refusal = checked.denied.or_else(|| {
+            let decision = &checked.decision;
+            (decision.effect == Effect::Deny).then(|| Refusal::permission(decision.explanation()))
+        })?;
         Some((refusal.message(tool), refusal.reason().to_owned()))
+    }
+
+    /// What the model reads for a call that is refused or that its tool answers
+    /// with an error.
+    async fn answer(
+        &self,
+        tool: &str,
+        path: &str,
+        rules: &RuleSet,
+        mode: PermissionMode,
+    ) -> String {
+        let arguments = match tool {
+            "glob" | "grep" => json!({"path": path, "pattern": "marker"}),
+            _ => json!({"path": path}),
+        };
+        let refusal = self
+            .refusal_with(tool, arguments.clone(), rules, mode)
+            .await;
+        if let Some((text, _)) = refusal {
+            return text;
+        }
+        let context = ToolContext::new(self.agent.session.next_id())
+            .with_environment(self.agent.setup.environment.clone().unwrap());
+        let result = self.agent.setup.tools.call(tool, &context, arguments).await;
+        assert!(result.is_error, "{tool} {path}");
+        result.joined_text()
     }
 
     async fn message(&self, tool: &str, path: &str) -> String {
@@ -499,4 +544,227 @@ async fn a_hidden_link_to_a_name_that_is_not_utf8_reads_as_nothing() {
         assert_eq!(text, nothing.replace("vault/y", "vault/x"));
         assert_eq!(reason, format!("{field} does not resolve to a UTF-8 path"));
     }
+}
+
+/// The tools that read the path they are given, without the ones that ask a
+/// language server.
+const READING: [&str; 5] = ["read", "view_image", "list", "glob", "grep"];
+
+/// User rules that deny every tool these paths of the workspace.
+fn denying(globs: &[&str]) -> RuleSet {
+    let mut rules = RuleSet::new();
+    for glob in globs {
+        let rule = Rule::deny(ToolSelector::glob("*"));
+        rules.push(
+            Layer::User,
+            rule.with_arg(ArgPattern::workspace_path(*glob)),
+        );
+    }
+    rules
+}
+
+/// Nothing can be below a file, which must not show for one that the model may
+/// not read. The answer is the one that the tool gives for the same path with
+/// nothing there, or that the call gets before its tool runs.
+#[tokio::test]
+async fn a_path_below_a_file_that_may_not_be_read_reads_as_one_with_nothing_there() {
+    const MISSING: &str = "does not exist.";
+    const DENIED: &str = "deny: matches";
+    const HIDDEN: &str = "is excluded by a .veronaignore file";
+    const OUTSIDE: &str = "follows a symbolic link that leads outside the workspace";
+    let both = ["denied.txt", "denied.txt/**"];
+    for (link, file, asked, denied, expected) in [
+        (None, ".env", ".env/x", &[][..], MISSING),
+        (None, "docs/new.key", "./docs/new.key/x/y", &[], MISSING),
+        (
+            None,
+            "denied.txt",
+            "denied.txt/x",
+            &["**/denied.txt"],
+            MISSING,
+        ),
+        // The path itself is refused, whatever is there.
+        (None, "denied.txt", "denied.txt/x", &both, DENIED),
+        (None, "vault/.env", "vault/.env/x", &[], HIDDEN),
+        (None, ".ssh", ".ssh/x", &[], PROTECTED),
+        // A link on the way, where one of the two names is refused.
+        (Some(".env"), ".env", "link/x", &[], MISSING),
+        (
+            Some("denied.txt"),
+            "denied.txt",
+            "link/x",
+            &["denied.txt"],
+            MISSING,
+        ),
+        (Some("denied.txt"), "denied.txt", "link/x", &both, DENIED),
+        (Some("new.txt"), "new.txt", "link/x", &["link"], MISSING),
+        (
+            Some("../outside/.env"),
+            "../outside/.env",
+            "link/x",
+            &[],
+            OUTSIDE,
+        ),
+        (
+            Some("../outside/new.txt"),
+            "../outside/new.txt",
+            "link/x",
+            &[],
+            OUTSIDE,
+        ),
+    ] {
+        let rules = denying(denied);
+        for mode in [PermissionMode::Default, PermissionMode::Bypass] {
+            for tool in READING {
+                let mut answers = Vec::new();
+                for what in ["nothing", "file"] {
+                    let ws = Workspace::new();
+                    if let Some(target) = link {
+                        symlink(target, ws.root.join("link")).unwrap();
+                    }
+                    put(&ws, &ws.root.join(file), what);
+                    answers.push(ws.answer(tool, asked, &rules, mode).await);
+                }
+                let case = format!("{tool} {asked}, {file}, {denied:?}, {mode:?}");
+                assert!(answers[0].contains(expected), "{case}: {}", answers[0]);
+                assert_eq!(answers[0], answers[1], "{case}");
+            }
+        }
+    }
+}
+
+/// A path that the system never looks up reads the same whatever is there.
+#[tokio::test]
+async fn a_path_that_cannot_be_looked_up_does_not_say_what_is_there() {
+    let long = vec!["n".repeat(200); 25].join("/");
+    let (rules, mode) = (RuleSet::new(), PermissionMode::Default);
+    for (below, expected) in [("a\0b", "NUL byte"), (long.as_str(), "name too long")] {
+        for tool in READING {
+            let ws = Workspace::new();
+            let path = format!(".env/{below}");
+            let nothing = ws.answer(tool, &path, &rules, mode).await;
+            assert!(nothing.contains(expected), "{tool}: {nothing}");
+            put(&ws, &ws.root.join(".env"), "file");
+            assert_eq!(ws.answer(tool, &path, &rules, mode).await, nothing);
+        }
+    }
+}
+
+/// macOS has no such names.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_path_below_a_file_whose_name_is_not_utf8_reads_as_one_with_nothing_there() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let ws = Workspace::new();
+    let raw = std::ffi::OsStr::from_bytes(b"\xff.key");
+    symlink(raw, ws.root.join("link")).unwrap();
+    let nothing = ws.message("read", "link/x").await;
+    assert_eq!(
+        nothing,
+        "read was not run: path does not resolve to a UTF-8 path"
+    );
+    put(&ws, &ws.root.join(raw), "file");
+    assert_eq!(ws.message("read", "link/x").await, nothing);
+}
+
+/// `lsp` looks for the file only when a language server handles its name.
+#[tokio::test]
+async fn a_query_below_a_protected_file_reads_as_one_with_nothing_there() {
+    let ws = Workspace::new();
+    let servers = json!({"fixture": {"command": "/missing", "languages": {"example": ["sym"]}}});
+    let servers = Registry::new(serde_json::from_value(servers).unwrap()).unwrap();
+    let tool = SymbolTool::new(servers, &ws.root).unwrap();
+    let arguments = json!({"path": ".env/x.sym", "operation": "document_symbols"});
+    let checked = PathPolicy::new(&ws.root)
+        .unwrap()
+        .check(Path::new(".env/x.sym"), Access::Read)
+        .unwrap();
+    let context = ToolContext::new(ws.agent.session.next_id())
+        .with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)))
+        .with_read_filter(Arc::new(EveryPath));
+    let result = tool.call(&context, arguments.clone()).await;
+    let nothing = result.unwrap_err().into_result().joined_text();
+
+    put(&ws, &ws.root.join(".env"), "file");
+    let refusal = ws.refusal_of(LSP, arguments).await;
+    assert_eq!(refusal.unwrap().0, nothing);
+}
+
+#[derive(Debug)]
+struct EveryPath;
+
+impl ReadPathFilter for EveryPath {
+    fn allows(&self, _: &Path) -> bool {
+        true
+    }
+}
+
+/// The record says why the call was refused. A write keeps the policy's words,
+/// and so does a read below a file that the model may read.
+#[tokio::test]
+async fn only_the_words_for_a_read_below_a_refused_file_change() {
+    let ws = Workspace::new();
+    for file in [".env", ".env.example", "denied.txt"] {
+        put(&ws, &ws.root.join(file), "file");
+    }
+    symlink(".env", ws.root.join("link")).unwrap();
+    symlink("plain.txt", ws.root.join("near")).unwrap();
+    let rules = denying(&["denied.txt"]);
+    let not_a_directory = std::io::Error::from_raw_os_error(20);
+    for (path, changes) in [
+        (".env/x", true),
+        ("link/x", true),
+        ("denied.txt/x", true),
+        ("plain.txt/x", false),
+        ("near/x", false),
+        // A template is exempt from protection.
+        (".env.example/x", false),
+    ] {
+        for mode in [PermissionMode::Default, PermissionMode::Bypass] {
+            for tool in ["read", "write"] {
+                let arguments = json!({"path": path});
+                let refusal = ws.refusal_with(tool, arguments, &rules, mode).await;
+                let text = if changes && tool == "read" {
+                    format!("{path} does not exist.")
+                } else {
+                    format!("{tool} was not run: cannot resolve {path}: {not_a_directory}")
+                };
+                let root = ws.root.display();
+                let reason = format!("cannot resolve {root}/{path}: {not_a_directory}");
+                assert_eq!(refusal, Some((text, reason)), "{tool} {path}, {mode:?}");
+            }
+        }
+    }
+}
+
+/// The words come from the registered tool, not from its name.
+#[tokio::test]
+async fn a_host_tool_named_like_a_built_in_one_does_not_get_its_words() {
+    let mut ws = Workspace::new();
+    put(&ws, &ws.root.join(".env"), "file");
+    let not_a_directory = std::io::Error::from_raw_os_error(20);
+    for name in READING.into_iter().chain([LSP]) {
+        let timeline = Arc::new(Timeline::default());
+        let registry = Arc::make_mut(&mut ws.agent.setup.tools);
+        registry.unregister(name).unwrap();
+        registry
+            .register(ToolOrigin::Builtin, Arc::new(Probe { name, timeline }))
+            .unwrap();
+        assert_eq!(
+            ws.message(name, ".env/x").await,
+            format!("{name} was not run: cannot resolve .env/x: {not_a_directory}")
+        );
+    }
+}
+
+/// macOS volumes ignore letter case by default, and so do the protected
+/// patterns there. Elsewhere `.ENV` is another file, which nothing protects.
+#[tokio::test]
+async fn another_letter_case_of_a_protected_file_reads_as_nothing_there() {
+    let ws = Workspace::new();
+    put(&ws, &ws.root.join(".env"), "file");
+    let (rules, mode) = (RuleSet::new(), PermissionMode::Default);
+    let answer = ws.answer("read", ".ENV/x", &rules, mode).await;
+    assert_eq!(answer, ".ENV/x does not exist.");
 }

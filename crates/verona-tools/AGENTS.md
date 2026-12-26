@@ -27,7 +27,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `CompiledSchema::validate_or_repair` for presented schemas it can
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
-- What `verona-core` must know about a tool goes in `ToolMeta`. Today
+- What `verona-core` must know about a tool goes in `ToolMeta`, or in a
+  method of `Tool` if it depends on the call (`missing_path_text`). Today
   `tool_info` (`crates/verona-core/src/scheduler.rs`) matches tool names
   to find file edits and path arguments (#766).
 - Remove a source with `detach_source`, which keeps the host's own

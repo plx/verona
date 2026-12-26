@@ -123,7 +123,14 @@ impl Place {
             decide(path),
         );
         let canonical = arguments(checked.canonical());
-        let decision = decide_paths(&self.matcher, &read, &canonical, Some(checked), given, mode);
+        let decision = decide_paths(
+            &self.matcher,
+            &read,
+            &canonical,
+            checked.route(),
+            given,
+            mode,
+        );
         if decision.effect == Effect::Allow {
             Ok(())
         } else {

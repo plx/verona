@@ -811,6 +811,13 @@ file, make the link point straight at it or have the agent use its real path.
 Some build tools keep a tree of links outside the workspace that lead back to
 its source files. Name the source files themselves instead.
 
+A path that goes on below a file, such as `.env/x`, cannot exist. When the
+agent may not read that file, because it is protected or a deny rule covers it,
+`read`, `view_image`, `list`, `glob` and `grep` answer as they do when the file
+is not there, mostly that the path does not exist. The other tools can still
+show that the file exists. A write to `.env/x`, for example, fails with
+`Not a directory` if `.env` is a file.
+
 This is a check by Verona's own tools, not a sandbox. It sees the links as
 they are at that moment, and commands that the shell tool runs do not go
 through it. [Confine the local shell](#confine-the-local-shell) for that.
