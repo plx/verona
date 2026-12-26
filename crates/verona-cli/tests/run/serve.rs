@@ -1061,14 +1061,23 @@ fn socket_client(
     }
 }
 
+/// Sends a request and closes the connection before the server can reply.
+///
+/// The request has no line break at its end, so the server answers it only
+/// once it has read the end of the stream, and the client is gone by then. A
+/// client that only stops reading is not enough: macOS drops what the server
+/// writes to it and reports success (#1537).
 #[cfg(unix)]
 async fn disconnect_before_reply(path: &std::path::Path) {
-    let stream = socket_stream(path).await.into_std().unwrap();
-    stream.shutdown(std::net::Shutdown::Read).unwrap();
-    let mut broken = socket_client(tokio::net::UnixStream::from_std(stream).unwrap());
-    broken
-        .send(1, "initialize", json!({"version":1, "capabilities":[]}))
-        .await;
+    let mut stream = socket_stream(path).await;
+    let request = json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize",
+        "params":{"version":1, "capabilities":[]},
+    });
+    stream
+        .write_all(request.to_string().as_bytes())
+        .await
+        .expect("write request frame");
 }
 
 #[cfg(unix)]
@@ -1108,6 +1117,54 @@ async fn a_blocked_disconnect_log_does_not_stall_socket_clients_or_shutdown() {
             .success()
     );
     assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_log_line_that_nobody_reads_does_not_keep_the_server_from_ending() {
+    use tokio::net::unix::pipe::OpenOptions;
+    let fixture = Fixture::new();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("verona.sock");
+    let pipe = dir.path().join("log");
+    serve_resume::mkfifo(&pipe).unwrap();
+    let reader = OpenOptions::new().open_receiver(&pipe).unwrap();
+    let filler = OpenOptions::new().open_sender(&pipe).unwrap();
+    let mut child = fixture
+        .subcommand("http://127.0.0.1:1", "serve")
+        .env(verona_types::LOG_ENV_VAR, "verona::serve=warn")
+        .arg("--socket")
+        .arg(&path)
+        .arg("--log-file")
+        .arg(&pipe)
+        .spawn()
+        .unwrap();
+    disconnect_before_reply(&path).await;
+    let mut log = BufReader::new(reader).lines();
+    timeout(DEADLINE, log.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the server logs to the pipe");
+    // Leave no room for the next line, which then never ends. Tokio's own
+    // `try_write` would not try the single bytes after the first refusal.
+    let mut filler = std::fs::File::from(filler.into_nonblocking_fd().unwrap());
+    for chunk in [&[0; 4096][..], &[0]] {
+        while std::io::Write::write(&mut filler, chunk).is_ok() {}
+    }
+    // Several, so that this line is in progress when the server stops.
+    for _ in 0..4 {
+        disconnect_before_reply(&path).await;
+        socket_client(socket_stream(&path).await).initialize().await;
+    }
+    signal(&child, "-TERM");
+    assert!(
+        timeout(DEADLINE, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
 }
 
 #[cfg(unix)]

@@ -93,6 +93,9 @@ pub(crate) fn run(command: impl AsyncFnOnce(&mut Interrupt) -> Result<Exit>) -> 
 /// process group, and it ends with the process, so this kills those commands
 /// first.
 ///
+/// Such a thread can still log when this returns. `main` ends the log before
+/// the process exits.
+///
 /// # Errors
 ///
 /// Returns an error if the runtime cannot start or this process already built

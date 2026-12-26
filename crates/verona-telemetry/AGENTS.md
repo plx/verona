@@ -18,6 +18,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep prompts, model output and tool input and output out of all logs.
   Use `ContentSummary` for byte and line counts.
 - Wrap every sink that `LogConfig::build_inner` creates in `Redacting`.
+- Call `init::finish` only as a process exits.
 - Keep `ScopedFilter` in `crates/verona-telemetry/src/init/scoped.rs` on
   every sink. Reject the `verona_types::CONTENT_TARGET` prefix and the
   `notify` module tree even under dynamic span directives.
