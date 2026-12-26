@@ -57,13 +57,13 @@ to `verona-tools-fs`.
   would let the model guess a hidden name
   (`the_count_of_hidden_entries_says_nothing_about_their_names`,
   `src/glob.rs`).
-- `verona-core` picks behavior by tool name: the read-rule filter for `list`,
-  `glob` and `grep` (`authorize`), path arguments (`tool_info`), the after-edit
-  check (`changed_file`, `checks.rs`) and the file watch
-  (`scheduler/file_changes.rs`). A new or renamed tool here goes into each list
-  that applies to it, or it silently loses that check. `read`, `view_image`,
-  `glob`, `list` and `grep` declare `ToolMeta::read_only()`, so they run
-  without approval and in plan mode. (#765, #766)
+- `verona-core` picks behavior by tool name: the read-rule filter for `read`,
+  `view_image`, `list`, `glob` and `grep` (`authorize`), path arguments
+  (`tool_info`), the after-edit check (`changed_file`, `checks.rs`) and the
+  file watch (`scheduler/file_changes.rs`). A new or renamed tool here goes
+  into each list that applies to it, or it silently loses that check. `read`,
+  `view_image`, `glob`, `list` and `grep` declare `ToolMeta::read_only()`, so
+  they run without approval and in plan mode. (#765, #766)
 - Edits keep bytes nobody edited. They match on a normalized view and splice
   into `Decoded.text` (`src/edit.rs`). Edits and patch updates refuse a
   `lossy` decode, use `LineEndingCounts::dominant` for new line breaks and

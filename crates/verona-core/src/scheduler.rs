@@ -217,6 +217,12 @@ struct WalkPolicy {
     decision: Decision,
 }
 
+/// Whether `tool` gets the read filter, because its answer can name files that
+/// the call did not.
+fn takes_read_filter(tool: &str) -> bool {
+    matches!(tool, "read" | "view_image" | "list" | "glob" | "grep" | LSP)
+}
+
 impl WalkPolicy {
     /// Install the read filter, and for the LSP tool the file that the path
     /// policy allowed for this call.
@@ -1218,7 +1224,7 @@ impl AgentLoop {
             context = context.with_environment(handle);
         }
         if let Some(paths) = paths
-            && matches!(call.name.as_str(), "list" | "glob" | "grep" | LSP)
+            && takes_read_filter(&call.name)
         {
             context = WalkPolicy {
                 paths: Arc::clone(paths),

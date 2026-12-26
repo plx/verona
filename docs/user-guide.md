@@ -811,6 +811,10 @@ file, make the link point straight at it or have the agent use its real path.
 Some build tools keep a tree of links outside the workspace that lead back to
 its source files. Name the source files themselves instead.
 
+When the agent asks to read a file that does not exist, the answer can suggest
+files with a similar name. It leaves out a file that the agent may not read,
+and one that another rule would ask you about.
+
 This is a check by Verona's own tools, not a sandbox. It sees the links as
 they are at that moment, and commands that the shell tool runs do not go
 through it. [Confine the local shell](#confine-the-local-shell) for that.
