@@ -21,6 +21,9 @@ use verona_types::{
 /// Invalid or unavailable reference material.
 #[derive(Debug, thiserror::Error)]
 pub enum ManualBindingError {
+    /// References would expand shared assets beyond the inventory cap.
+    #[error("manual registration exceeds the package byte limit")]
+    Limit,
     /// A skill invocation name failed normalization.
     #[error(transparent)]
     SkillName(#[from] verona_skills::skill::SkillNameError),

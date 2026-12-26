@@ -92,6 +92,8 @@ fn describe(error: &LoopError) -> (ErrorKind, String) {
         LoopError::Output(OutputError::Schema(_)) => (Internal, "invalid output schema".into()),
         LoopError::Schedule(source) => schedule(source),
         LoopError::Settings(source) => settings(source),
+        // Installation failures can identify private files or unlisted names.
+        LoopError::Manual(_) => (Internal, "static guidance is unavailable".into()),
         LoopError::Session(source) => (Storage, session(source)),
         LoopError::Prepare(source) => {
             let (kind, text) = prepare(source);

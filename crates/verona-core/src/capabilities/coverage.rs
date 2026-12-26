@@ -10,7 +10,11 @@ use crate::{
     prepare::{entry_of, entry_source, last_conversation_input, packages::FrozenPackages},
     session::{Session, SessionError},
 };
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    sync::Arc,
+};
+use verona_config::packages::PackageInventory;
 use verona_model::{
     capability,
     entry::{CapabilityAction, EntryBody, Retention},
@@ -18,8 +22,10 @@ use verona_model::{
     refs::{ActorRef, SourceRef},
 };
 use verona_provider::adapter::{Change, SourceMap, Transformation};
+use verona_skills::scope::ManualReferences;
 use verona_skills::skill::SkillName;
 use verona_types::resource::{ManualSelection, ResourceLabel};
+use verona_types::{ByteSize, resource::ResourceName};
 
 pub(crate) fn visible_manuals(session: &Session) -> Result<BTreeSet<ObjectRef>, SettingsError> {
     let state = session.state();
@@ -107,6 +113,70 @@ fn check_eligible(session: &Session) -> Result<(), ManualBindingError> {
     Ok(())
 }
 
+/// One registration pass for a fixed requester. Reusing an asset in many
+/// manuals must not turn a bounded inventory into unbounded object writes.
+pub(crate) struct ManualRecords<'a> {
+    session: &'a Session,
+    packages: &'a FrozenPackages,
+    owner: Option<&'a ResourceLabel>,
+    remaining: ByteSize,
+    records: BTreeMap<ResourceLabel, (Arc<ManualReferences>, String)>,
+}
+
+impl<'a> ManualRecords<'a> {
+    pub(crate) fn new(
+        session: &'a Session,
+        packages: &'a FrozenPackages,
+        owner: Option<&'a ResourceLabel>,
+    ) -> Self {
+        Self {
+            session,
+            packages,
+            owner,
+            remaining: PackageInventory::MAX_CAPTURE_BYTES,
+            records: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn register(
+        &mut self,
+        label: &ResourceLabel,
+    ) -> Result<&(Arc<ManualReferences>, String), ManualBindingError> {
+        match self.records.entry(label.clone()) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                let manual = match self.owner {
+                    Some(owner) => self.packages.manual_dependency(owner, label)?,
+                    None => self.packages.manual(label)?,
+                };
+                let fragments = manual.select(None)?;
+                for fragment in fragments {
+                    let size = ByteSize::from_len(fragment.manual().body.len());
+                    self.remaining = ByteSize::new(
+                        self.remaining
+                            .get()
+                            .checked_sub(size.get())
+                            .ok_or(ManualBindingError::Limit)?,
+                    );
+                }
+                let references = store_fragments(self.session.store(), &manual, None)?;
+                let records = ManualReferences::new(&manual, references)?;
+                let mut summary = fragments[0].manual().description.clone();
+                let keys: Vec<_> = fragments
+                    .iter()
+                    .filter_map(|f| f.section().map(ResourceName::as_str))
+                    .collect();
+                if !keys.is_empty() {
+                    summary.push_str(" (sections: ");
+                    summary.push_str(&keys.join(", "));
+                    summary.push(')');
+                }
+                Ok(entry.insert((Arc::new(records), summary)))
+            }
+        }
+    }
+}
+
 /// Resolve a command's complete opening requirements. Use the verified
 /// command binding and the packages from its epoch. Keep inherited
 /// requirements in that opening too, so a retry or compaction can restore
@@ -125,12 +195,21 @@ pub fn command_manuals(
     if !selections.is_empty() {
         check_eligible(session)?;
     }
+    let mut records = ManualRecords::new(session, packages, Some(owner));
     let mut required = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut selected = BTreeSet::new();
     for request in selections {
-        let manual = packages.manual_dependency(owner, &request.label)?;
-        let refs = store_fragments(session.store(), &manual, request.section.as_ref())?;
-        required.extend(refs.into_iter().filter(|reference| seen.insert(*reference)));
+        if !selected.insert(request) {
+            continue;
+        }
+        let (manual, _) = records.register(&request.label)?;
+        let refs = manual.select(request.section.as_ref())?;
+        required.extend(
+            refs.iter()
+                .copied()
+                .filter(|reference| seen.insert(*reference)),
+        );
     }
     Ok(required)
 }

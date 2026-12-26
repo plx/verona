@@ -1052,7 +1052,7 @@ impl AgentLoop {
             {
                 self.scheduler
                     .skill_grants
-                    .include(permit, catalog, path, &mut rules);
+                    .include(permit, catalog.catalog(), path, &mut rules);
             }
         }
         Ok(rules)
