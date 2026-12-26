@@ -18,6 +18,8 @@ If a `credentials` setting has the wrong type, `verona config validate` reports 
 
 Run `verona credentials add openai` to enter a key at a hidden terminal prompt. The command also accepts a key from piped standard input. Use `verona credentials list` to see provider names and `verona credentials remove openai` to delete an entry. A credential name has 1 to 120 ASCII letters, digits, dots, underscores or hyphens and starts with a letter or digit; `add`, `remove` and `login` reject any other name as a usage error, and a provider whose name breaks the rule, such as `openai/compat`, never reads a stored credential or OAuth grant. An explicit override, an environment variable, a configured file and a configured helper take precedence over the stored credential, in that order.
 
+If `add`, `remove` or `login` makes its change but cannot write the result to standard output, it exits with code 1, and the error says what it saved or removed.
+
 Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. If the Secret Service is there but fails, for example because the session bus closes the connection, the command fails and selects no store. The home keeps using its selected backend when reopened.
 
 A Rust host that supplies an API key or bearer token directly must use a
@@ -44,7 +46,7 @@ verona credentials login SERVICE --client-id CLIENT_ID --authorization-url AUTHO
 verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHORIZATION_URL --token-url TOKEN_URL
 ```
 
-The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant.
+The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant. If the key is removed but the grant cannot be, for example because the keychain is locked, the error says so.
 
 If a sign-in cannot reach the service, the error ends with the reason, such
 as `connection refused`. A device sign-in that you declined or that expired
@@ -126,7 +128,7 @@ verona config explain providers.anthropic.roles.main.effort -c profile=careful
 VERONA_PROFILE=careful verona config watch --json
 ```
 
-The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. It waits for two matching samples before reporting a change or an error, so a file briefly emptied during a rewrite can produce no event.
+The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. It waits for two matching samples before reporting a change or an error, so a file briefly emptied during a rewrite can produce no event. If a program empties the file and takes longer to fill it, the watcher first reports the empty file: its keys as changed, or an error for an unknown profile if no other file defines the selected one. It then compares the finished edit with the last valid configuration, as after any other error or change.
 
 If a settled edit is malformed, the watcher reports the diagnostic once and keeps the last valid configuration. A different diagnostic or a valid snapshot allows the same error to be reported again. A valid edit produces a change event when its keys differ from the last valid snapshot. Press Ctrl-C to stop.
 
@@ -369,8 +371,11 @@ server availability.
 
 Verona checks `mcp.servers.<name>.url` when it loads an enabled HTTP
 server. Supply an HTTP or HTTPS URL without a user name or password.
-Queries and fragments are allowed. A rejected URL reports the setting
-and the failed rule without printing the value.
+Queries and fragments are allowed. A rejected URL reports the setting,
+the file and line where it is set, and the failed rule, without printing
+the value. Any other invalid field of a server is reported the same way. For
+a server in `.mcp.json` or Claude's state file, the error names the file and
+not the line.
 
 If Verona cannot reach an HTTP server, the error gives the scheme, host and
 port of its URL and the cause, such as a refused connection. A failed start
@@ -418,9 +423,18 @@ Catalogue reads reuse complete lists only on the original connection, until the 
 
 With the Claude source enabled, Verona also reads `mcpServers` from the host's Claude state file, its entry for this canonical project, and the checkout-root `.mcp.json`, in that order. Verona's native declarations take precedence. A native entry with only filters and enablement can configure an imported server of the same name. Disable a native server with `enabled = false` or a JSON declaration with `"disabled": true`.
 
+So you can keep a filter in your own settings for a server that a project declares:
+
+```toml
+[mcp.servers.lab]
+enabled_tools = ["search"]
+```
+
+In a project without a server named `lab`, this entry starts nothing and stops no session. If the `.mcp.json` that declares `lab` awaits checkout approval, the filter applies from the approval on. The checkout's own Verona settings can then replace it, as they can any other setting of yours. Verona cannot tell whether an entry with neither `command` nor `url` is meant for another project or lacks one of the two. If no server in use has its name and none awaits approval, `verona config validate` and `verona doctor` therefore give a warning, which names the entry and its file. An invalid flag, filter or server name is still an error, and so is a transport field, such as `args` or `env`, without a `command` or `url`.
+
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
 
-Run `verona config validate -C <checkout>` to check the MCP declarations that startup would use for that checkout. It applies the same trust settings, Claude source switches and native overrides. Validation runs offline without resolving credentials, launching commands or contacting servers. Run it again after changing trust to check any newly active declarations.
+Run `verona config validate -C <checkout>` to check the MCP declarations that startup would use for that checkout. It applies the same trust settings, Claude source switches and native overrides. Validation runs offline without resolving credentials, launching commands or contacting servers. An invalid declaration that awaits approval does not make the validation fail. `verona doctor` warns about it. Run the validation again after changing trust to check any newly active declarations.
 
 Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A notification that reaches Verona before a tool’s result is seen by the check that follows that result. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
 
@@ -538,8 +552,8 @@ resume uses current settings and never replays prior hooks.
 `verona doctor` and `verona config validate` check the same enabled hook
 settings without launching a handler. An error in Verona's settings names the
 key and where it is set. It also names the handler, if the settings read well
-but the handler cannot be registered. An error in a Claude settings file gives
-the line and column of invalid JSON, or the event and the indices of the group
+but the handler cannot be registered. An error in a Claude settings file names
+the file, and gives the line and column of invalid JSON, or the event and the indices of the group
 and the hook, counted from 0.
 
 By default Verona also imports foreground command hooks from
@@ -1036,7 +1050,7 @@ The file has the format of [models.dev](https://models.dev/api.json). It has an 
 
 | Field | What it sets |
 | --- | --- |
-| `aliases` | Other names for the model, in a list. Use them with `--model`, as the `model` of a role, and for an Anthropic model in a [Claude Code agent file](user-guide.md#the-model-of-a-claude-code-agent). The provider gets the model's ID. |
+| `aliases` | Other names for the model, in a list. Use them with `--model`, as the `model` of a role, in a client's [`model_override`](protocol.md), and for an Anthropic model in a [Claude Code agent file](user-guide.md#the-model-of-a-claude-code-agent). The provider gets the model's ID. |
 | `limit.context`, `limit.input`, `limit.output` | Token limits: the context window, the input if the provider limits it further, and one response. |
 | `cost.input`, `cost.output`, `cost.cache_read`, `cost.cache_write` | US dollars per million tokens. |
 | `tool_call`, `reasoning`, `structured_output`, `caching` | What the model supports, `true` or `false`. |
@@ -1491,7 +1505,7 @@ For skills, each switch applies to both project and user directories. Native Ver
 
 Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. A `layouts.agent` check names each [agent file](user-guide.md#understand-startup-warnings), native or for Claude Code, that a new session would skip or import only in part. It also names each one that is not used because another file has the same name. If `instructions.sources.claude` is off, one such check says that the files for Claude Code are not checked. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
 
-Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. A non-boolean flag fails the check for a native or project declaration and produces a warning for Claude’s state file. Doctor also identifies project servers awaiting checkout approval. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
+Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. An invalid declaration, such as a non-boolean flag, fails the check, which names the key and the file. If the declaration awaits checkout approval, the check gives a warning instead, because no session uses it yet. If the files of an unapproved checkout would make one of your own servers invalid, its check still says what the server is now. A second check with the same name then gives that warning. A state file that Verona cannot read or parse stops a session and fails the check `servers.claude`. Doctor also identifies valid project servers awaiting checkout approval. If the checkout’s own settings turn off `instructions.sources.claude`, no session reads its `.mcp.json`, so doctor does not check it. An entry with only flags or filters that belongs to no server gives a warning. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
 
 ### Structured question defaults
 

@@ -117,7 +117,13 @@ fn only_an_explicit_answer_can_satisfy_ask() {
     for mode in PermissionMode::ALL {
         let grant = |domain, approval| {
             sandbox
-                .bind_egress(env.clone(), mode, domain, review, approval)
+                .bind_egress(
+                    Arc::<LocalEnvironment>::clone(&env),
+                    mode,
+                    domain,
+                    review,
+                    approval,
+                )
                 .egress
                 .is_some()
         };
@@ -186,7 +192,7 @@ fn an_approval_for_another_operation_grants_no_egress() {
         let grant = |operation| {
             sandbox
                 .bind_egress(
-                    env.clone(),
+                    Arc::<LocalEnvironment>::clone(&env),
                     PermissionMode::Default,
                     domain,
                     operation,
@@ -233,7 +239,10 @@ fn write_retries_require_an_offline_original() {
     .unwrap()
     .unwrap();
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
-    let ordinary = sandbox.bind(env.clone(), PermissionMode::Default);
+    let ordinary = sandbox.bind(
+        Arc::<LocalEnvironment>::clone(&env),
+        PermissionMode::Default,
+    );
     assert!(
         sandbox
             .write_offer(&ordinary, PermissionMode::Default)

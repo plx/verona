@@ -249,11 +249,18 @@ impl DiagnosticFeedback {
         verona_log::warn!("could not collect language-server diagnostics"; path, edit, failure);
     }
 
-    pub(crate) fn access(self: &Arc<Self>, session: SessionId, path: PathBuf) -> EnvironmentHandle {
+    /// The report on `path` for the tool, which names the file as `shown`.
+    pub(crate) fn access(
+        self: &Arc<Self>,
+        session: SessionId,
+        path: PathBuf,
+        shown: String,
+    ) -> EnvironmentHandle {
         EnvironmentHandle::new(ScopedReports {
-            feedback: self.clone(),
+            feedback: Arc::clone(self),
             session,
             path,
+            shown,
         })
     }
 }
@@ -263,6 +270,8 @@ struct ScopedReports {
     feedback: Arc<DiagnosticFeedback>,
     session: SessionId,
     path: PathBuf,
+    /// The path as the model sees it.
+    shown: String,
 }
 
 /// Read-only access to the last settled edit report for an authorized path.
@@ -299,7 +308,7 @@ impl Tool for DiagnosticsTool {
                     if r.messages.is_empty() {
                         "No new diagnostics from the last edit.".into()
                     } else {
-                        r.text()
+                        r.text(&access.shown)
                     }
                 },
             );
@@ -318,6 +327,12 @@ pub(crate) mod tests {
 
     /// Every event of this crate, whatever its target.
     pub(crate) const ALL_EVENTS: &str = "verona_core=debug";
+
+    /// Keeps `report` as one that an earlier edit in `session` left.
+    pub(crate) fn keep(feedback: &DiagnosticFeedback, session: SessionId, report: Report) {
+        let key = (session, report.path.clone());
+        feedback.reports.lock().unwrap().insert(key, report);
+    }
 
     // Keep the scoped dispatcher on this thread through the last observation.
     // Neither sink has a scrubber that could conceal an unsafe field.

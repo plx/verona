@@ -79,7 +79,7 @@ fn answer(agent: &mut AgentLoop, accept: bool) -> Arc<Review> {
         ..Review::default()
     });
     agent.scheduler.approvals =
-        ApprovalFlow::interactive(ApprovalConfig::default(), review.clone());
+        ApprovalFlow::interactive(ApprovalConfig::default(), Arc::<Review>::clone(&review));
     review
 }
 
@@ -459,8 +459,10 @@ async fn interruption_or_a_repeated_plan_control_supersedes_a_pending_answer() {
                 .turn(Turn::new().text("stop")),
         );
         let review = Arc::new(DelayedApproval::default());
-        agent.scheduler.approvals =
-            ApprovalFlow::interactive(ApprovalConfig::default(), review.clone());
+        agent.scheduler.approvals = ApprovalFlow::interactive(
+            ApprovalConfig::default(),
+            Arc::<DelayedApproval>::clone(&review),
+        );
         let steer = agent.steering();
         let (run, ()) = tokio::join!(agent.run(), async {
             review.waiting.notified().await;

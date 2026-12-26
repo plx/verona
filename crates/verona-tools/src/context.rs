@@ -439,7 +439,8 @@ pub(crate) mod tests {
     #[test]
     fn progress_reaches_the_sink() {
         let recorder = Arc::new(Recorder::default());
-        let ctx = ToolContext::new(test_operation_id(1)).with_progress(recorder.clone());
+        let ctx =
+            ToolContext::new(test_operation_id(1)).with_progress(Arc::<Recorder>::clone(&recorder));
         ctx.report_progress(Progress::new(1.0).with_total(4.0).with_message("one"));
         let seen = recorder.0.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(

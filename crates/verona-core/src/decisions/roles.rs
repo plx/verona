@@ -175,7 +175,7 @@ impl Registry {
             point.validate(&key)?;
             let binding = match (&point.role, &available) {
                 (Some(role), Some(registrations)) => {
-                    Binding::Role(role.clone(), registrations.clone())
+                    Binding::Role(role.clone(), Arc::clone(registrations))
                 }
                 _ => Binding::Direct(
                     by_name

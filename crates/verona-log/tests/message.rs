@@ -1,5 +1,7 @@
 //! Check public projections and literal message slots without a subscriber (#1059).
 
+#![cfg(test)]
+
 use verona_log::policy::{Fixed, Private, Rules};
 use verona_log::{
     Context, CorrelationInput, CorrelationWriter, Loggable, Placeholder, RenderResult, Visible,

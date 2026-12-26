@@ -70,7 +70,7 @@ impl AgentLoop {
             return;
         };
         self.file_watch
-            .get_or_insert_with(|| FileWatch::new(tracker.clone()))
+            .get_or_insert_with(|| FileWatch::new(std::sync::Arc::clone(tracker)))
             .observe(&path, read);
     }
 

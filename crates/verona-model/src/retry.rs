@@ -484,7 +484,7 @@ mod tests {
         let mut s = Session::new();
         let earlier = s.enter("strategy");
         let RetryPlacement::ResumePoint(mut closure) = give_up() else {
-            unreachable!()
+            panic!("`give_up` retries at the resume point")
         };
         closure.outcome = Some(s.outcome(earlier).0);
         let with = command(&s, earlier, RetryPlacement::ResumePoint(closure));
@@ -570,7 +570,7 @@ mod tests {
             Err(TransitionError::OperationDispositions { .. })
         ));
         let RetryPlacement::ResumePoint(mut closure) = give_up() else {
-            unreachable!()
+            panic!("`give_up` retries at the resume point")
         };
         closure.operations = vec![done];
         let mut first = command(&s, a1, RetryPlacement::ResumePoint(closure));

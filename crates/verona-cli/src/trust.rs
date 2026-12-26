@@ -18,6 +18,7 @@ use verona_types::{AbsolutePath, layout::PROJECT_MCP_MANIFEST};
 
 use crate::{
     args::{OutputFormat, RunArgs},
+    output::shown_after,
     settings,
 };
 
@@ -58,8 +59,7 @@ pub(crate) fn run(args: &TrustArgs, out: &mut impl Write) -> Result<()> {
         workspace
             .decide(answer)
             .context("saving the checkout's trust decision")?;
-        // Exit code 1 alone would look as if nothing was saved.
-        report(&workspace, out).context("saved the trust decision, but could not show it")
+        shown_after("saved the trust decision", "it", report(&workspace, out))
     }
 }
 

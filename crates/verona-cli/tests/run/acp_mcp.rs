@@ -134,6 +134,33 @@ async fn a_malformed_credential_source_is_named_with_its_location() {
     editor.close().await;
 }
 
+/// The editor's server would run without the filter that the user wrote for that
+/// name, so Verona refuses it. Other sessions open (#1512).
+#[tokio::test]
+async fn an_editor_cannot_add_a_server_that_the_user_has_a_filter_for() {
+    let fixture = Fixture::new();
+    settings(&fixture);
+    let file = fixture.root.join("home/config/config.toml");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("[mcp.servers.editor]\nenabled_tools=['echo']\n");
+    std::fs::write(&file, text).unwrap();
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, "http://127.0.0.1:1");
+    editor.init().await;
+    let open = json!({"cwd":cwd,"mcpServers":[server()]});
+    let message = editor.rejected(2, "session/new", open).await;
+    assert!(
+        message.contains("conflicts with Verona configuration"),
+        "{message}"
+    );
+    assert!(!cwd.join("starts").exists());
+    let plain = json!({"cwd":cwd,"mcpServers":[]});
+    let opened = editor.request(3, "session/new", plain).await;
+    assert!(opened["sessionId"].is_string(), "{opened}");
+    editor.close().await;
+}
+
 #[tokio::test]
 async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
     let provider = echo_provider().await;

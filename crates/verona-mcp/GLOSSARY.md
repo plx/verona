@@ -15,13 +15,19 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `.mcp.json` (only in a trusted workspace), then `[mcp.servers.<name>]` from
   the execution settings. `enabled = false` or `disabled = true` turns a
   server off. A non-boolean flag is an error. Native settings that change
-  only flags or filters keep the imported transport. An `env`
+  only flags or filters keep the imported transport. If nothing declares the
+  server, they start nothing and are an *unmatched entry*, an `UnmatchedEntry`
+  in the inspection. An `env`
   key is an `EnvVarName`, and an invalid one rejects the declaration, as a NUL
   byte in an `env` value does.
 - **Server inspection** through `Servers::inspect` returns an `Inspection` with
   one `InspectedServer` per name and the manifest diagnostics. Each record
   identifies the transport's `ServerSource`, checkout approval and effective
-  enablement or error. `verona doctor` uses this view without connecting.
+  enablement or `InvalidServer`, the error that discovery returns. That names
+  the invalid key and where it is written, a `DeclaredAt`. A *pending error*,
+  in `Inspection::pending_errors`, is the one that the approval of the checkout
+  would bring for a server in use. `verona doctor` uses this view without
+  connecting.
 - **Tool filter**: `enabled_tools` and `disabled_tools` in a declaration,
   matched against the server's own tool names.
 - **Endpoint**: `Endpoint` (`crates/verona-mcp/src/lib.rs`): `Stdio`, a

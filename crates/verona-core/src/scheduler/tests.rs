@@ -11,6 +11,8 @@ mod instructions;
 mod links;
 mod progress;
 mod refusals;
+#[cfg(unix)]
+mod refused_paths;
 mod scripts;
 mod search;
 mod shadow_capture;
@@ -117,7 +119,7 @@ fn probes(timeline: &Arc<Timeline>) -> Vec<Arc<dyn Tool>> {
         .map(|name| -> Arc<dyn Tool> {
             Arc::new(Probe {
                 name,
-                timeline: timeline.clone(),
+                timeline: Arc::clone(timeline),
             })
         })
         .into()
@@ -381,7 +383,7 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
         serde_json::from_value(large["truncation"]["handle"].clone()).unwrap();
     assert!(kept.len() <= 300 && kept.contains(&handle.to_string()));
     let spiller = Spiller::new(
-        agent.session.env().store.clone(),
+        Arc::clone(&agent.session.env().store),
         Arc::new(HeuristicEstimator::default()),
         SpillPolicy::default(),
     );
@@ -827,7 +829,7 @@ impl SpillSession {
             RequestPreamble::assemble,
         );
         let provider = Arc::new(ScriptedProvider::new(Script::new()));
-        setup.adapter = provider.clone();
+        setup.adapter = Arc::<ScriptedProvider>::clone(&provider);
         setup.config.max_iterations = std::num::NonZeroUsize::MIN;
         let mut agent = AgentLoop::start(session, setup).unwrap();
         // Force a real spill even for short examples. Only the reader's
@@ -1134,8 +1136,10 @@ async fn interrupts_and_mode_changes_take_effect_while_waiting_for_approval() {
             None,
         );
         let approver = Arc::new(DelayedApproval::default());
-        agent.scheduler.approvals =
-            ApprovalFlow::interactive(ApprovalConfig::default(), approver.clone());
+        agent.scheduler.approvals = ApprovalFlow::interactive(
+            ApprovalConfig::default(),
+            Arc::<DelayedApproval>::clone(&approver),
+        );
         let steer = agent.steering();
         let (run, ()) = tokio::join!(agent.run(), async {
             approver.waiting.notified().await;

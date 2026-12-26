@@ -14,6 +14,7 @@ use super::{
 };
 use verona_permissions::paths::PathViolation;
 use verona_permissions::rule::{Layer, RuleExamples};
+use verona_types::error::ErrorChain;
 
 /// What the `read` tool may read without asking anyone.
 pub(super) struct UnaskedReads {
@@ -39,10 +40,10 @@ pub(super) enum NotUnasked {
 }
 
 impl NotUnasked {
-    /// The reason, for a person to read.
+    /// The reason, for a person to read. It names paths in full.
     pub(super) fn reason(&self) -> String {
         match self {
-            Self::Path(violation) => Refusal::path(violation).reason().to_owned(),
+            Self::Path(violation) => ErrorChain::new(violation).to_string(),
             Self::Rules(refusal) => refusal.reason().to_owned(),
         }
     }

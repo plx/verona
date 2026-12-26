@@ -288,7 +288,7 @@ an empty string or `*` match all values. Simple names separated by commas
 or pipes match exactly. Other patterns use unanchored Rust regular
 expressions. Patterns outside that syntax fail validation.
 
-An error in a Claude settings file says which file it is in (user, project
+An error in a Claude settings file names the file and its layer (user, project
 or local) and gives the line and column of invalid JSON, or the event and
 the indices of the group and the hook, counted from 0. For example,
 ``invalid hook at `hooks.PreToolUse[0].hooks[1]`: unsupported command shell``.

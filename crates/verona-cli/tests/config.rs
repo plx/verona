@@ -61,6 +61,15 @@ impl Project {
         fs::write(self.root.join(file), text).expect("write fixture");
     }
 
+    /// Replaces a file that a running `verona config watch` reads. A plain
+    /// write empties the file first, and the watcher reports an empty file
+    /// that lasts for two of its samples (#1524).
+    fn replace(&self, file: &str, text: &str) {
+        let new = format!("{file}.new");
+        self.write(&new, text);
+        fs::rename(self.root.join(new), self.root.join(file)).expect("replace fixture");
+    }
+
     fn trust(&self) {
         verona_permissions::trust::WorkspaceTrust::new(
             &verona_config::paths::StorageLayout::under_home(self.root.join("home")),
@@ -123,8 +132,11 @@ fn validate_mcp_checks_active_native_declarations_without_running_helpers() {
     };
     config("command='private-sentinel'\nenabled='no'");
     project.validate_mcp(Some("notes"));
-    config("enabled=true");
+    config("enabled=true\nargs=['private-sentinel']");
     project.validate_mcp(Some("notes"));
+    // Without a part of a transport, it can belong to a server of another project.
+    config("enabled=true");
+    project.validate_mcp(None);
     config("url='https://example.org'\ncommand='private-sentinel'");
     project.validate_mcp(Some("notes"));
     config(&format!("command='touch'\nargs=['{}']", marker.display()));
@@ -1251,12 +1263,12 @@ fn watch_reports_one_profile_update_then_recovers_from_a_malformed_file() {
         serde_json::from_str::<Value>(&line).unwrap()
     };
     assert_eq!(next(), json!({"event":"ready"}));
-    p.write(file, "[profiles.fast.sample]\nvalue=2\nlimit=10\n");
+    p.replace(file, "[profiles.fast.sample]\nvalue=2\nlimit=10\n");
     assert_eq!(
         next(),
         json!({"event":"changed","keys":["sample.limit","sample.value"],"effective_keys":["sample.limit","sample.value"]})
     );
-    p.write(file, "[broken");
+    p.replace(file, "[broken");
     let diagnostic = next();
     assert_eq!(diagnostic["event"], "error");
     assert!(
@@ -1265,7 +1277,7 @@ fn watch_reports_one_profile_update_then_recovers_from_a_malformed_file() {
             .unwrap()
             .contains("unclosed table")
     );
-    p.write(file, "[profiles.fast.sample]\nvalue=2\nlimit=20\n");
+    p.replace(file, "[profiles.fast.sample]\nvalue=2\nlimit=20\n");
     assert_eq!(
         next(),
         json!({"event":"changed","keys":["sample.limit"],"effective_keys":["sample.limit"]})

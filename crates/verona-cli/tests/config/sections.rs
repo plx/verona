@@ -426,6 +426,12 @@ const MORE_REJECTED: &[(&str, &str)] = &[
         "{revision='',sample='challenge',max_requests=1,concurrency=1,timeout_ms=1,\
          min_probability=0.5,min_confidence=0.5}",
     ),
+    ("mcp.servers", "3"),
+    (
+        "mcp.servers",
+        "{lab={command='private-sentinel',headers={a='private-sentinel'}}}",
+    ),
+    ("mcp.servers", "{lab='private-sentinel'}"),
     ("lsp.servers", "3"),
     (
         "lsp.servers",
@@ -509,7 +515,7 @@ async fn each_command_rejects_a_value_that_no_session_can_start_with() {
             if !starts {
                 let error = report["error"].as_str().unwrap();
                 assert!(stderr.contains(error), "[{name}] {stderr} has no {error}");
-                assert!(error.contains(place) || name == MCP.name, "{error}");
+                assert!(error.contains(place), "{error}");
             }
         }
 
@@ -517,7 +523,7 @@ async fn each_command_rejects_a_value_that_no_session_can_start_with() {
         assert_eq!(failed.len(), usize::from(!starts), "{sample}: {failed:?}");
         for (check, message) in failed {
             assert!(
-                message.contains(name) && message.contains(place) || check == "server.lab",
+                message.contains(name) && message.contains(place),
                 "[{name}] {check}: {message}"
             );
         }
@@ -545,10 +551,6 @@ fn checkout_examples_apply_only_at_their_declared_authority() {
                 Host => true,
             };
             validate(&project, spec.name, accepted);
-            // Doctor also checks the servers that await the checkout's approval.
-            if spec.name == MCP.name {
-                continue;
-            }
             let failed = failed_checks(&project, spec.name, "http://127.0.0.1:1");
             assert_eq!(
                 failed.len(),
@@ -568,6 +570,155 @@ fn checkout_examples_apply_only_at_their_declared_authority() {
             project.write("home/config/config.toml", "");
         }
     }
+}
+
+/// `run`, `config validate` and `doctor` agree about a file of Claude, and each
+/// names it (#1472). A session does not read the file of a checkout that is not
+/// trusted, so doctor only warns about it.
+#[tokio::test]
+async fn each_command_rejects_a_claude_file_that_no_session_can_start_with() {
+    const STATE: &str = ".claude.json";
+    const MANIFEST: &str = "work/.mcp.json";
+    const HOOKS: &str = ".claude/settings.json";
+    let server = |server: &str| format!("{{\"mcpServers\":{{\"lab\":{server}}}}}");
+    // It rejects each request, and `run` does not repeat a rejected one.
+    let models = MockServer::start().await;
+    let url = r#"{"url":"https://user:private-sentinel@example.invalid/mcp"}"#;
+    let flag = r#"{"command":"private-sentinel","disabled":"private-sentinel"}"#;
+    for (file, text, name) in [
+        (STATE, "private-sentinel".to_owned(), "servers.claude"),
+        (STATE, server("\"private-sentinel\""), "servers.claude"),
+        (STATE, server(url), "server.lab"),
+        (STATE, server(flag), "server.lab"),
+        (MANIFEST, "private-sentinel".to_owned(), "servers.project"),
+        (MANIFEST, server("\"private-sentinel\""), "servers.project"),
+        (MANIFEST, server(url), "server.lab"),
+        (MANIFEST, server(flag), "server.lab"),
+        (HOOKS, "private-sentinel".to_owned(), "hooks"),
+        (HOOKS, "{\"hooks\":{\"Stop\":3}}".to_owned(), "hooks"),
+    ] {
+        let project = Project::new();
+        std::fs::create_dir(project.root.join(".claude")).unwrap();
+        project.write(file, &text);
+        for trusted in [false, true] {
+            if trusted {
+                project.trust();
+            }
+            let case = format!("{file} {text} trusted: {trusted}");
+            let accepted = file == MANIFEST && !trusted;
+            let report = json(&mut project.run(&["validate"]), &case, accepted);
+
+            let mut run = with_models(project.command("run"), &models.uri());
+            run.arg("Go").stdin(std::process::Stdio::null());
+            let output = tokio::process::Command::from(run).output().await.unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(!stderr.contains("private-sentinel"), "{case}: {stderr}");
+            // Only a session that starts sends a request.
+            let requests = models.received_requests().await.unwrap().len();
+            assert_eq!(requests, usize::from(accepted), "{case}: {stderr}");
+            models.reset().await;
+
+            let mut doctor = with_models(project.command("doctor"), &models.uri());
+            let checks = json(&mut doctor, &case, accepted)["checks"].take();
+            let failed = |check: &&Value| check["status"] == "failed";
+            let checks = checks.as_array().unwrap();
+            assert_eq!(checks.iter().filter(failed).count(), usize::from(!accepted));
+            let check = checks.iter().find(|check| check["name"] == name).unwrap();
+            let message = check["message"].as_str().unwrap();
+            assert!(message.contains(file), "{case}: {message}");
+            if accepted {
+                assert_eq!(check["status"], "warning", "{case}");
+                assert!(
+                    message.starts_with("Awaits checkout approval."),
+                    "{message}"
+                );
+            } else {
+                let error = report["error"].as_str().unwrap();
+                assert!(stderr.contains(error), "{case}: {stderr} has no {error}");
+                assert!(error.contains(file), "{case}: {error}");
+            }
+        }
+    }
+}
+
+/// An entry with only filters or flags can belong to a server of another
+/// project. It stops no session, and `config validate` and `doctor` say so if
+/// no server has its name (#1512).
+#[tokio::test]
+async fn an_mcp_entry_without_a_server_stops_no_session_and_is_reported() {
+    // It rejects each request, and `run` does not repeat a rejected one.
+    let models = MockServer::start().await;
+    let project = Project::new();
+    let marker = project.root.join("started");
+    let touch = serde_json::json!({"mcpServers":{"lab":{"command":"touch","args":[marker]}}});
+    for (entry, enabled) in [
+        ("{enabled_tools=['private-sentinel']}", true),
+        ("{enabled=false}", false),
+    ] {
+        project.write(
+            "home/config/config.toml",
+            &format!("mcp.servers.lab={entry}"),
+        );
+        for (manifest, turned_off) in [(false, false), (true, false), (true, true)] {
+            if manifest {
+                project.write("work/.mcp.json", &touch.to_string());
+            }
+            // Then no session reads the `.mcp.json`, also after the approval.
+            let switch = "instructions.sources.claude=false";
+            project.write(
+                "work/.verona/config.toml",
+                if turned_off { switch } else { "" },
+            );
+            let case = format!("{entry}, .mcp.json: {manifest}, turned off: {turned_off}");
+
+            let warnings = validate(&project, MCP.name, true)["warnings"].take();
+            let mut run = with_models(project.command("run"), &models.uri());
+            run.arg("Go").stdin(std::process::Stdio::null());
+            let output = tokio::process::Command::from(run).output().await.unwrap();
+            let output = format!("{output:?}");
+            assert!(!output.contains("private-sentinel"), "{case}: {output}");
+            // Only a session that starts sends a request.
+            let requests = models.received_requests().await.unwrap().len();
+            assert_eq!(requests, 1, "{case}: {output}");
+            models.reset().await;
+            let mut doctor = with_models(project.command("doctor"), &models.uri());
+            let checks = json(&mut doctor, &case, true)["checks"].take();
+            let mut checks = checks.as_array().unwrap().iter();
+            let check = checks.find(|check| check["name"] == "server.lab").unwrap();
+            let message = check["message"].as_str().unwrap();
+
+            if manifest && !turned_off {
+                assert_eq!(warnings, serde_json::json!([]), "{case}");
+                let expected = if enabled {
+                    "Project server awaits checkout approval."
+                } else {
+                    "Disabled in configuration."
+                };
+                assert_eq!(message, expected, "{case}");
+            } else {
+                let warning = warnings[0].as_str().unwrap();
+                assert!(
+                    warning.contains("home/config/config.toml:1:13 (user layer): mcp.servers.lab "),
+                    "{case}: {warning}"
+                );
+                assert_eq!(check["status"], "warning", "{case}");
+                assert_eq!(message, format!("{warning}."), "{case}");
+            }
+        }
+        std::fs::remove_file(project.root.join("work/.mcp.json")).unwrap();
+    }
+    assert!(!marker.exists());
+
+    // The text of an override can be a value that the person keeps private.
+    project.write("home/config/config.toml", "");
+    let argument = "mcp.servers.lab.enabled_tools=['private-sentinel']";
+    let mut command = project.run(&["validate", "-c", argument]);
+    let warnings = json(&mut command, MCP.name, true)["warnings"].take();
+    let start = "command-line overrides (flags layer): mcp.servers.lab ";
+    assert!(
+        warnings[0].as_str().unwrap().starts_with(start),
+        "{warnings}"
+    );
 }
 
 #[test]

@@ -6,9 +6,10 @@ to `verona-tools-fs`.
 - Every change to a file passes `FileStateTracker::check_write` and then
   records the write. Replacing a whole file needs a `ReadRange::Full` record,
   an exact edit needs any record, and a `DocumentView` (PDF pages, notebook
-  cells) never counts as a full read. Records are keyed by the path
-  `Environment::resolve` returns. `apply_patch` shares the tracker, so a change
-  to these rules changes `verona-tools-patch` too. ([GLOSSARY.md](GLOSSARY.md))
+  cells) never counts as a full read. Records are keyed by the
+  `ResolvedPath` that `Environment::resolve` returns. `apply_patch` shares the
+  tracker, so a change to these rules changes `verona-tools-patch` too.
+  ([GLOSSARY.md](GLOSSARY.md))
 - File access goes through the call's `Environment` (`resolve`, `metadata`,
   `read`, `write_atomic`), never `std::fs` on a path the model gave. Only glob,
   list and grep walk host files, after `Environment::has_host_files` and after
@@ -69,7 +70,11 @@ to `verona-tools-fs`.
   `ByteSize`'s exact `Display`, formatted from the value it enforces; only
   a measured size, such as a file's length in `FileTooLarge`, uses
   `ByteSize::approximate`. Every tool shows a workspace path with
-  `Roots::display`.
+  `Roots::display`, an `EnvError` with `EnvError::describe` and a walk's
+  error with `walk_error` (`src/glob.rs`), never with their own `Display`,
+  which has the absolute path. A message about the `path` argument itself may
+  repeat it as the model wrote it, as `shown` in `src/read.rs` does. The
+  structured `path` of `read` and `view_image` stays absolute.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines),
   [GLOSSARY.md](../../GLOSSARY.md#paths))
 - Walks, searches and image and PDF work run in `spawn_blocking`, and each walk

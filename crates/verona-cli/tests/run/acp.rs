@@ -80,13 +80,13 @@ impl Editor {
             .expect("send ACP frame");
     }
 
-    async fn until(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+    async fn until(&mut self, test: impl Fn(&Value) -> bool + Send + Sync) -> Value {
         let frame = self.until_or_error(test).await;
         assert!(frame.get("error").is_none(), "{frame}");
         frame
     }
 
-    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool + Send + Sync) -> Value {
         timeout(Duration::from_secs(20), async {
             loop {
                 let line = self
@@ -475,7 +475,7 @@ async fn slow_attachment_can_be_cancelled_while_the_same_editor_opens_another_se
     let provider = write_provider(0).await;
     let attachment = MockServer::start().await;
     let requested = std::sync::Arc::new(tokio::sync::Notify::new());
-    let started = requested.clone();
+    let started = std::sync::Arc::clone(&requested);
     Mock::given(method("GET"))
         .respond_with(move |_: &wiremock::Request| {
             started.notify_one();

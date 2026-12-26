@@ -11,10 +11,23 @@ to `verona-mcp`.
   error) live only here. `Servers::inspect` uses the same import precedence,
   native overrides and validation as discovery. A candidate awaiting checkout
   approval can appear in diagnostics but cannot hide an approved declaration.
-- An error about a declaration names the file and the server, never a
-  value: `manifest` and `server` replace serde's message, because `env`
-  values can be secrets. A name that `validate_namespace` has not checked is
-  shown through `Escaped::line` (#1262).
+  `Inspection::pending_errors` has the error that discovery would give for an
+  approved declaration once the checkout is approved, unless the declaration
+  has that error already. Inspection gets it from the same merge as discovery,
+  never from the checkout's fields alone (#1517).
+- Settings with only flags or filters never start a server and never stop a
+  session because their server is missing (#1512). Their values are still
+  checked. Code that adds servers from another source applies the user's
+  entry of that name or refuses the server, as `client_mcp_environment`
+  (`crates/verona-cli/src/serve/acp.rs`) does, because the filter can be what
+  keeps a tool away from the model.
+- An error about a declaration is an `InvalidServer`, which `discover` and
+  `inspect` share. It names the key and the file, and the line of a native
+  setting, never a value: `manifest` and `server` replace serde's message,
+  because `env` values can be secrets. A new `ServerError` gives its field in
+  `ServerError::field`, or the error names only the server (#1472). A name
+  that `validate_namespace` has not checked is shown through `Escaped::line`
+  (#1262).
 - A transport error shows only the scheme, host and port of a server's URL,
   because the path and the query can hold a token. `Client`
   (`src/connection/client.rs`) wraps both HTTP clients and rewrites an error

@@ -83,7 +83,7 @@ async fn mount(source: &Arc<McpSource>) -> ToolRegistry {
         registry.attach_source(
             ToolOrigin::mcp("old"),
             SourceTrust::Untrusted,
-            source.clone(),
+            Arc::<McpSource>::clone(source),
         ),
     )
     .await
@@ -171,7 +171,7 @@ async fn a_resolved_role_controls_sampling_across_a_server_restart() {
     let options = LegacyOptions::default().with_sampling(
         resolve(),
         NonZeroU32::new(64).unwrap(),
-        host.clone(),
+        Arc::<LocalRole>::clone(&host),
     );
     let source = Arc::new(
         McpSource::connect_legacy(endpoint(dir.path()), LIMIT, options)
@@ -223,7 +223,7 @@ async fn unsupported_content_context_tools_and_zero_limits_never_reach_a_role() 
     let options = LegacyOptions::default().with_sampling(
         resolve(),
         NonZeroU32::new(64).unwrap(),
-        host.clone(),
+        Arc::<LocalRole>::clone(&host),
     );
     let source = Arc::new(
         McpSource::connect_legacy(endpoint(dir.path()), LIMIT, options)
@@ -275,7 +275,7 @@ async fn cancelling_a_tool_drops_the_nested_role_request() {
     let options = LegacyOptions::default().with_sampling(
         resolve(),
         NonZeroU32::new(10).unwrap(),
-        host.clone(),
+        Arc::<Pending>::clone(&host),
     );
     let source = Arc::new(
         McpSource::connect_legacy(endpoint(dir.path()), LIMIT, options)

@@ -103,7 +103,7 @@ fn only_objects_referenced_by_the_selected_history_are_needed() {
         let objects = Arc::new(MemoryObjectStore::new());
         let env = SessionEnv::new(
             Arc::new(SqliteJournal::open_in_memory().unwrap()),
-            objects.clone(),
+            Arc::<MemoryObjectStore>::clone(&objects),
         );
         let mut writer = Session::create(env).unwrap();
         let reader = writer.reader();

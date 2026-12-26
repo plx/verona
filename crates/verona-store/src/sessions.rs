@@ -27,7 +27,7 @@ use crate::layout::ProjectStore;
 use crate::objects::{ObjectError, ObjectStore};
 use crate::projections::{ProjectionError, Projector};
 
-/// Recorded inputs for a new session (spec 3.1). The project key and
+/// Recorded inputs for a new session (spec 3.1). The project id and
 /// configuration values have already been resolved by the caller.
 #[derive(Debug, Clone)]
 pub struct SessionStart {
@@ -570,7 +570,7 @@ mod tests {
         let store = dirs
             .open("one")
             .with_ids(Arc::new(SequentialIdGen::new()))
-            .with_clock(clock.clone());
+            .with_clock(Arc::<ManualClock>::clone(&clock));
         let id = SystemIdGen.next_id();
         let created = store.create_session(id, start()).unwrap();
         clock.set(Timestamp::from_millis(5_000));

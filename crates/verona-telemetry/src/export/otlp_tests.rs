@@ -209,6 +209,10 @@ async fn a_failed_export_gives_one_warning_with_the_kind_of_failure_and_no_secre
         .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
         .mount(&silent)
         .await;
+    #[expect(
+        clippy::collection_is_never_read,
+        reason = "keeps the connections open, so that the export waits for the rest of the answer"
+    )]
     let mut open = Vec::new();
     let stalled = raw_server(move |mut connection| {
         connection

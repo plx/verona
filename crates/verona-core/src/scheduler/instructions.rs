@@ -228,7 +228,7 @@ impl Access {
             project,
             listed,
             when,
-            secrets: config.secrets.clone(),
+            secrets: Arc::clone(&config.secrets),
         })
     }
 

@@ -284,7 +284,7 @@ impl McpSource {
                 &self.child_env,
                 self.mode,
                 state.changes.clone(),
-                self.legacy.clone(),
+                Arc::clone(&self.legacy),
                 self.timeout,
             ),
         )

@@ -80,7 +80,11 @@ pub(super) fn harness_in(
 ) -> (AgentLoop, Arc<ScriptedProvider>) {
     let adapter = Arc::new(ScriptedProvider::new(script));
     let mut providers = RoleProviders::new(verona_catalog::snapshot::bundled().unwrap());
-    providers.register("anthropic", adapter.clone(), Credentials::None);
+    providers.register(
+        "anthropic",
+        Arc::<ScriptedProvider>::clone(&adapter),
+        Credentials::None,
+    );
     let config = verona_config::load::Loader::new()
         .defaults(toml::toml! {
             [roles.main]
@@ -102,7 +106,7 @@ pub(super) fn harness_in(
     ))
     .unwrap();
     let setup = add_tools(LoopSetup {
-        adapter: adapter.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&adapter),
         credentials: Credentials::None,
         preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
         tools: Arc::new(tools),

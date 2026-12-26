@@ -144,7 +144,9 @@ fn history_keeps_user_controls_and_only_displays_layer_references() {
 fn a_cleared_pin_stays_visible_at_its_event_and_the_catalog_stays_fixed() {
     let f = Fixture::new();
     let store = Arc::new(ProjectStore::open(f.project(), Arc::new(ModelIndexer)).unwrap());
-    let session = Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
+    let objects = Arc::clone(store.objects());
+    let env = SessionEnv::new(Arc::<ProjectStore>::clone(&store), objects);
+    let session = Session::create(env).unwrap();
     let mut writer = AgentLoop::start(
         session,
         LoopSetup {

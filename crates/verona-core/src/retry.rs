@@ -525,6 +525,10 @@ impl AgentLoop {
 
     /// As [`Self::send_with_retry`]. When a tool call started the invocation,
     /// `owner` is that call's token and each attempt listens on a child of it.
+    #[expect(
+        clippy::unreachable,
+        reason = "the schedule has one delay fewer than the policy has attempts, so the last attempt returns"
+    )]
     async fn send_owned_with_retry(
         &mut self,
         mut dispatch: Dispatch,

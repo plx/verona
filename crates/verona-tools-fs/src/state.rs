@@ -13,10 +13,10 @@
 //! environment and hand it a [`FileSnapshot`] of what they read.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
+use verona_exec::env::ResolvedPath;
 use verona_types::{Blake3Digest, LineNumber};
 
 /// What a file looked like at one moment.
@@ -118,29 +118,30 @@ pub enum WriteCheck {
 }
 
 /// Why a write was refused: the agent's view of the file is missing or out
-/// of date. The messages are written for the model.
+/// of date. The messages are written for the model, and this is their one home.
+/// `shown` is the file's display path
+/// ([`Roots::display`](verona_exec::env::Roots::display)).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StaleFile {
     /// The file exists but was never read.
-    #[error("{} has not been read yet. Read it before changing it.", path.display())]
+    #[error("{shown} has not been read yet. Read it before changing it.")]
     NotRead {
-        /// The file.
-        path: PathBuf,
+        /// The file, as the model sees it.
+        shown: String,
     },
     /// The file's contents changed after it was last read.
     #[error(
-        "{} has changed since it was last read, by the user or another process. Read it again before changing it.",
-        path.display()
+        "{shown} has changed since it was last read, by the user or another process. Read it again before changing it."
     )]
     Modified {
-        /// The file.
-        path: PathBuf,
+        /// The file, as the model sees it.
+        shown: String,
     },
     /// The file was deleted after it was last read.
-    #[error("{} was deleted after it was last read.", path.display())]
+    #[error("{shown} was deleted after it was last read.")]
     Deleted {
-        /// The file.
-        path: PathBuf,
+        /// The file, as the model sees it.
+        shown: String,
     },
 }
 
@@ -160,12 +161,12 @@ pub enum Freshness {
 /// Remembers what the agent last read or wrote of each file, so that tools
 /// can refuse to change a file the agent has not seen as it is now.
 ///
-/// Paths are compared as given, after removing `.` components and repeated
-/// separators, so callers should pass the same absolute, resolved path for
-/// the same file. The tracker is safe to share between threads.
+/// Every spelling of a path that resolves to the same [`ResolvedPath`] has one
+/// record. A symbolic link and the file it leads to are two paths and have two
+/// records. The tracker is safe to share between threads.
 #[derive(Debug, Default)]
 pub struct FileStateTracker {
-    records: Mutex<HashMap<PathBuf, ReadRecord>>,
+    records: Mutex<HashMap<ResolvedPath, ReadRecord>>,
 }
 
 impl FileStateTracker {
@@ -181,10 +182,9 @@ impl FileStateTracker {
     /// A partial read of a file whose contents the agent already saw whole
     /// keeps the record whole, so reading a few lines again does not undo an
     /// earlier full read.
-    pub fn record_read(&self, path: &Path, snapshot: FileSnapshot, range: ReadRange) {
+    pub fn record_read(&self, path: &ResolvedPath, snapshot: FileSnapshot, range: ReadRange) {
         let mut records = self.lock();
-        let key = key(path);
-        let range = match records.get(&key) {
+        let range = match records.get(path) {
             Some(previous)
                 if previous.range.is_full() && previous.snapshot.same_contents(&snapshot) =>
             {
@@ -193,7 +193,7 @@ impl FileStateTracker {
             _ => range,
         };
         records.insert(
-            key,
+            path.clone(),
             ReadRecord {
                 snapshot,
                 range,
@@ -206,9 +206,9 @@ impl FileStateTracker {
     /// Records that a tool wrote the file at `path`, leaving it as
     /// `snapshot`. The agent knows the whole of what it wrote, so a later
     /// edit needs no fresh read.
-    pub fn record_write(&self, path: &Path, snapshot: FileSnapshot) {
+    pub fn record_write(&self, path: &ResolvedPath, snapshot: FileSnapshot) {
         self.lock().insert(
-            key(path),
+            path.clone(),
             ReadRecord {
                 snapshot,
                 range: ReadRange::Full,
@@ -220,13 +220,13 @@ impl FileStateTracker {
 
     /// The record for `path`, if the agent has read or written it.
     #[must_use]
-    pub fn get(&self, path: &Path) -> Option<ReadRecord> {
-        self.lock().get(&key(path)).cloned()
+    pub fn get(&self, path: &ResolvedPath) -> Option<ReadRecord> {
+        self.lock().get(path).cloned()
     }
 
     /// Mark the observed revision stale without invalidating a newer read or write.
-    pub fn mark_stale(&self, path: &Path, observed: &FileSnapshot) {
-        if let Some(record) = self.lock().get_mut(&key(path))
+    pub fn mark_stale(&self, path: &ResolvedPath, observed: &FileSnapshot) {
+        if let Some(record) = self.lock().get_mut(path)
             && record.snapshot == *observed
         {
             record.stale = true;
@@ -234,8 +234,8 @@ impl FileStateTracker {
     }
 
     /// Drops the record for `path`, returning it.
-    pub fn forget(&self, path: &Path) -> Option<ReadRecord> {
-        self.lock().remove(&key(path))
+    pub fn forget(&self, path: &ResolvedPath) -> Option<ReadRecord> {
+        self.lock().remove(path)
     }
 
     /// Drops every record.
@@ -257,7 +257,8 @@ impl FileStateTracker {
 
     /// Checks that the agent may write the file at `path`, given what the
     /// file is now: `current` is a snapshot of its present contents, or
-    /// `None` when it does not exist.
+    /// `None` when it does not exist. An error names the file as `shown`, its
+    /// display path.
     ///
     /// The check compares contents, not modification times, so a file that
     /// was touched but not changed still passes.
@@ -269,21 +270,22 @@ impl FileStateTracker {
     /// been deleted.
     pub fn check_write(
         &self,
-        path: &Path,
+        path: &ResolvedPath,
+        shown: &str,
         current: Option<&FileSnapshot>,
     ) -> Result<WriteCheck, StaleFile> {
         let record = self.get(path);
-        let path = path.to_path_buf();
+        let shown = shown.to_owned();
         match (record, current) {
             (None, None) => Ok(WriteCheck::NewFile),
-            (None, Some(_)) => Err(StaleFile::NotRead { path }),
-            (Some(_), None) => Err(StaleFile::Deleted { path }),
+            (None, Some(_)) => Err(StaleFile::NotRead { shown }),
+            (Some(_), None) => Err(StaleFile::Deleted { shown }),
             (Some(record), Some(current))
                 if !record.stale && record.snapshot.same_contents(current) =>
             {
                 Ok(WriteCheck::Unchanged(record))
             }
-            (Some(_), Some(_)) => Err(StaleFile::Modified { path }),
+            (Some(_), Some(_)) => Err(StaleFile::Modified { shown }),
         }
     }
 
@@ -291,8 +293,13 @@ impl FileStateTracker {
     /// without reading it. This is a cheap way to notice external changes;
     /// writes still go through [`check_write`](Self::check_write).
     #[must_use]
-    pub fn check_metadata(&self, path: &Path, modified: Option<SystemTime>, len: u64) -> Freshness {
-        match self.lock().get(&key(path)) {
+    pub fn check_metadata(
+        &self,
+        path: &ResolvedPath,
+        modified: Option<SystemTime>,
+        len: u64,
+    ) -> Freshness {
+        match self.lock().get(path) {
             None => Freshness::Untracked,
             Some(record) if !record.stale && record.snapshot.metadata_matches(modified, len) => {
                 Freshness::Unchanged
@@ -301,17 +308,11 @@ impl FileStateTracker {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<PathBuf, ReadRecord>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<ResolvedPath, ReadRecord>> {
         // The map stays consistent even if a holder panicked, since every
         // update is a single insert or remove.
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// The map key for a path: its components, which drops `.` components and
-/// repeated or trailing separators.
-fn key(path: &Path) -> PathBuf {
-    path.components().collect()
 }
 
 #[cfg(test)]
@@ -319,6 +320,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::write::testing::resolved;
 
     fn at(seconds: u64) -> Option<SystemTime> {
         SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
@@ -339,12 +341,12 @@ mod tests {
     #[test]
     fn unread_file_cannot_be_written() {
         let tracker = FileStateTracker::new();
-        let path = Path::new("/work/src/lib.rs");
+        let path = &resolved("/work/src/lib.rs");
         let current = FileSnapshot::new(b"fn main() {}\n", at(10));
         assert_eq!(
-            tracker.check_write(path, Some(&current)),
+            tracker.check_write(path, "a.rs", Some(&current)),
             Err(StaleFile::NotRead {
-                path: path.to_path_buf()
+                shown: "a.rs".to_owned()
             })
         );
     }
@@ -353,7 +355,7 @@ mod tests {
     fn new_file_can_be_written() {
         let tracker = FileStateTracker::new();
         assert_eq!(
-            tracker.check_write(Path::new("/work/new.rs"), None),
+            tracker.check_write(&resolved("/work/new.rs"), "new.rs", None),
             Ok(WriteCheck::NewFile)
         );
     }
@@ -361,10 +363,11 @@ mod tests {
     #[test]
     fn unchanged_file_can_be_written() {
         let tracker = FileStateTracker::new();
-        let path = Path::new("/work/src/lib.rs");
+        let path = &resolved("/work/src/lib.rs");
         let snapshot = FileSnapshot::new(b"one\ntwo\n", at(10));
         tracker.record_read(path, snapshot.clone(), ReadRange::Full);
-        let Ok(WriteCheck::Unchanged(record)) = tracker.check_write(path, Some(&snapshot)) else {
+        let Ok(WriteCheck::Unchanged(record)) = tracker.check_write(path, "a.rs", Some(&snapshot))
+        else {
             panic!("an unchanged file should pass");
         };
         assert_eq!(record.range, ReadRange::Full);
@@ -374,7 +377,7 @@ mod tests {
     #[test]
     fn stale_file_is_detected() {
         let tracker = FileStateTracker::new();
-        let path = Path::new("/work/src/lib.rs");
+        let path = &resolved("/work/src/lib.rs");
         tracker.record_read(
             path,
             FileSnapshot::new(b"one\ntwo\n", at(10)),
@@ -384,9 +387,9 @@ mod tests {
         // Someone else changes the file: same size, new contents.
         let current = FileSnapshot::new(b"one\nTWO\n", at(20));
         assert_eq!(
-            tracker.check_write(path, Some(&current)),
+            tracker.check_write(path, "a.rs", Some(&current)),
             Err(StaleFile::Modified {
-                path: path.to_path_buf()
+                shown: "a.rs".to_owned()
             })
         );
         assert_eq!(
@@ -396,17 +399,17 @@ mod tests {
 
         // Even with the old modification time, the digest gives it away.
         let sneaky = FileSnapshot::new(b"one\nTWO\n", at(10));
-        assert!(tracker.check_write(path, Some(&sneaky)).is_err());
+        assert!(tracker.check_write(path, "a.rs", Some(&sneaky)).is_err());
     }
 
     #[test]
     fn touched_but_unchanged_file_is_not_stale() {
         let tracker = FileStateTracker::new();
-        let path = Path::new("/work/a.txt");
+        let path = &resolved("/work/a.txt");
         tracker.record_read(path, FileSnapshot::new(b"same", at(10)), ReadRange::Full);
         let touched = FileSnapshot::new(b"same", at(99));
         assert!(matches!(
-            tracker.check_write(path, Some(&touched)),
+            tracker.check_write(path, "a.rs", Some(&touched)),
             Ok(WriteCheck::Unchanged(_))
         ));
     }
@@ -414,12 +417,12 @@ mod tests {
     #[test]
     fn deleted_file_is_detected() {
         let tracker = FileStateTracker::new();
-        let path = Path::new("/work/a.txt");
+        let path = &resolved("/work/a.txt");
         tracker.record_read(path, FileSnapshot::new(b"x", at(10)), ReadRange::Full);
         assert_eq!(
-            tracker.check_write(path, None),
+            tracker.check_write(path, "a.rs", None),
             Err(StaleFile::Deleted {
-                path: path.to_path_buf()
+                shown: "a.rs".to_owned()
             })
         );
     }
@@ -427,7 +430,7 @@ mod tests {
     #[test]
     fn own_write_keeps_the_file_fresh() {
         let tracker = FileStateTracker::new();
-        let path = Path::new("/work/a.txt");
+        let path = &resolved("/work/a.txt");
         tracker.record_read(
             path,
             FileSnapshot::new(b"old", at(10)),
@@ -438,7 +441,8 @@ mod tests {
         );
         let written = FileSnapshot::new(b"new", at(11));
         tracker.record_write(path, written.clone());
-        let Ok(WriteCheck::Unchanged(record)) = tracker.check_write(path, Some(&written)) else {
+        let Ok(WriteCheck::Unchanged(record)) = tracker.check_write(path, "a.rs", Some(&written))
+        else {
             panic!("the agent's own write should be fresh");
         };
         assert_eq!(record.origin, RecordOrigin::Write);
@@ -448,7 +452,7 @@ mod tests {
     #[test]
     fn partial_reread_keeps_a_full_read() {
         let tracker = FileStateTracker::new();
-        let path = Path::new("/work/a.txt");
+        let path = &resolved("/work/a.txt");
         let snapshot = FileSnapshot::new(b"1\n2\n3\n", at(10));
         let partial = ReadRange::Lines {
             first: LineNumber::FIRST.saturating_add(1),
@@ -471,7 +475,7 @@ mod tests {
     #[test]
     fn metadata_check() {
         let tracker = FileStateTracker::new();
-        let path = Path::new("/work/a.txt");
+        let path = &resolved("/work/a.txt");
         assert_eq!(
             tracker.check_metadata(path, at(10), 3),
             Freshness::Untracked
@@ -489,14 +493,45 @@ mod tests {
     fn paths_are_lightly_normalized() {
         let tracker = FileStateTracker::new();
         tracker.record_read(
-            Path::new("/work/./src//lib.rs"),
+            &resolved("/work/./src//lib.rs"),
             FileSnapshot::new(b"x", None),
             ReadRange::Full,
         );
-        assert!(tracker.get(Path::new("/work/src/lib.rs")).is_some());
+        assert!(tracker.get(&resolved("/work/src/lib.rs")).is_some());
         assert_eq!(tracker.len(), 1);
-        assert!(tracker.forget(Path::new("/work/src/lib.rs/")).is_some());
+        assert!(tracker.forget(&resolved("/work/src/lib.rs/")).is_some());
         assert!(tracker.is_empty());
+    }
+
+    #[test]
+    fn every_spelling_that_resolves_to_a_path_has_its_one_record() {
+        let tracker = FileStateTracker::new();
+        let snapshot = FileSnapshot::new(b"x", None);
+        tracker.record_read(&resolved("src/lib.rs"), snapshot.clone(), ReadRange::Full);
+        for spelled in ["/work/src/lib.rs", "./src/../src/lib.rs", "src//lib.rs"] {
+            let path = resolved(spelled);
+            assert!(tracker.get(&path).is_some(), "{spelled}");
+            tracker.record_write(&path, snapshot.clone());
+            assert_eq!(tracker.len(), 1, "{spelled}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_and_its_target_have_two_records() {
+        use std::path::Path;
+        use verona_exec::env::Environment as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("target"), "x").unwrap();
+        std::os::unix::fs::symlink("target", dir.path().join("link")).unwrap();
+        let env = verona_exec::local::LocalEnvironment::new(dir.path()).unwrap();
+        let [target, link] = ["target", "link"].map(|name| env.resolve(Path::new(name)).unwrap());
+
+        let tracker = FileStateTracker::new();
+        tracker.record_read(&link, FileSnapshot::new(b"x", None), ReadRange::Full);
+        assert!(tracker.get(&link).is_some());
+        assert!(tracker.get(&target).is_none());
     }
 
     #[test]

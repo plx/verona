@@ -163,7 +163,10 @@ impl ApprovalRequest {
                 reason = Reason::McpDescriptionChanged;
                 summary.insert_str(0, "MCP description changed. Re-approval required. ");
             }
-            // Escape newlines and control characters in server-controlled text.
+            #[expect(
+                clippy::use_debug,
+                reason = "`Debug` escapes newlines and control characters in the server's text"
+            )]
             let _ = write!(summary, "\n{:?}", description.text);
         }
         ApprovalRequest {
@@ -935,7 +938,7 @@ mod tests {
     async fn a_timeout_denies_the_call() {
         let approver = silent();
         let config = ApprovalConfig::default().with_timeout(Duration::from_millis(20));
-        let flow = ApprovalFlow::interactive(config, approver.clone());
+        let flow = ApprovalFlow::interactive(config, Arc::<Scripted>::clone(&approver));
         let request = request(&RuleSet::new(), &bash(), &json!({ "command": "make" }));
 
         let outcome = flow.ask(&request).await;
@@ -1030,7 +1033,8 @@ mod tests {
     #[tokio::test]
     async fn an_unavailable_approver_falls_back() {
         let approver = Scripted::answering(Err(ApproverUnavailable::new("client disconnected")));
-        let flow = ApprovalFlow::interactive(ApprovalConfig::default(), approver.clone());
+        let flow =
+            ApprovalFlow::interactive(ApprovalConfig::default(), Arc::<Scripted>::clone(&approver));
         assert!(!flow.is_headless());
         let request = request(&RuleSet::new(), &bash(), &json!({ "command": "make" }));
 

@@ -77,7 +77,7 @@ fn language(turn: Turn) -> (RoleProviders, Arc<ScriptedProvider>) {
     let mut providers = RoleProviders::new(Catalog::default());
     providers.register(
         "language",
-        model.clone(),
+        Arc::<ScriptedProvider>::clone(&model),
         Credentials::ApiKey(Secret::new("fixture-credential")),
     );
     (providers, model)
@@ -172,8 +172,8 @@ async fn priority_and_exact_model_availability_choose_the_registered_backend() {
         let registry = Registry::from_config_with_roles(
             &host(&settings),
             [
-                Backend::Portable(local.clone()),
-                Backend::Portable(subq.clone()),
+                Backend::Portable(Arc::<ScriptedBackend>::clone(&local)),
+                Backend::Portable(Arc::<ScriptedBackend>::clone(&subq)),
             ],
             providers,
         )
@@ -201,8 +201,11 @@ async fn priority_and_exact_model_availability_choose_the_registered_backend() {
     // The registered model is the wrong revision. A different registration on
     // the same provider must never answer under the requested model's identity.
     let wrong = Arc::new(ScriptedBackend::new("subq/other"));
-    let registry =
-        Registry::from_config(&host(SETTINGS), [Backend::Portable(wrong.clone())]).unwrap();
+    let registry = Registry::from_config(
+        &host(SETTINGS),
+        [Backend::Portable(Arc::<ScriptedBackend>::clone(&wrong))],
+    )
+    .unwrap();
     let mut session = fixture();
     let result = consult(&mut session, &registry, question()).await;
     assert_eq!(result.disposition, Disposition::Unavailable);

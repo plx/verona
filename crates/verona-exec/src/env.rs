@@ -100,14 +100,17 @@
 //!   this module, never `std::fs` types, so a backend need not be backed by
 //!   a local file system.
 
+use std::borrow::Borrow;
 use std::ffi::OsString;
 use std::fmt;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
 use verona_types::NormalizedPath;
+use verona_types::error::ErrorChain;
 
 use crate::process::{CommandSpec, ProcessError, ProcessOutput, Shell};
 
@@ -244,7 +247,8 @@ impl Roots {
     /// between components on every platform, and the primary root itself is
     /// `.`. Any other path, including one in an additional root, is shown
     /// absolute. Every tool that names a workspace path in its output uses
-    /// this, so one file is always shown the same way.
+    /// this, so one file is always shown the same way. [`EnvError::describe`]
+    /// does it for the paths in an error.
     #[must_use]
     pub fn display(&self, path: &Path) -> String {
         match path.strip_prefix(&self.primary) {
@@ -273,7 +277,7 @@ impl Roots {
     /// Returns [`EnvError::InvalidPath`] for an empty path and
     /// [`EnvError::OutsideRoots`] when the resolved path lies outside every
     /// root.
-    pub fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
+    pub fn resolve(&self, path: &Path) -> EnvResult<ResolvedPath> {
         if path.as_os_str().is_empty() {
             return Err(EnvError::InvalidPath {
                 path: PathBuf::new(),
@@ -282,7 +286,7 @@ impl Roots {
         }
         let resolved = NormalizedPath::new(self.primary.join(path)).into_path_buf();
         if self.contains(&resolved) {
-            Ok(resolved)
+            Ok(ResolvedPath(resolved))
         } else {
             Err(EnvError::OutsideRoots { path: resolved })
         }
@@ -297,6 +301,141 @@ fn absolute_root(root: PathBuf) -> EnvResult<PathBuf> {
             path: root,
             reason: "a root must be an absolute path".to_owned(),
         })
+    }
+}
+
+/// A path that [`Roots::resolve`] or [`Environment::resolve`] returned: it is
+/// absolute and lexically normalized, and lies within one of the roots that
+/// resolved it.
+///
+/// It is a spelling. Nothing touched the file system, so a symbolic link in it
+/// can lead somewhere else, to a [`PhysicalPath`].
+///
+/// Only [`Roots::resolve`] makes one, so a function that takes one cannot be
+/// given a path that was not resolved. The one error in this example is the
+/// type of the argument:
+///
+/// ```compile_fail,E0308
+/// use std::path::PathBuf;
+/// use verona_exec::env::{ResolvedPath, Roots};
+/// fn record_read(path: &ResolvedPath) {}
+///
+/// let roots = Roots::new(std::env::temp_dir())?;
+/// let given = PathBuf::from("src/../notes.md");
+/// record_read(&given); // error: expected `&ResolvedPath`
+/// # Ok::<(), verona_exec::env::EnvError>(())
+/// ```
+///
+/// The same code with the path resolved compiles:
+///
+/// ```
+/// use std::path::PathBuf;
+/// use verona_exec::env::{ResolvedPath, Roots};
+/// fn record_read(path: &ResolvedPath) {}
+///
+/// let roots = Roots::new(std::env::temp_dir())?;
+/// let given = PathBuf::from("src/../notes.md");
+/// record_read(&roots.resolve(&given)?);
+/// # Ok::<(), verona_exec::env::EnvError>(())
+/// ```
+///
+/// It dereferences to a [`Path`], which every [`Environment`] operation takes.
+/// Resolving it again returns the same path.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ResolvedPath(PathBuf);
+
+impl ResolvedPath {
+    /// The path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The path as a `PathBuf`, which no longer says that it was resolved.
+    #[must_use]
+    pub fn into_path_buf(self) -> PathBuf {
+        self.0
+    }
+}
+
+impl Deref for ResolvedPath {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        self.as_path()
+    }
+}
+
+impl AsRef<Path> for ResolvedPath {
+    fn as_ref(&self) -> &Path {
+        self.as_path()
+    }
+}
+
+/// Lets a map with these keys be searched with a [`Path`]. The derived `Eq`,
+/// `Ord` and `Hash` are those of the path inside.
+impl Borrow<Path> for ResolvedPath {
+    fn borrow(&self) -> &Path {
+        self.as_path()
+    }
+}
+
+/// Where a path leads in an environment with every symbolic link followed, as
+/// [`Environment::physical_path`] reports it.
+///
+/// A policy that checks this path and then a mutation that uses it act on the
+/// same file. It was within the roots when it was reported. The file system
+/// can change after that, so check it again before a mutation.
+///
+/// Only the environments in this crate make one. Its field and its constructor
+/// are private to the crate, so other code cannot make one from an arbitrary
+/// path:
+///
+/// ```compile_fail,E0624
+/// use std::path::PathBuf;
+/// use verona_exec::env::{EnvError, Environment, PhysicalPath};
+///
+/// async fn target(env: &dyn Environment, given: PathBuf) -> Result<PhysicalPath, EnvError> {
+///     Ok(PhysicalPath::new(given)) // error: `new` is private
+/// }
+/// ```
+///
+/// The same code with the environment asked compiles:
+///
+/// ```
+/// use std::path::PathBuf;
+/// use verona_exec::env::{EnvError, Environment, PhysicalPath};
+///
+/// async fn target(env: &dyn Environment, given: PathBuf) -> Result<PhysicalPath, EnvError> {
+///     env.physical_path(&given).await
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PhysicalPath(PathBuf);
+
+impl PhysicalPath {
+    /// Takes `path` for where a path leads. Call this only where the links
+    /// were followed and the end was checked against the roots.
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    /// The path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The path as a `PathBuf`, which no longer says that links were followed.
+    #[must_use]
+    pub fn into_path_buf(self) -> PathBuf {
+        self.0
+    }
+}
+
+impl AsRef<Path> for PhysicalPath {
+    fn as_ref(&self) -> &Path {
+        self.as_path()
     }
 }
 
@@ -461,6 +600,43 @@ impl EnvError {
         }
     }
 
+    /// This error and its causes for the model, with each path shown as
+    /// [`Roots::display`] shows it.
+    ///
+    /// The error's own message has the resolved path, which is a second name
+    /// for a file that the rest of a tool's text shows relative to the root.
+    /// A path in a backend's or a process's own error stays as it is.
+    #[must_use]
+    pub fn describe(self, roots: &Roots) -> String {
+        let shown = |path: PathBuf| PathBuf::from(roots.display(&path));
+        let error = match self {
+            Self::InvalidPath { path, reason } => Self::InvalidPath {
+                path: shown(path),
+                reason,
+            },
+            Self::OutsideRoots { path } => Self::OutsideRoots { path: shown(path) },
+            Self::EscapesRoots { path, target } => Self::EscapesRoots {
+                path: shown(path),
+                target: shown(target),
+            },
+            Self::NotFound { path } => Self::NotFound { path: shown(path) },
+            Self::IsADirectory { path } => Self::IsADirectory { path: shown(path) },
+            Self::NotADirectory { path } => Self::NotADirectory { path: shown(path) },
+            Self::PermissionDenied { path } => Self::PermissionDenied { path: shown(path) },
+            Self::Io {
+                operation,
+                path,
+                source,
+            } => Self::Io {
+                operation,
+                path: shown(path),
+                source,
+            },
+            error @ (Self::Unsupported { .. } | Self::Backend(_) | Self::Process(_)) => error,
+        };
+        ErrorChain::new(&error).to_string()
+    }
+
     /// Whether this error means nothing exists at the path.
     #[must_use]
     pub fn is_not_found(&self) -> bool {
@@ -493,13 +669,13 @@ pub trait Environment: Send + Sync + fmt::Debug {
     /// Resolves a path against the roots without touching any file system.
     ///
     /// The default implementation calls [`Roots::resolve`]. A backend may
-    /// override it to accept other spellings of its roots, but must still
-    /// return a path within [`Environment::roots`].
+    /// override it to accept other spellings of its roots, and still gets its
+    /// answer from [`Roots::resolve`], which alone makes a [`ResolvedPath`].
     ///
     /// # Errors
     ///
     /// Returns [`EnvError::InvalidPath`] or [`EnvError::OutsideRoots`].
-    fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
+    fn resolve(&self, path: &Path) -> EnvResult<ResolvedPath> {
         self.roots().resolve(path)
     }
 
@@ -520,10 +696,10 @@ pub trait Environment: Send + Sync + fmt::Debug {
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()>;
 
     /// Resolve the physical target used for path policy and alias checks before a mutation.
-    /// Backends without filesystem aliases can use the lexical default.
-    async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
-        self.resolve(path)
-    }
+    ///
+    /// There is no default. A lexical one would let any implementation outside
+    /// this crate turn a path that it chose into a [`PhysicalPath`].
+    async fn physical_path(&self, path: &Path) -> EnvResult<PhysicalPath>;
 
     /// Reads where the symbolic link at `path` points, without following it,
     /// or returns `None` when something other than a link is there.
@@ -653,12 +829,15 @@ mod tests {
     fn relative_paths_resolve_against_the_primary_root() {
         let roots = roots();
         assert_eq!(
-            roots.resolve(Path::new("src/lib.rs")).unwrap(),
+            roots.resolve(Path::new("src/lib.rs")).unwrap().as_path(),
             abs("/work/project/src/lib.rs")
         );
-        assert_eq!(roots.resolve(Path::new(".")).unwrap(), abs("/work/project"));
         assert_eq!(
-            roots.resolve(Path::new("./a/../b/./c")).unwrap(),
+            roots.resolve(Path::new(".")).unwrap().as_path(),
+            abs("/work/project")
+        );
+        assert_eq!(
+            roots.resolve(Path::new("./a/../b/./c")).unwrap().as_path(),
             abs("/work/project/b/c")
         );
     }
@@ -667,11 +846,14 @@ mod tests {
     fn absolute_paths_in_any_root_resolve() {
         let roots = roots();
         assert_eq!(
-            roots.resolve(&abs("/work/shared/x")).unwrap(),
+            roots.resolve(&abs("/work/shared/x")).unwrap().as_path(),
             abs("/work/shared/x")
         );
         assert_eq!(
-            roots.resolve(&abs("/work/project/../shared/y")).unwrap(),
+            roots
+                .resolve(&abs("/work/project/../shared/y"))
+                .unwrap()
+                .as_path(),
             abs("/work/shared/y")
         );
     }
@@ -756,6 +938,81 @@ mod tests {
             roots.display(&abs("/work/project-other/x")),
             abs("/work/project-other/x").display().to_string()
         );
+    }
+
+    /// A path in the primary root is shown relative to it, and a path in
+    /// another root or outside all of them is absolute.
+    #[test]
+    fn an_error_describes_its_paths_as_the_model_sees_them() {
+        let source = || std::io::Error::other("the disk is on fire");
+        let (inside, shared, outside) = (
+            abs("/work/project/src/lib.rs"),
+            abs("/work/shared/x.rs"),
+            abs("/etc/passwd"),
+        );
+        let (shared_shown, outside_shown) = (shared.display(), outside.display());
+        for (error, expected) in [
+            (
+                EnvError::InvalidPath {
+                    path: inside.clone(),
+                    reason: "it is odd".to_owned(),
+                },
+                "invalid path `src/lib.rs`: it is odd".to_owned(),
+            ),
+            (
+                EnvError::OutsideRoots {
+                    path: outside.clone(),
+                },
+                format!("`{outside_shown}` is outside the environment's roots"),
+            ),
+            (
+                EnvError::EscapesRoots {
+                    path: inside.clone(),
+                    target: outside.clone(),
+                },
+                format!("`src/lib.rs` leads to `{outside_shown}`, outside the environment's roots"),
+            ),
+            (
+                EnvError::NotFound {
+                    path: inside.clone(),
+                },
+                "`src/lib.rs` does not exist".to_owned(),
+            ),
+            (
+                EnvError::NotFound {
+                    path: shared.clone(),
+                },
+                format!("`{shared_shown}` does not exist"),
+            ),
+            (
+                EnvError::IsADirectory {
+                    path: abs("/work/project"),
+                },
+                "`.` is a directory".to_owned(),
+            ),
+            (
+                EnvError::NotADirectory {
+                    path: inside.clone(),
+                },
+                "`src/lib.rs` is not a directory".to_owned(),
+            ),
+            (
+                EnvError::PermissionDenied {
+                    path: inside.clone(),
+                },
+                "permission denied for `src/lib.rs`".to_owned(),
+            ),
+            (
+                EnvError::from_io("read", &inside, source()),
+                "read `src/lib.rs` failed: the disk is on fire".to_owned(),
+            ),
+            (
+                EnvError::Backend(Box::new(source())),
+                "environment backend failed: the disk is on fire".to_owned(),
+            ),
+        ] {
+            assert_eq!(error.describe(&roots()), expected);
+        }
     }
 
     #[test]

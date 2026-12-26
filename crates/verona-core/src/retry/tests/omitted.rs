@@ -106,7 +106,11 @@ pub(super) fn session_with_limit(
         "openai":{"models":{GPT:model(GPT_LIMIT)}},
     });
     let mut providers = RoleProviders::new(from_models_dev_value(catalog, None).unwrap());
-    providers.register("anthropic", claude.clone(), Credentials::None);
+    providers.register(
+        "anthropic",
+        Arc::<Native>::clone(&claude),
+        Credentials::None,
+    );
     providers.register("openai", gpt, Credentials::None);
     let config = Loader::new()
         .defaults(toml::toml! {
@@ -430,7 +434,7 @@ async fn a_scope_cut_does_not_bill_again_what_was_never_sent() {
         costs.push(rebilled(&agent));
     }
     let [searched, plain] = &costs[..] else {
-        unreachable!("two sessions")
+        panic!("two sessions")
     };
     assert_eq!(searched, plain);
     // The cut rebills the answer that the search belongs to.

@@ -60,10 +60,11 @@ to `verona-config`.
   written stays invalid. The message of an `IgnorePatternsError` can reach the
   model, so only its source quotes a pattern.
 - A change to `project_key`, `ProjectSource::project_id` or the hash
-  contexts they use moves every user's state, data and personal-settings
-  directories, and new ids stop matching the ones journaled in
-  `session.project_assigned`. The values pinned in `project_key_is_stable`
-  stay, or the PR says how existing directories move.
+  contexts they use moves every user's data and personal-settings
+  directories and trust records, and new ids stop matching the ones journaled
+  in `session.project_assigned`. The values pinned in `project_key_is_stable`
+  and `project_ids_are_stable_and_separate_sources` stay, or the PR says how
+  existing directories move.
   ([GLOSSARY.md](../../GLOSSARY.md#session-project-and-workspace))
 - `ProjectSource::infer` (`src/paths.rs`) reports I/O errors other than
   "not found". An unreadable `.git/config` must preserve the error so the

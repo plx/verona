@@ -189,8 +189,7 @@ async fn child(target: &str, refusal: &str) {
     assert_eq!(checked.to_string(), refusal);
 
     // The model never sees the difference between the two transports.
-    let as_provider =
-        ProviderError::from_http(error, |_| unreachable!("no response"), |_| String::new());
+    let as_provider = ProviderError::from_http(error, |_| panic!("no response"), |_| String::new());
     let socket = WsClient::new(HttpConfig::default()).expect("a client");
     let url = target.replace("http://", "ws://").parse().expect("a URL");
     let refused = socket

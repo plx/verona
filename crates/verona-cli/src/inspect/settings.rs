@@ -1,10 +1,10 @@
 //! Recorded session settings and configuration provenance at one frontier (#698).
 
-use super::{reading, session_reader, write_json};
+use super::{ProjectDataPaths, reading, session_reader, write_json};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::{collections::BTreeMap, io::Write};
 use verona_core::controls::ModelOverride;
 use verona_model::{
     control::{ApprovalModes, ConfigLayer},
@@ -52,12 +52,11 @@ fn source_ref(source: &SourceRef) -> Result<Value> {
 pub(super) fn show(
     out: &mut impl Write,
     json: bool,
-    project: &Path,
+    project: &ProjectDataPaths,
     session_id: SessionId,
-    objects: &Path,
     through: Option<Seq>,
 ) -> Result<()> {
-    let reader = session_reader(project, session_id, objects)?;
+    let reader = session_reader(project, session_id)?;
     let head = reader.head()?;
     let at = through.unwrap_or(head);
     ensure!(

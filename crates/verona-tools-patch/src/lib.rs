@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath};
 use verona_tools_fs::{
     state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck},
     text,
@@ -33,7 +33,6 @@ mod streaming_parser;
 mod text_file;
 
 use parser::Hunk;
-use verona_types::error::ErrorChain;
 
 /// The largest patch text, and the largest file a patch reads or writes, in
 /// bytes.
@@ -56,7 +55,7 @@ pub struct PlannedPath<'a> {
     /// Original spelling, available to path-based tool rules.
     pub given: &'a Path,
     /// Absolute, normalized spelling inside the environment.
-    pub absolute: PathBuf,
+    pub absolute: ResolvedPath,
     /// Outermost ancestor that an earlier hunk will unlink, if any.
     pub removed_ancestor: Option<PathBuf>,
 }
@@ -69,13 +68,20 @@ pub struct PlannedPath<'a> {
 /// place. Only [`Environment::physical_path`], during application, and
 /// [`PatchAccess::new`](tool::PatchAccess::new), from the paths the host
 /// checked, make one.
+///
+/// It is not the environment's
+/// [`PhysicalPath`](verona_exec::env::PhysicalPath), which says where a path
+/// leads now. The host's side of the comparison comes from its own path policy,
+/// and a file that an earlier hunk makes room for does not lead anywhere yet.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Physical(PathBuf);
 
 impl Physical {
     /// Where `path` leads in `env`, with every symbolic link followed.
     async fn of(env: &dyn Environment, path: &Path) -> Result<Self, EnvError> {
-        env.physical_path(path).await.map(Self)
+        env.physical_path(path)
+            .await
+            .map(|target| Self(target.into_path_buf()))
     }
 
     /// The physical path.
@@ -201,7 +207,7 @@ impl Patch {
         &self,
         env: &dyn Environment,
         files: &FileStateTracker,
-        allows: impl Fn(&Path, &Physical) -> bool,
+        allows: impl Fn(&Path, &Physical) -> bool + Send + Sync,
     ) -> Result<Vec<Change>, Failure> {
         self.apply_with_visibility(env, files, &PathVisibility::default(), allows)
             .await
@@ -219,7 +225,7 @@ impl Patch {
         env: &dyn Environment,
         files: &FileStateTracker,
         visibility: &PathVisibility,
-        allows: impl Fn(&Path, &Physical) -> bool,
+        allows: impl Fn(&Path, &Physical) -> bool + Send + Sync,
     ) -> Result<Vec<Change>, Failure> {
         let mut apply = Applier {
             env,
@@ -241,7 +247,7 @@ impl Patch {
 
 struct Current {
     given: PathBuf,
-    path: PathBuf,
+    path: ResolvedPath,
     physical: Physical,
     contents: Option<Vec<u8>>,
     seen: ReadRange,
@@ -255,7 +261,7 @@ struct Applier<'a, F> {
     completed: Vec<Change>,
 }
 
-impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
+impl<F: Fn(&Path, &Physical) -> bool + Send + Sync> Applier<'_, F> {
     /// Refuses `path`, the resolved spelling of `given`, when the model may
     /// not see it.
     async fn refuse_hidden(&self, given: &Path, path: &Path) -> Result<(), String> {
@@ -271,15 +277,15 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
             .map_err(|e| e.to_string())
     }
 
-    async fn resolve(&self, given: &Path) -> Result<(PathBuf, Physical), String> {
+    async fn resolve(&self, given: &Path) -> Result<(ResolvedPath, Physical), String> {
         let path = self
             .env
             .resolve(given)
-            .map_err(|e| ErrorChain::new(&e).to_string())?;
+            .map_err(|e| e.describe(self.env.roots()))?;
         self.refuse_hidden(given, &path).await?;
         let physical = Physical::of(self.env, &path)
             .await
-            .map_err(|e| ErrorChain::new(&e).to_string())?;
+            .map_err(|e| e.describe(self.env.roots()))?;
         if !(self.allows)(given, &physical) {
             return Err(format!("Permission denied for {}", given.display()));
         }
@@ -301,7 +307,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                     .env
                     .read_prefix(&path, MAX_BYTES + 1)
                     .await
-                    .map_err(|e| ErrorChain::new(&e).to_string())?;
+                    .map_err(|e| e.describe(self.env.roots()))?;
                 if bytes.len() > MAX_BYTES {
                     return Err(format!(
                         "{} exceeds {}",
@@ -313,11 +319,15 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                 Some((bytes, snapshot))
             }
             Err(e) if e.is_not_found() => None,
-            Err(e) => return Err(ErrorChain::new(&e).to_string()),
+            Err(e) => return Err(e.describe(self.env.roots())),
         };
         let check = self
             .files
-            .check_write(&path, current.as_ref().map(|(_, s)| s))
+            .check_write(
+                &path,
+                &self.env.roots().display(&path),
+                current.as_ref().map(|(_, s)| s),
+            )
             .map_err(|e| e.to_string())?;
         let seen = match check {
             WriteCheck::NewFile => ReadRange::Full,
@@ -369,7 +379,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         self.env
             .write_atomic(current.physical.as_path(), bytes)
             .await
-            .map_err(|e| ErrorChain::new(&e).to_string())?;
+            .map_err(|e| e.describe(self.env.roots()))?;
         let modified = self
             .env
             .metadata(current.physical.as_path())
@@ -382,7 +392,8 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         } else {
             self.files.record_read(&current.path, snapshot, seen);
         }
-        self.completed.push(Change::Written(current.path.clone()));
+        self.completed
+            .push(Change::Written(current.path.to_path_buf()));
         Ok(())
     }
 
@@ -391,9 +402,10 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         self.env
             .remove_file(&target.path)
             .await
-            .map_err(|e| ErrorChain::new(&e).to_string())?;
+            .map_err(|e| e.describe(self.env.roots()))?;
         self.files.forget(&target.path);
-        self.completed.push(Change::Removed(target.path.clone()));
+        self.completed
+            .push(Change::Removed(target.path.to_path_buf()));
         Ok(())
     }
 
@@ -412,7 +424,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         {
             let physical_parent = Physical::of(self.env, parent)
                 .await
-                .map_err(|e| ErrorChain::new(&e).to_string())?;
+                .map_err(|e| e.describe(self.env.roots()))?;
             let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
             let projected = Physical(physical_parent.0.join(suffix));
             self.refuse_hidden(given, path).await?;
@@ -421,7 +433,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                 return Err(format!("Permission denied for {}", given.display()));
             }
             self.files
-                .check_write(path, None)
+                .check_write(path, &self.env.roots().display(path), None)
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
@@ -441,7 +453,7 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
         let mut checked_paths = BTreeSet::new();
         for planned in patch
             .plan_paths(self.env)
-            .map_err(|e| ErrorChain::new(&e).to_string())?
+            .map_err(|e| e.describe(self.env.roots()))?
         {
             if checked_paths.insert(planned.given) {
                 self.preflight(&planned).await?;

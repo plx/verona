@@ -19,7 +19,10 @@ use std::{
     },
 };
 use tokio::sync::Mutex;
-use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+use verona_config::{
+    paths::{ProjectDataPaths, StorageLayout},
+    personal::ProjectIdentity,
+};
 use verona_core::api::{Engine, SessionHandle};
 use verona_model::id::SessionId;
 use verona_protocol::{
@@ -58,7 +61,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     let host = Arc::new(Host {
-        project: project.dir().to_owned(),
+        project,
         args: RunArgs {
             cwd: Some(cwd.clone().into_path_buf()),
             config: args.config.clone(),
@@ -73,7 +76,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
             listen(&host, path, stop).await
         } else if args.acp {
             tokio::select! {
-                result = verona_acp::serve_stdio(host.clone(), cwd.as_path()) =>
+                result = verona_acp::serve_stdio(Arc::clone(&host), cwd.as_path()) =>
                     result.map(|()| Exit::Success),
                 result = stop => result,
             }
@@ -87,21 +90,34 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
                 result = stop => result,
             }
         };
-        if let Some(server) = host.engine.get() {
-            server
-                .engine
-                .suspend()
-                .await
-                .map_err(|err| anyhow::anyhow!("{}", err.message))?;
-        }
+        let suspended = match host.engine.get() {
+            Some(server) => server.engine.suspend().await,
+            None => Ok(()),
+        };
         // Connection tasks have ended and `suspend` settled the session
         // writers, as `runtime::serve` requires before it stops the runtime.
-        result.context("serving session protocol")
+        stopped(result, suspended)
     })?
 }
 
+/// The result of a server that has stopped. If it failed and a session then
+/// did not stop cleanly either, the error tells both (#1507).
+fn stopped(served: std::io::Result<Exit>, suspended: Result<(), ErrorInfo>) -> Result<Exit> {
+    let served = served.context("serving session protocol");
+    let Err(unsettled) = suspended else {
+        return served;
+    };
+    Err(match served {
+        Ok(_) => anyhow::anyhow!("{}", unsettled.message),
+        Err(failure) => failure.context(format!(
+            "could not stop the sessions ({}) after an earlier failure",
+            unsettled.message
+        )),
+    })
+}
+
 struct Host {
-    project: PathBuf,
+    project: ProjectDataPaths,
     args: RunArgs,
     logging: LoggingArgs,
     /// Built by the first request that opens a writer. A successful build is
@@ -177,7 +193,7 @@ struct Failure<E> {
     error: E,
 }
 
-impl<T: Clone + Send + 'static, E: Clone> BuildCell<T, E> {
+impl<T: Clone + Send + Sync + 'static, E: Clone + Send> BuildCell<T, E> {
     fn new() -> Self {
         Self {
             value: RwLock::new(None),
@@ -201,13 +217,13 @@ impl<T: Clone + Send + 'static, E: Clone> BuildCell<T, E> {
     /// cancelled, the next waiting caller runs `build` itself.
     async fn get_or_build<S, B>(
         &self,
-        suits: impl Fn(T) -> S,
-        applies: impl Fn(&E) -> bool,
-        build: impl FnOnce(Option<T>) -> B,
+        suits: impl Fn(T) -> S + Send + Sync,
+        applies: impl Fn(&E) -> bool + Send + Sync,
+        build: impl FnOnce(Option<T>) -> B + Send,
     ) -> Result<T, E>
     where
-        S: Future<Output = bool>,
-        B: Future<Output = Result<T, E>>,
+        S: Future<Output = bool> + Send,
+        B: Future<Output = Result<T, E>> + Send,
     {
         let seen = self.failures.load(Ordering::Acquire);
         if let Some(value) = self.get()
@@ -279,7 +295,7 @@ impl WireEngine for Host {
     ) -> Result<Subscription<Self::Session>, ErrorInfo> {
         match self.engine.get() {
             Some(server) => server.engine.subscribe(request, approvals).await,
-            None => Engine::replay(&self.project, request).await,
+            None => Engine::replay(self.project.dir(), request).await,
         }
     }
 }
@@ -391,7 +407,8 @@ async fn listen(
 
 #[cfg(test)]
 mod tests {
-    use super::BuildCell;
+    use super::{BuildCell, stopped};
+    use crate::Exit;
     use futures::poll;
     use std::{
         pin::pin,
@@ -401,12 +418,34 @@ mod tests {
         },
     };
     use tokio::sync::watch;
+    use verona_protocol::event::{ErrorInfo, ErrorKind};
 
-    impl<T: Clone + Send + 'static, E: Clone> BuildCell<T, E> {
+    #[test]
+    fn a_server_that_fails_and_cannot_stop_its_sessions_tells_both() {
+        let served = || Err(std::io::Error::other("accept failed"));
+        let unsettled = || Err(ErrorInfo::new(ErrorKind::Storage, "disk full"));
+        for (served, suspended, expected) in [
+            (served(), Ok(()), "serving session protocol: accept failed"),
+            (Ok(Exit::Success), unsettled(), "disk full"),
+            (
+                served(),
+                unsettled(),
+                "could not stop the sessions (disk full) after an earlier failure: \
+                 serving session protocol: accept failed",
+            ),
+        ] {
+            let error = stopped(served, suspended).unwrap_err();
+            assert_eq!(format!("{error:#}"), expected);
+        }
+        let exit = stopped(Ok(Exit::Interrupted), Ok(())).unwrap();
+        assert_eq!(exit, Exit::Interrupted);
+    }
+
+    impl<T: Clone + Send + Sync + 'static, E: Clone + Send> BuildCell<T, E> {
         /// For callers that every value and every error suits.
-        async fn any<F: Future<Output = Result<T, E>>>(
+        async fn any<F: Future<Output = Result<T, E>> + Send>(
             &self,
-            build: impl FnOnce() -> F,
+            build: impl FnOnce() -> F + Send,
         ) -> Result<T, E> {
             self.get_or_build(|_| std::future::ready(true), |_| true, |_| build())
                 .await

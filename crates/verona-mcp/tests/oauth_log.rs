@@ -176,7 +176,7 @@ async fn the_log_of_an_oauth_server_leaves_out_its_path_and_query() {
         target.clone(),
         found.unwrap(),
         ClientMetadata::new("https://verona.example/client.json", "Verona").unwrap(),
-        TokenStore::new(&store).with_clock(clock.clone()),
+        TokenStore::new(&store).with_clock(Arc::<ManualClock>::clone(&clock)),
         Vec::new(),
         |url| {
             approve(url);

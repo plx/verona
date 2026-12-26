@@ -60,7 +60,11 @@ pub struct CommandInfo {
 enum Handler {
     Help,
     Template(Box<Command>),
-    Mcp { arguments: Vec<mcp::Argument> },
+    Mcp {
+        server: String,
+        prompt: String,
+        arguments: Vec<mcp::Argument>,
+    },
 }
 
 #[derive(Debug)]
@@ -250,7 +254,7 @@ impl Registry {
                 argument_hint: (!hint.is_empty()).then_some(hint),
                 source: Source::Mcp {
                     server: server.to_owned(),
-                    prompt: prompt.name,
+                    prompt: prompt.name.clone(),
                 },
                 shadowed: Vec::new(),
             };
@@ -259,6 +263,8 @@ impl Registry {
                 Entry {
                     info,
                     handler: Handler::Mcp {
+                        server: server.to_owned(),
+                        prompt: prompt.name,
                         arguments: prompt.arguments,
                     },
                 },
@@ -316,10 +322,11 @@ impl Registry {
             Handler::Template(command) => Ok(Invocation::Template(Box::new(
                 command.render_with_input(args, input)?,
             ))),
-            Handler::Mcp { arguments } => {
-                let Source::Mcp { server, prompt } = &entry.info.source else {
-                    unreachable!("MCP handler has MCP provenance")
-                };
+            Handler::Mcp {
+                server,
+                prompt,
+                arguments,
+            } => {
                 if args.len() > arguments.len()
                     || arguments.iter().skip(args.len()).any(|a| a.required)
                 {

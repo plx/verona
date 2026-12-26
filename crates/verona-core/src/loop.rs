@@ -725,7 +725,7 @@ impl Starting {
         if providers.get(&primary).is_none() {
             providers.register(
                 primary.clone(),
-                setup.adapter.clone(),
+                Arc::clone(&setup.adapter),
                 setup.credentials.clone(),
             );
         }
@@ -808,7 +808,7 @@ impl Starting {
         )
         .map_err(ScheduleError::from)?;
         catalog::record(&mut session, &setup.tools, setup.tools.source_origins())?;
-        let catalogs = setup.tools.clone();
+        let catalogs = Arc::clone(&setup.tools);
         if session.epoch().is_none() {
             if let Some(load) = &setup.preamble.instructions {
                 crate::scheduler::record_start(&mut session, load)?;
@@ -2005,7 +2005,7 @@ mod tests {
                 .register(ToolOrigin::Builtin, Arc::new(Read))
                 .expect("register read");
             tools
-                .register(ToolOrigin::Builtin, meddle.clone())
+                .register(ToolOrigin::Builtin, Arc::<Meddle>::clone(&meddle))
                 .expect("register meddle");
             let preamble = RequestPreamble::from(Preamble {
                 system: vec![SystemBlock::new(PreambleSource::System(0), "Be brief.")],
@@ -2027,7 +2027,7 @@ mod tests {
             let session = Session::create(env.clone()).expect("create");
             *meddle.target.lock().expect("lock") = Some((env.clone(), session.id()));
             let setup = LoopSetup {
-                adapter: provider.clone(),
+                adapter: Arc::<ScriptedProvider>::clone(&provider),
                 credentials: Credentials::None,
                 tools: Arc::new(tools),
                 preamble,

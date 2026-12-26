@@ -38,8 +38,8 @@ to `verona-hooks`.
   parser's error becomes a `JsonError` or a fixed message. An error in the
   `[hooks]` section names the key, the file and line, and what was expected. A
   handler that cannot be registered is named with the place that sets the
-  list. An error in a Claude settings file names the event and the indices of
-  the group and hook.
+  list. An error in a Claude settings file names the file, the event and the
+  indices of the group and hook.
 - The journal stores the message of a `HandlerError` and not its causes
   (`invoke_handler` in `crates/verona-core/src/hooks/runner.rs`). The tests in
   `src/error/tests.rs` fix each text.

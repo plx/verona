@@ -91,7 +91,7 @@ async fn both_eras_page_resources_and_read_all_parts_through_the_tool_registry()
     for lifecycle in [Lifecycle::Initialize, Lifecycle::Discover] {
         let dir = tempfile::tempdir().unwrap();
         let server = source(dir.path(), lifecycle, "resources").await;
-        let tools = mounted(server.clone()).await;
+        let tools = mounted(Arc::clone(&server)).await;
         let ctx = ToolContext::new(test_operation_id(1));
         assert_eq!(tools.definitions().len(), 2);
         assert_eq!(*tools.get(READ).unwrap().meta(), ToolMeta::conservative());
@@ -130,13 +130,17 @@ async fn prompts_have_named_arguments_and_keep_order_and_media_in_the_command_re
     for lifecycle in [Lifecycle::Initialize, Lifecycle::Discover] {
         let dir = tempfile::tempdir().unwrap();
         let server = source(dir.path(), lifecycle, "mixed").await;
-        let tools = mounted(server.clone()).await;
+        let tools = mounted(Arc::clone(&server)).await;
         assert!(tools.contains(READ));
         assert!(tools.contains("mcp__docs__echo"));
         assert!(!tools.contains("mcp__docs__review"));
         let mut commands = Registry::new();
         commands
-            .register_mcp("docs", server.list_prompts().await.unwrap(), server.clone())
+            .register_mcp(
+                "docs",
+                server.list_prompts().await.unwrap(),
+                Arc::<McpSource>::clone(&server),
+            )
             .unwrap();
         assert!(
             commands
@@ -201,7 +205,7 @@ async fn listing_a_prompt_catalogue_rejects_unbounded_pagination_and_aggregate_o
 async fn malformed_arguments_oversized_pages_and_multipart_overflow_return_only_errors() {
     let dir = tempfile::tempdir().unwrap();
     let server = source(dir.path(), Lifecycle::Discover, "resources").await;
-    let tools = mounted(server.clone()).await;
+    let tools = mounted(Arc::clone(&server)).await;
     let ctx = ToolContext::new(test_operation_id(1));
     for (tool, args) in [
         (LIST, json!({"cursor":null})),
@@ -236,7 +240,7 @@ async fn malformed_arguments_oversized_pages_and_multipart_overflow_return_only_
 async fn cancellation_reaches_the_server_and_a_restart_cannot_redirect_the_old_tool() {
     let dir = tempfile::tempdir().unwrap();
     let server = source(dir.path(), Lifecycle::Initialize, "resources").await;
-    let tools = mounted(server.clone()).await;
+    let tools = mounted(Arc::clone(&server)).await;
     let token = CancellationToken::new();
     let ctx = ToolContext::new(test_operation_id(1)).with_cancellation(token.clone());
     let (result, id) = tokio::join!(

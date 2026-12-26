@@ -31,9 +31,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A new or renamed tool joins each `verona-core` name list that REVIEW.md
   names, or silently loses that check (#765, #766).
 - Model-facing text is stable: the read tool's line prefix and
-  `strip_line_numbers` change together, every workspace path is shown with
-  `Roots::display`, and a tool description states a limit with
-  `ByteSize`'s exact `Display`.
+  `strip_line_numbers` change together, a workspace path is
+  `Roots::display`'s or as given, and a tool description states a limit
+  with `ByteSize`'s exact `Display`.
 - A walk starts with `PathVisibility::walk`, uses
   `IgnoreOptions::filtered_walk` with `ToolContext::read_filter`, and counts
   the hidden entries. Walks, searches, images and PDFs run in
@@ -44,8 +44,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Byte limits are `verona_types::ByteSize`. `LineEnding` here is the one
   line-ending type; the patch tool uses it.
-  `FileSnapshot.digest` is a `verona_types::Blake3Digest`, and paths are
-  `PathBuf`.
+  `FileSnapshot.digest` is a `Blake3Digest`. Track files by
+  `ResolvedPath`.
 - read's `offset` is a `LineNumber` once `Request::new` checks it. grep's
   `offset` counts results to skip and is not a line number.
 

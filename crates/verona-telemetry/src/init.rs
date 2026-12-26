@@ -1008,7 +1008,7 @@ pub(crate) mod tests {
         for format in [LogFormat::Human, LogFormat::Json] {
             let config = LogConfig {
                 stderr: Some(format),
-                redactor: Some(secrets.clone()),
+                redactor: Some(Arc::<SecretList>::clone(&secrets)),
                 ..LogConfig::default()
             };
             let out = capture(&config, None, || {
@@ -1030,7 +1030,7 @@ pub(crate) mod tests {
         for format in [LogFormat::Human, LogFormat::Json] {
             let config = LogConfig {
                 stderr: Some(format),
-                redactor: Some(secrets.clone()),
+                redactor: Some(Arc::<SecretList>::clone(&secrets)),
                 ..LogConfig::default()
             };
             let out = capture(&config, None, || {
@@ -1047,7 +1047,7 @@ pub(crate) mod tests {
     fn secrets_added_after_build_are_redacted() {
         let secrets = Arc::new(SecretList::new());
         let config = LogConfig {
-            redactor: Some(secrets.clone()),
+            redactor: Some(Arc::<SecretList>::clone(&secrets)),
             ..LogConfig::default()
         };
         let out = capture(&config, None, || {

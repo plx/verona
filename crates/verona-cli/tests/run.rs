@@ -66,6 +66,9 @@ mod secret_output;
 mod shadow;
 #[path = "run/telemetry.rs"]
 mod telemetry;
+#[cfg(unix)]
+#[path = "run/unread_output.rs"]
+mod unread_output;
 #[path = "run/unusable_rules.rs"]
 mod unusable_rules;
 #[path = "run/visibility.rs"]
@@ -97,6 +100,9 @@ struct Fixture {
 
 #[path = "run/activate_skill.rs"]
 mod activate_skill;
+#[cfg(unix)]
+#[path = "fixtures/closed_output.rs"]
+mod closed_output;
 #[path = "run/commands.rs"]
 mod commands;
 #[path = "run/compaction.rs"]
@@ -1187,6 +1193,29 @@ async fn session_cost_budget_stops_before_a_proposed_write_and_reports_its_reaso
     }
 }
 
+/// Checks that a usage report has each project under the id that names its
+/// directory in `root`, and that each of its sessions recorded.
+fn check_project_ids(report: &Value, root: &std::path::Path) {
+    use verona_model::id::Seq;
+    use verona_store::journal::{Journal, SqliteJournal};
+    for (project, usage) in report["projects"].as_object().unwrap() {
+        let sessions = usage["sessions"].as_object().unwrap();
+        assert!(!sessions.is_empty(), "{report}");
+        for session in sessions.keys() {
+            let session: SessionId = session.parse().unwrap();
+            let file = verona_store::layout::session_file(&session);
+            let assigned = SqliteJournal::open(&root.join(project).join(file))
+                .unwrap()
+                .read_events(&session, Seq::ZERO)
+                .unwrap()
+                .into_iter()
+                .find(|event| event.kind == EventKind::SessionProjectAssigned)
+                .unwrap();
+            assert_eq!(assigned.data["project_id"], **project);
+        }
+    }
+}
+
 #[tokio::test]
 async fn usage_reports_read_existing_projects_and_sessions_offline() {
     let server = MockServer::start().await;
@@ -1252,6 +1281,7 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
     drop(verona_store::journal::SqliteJournal::open(&unused).unwrap());
     let aggregate = json(&["--all", "--json"]);
     assert_eq!(aggregate["projects"].as_object().unwrap().len(), 2);
+    check_project_ids(&aggregate, &root);
     assert_eq!(aggregate["total"]["invocations"], 3);
     assert_eq!(aggregate["total"]["input_tokens"], 24);
     assert_eq!(aggregate["total"]["output_tokens"], 6);
@@ -1289,6 +1319,62 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
         String::from_utf8(failed.stderr)
             .unwrap()
             .contains("reading session")
+    );
+}
+
+/// The first failure ends the report, so the order decides which one a person
+/// sees. A directory lists its entries in no fixed order.
+#[test]
+fn usage_of_all_projects_reads_them_in_the_order_of_their_ids() {
+    let f = Fixture::new();
+    let root = f.root.join("home/data/projects");
+    let session = verona_store::layout::session_file(&SystemIdGen.next_id());
+    let damaged = |project: &str| root.join(project).join(&session);
+    for project in ["c", "a", "d", "b"] {
+        let file = damaged(project);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "damaged").unwrap();
+    }
+    for project in ["a", "b", "c", "d"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(&f.root)
+            .env("VERONA_HOME", f.root.join("home"))
+            .args(["usage", "--all"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let named = damaged(project).display().to_string();
+        assert!(stderr.contains(&named), "{named} is not in {stderr}");
+        std::fs::remove_dir_all(root.join(project)).unwrap();
+    }
+}
+
+/// A project id is UTF-8, so no project has such a directory. Only Linux lets
+/// a test make one on every file system.
+#[cfg(target_os = "linux")]
+#[test]
+fn usage_of_all_projects_refuses_a_directory_name_that_is_not_utf_8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let f = Fixture::new();
+    let root = f.root.join("home/data/projects");
+    let name = std::ffi::OsStr::from_bytes(b"verona-\xff");
+    std::fs::create_dir_all(root.join(name)).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        .current_dir(&f.root)
+        .env("VERONA_HOME", f.root.join("home"))
+        .args(["usage", "--all", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "verona usage: invalid project directory name in {}\n",
+            root.display()
+        )
     );
 }
 

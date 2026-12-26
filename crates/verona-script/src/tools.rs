@@ -37,9 +37,9 @@ pub fn tools(
     let stubs = Arc::new(stubs);
     [
         Arc::new(Run {
-            runtime: Arc::new(runtime.bind_stubs(stubs.clone())),
+            runtime: Arc::new(runtime.bind_stubs(Arc::clone(&stubs))),
             limits,
-            stubs: stubs.clone(),
+            stubs: Arc::clone(&stubs),
         }),
         Arc::new(Browse(stubs)),
     ]
@@ -168,7 +168,7 @@ impl Tool for Run {
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
         let host = ctx.environment_as::<Host>()?;
         ctx.check_cancelled()?;
-        let runtime = self.runtime.clone();
+        let runtime = Arc::clone(&self.runtime);
         let mut limits = self.limits;
         limits.execution_time = limits.execution_time.min(host.timeout);
         let mut remaining = limits.host_calls;
@@ -199,7 +199,7 @@ impl Tool for Run {
             host.send
                 .send(Batch {
                     calls,
-                    stubs: self.stubs.clone(),
+                    stubs: Arc::clone(&self.stubs),
                     replies,
                 })
                 .await

@@ -60,7 +60,7 @@ pub(super) fn configured_agent(
         )])
         .unwrap();
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         credentials: Credentials::None,
         preamble: RequestPreamble::default(),
         tools: Arc::new(ToolRegistry::new()),
@@ -70,7 +70,11 @@ pub(super) fn configured_agent(
     .with_scope_tools()
     .unwrap();
     let mut providers = RoleProviders::new(catalog);
-    providers.register("scripted", provider.clone(), Credentials::None);
+    providers.register(
+        "scripted",
+        Arc::<ScriptedProvider>::clone(&provider),
+        Credentials::None,
+    );
     let mut agent =
         AgentLoop::start_with_providers(session, setup, Some(settings), providers).unwrap();
     for name in ["scope_enter", "scope_finish"] {

@@ -72,6 +72,10 @@ impl ByteSize {
     pub const fn from_kib(kib: u64) -> Self {
         match kib.checked_mul(KIB) {
             Some(bytes) => Self(bytes),
+            #[expect(
+                clippy::panic,
+                reason = "a const function can refuse a value in no other way, and in a const item this is a compile error"
+            )]
             None => panic!("the byte size overflows u64"),
         }
     }
@@ -86,6 +90,10 @@ impl ByteSize {
     pub const fn from_mib(mib: u64) -> Self {
         match mib.checked_mul(MIB) {
             Some(bytes) => Self(bytes),
+            #[expect(
+                clippy::panic,
+                reason = "a const function can refuse a value in no other way, and in a const item this is a compile error"
+            )]
             None => panic!("the byte size overflows u64"),
         }
     }

@@ -27,7 +27,7 @@ fn configured(
         registry.register(ToolOrigin::Builtin, tool).unwrap();
     }
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         credentials: Credentials::None,
         preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry),
         tools: Arc::new(registry),
@@ -562,7 +562,7 @@ async fn child_hooks_cannot_turn_a_read_into_a_provider_invocation() {
         MemoryRuntime,
         vec![Arc::new(Probe {
             name: "web_fetch",
-            timeline: trace.clone(),
+            timeline: Arc::clone(&trace),
         })],
     );
     let mut hooks = Registry::default();

@@ -166,27 +166,31 @@ the provider's checked root or a `BaseUrlError` naming its variable.
   takes a `&SessionId`, and `StoredEvent.session` is a `SessionId`
   (`crates/verona-store/src/journal.rs`).
 - **Project**: spec sections 2 and 3.7. The code has two project identities,
-  both `String`, and #784 types them. Both have the form
-  `<name>-<16 hex digits>`, or the 16 digits alone when the name part is
-  empty.
-  - **Project id**: names the data directory, `<data>/projects/<project_id>`.
+  each with a type of its own. Both have the form `<name>-<16 hex digits>`, or
+  the 16 digits alone when the name part is empty.
+  - **Project id**: `ProjectId` (`crates/verona-types/src/project.rs`), which
+    spec-facing code names as `verona_model::id::ProjectId`. It names the data
+    directory, `<data>/projects/<project_id>`.
     `ProjectSource::project_id` (`crates/verona-config/src/paths.rs`) derives
     it from the normalized origin URL, else from the repository root, else
-    from the working directory, and `ProjectDataPaths` holds it. The CLI
-    journals it as `SessionProjectAssigned.project_id`
+    from the working directory. `ProjectDataPaths` holds the id and the
+    directory. `StorageLayout::project_data_by_id` makes one from the name of
+    a directory, for `verona usage --all`. The CLI journals the id as
+    `SessionProjectAssigned.project_id`
     (`crates/verona-model/src/session.rs`; `assignment` in
-    `crates/verona-cli/src/run/setup.rs`). Spec 3.8 and the field's doc
-    comment word this field differently; #784 settles the wording with a spec
-    edit first.
-  - **Project key**: names the state directory, `<state>/projects/<key>`.
-    `project_key` (`crates/verona-config/src/paths.rs`) hashes the project's
-    canonical root, and `ProjectPaths::key` returns it. The personal
-    settings file, `<config>/projects/<key>/config.toml`, is named by
+    `crates/verona-cli/src/run/setup.rs`). A recorded id can be any string,
+    such as `github.com/plx/verona`, so reading one checks nothing.
+  - **Project key**: `ProjectKey` (`crates/verona-config/src/paths.rs`), which
+    `project_key` makes from a path. No session records it. The key of a
+    checkout's canonical root names its trust record. The personal settings
+    file, `<config>/projects/<key>/config.toml`, is named by
     `ProjectIdentity::key` (`crates/verona-config/src/personal.rs`), the
     project key of the matching path in the main checkout. It is the same
     key except in a linked worktree.
-  - The `verona_model::id` module docs say every identity in spec section 2
-    has its own type. Project ID does not yet; #784 adds `ProjectId`.
+  - For a project without a usable origin URL, `ProjectSource::project_id`
+    gives the id the text of the key of the repository's root in its main
+    checkout or, outside a repository, of the working directory. Nothing else
+    turns a key into an id.
 - **Workspace**: the set of directories the agent works in, `Roots`
   (`crates/verona-exec/src/env.rs`). Its primary root is the working
   directory that relative paths resolve against. A captured state of it is a
@@ -384,7 +388,7 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 ### Paths
 
-Given and resolved paths are `PathBuf` or `&Path`.
+A given path is a `PathBuf` or `&Path`.
 
 - **Given path**: the path as a tool argument or a user wrote it, relative
   or absolute.
@@ -410,16 +414,23 @@ Given and resolved paths are `PathBuf` or `&Path`.
 - **Resolved path**: `Roots::resolve` or `Environment::resolve`
   (`crates/verona-exec/src/env.rs`). A relative path is joined onto the
   primary root and normalized, and the result must lie inside one of the
-  roots. Nothing touches the file system.
+  roots. Nothing touches the file system. The result is a `ResolvedPath`,
+  which only `Roots::resolve` makes. `FileStateTracker` and `FileWatch` take
+  one for a file, so each spelling of a path finds the same record.
 - **Physical or canonical path**: where the path leads with symlinks resolved.
-  `Environment::physical_path` returns it before a mutation, and
-  `PathPolicy::check` returns it as `CheckedPath::canonical`
+  `Environment::physical_path` returns it before a mutation as a
+  `PhysicalPath` (`crates/verona-exec/src/env.rs`), which only `verona-exec`
+  can make, and `PathPolicy::check` returns it as `CheckedPath::canonical`
   (`crates/verona-permissions/src/paths.rs`). For a path that does not exist
   yet, the deepest existing ancestor is canonical. `CheckedPath`'s fields are
   private, so only `PathPolicy::check` and `check_after_unlink` make one. The
-  patch tool holds a physical target as `Physical`
-  (`crates/verona-tools-patch/src/lib.rs`), so it cannot take a given path's
+  patch tool compares the two as `Physical`
+  (`crates/verona-tools-patch/src/lib.rs`), so neither can take a given path's
   place.
+  `CanonicalPath` (`crates/verona-config/src/canonical.rs`) is the canonical
+  path of something that was there when it was resolved. `ProjectIdentity`
+  holds its root as one, and `PathBoundary` gives one to command and skill
+  discovery for each path that it finds.
 - **Link hop**: one path that resolving a path passes through, a `Hop`
   (`crates/verona-types/src/links.rs`): the path as spelled, each symbolic
   link, where each link points, and where the path finally leads. `LinkWalk`
@@ -436,7 +447,11 @@ Given and resolved paths are `PathBuf` or `&Path`.
 - **Display path**: the path shown to the model, from `Roots::display`
   (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
   relative to it with `/` separators, the root itself as `.`, and any other
-  path absolute. Every tool that names a workspace path uses it.
+  path absolute. Every tool that names a workspace path uses it, and
+  `EnvError::describe` uses it for the paths in an error. The model reads it in
+  a refusal too, while the record of the refusal keeps the absolute path
+  (`crates/verona-core/src/scheduler/refusal.rs`). A message may instead
+  repeat a path as the model wrote it.
 - **Checkpoint path**: `CheckpointPath`
   (`crates/verona-checkpoint/src/snapshot.rs`), a workspace-relative path
   that a file checkpoint stores: plain names only, and no `.git` component in
@@ -1092,11 +1107,12 @@ by line, so every row keeps this format:
 | Generated ids that spec section 2 names, one per prefix in the `verona_model::id` module docs | `define_id!` | `crates/verona-model/src/id.rs` |  | the type's prefix and `_`, followed by 32 lowercase hex digits |  |
 | Session sequence number | `Seq` | `crates/verona-model/src/id.rs` |  | a decimal number; a session's first event is 1 |  |
 | Scope text origins in a replay | `ScopeTextOrigins` | `crates/verona-core/src/api.rs` |  | in memory only |  |
-| Project id, which names the data directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
-| Project key, which names the state directory | `String` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone | #784 |
+| Project id, which names the data directory | `ProjectId` | `crates/verona-types/src/project.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone; a recorded one can be any string |  |
+| Project key, which names the personal settings file and the trust record | `ProjectKey` | `crates/verona-config/src/paths.rs` |  | `<name>-<16 hex digits>`, or the 16 digits alone |  |
 | Why a Git inspection failed, by step | `InspectError` | `crates/verona-checkpoint/src/git.rs` |  | in memory only |  |
 | A project's data paths | `ProjectDataPaths` | `crates/verona-config/src/paths.rs` |  |  |  |
 | Advisory lock held on an open file | `FileLock` | `crates/verona-config/src/lock.rs` |  |  |  |
+| Path with its links followed, of something that was there | `CanonicalPath` | `crates/verona-config/src/canonical.rs` |  | in memory only |  |
 | Directory that a discovered file must stay inside | `PathBoundary` | `crates/verona-config/src/boundary.rs` |  | in memory only |  |
 | Project catalog of sessions | `Catalog` | `crates/verona-store/src/catalog.rs` |  |  |  |
 | Name of an ignore file that the settings list | `IgnoreFileName` | `crates/verona-types/src/ignore_file.rs` |  | 1 to 64 ASCII letters, digits, `.`, `_` and `-`, except `.` and `..`, such as `.veronaignore` |  |
@@ -1104,6 +1120,8 @@ by line, so every row keeps this format:
 | Way to read the lines of an ignore file, as the `ignore` crate or as Git | `Reading` | `crates/verona-config/src/ignore_patterns.rs` |  | in memory only |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
+| Path resolved inside the workspace roots | `ResolvedPath` | `crates/verona-exec/src/env.rs` |  | in memory only |  |
+| Physical path that an environment reports | `PhysicalPath` | `crates/verona-exec/src/env.rs` |  | in memory only |  |
 | Id of a Git object | `GitOid` | `crates/verona-checkpoint/src/oid.rs` |  | 40 or 64 lowercase hex digits |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |

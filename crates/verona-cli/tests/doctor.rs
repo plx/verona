@@ -55,6 +55,21 @@ impl Setup {
         fs::create_dir_all(self.root.join("store/config")).expect("create user config directory");
         fs::write(self.root.join("store/config/config.toml"), text).expect("write user config");
     }
+
+    fn trust(&self) {
+        let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.root.join("home"))
+            .env("VERONA_HOME", self.root.join("store"))
+            .arg("trust")
+            .arg("-C")
+            .arg(self.root.join("project"))
+            .arg("--yes")
+            .output()
+            .expect("run trust");
+        assert!(decision.status.success(), "{decision:?}");
+    }
 }
 
 fn report(command: &mut Command, expected: i32) -> Vec<Value> {
@@ -712,16 +727,23 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
     .expect("project MCP manifest");
     let checks = report(&mut setup.doctor(), 1);
     assert_eq!(check(&checks, "credentials.anthropic")["status"], "failed");
-    assert_eq!(check(&checks, "server.beta")["status"], "ok");
+    let beta = &check(&checks, "server.beta")["message"];
+    let unmatched = "has no command or url, and no MCP server in use has this name.";
+    assert!(beta.as_str().unwrap().ends_with(unmatched), "{beta}");
     assert_eq!(check(&checks, "server.alpha")["status"], "warning");
     assert!(!setup.root.join("did-run").exists());
     fs::write(setup.root.join("project/.mcp.json"), "bad JSON").expect("invalid MCP manifest");
-    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
-    assert_eq!(check(&checks, "servers.project")["status"], "failed");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    // No session reads the file before the checkout is trusted.
+    assert_eq!(check(&checks, "servers.project")["status"], "warning");
     let manifest = setup.root.join("project/.mcp.json").canonicalize().unwrap();
     assert_eq!(
         check(&checks, "servers.project")["message"],
-        format!("{} has no valid mcpServers object.", manifest.display())
+        format!(
+            "Awaits checkout approval. After that, no session can start: \
+             {} has no valid mcpServers object.",
+            manifest.display()
+        )
     );
 }
 
@@ -744,7 +766,11 @@ fn mcp_merged_native_flag_must_be_boolean() {
     assert_eq!(server["status"], "failed");
     assert_eq!(
         server["message"],
-        "The enabled or disabled flag is not a boolean."
+        format!(
+            "{}:3:1 (user layer): invalid MCP server setting mcp.servers.x.enabled: \
+             enablement must be a boolean",
+            setup.root.join("store/config/config.toml").display()
+        )
     );
     assert!(
         !serde_json::to_string(&checks)
@@ -829,9 +855,19 @@ fn mcp_merged_errors_follow_the_source_of_the_invalid_field() {
     ).unwrap();
     setup.user_file("[mcp.servers.transport]\nenabled=true\n[mcp.servers.filter]\nenabled_tools='private-value'\n[mcp.servers.state]\nenabled_tools=['name']\n");
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
-    assert_eq!(check(&checks, "server.filter")["status"], "failed");
-    assert_eq!(check(&checks, "server.transport")["status"], "warning");
-    assert_eq!(check(&checks, "server.state")["status"], "warning");
+    for (name, file) in [
+        ("filter", "config.toml:4:1 (user layer)"),
+        ("transport", ".claude.json"),
+        ("state", ".claude.json"),
+    ] {
+        let server = check(&checks, &format!("server.{name}"));
+        assert_eq!(server["status"], "failed");
+        let start = format!("{file}: invalid MCP server setting ");
+        assert!(
+            server["message"].as_str().unwrap().contains(&start),
+            "{server}"
+        );
+    }
     assert!(
         !serde_json::to_string(&checks)
             .unwrap()
@@ -868,30 +904,82 @@ fn mcp_merged_layouts_follow_the_host_execution_switch() {
     }));
 }
 
+/// No session reads the `.mcp.json` of a checkout that turns off the Claude
+/// files, so doctor does not say that one fails after the approval (#1472).
+#[test]
+fn a_manifest_that_the_checkout_turns_off_is_not_checked() {
+    let setup = Setup::new();
+    let manifest = setup.root.join("project/.mcp.json");
+    fs::write(&manifest, "bad JSON").expect("invalid MCP manifest");
+    let settings = setup.root.join("project/.verona/config.toml");
+    fs::write(settings, "instructions.sources.claude = false").expect("project config");
+    for trusted in [false, true] {
+        if trusted {
+            setup.trust();
+        }
+        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+        assert!(!checks.iter().any(|c| c["name"] == "servers.project"));
+        let layout = check(&checks, "layouts.claude.mcp")["message"].as_str();
+        let expected = format!(
+            "{} (disabled by configuration)",
+            manifest.canonicalize().unwrap().display()
+        );
+        assert_eq!(layout, Some(expected.as_str()));
+    }
+}
+
+#[test]
+fn a_manifest_over_the_size_limit_is_named() {
+    let setup = Setup::new();
+    let manifest = setup.root.join("project/.mcp.json");
+    fs::write(&manifest, " ".repeat((1 << 20) + 1)).expect("large MCP manifest");
+    let problem = format!(
+        "{} exceeds 1 MiB.",
+        manifest.canonicalize().unwrap().display()
+    );
+    for (trusted, exit, status, start) in [
+        (
+            false,
+            0,
+            "warning",
+            "Awaits checkout approval. After that, no session can start: ",
+        ),
+        (true, 1, "failed", ""),
+    ] {
+        if trusted {
+            setup.trust();
+        }
+        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), exit);
+        let project = check(&checks, "servers.project");
+        assert_eq!(project["status"], status);
+        assert_eq!(project["message"], format!("{start}{problem}"));
+    }
+}
+
 #[test]
 fn project_manifest_enablement_follows_the_session_startup_rule() {
     let setup = Setup::new();
     let manifest = setup.root.join("project/.mcp.json");
+    fs::write(&manifest, "{}").expect("project MCP manifest");
     let disabled = "Disabled in configuration.";
     for trusted in [false, true] {
         if trusted {
-            let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
-                .env_clear()
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                .env("HOME", setup.root.join("home"))
-                .env("VERONA_HOME", setup.root.join("store"))
-                .arg("trust")
-                .arg("-C")
-                .arg(setup.root.join("project"))
-                .arg("--yes")
-                .output()
-                .expect("run trust");
-            assert!(decision.status.success(), "{decision:?}");
+            setup.trust();
         }
         let enabled = if trusted {
             ("ok", "Enabled. Connectivity is checked at session startup.")
         } else {
             ("warning", "Project server awaits checkout approval.")
+        };
+        let flag = format!(
+            "{}: invalid MCP server setting mcpServers.x.enabled: enablement must be a boolean",
+            manifest.canonicalize().unwrap().display()
+        );
+        let pending = format!("Awaits checkout approval. After that, no session can start: {flag}");
+        let (exit, invalid) = if trusted {
+            (1, ("failed", flag.as_str()))
+        } else {
+            (0, ("warning", pending.as_str()))
         };
         for (declaration, exit, (status, message)) in [
             (serde_json::json!({"command":"a"}), 0, enabled),
@@ -907,8 +995,8 @@ fn project_manifest_enablement_follows_the_session_startup_rule() {
             ),
             (
                 serde_json::json!({"command":"a","enabled":"no"}),
-                1,
-                ("failed", "The enabled or disabled flag is not a boolean."),
+                exit,
+                invalid,
             ),
         ] {
             fs::write(
@@ -1642,33 +1730,50 @@ fn a_home_path_without_a_home_directory_is_a_warning() {
 fn claude_state_declarations_are_read_with_the_session_startup_rules() {
     let setup = Setup::new();
     fs::create_dir_all(setup.root.join("home")).unwrap();
-    for (servers, status, message) in [
+    let file = setup.root.join("home/.claude.json");
+    let checked = "Checked by the servers.claude diagnostic";
+    for (servers, layout, failure) in [
         (
             serde_json::json!({"off":{"command":"a","enabled":false},"on":{"command":"a"}}),
-            "ok",
             "declared servers: off, on",
+            None,
         ),
         (
             serde_json::json!({"bad":{"command":"a","enabled":"private-value"}}),
-            "warning",
-            "flag is not a boolean",
+            "declared servers: bad",
+            Some((
+                "server.bad",
+                format!(
+                    "{}: invalid MCP server setting mcpServers.bad.enabled: \
+                     enablement must be a boolean",
+                    file.display()
+                ),
+            )),
         ),
         (
             serde_json::json!({"bad":"private-value"}),
-            "warning",
-            "declaration is not an object",
+            checked,
+            Some((
+                "servers.claude",
+                format!(
+                    "Cannot use {}: MCP declaration must be an object",
+                    file.display()
+                ),
+            )),
         ),
     ] {
-        fs::write(
-            setup.root.join("home/.claude.json"),
-            serde_json::json!({"mcpServers":servers}).to_string(),
-        )
-        .unwrap();
-        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+        fs::write(&file, serde_json::json!({"mcpServers":servers}).to_string()).unwrap();
+        let exit = i32::from(failure.is_some());
+        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), exit);
+        if let Some((name, message)) = failure {
+            let failed = check(&checks, name);
+            assert_eq!(failed["status"], "failed");
+            assert_eq!(failed["message"], message);
+        }
         let state = check(&checks, "layouts.claude.mcp");
-        assert_eq!(state["status"], status);
+        assert_eq!(state["status"], "ok");
         assert!(
-            state["message"].as_str().unwrap().contains(message),
+            state["message"].as_str().unwrap().contains(layout),
             "{state}"
         );
         assert!(
@@ -1682,16 +1787,15 @@ fn claude_state_declarations_are_read_with_the_session_startup_rules() {
         b"{\"mcpServers\":\xff}",
     )
     .unwrap();
-    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
-    let state = check(&checks, "layouts.claude.mcp");
-    assert_eq!(state["status"], "warning");
-    assert!(
-        state["message"]
-            .as_str()
-            .unwrap()
-            .contains("cannot read configuration as UTF-8"),
-        "{state}"
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let failed = check(&checks, "servers.claude");
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(
+        failed["message"],
+        format!("Cannot use {}: the file is not UTF-8", file.display())
     );
+    let state = &check(&checks, "layouts.claude.mcp")["message"];
+    assert!(state.as_str().unwrap().contains(checked), "{state}");
 }
 
 #[test]

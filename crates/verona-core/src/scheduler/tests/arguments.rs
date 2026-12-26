@@ -110,11 +110,11 @@ async fn stringified_object_runs_parsed_and_the_model_reads_the_repair() {
     let provider = Arc::new(ScriptedProvider::new(script));
     let (session, mut setup) = loop_fixture(
         Script::new(),
-        vec![tool.clone()],
+        vec![Arc::<Configure>::clone(&tool)],
         None,
         RequestPreamble::assemble,
     );
-    setup.adapter = provider.clone();
+    setup.adapter = Arc::<ScriptedProvider>::clone(&provider);
     let mut agent = AgentLoop::start(session, setup).unwrap();
     agent
         .submit(&Item::text(Role::User, "Configure it."))
@@ -187,7 +187,7 @@ async fn missing_required_property_is_refused_without_running_the_tool() {
                 .expect(RequestMatcher::contains_text(errors))
                 .text("done"),
         );
-    let mut agent = agent(script, vec![tool.clone()], None);
+    let mut agent = agent(script, vec![Arc::<Configure>::clone(&tool)], None);
     let outcome = agent.run().await.unwrap();
     assert_eq!(outcome.stop, LoopStop::EndTurn);
     assert_eq!(tool.calls(), Vec::<Value>::new());
@@ -251,7 +251,7 @@ async fn hook_rewrite_into_an_invalid_shape_is_refused_and_names_the_hook() {
                 .expect(RequestMatcher::contains_text(refusal))
                 .text("done"),
         );
-    let mut agent = agent(script, vec![tool.clone()], None);
+    let mut agent = agent(script, vec![Arc::<Configure>::clone(&tool)], None);
     let mut hooks = Registry::default();
     hooks
         .register(Point::BeforeTool, "rewrite", Arc::new(Rewrite))
@@ -289,8 +289,12 @@ async fn a_family_variant_is_checked_against_the_schema_it_presented() {
                 ))
                 .text("done"),
         );
-    let (session, mut setup) =
-        loop_fixture(script, vec![tool.clone()], None, RequestPreamble::assemble);
+    let (session, mut setup) = loop_fixture(
+        script,
+        vec![Arc::<Configure>::clone(&tool)],
+        None,
+        RequestPreamble::assemble,
+    );
     setup.config = LoopConfig::new(ModelConfig::new("claude-sonnet-4-6"));
     let mut agent = AgentLoop::start(session, setup).unwrap();
     agent
@@ -325,7 +329,7 @@ async fn an_mcp_schema_that_does_not_compile_leaves_the_call_unchecked() {
         );
     let mut registry = ToolRegistry::new();
     registry
-        .register(ToolOrigin::mcp("demo"), tool.clone())
+        .register(ToolOrigin::mcp("demo"), Arc::<Configure>::clone(&tool))
         .unwrap();
     let (session, mut setup) = loop_fixture(script, Vec::new(), None, RequestPreamble::assemble);
     setup.preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry);
