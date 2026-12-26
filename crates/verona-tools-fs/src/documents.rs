@@ -1,13 +1,10 @@
 //! Paged PDF and Jupyter notebook reads through the filesystem tool (#227).
 
-use std::{
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{path::Path, time::SystemTime};
 
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use verona_exec::env::{EnvError, Environment};
+use verona_exec::env::{EnvError, Environment, ResolvedPath};
 use verona_tools::{
     context::ToolContext,
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
@@ -81,7 +78,7 @@ pub(crate) async fn read_bytes(
 
 pub(crate) struct Input {
     pub kind: Kind,
-    pub path: PathBuf,
+    pub path: ResolvedPath,
     /// The display path of `path`, for the client.
     pub shown: String,
     pub bytes: Vec<u8>,
@@ -150,7 +147,7 @@ impl Input {
             offset
         );
         let result = ToolResult::new(view.content)
-            .with_structured(json!({"path":path,"format":kind.name(),"first":offset,"returned":view.returned,"total":view.total,"truncated":view.truncated || offset > 1 || last < view.total}))
+            .with_structured(json!({"path":path.as_path(),"format":kind.name(),"first":offset,"returned":view.returned,"total":view.total,"truncated":view.truncated || offset > 1 || last < view.total}))
             .with_rendering(ClientRendering::Text { text: summary });
         // A rendered notebook omits metadata and a sliced PDF omits pages.
         tracker.record_read(&path, snapshot, ReadRange::DocumentView);

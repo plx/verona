@@ -27,7 +27,7 @@ use verona_credentials::environment::SecretEnvironment;
 use crate::{
     env::{
         CancelSignal, DirEntry, DirectoryPage, EnvError, EnvResult, Environment, EnvironmentId,
-        EnvironmentKind, FileKind, Metadata, Roots,
+        EnvironmentKind, FileKind, Metadata, PhysicalPath, ResolvedPath, Roots,
     },
     local::LocalEnvironment,
     process::{CommandSpec, ProcessOutput},
@@ -177,11 +177,13 @@ impl MountedEnvironment {
         self
     }
 
-    async fn working_directory(&self, spec: &CommandSpec) -> EnvResult<PathBuf> {
+    async fn working_directory(&self, spec: &CommandSpec) -> EnvResult<PhysicalPath> {
         let requested = spec.cwd.as_deref().unwrap_or_else(|| Path::new("."));
         let resolved = self.resolve(requested)?;
         if self.metadata(&resolved).await?.kind != FileKind::Dir {
-            return Err(EnvError::NotADirectory { path: resolved });
+            return Err(EnvError::NotADirectory {
+                path: resolved.into_path_buf(),
+            });
         }
         self.physical_path(&resolved).await
     }
@@ -209,7 +211,7 @@ impl Environment for MountedEnvironment {
         true
     }
 
-    fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
+    fn resolve(&self, path: &Path) -> EnvResult<ResolvedPath> {
         self.files.resolve(path)
     }
 
@@ -225,7 +227,7 @@ impl Environment for MountedEnvironment {
         self.files.write_atomic(path, contents).await
     }
 
-    async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
+    async fn physical_path(&self, path: &Path) -> EnvResult<PhysicalPath> {
         self.files.physical_path(path).await
     }
 
@@ -255,7 +257,7 @@ impl Environment for MountedEnvironment {
 
     async fn run(&self, spec: CommandSpec, cancel: CancelSignal<'_>) -> EnvResult<ProcessOutput> {
         let cwd = self.working_directory(&spec).await?;
-        let commands = command::Commands::new(self, &cwd, spec)?;
+        let commands = command::Commands::new(self, cwd.as_path(), spec)?;
         guest::run(commands, cancel).await
     }
 }

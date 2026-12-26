@@ -44,8 +44,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Byte limits are `verona_types::ByteSize`. `LineEnding` here is the one
   line-ending type; the patch tool uses it.
-  `FileSnapshot.digest` is a `verona_types::Blake3Digest`, and paths are
-  `PathBuf`.
+  `FileSnapshot.digest` is a `Blake3Digest`. Track files by
+  `ResolvedPath`.
 - read's `offset` is a `LineNumber` once `Request::new` checks it. grep's
   `offset` counts results to skip and is not a line number.
 

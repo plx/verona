@@ -39,7 +39,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, FileKind, Roots};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
@@ -365,7 +365,7 @@ impl Request {
 /// A file loaded and decoded, ready to be paged.
 struct Loaded {
     /// The resolved path, the tracker's key.
-    path: PathBuf,
+    path: ResolvedPath,
     /// The whole file's bytes.
     bytes: Vec<u8>,
     /// The modification time reported before the read.
@@ -599,7 +599,12 @@ impl ReadTool {
     }
 }
 
-fn decode_text(shown: &str, path: PathBuf, bytes: Vec<u8>, modified: Option<SystemTime>) -> Load {
+fn decode_text(
+    shown: &str,
+    path: ResolvedPath,
+    bytes: Vec<u8>,
+    modified: Option<SystemTime>,
+) -> Load {
     let decoded = match text::decode(&bytes) {
         Ok(decoded) => decoded,
         Err(DecodeError::Binary(info)) => {
@@ -961,7 +966,7 @@ mod tests {
             std::fs::write(path, contents).expect("writes the file");
         }
 
-        fn resolved(&self, name: &str) -> PathBuf {
+        fn resolved(&self, name: &str) -> ResolvedPath {
             self.env.resolve(Path::new(name)).expect("resolves")
         }
 
@@ -1858,7 +1863,7 @@ mod tests {
             assert_eq!(result.rendering, Some(expected), "{}", result.joined_text());
             assert_eq!(
                 result.structured.expect("structured")["path"],
-                json!(fx.resolved(name))
+                json!(fx.resolved(name).as_path())
             );
         }
     }
