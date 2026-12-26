@@ -77,6 +77,8 @@ pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
                 for entry in entries {
                     let entry = entry?;
                     if entry.file_type()?.is_dir() {
+                        // `into_string` returns the name as its error, which
+                        // has no cause to keep. The error below covers it.
                         let name = entry.file_name().into_string().ok();
                         let project = name
                             .and_then(|id| layout.project_data_by_id(ProjectId::new(id)))
