@@ -22,6 +22,17 @@
 //! A command that resolves credentials therefore handles Ctrl-C itself,
 //! through [`Interrupt`]. SIGTERM keeps its default action in every command
 //! but `serve`.
+//!
+//! # SIGCHLD
+//!
+//! A program that ignores SIGCHLD passes that on to the programs it becomes
+//! or starts. If Verona is one of them, its commands start with the signal
+//! ignored as well. Linux also drops the exit status of a command that ends
+//! while Verona ignores the signal, and a wait for it fails (#1540). macOS keeps
+//! that status. [`build`] therefore gives the signal a handler before Verona
+//! starts any command. A command gets the default action, because a handler
+//! does not outlast `exec`, so it can wait for its own children too. Code that
+//! starts a command runs under one of the functions above.
 
 use std::{
     io,
@@ -302,7 +313,15 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 fn build(builder: &mut Builder) -> io::Result<Runtime> {
     claim(&BUILT)?;
-    builder.enable_all().build()
+    let runtime = builder.enable_all().build()?;
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let _entered = runtime.enter();
+        // Tokio keeps its handler after the listener is dropped.
+        drop(signal(SignalKind::child())?);
+    }
+    Ok(runtime)
 }
 
 /// Records that a runtime exists, or fails if one already did.

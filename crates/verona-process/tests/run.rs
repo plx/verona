@@ -2,7 +2,7 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests build the std commands that verona_process::run takes, check for perl with a short run, and join the thread that runs a command"
+    reason = "the tests build the std commands that verona_process::run takes, check for perl with a short run, and join the thread that runs a command; one test reads from its environment that it plays the host"
 )]
 
 use std::os::unix::process::ExitStatusExt;
@@ -380,4 +380,62 @@ fn debug_output_does_not_show_what_the_command_wrote() {
     assert_eq!(output.stdout, b"secret-value\n");
     assert!(!format!("{error:?}").contains("secret-value"));
     assert!(!error.to_string().contains("secret-value"));
+}
+
+/// A host whose launcher ignores `SIGCHLD` does what the crate documentation
+/// asks for (#1540). Without that, Linux drops the status. macOS keeps it, but
+/// the command starts with the signal ignored. Python starts this test again as
+/// that host, so that the other tests keep the signal's default.
+#[tokio::test]
+async fn a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignored_it() {
+    const HOST: &str = "SIGCHLD_TEST_HOST";
+    let name = "a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignored_it";
+    if std::env::var_os(HOST).is_none() {
+        let mut launcher = Command::new("python3");
+        launcher
+            .arg("-c")
+            .arg(
+                "import os, signal, sys
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+os.execv(sys.argv[1], sys.argv[1:])",
+            )
+            .arg(std::env::current_exe().expect("the path of this test"))
+            .args(["--exact", name])
+            .env(HOST, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let host = run(launcher, Some(MINUTE)).expect("run the host");
+        let stdout = String::from_utf8_lossy(&host.stdout);
+        assert!(stdout.contains(" 1 passed"), "{stdout}");
+        return;
+    }
+
+    let disposition = || {
+        let script = "import signal; print(signal.getsignal(signal.SIGCHLD).name); exit(3)";
+        let mut command = Command::new("python3");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        run(command, None)
+    };
+    let ignored = disposition();
+    if cfg!(target_vendor = "apple") {
+        let output = ignored.expect("macOS keeps the status");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"SIG_IGN\n");
+    } else {
+        let error = ignored.expect_err("Linux keeps no status");
+        assert!(
+            matches!(&error, RunError::Io(source)
+                if source.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())),
+            "{error:?}"
+        );
+    }
+
+    let child = tokio::signal::unix::SignalKind::child();
+    drop(tokio::signal::unix::signal(child).expect("handle SIGCHLD"));
+    let output = disposition().expect("run");
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"SIG_DFL\n");
 }

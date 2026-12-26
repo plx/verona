@@ -31,6 +31,9 @@ to `verona-process`.
   it and before its main process is reaped, so a reused group ID is never
   signalled (`crates/verona-process/src/running.rs`).
 - A host that can exit while a thread is in `run` calls `stop_runs` first.
+- The crate does not change what its host does with `SIGCHLD` to make a wait
+  succeed. The crate documentation says when a status is lost on Linux and on
+  macOS, and what a host does about it (#1540).
 - `Leader::Group` and `run` set the process group with
   `CommandExt::process_group`, so the standard library keeps `posix_spawn`.
   A new `pre_exec` hook, or a setting that makes the standard library `fork`,

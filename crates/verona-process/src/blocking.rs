@@ -132,6 +132,8 @@ impl std::error::Error for RunError {
 /// [`RunError::Spawn`] if the command cannot be started, [`RunError::Io`] if
 /// waiting for it, ending its tree or reading its output fails, and
 /// [`RunError::TimedOut`], with what it wrote, if `timeout` passes first.
+/// Waiting can fail in
+/// [a host that ignores `SIGCHLD`](crate#a-host-that-ignores-sigchld).
 pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunError> {
     run_among(&RUNS, command, timeout)
 }

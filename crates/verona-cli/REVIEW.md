@@ -135,6 +135,9 @@ settings, and what it runs and serves.
   `claim`. Nothing inside the runtime blocks on async work with
   `block_in_place` or `Handle::block_on`. Unit tests that drive commands
   supply their own runtime, as in `decision_eval::run_with`.
+- `build` also gives SIGCHLD a handler, in case the launcher ignored the
+  signal. A command that starts a process, also through a library, therefore
+  has a runtime by then ([tests](tests/run/ignored_sigchld.rs), #1540).
 - `main` calls `init::finish` as its last step, for every command. A thread
   that `runtime::serve` left behind can still log, and the exit would cut its
   line. Nothing ends the process another way, such as `std::process::exit`.
