@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+
+[workspace.dependencies]
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
+crossterm = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[package]
+name = "inspector"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+ratatui.workspace = true
+crossterm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_crate_dependencies = "deny"
+
+[lints]
+workspace = true
