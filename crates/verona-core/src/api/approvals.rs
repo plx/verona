@@ -61,6 +61,10 @@ impl Approvals {
             ApprovalAnswer::Deny { message } => ApprovalDecision::Deny { message },
             _ => return Err("unknown approval answer"),
         };
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a send fails only when the request is gone, which the message says, and its error holds the answer"
+        )]
         self.withdraw(id)
             .ok_or("approval is no longer pending")?
             .send(decision)
@@ -90,6 +94,10 @@ impl Approver for Approvals {
                 .send_replace(pending.values().map(|(req, _)| req.clone()).collect());
         }
         let _pending = Pending(self, &request.id);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the reply fails only when its sender is gone, which the message says"
+        )]
         rx.await
             .map_err(|_| ApproverUnavailable::new("session closed"))
     }

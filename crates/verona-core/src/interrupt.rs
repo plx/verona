@@ -117,6 +117,10 @@ impl Steering {
         f: impl FnOnce(&mut Session) -> T + Send + 'static,
     ) -> Result<T, SteeringError> {
         let (tx, rx) = oneshot::channel();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a send fails only once the run has ended, and its error holds the command"
+        )]
         self.0
             .send(Command {
                 id: None,
@@ -135,6 +139,10 @@ impl Steering {
         action: impl FnOnce(Reply<T>) -> Action,
     ) -> Result<T, SteeringError> {
         let (reply, response) = oneshot::channel();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a send fails only once the run has ended, and its error holds the command"
+        )]
         self.0
             .send(Command {
                 id,
@@ -145,6 +153,10 @@ impl Steering {
         self.acknowledgement(response).await?
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a reply fails only when its sender is gone, which means that the run has ended"
+    )]
     async fn acknowledgement<T>(
         &self,
         mut response: oneshot::Receiver<T>,

@@ -155,6 +155,10 @@ impl Tool for Reader {
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: Args = serde_json::from_value(args)
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the error names Rust types of the harness, which tell the model nothing"
+        )]
         let access = ctx.environment_as::<Access>().map_err(|_| {
             ToolError::permission_denied("This session has no spilled output with that handle.")
         })?;

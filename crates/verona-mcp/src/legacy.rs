@@ -125,8 +125,8 @@ impl LegacyOptions {
         if !path.is_absolute() {
             return Err(ToolError::invalid_arguments("MCP roots must be absolute"));
         }
-        let root = path.canonicalize().map_err(|_| inaccessible())?;
-        std::fs::read_dir(&root).map_err(|_| inaccessible())?;
+        let root = path.canonicalize().map_err(|error| inaccessible(&error))?;
+        std::fs::read_dir(&root).map_err(|error| inaccessible(&error))?;
         if !self.roots.contains(&root) {
             self.roots.push(root);
         }
@@ -165,8 +165,9 @@ impl LegacyOptions {
     }
 }
 
-fn inaccessible() -> ToolError {
-    ToolError::invalid_arguments("MCP root is not an accessible directory")
+/// The system's error holds no path.
+fn inaccessible(error: &std::io::Error) -> ToolError {
+    ToolError::invalid_arguments(format!("MCP root is not an accessible directory: {error}"))
 }
 
 pub(super) struct Active<'a> {
@@ -253,6 +254,10 @@ impl ClientHandler for Handler {
         let denied = || ErrorData::new(ErrorCode(-1), "Sampling declined", None);
         let mut active = sampling.active.subscribe();
         let tool = active.borrow_and_update().clone().ok_or_else(denied)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the lock fails only while another sample runs, and the server learns only that this one is declined"
+        )]
         let _guard = sampling.in_flight.try_lock().map_err(|_| denied())?;
         let sample = checked_request(params, tool, sampling.limit)?;
         let request = sampling.host.sample(&sampling.role, sample);

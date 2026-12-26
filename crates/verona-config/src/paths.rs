@@ -879,6 +879,10 @@ impl BaseDirs {
     /// directories sit under the accepted home.
     fn native() -> Result<Self, PathsError> {
         let home = home_dir().ok_or(PathsError::NoHomeDir)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "HomeDirError has one meaning, which NoHomeDir names"
+        )]
         let strategy =
             etcetera::base_strategy::choose_native_strategy().map_err(|_| PathsError::NoHomeDir)?;
         let style = if cfg!(windows) {

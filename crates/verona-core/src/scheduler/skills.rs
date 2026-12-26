@@ -203,6 +203,10 @@ impl AgentLoop {
                 {
                     return Err("load the skill before reading its bundled files".to_owned());
                 }
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "the error is the path itself, which is not valid text"
+                )]
                 resolve_resource(skill, Path::new(relative))
                     .map_err(|error| error.to_string())?
                     .into_os_string()

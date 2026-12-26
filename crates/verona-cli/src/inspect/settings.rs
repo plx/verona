@@ -65,10 +65,18 @@ pub(super) fn show(
     );
     // Pin both reads before following any object references. Decoder errors
     // can quote private values from a malformed configuration snapshot.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the decoder's error can quote private data of a malformed event"
+    )]
     let state = reader
         .state_at(at)
         .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))
         .with_context(|| reading(project, session_id))?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the decoder's error can quote private values of a malformed configuration snapshot"
+    )]
     let settings = reader.settings_at(at).map_err(|_| {
         anyhow!("cannot read recorded settings for session {session_id} through event {at}")
     })?;
