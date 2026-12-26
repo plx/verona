@@ -39,8 +39,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   uses a hook.
 - A caller builds the `std::process::Command` it passes to `run` under
   `#[expect(clippy::disallowed_methods)]`, with a reason that names `run`.
-- Output can be a key, as a credential helper's is. `RunError`'s `Debug`
-  shows only sizes; never log an `Output` or derive `Debug` over one.
+- Output can be a key. Hold it in `OutputBuffer` until it is returned.
+  `RunError`'s `Debug` shows only sizes; never log an `Output` or derive
+  `Debug` over one.
 - `run` bounds a real process on a blocking thread, so its deadlines read
   `std::time::Instant` under `#[expect(clippy::disallowed_methods)]`
   (#762).

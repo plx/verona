@@ -37,6 +37,9 @@ to `verona-process`.
   needs a reason: on macOS a forked child can abort before `exec` (#676).
 - Neither `RunError` nor anything that holds an `Output` shows its bytes in
   `Debug` or `Display`: a credential helper's output is a key, and the caller
-  zeroizes it.
+  zeroizes it. `run` wipes what it does not return: captured bytes stay in
+  `OutputBuffer` (`crates/verona-process/src/blocking.rs`) until nothing can
+  fail any more, and that buffer never grows through `Vec`, which would leave
+  the old allocation unwiped.
 - Code in another crate that spawns a child process other than through this
   crate or `verona-exec` is a review flag.
