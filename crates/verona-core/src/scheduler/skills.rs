@@ -1,7 +1,8 @@
 //! Install and route the built-in skill tool using the session's frozen catalog (#236).
+use super::arguments::Checks;
 use super::{
     ActorRef, AgentLoop, Append, Arc, ConcurrencyClass, End, EventDraft, EventRef, ExecutionResult,
-    Grant, GrantScope, LoopError, Path, Payload, Pending, ProtocolGroupId, ScheduleError,
+    Grant, GrantScope, LoopError, Path, Payload, Pending, ProtocolGroupId, Refusal, ScheduleError,
     SourceRef, Spiller, ToolCallBlock, Value, append,
 };
 use crate::{controls::read_object, r#loop::LoopSetup, session::Session};
@@ -166,19 +167,24 @@ impl AgentLoop {
     pub(super) fn resolve_skill_reads(
         &self,
         calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
-    ) -> BTreeMap<usize, String> {
-        let mut errors = BTreeMap::new();
+        checks: &Checks,
+        refusals: &mut BTreeMap<usize, Refusal>,
+    ) {
         if !self
             .setup
             .tools
             .get(BuiltinTool::Read.name())
             .is_some_and(|entry| matches!(entry.origin(), ToolOrigin::Builtin))
         {
-            return errors;
+            return;
         }
         for index in 0..calls.len() {
             let call = &calls[index];
             if call.name != BuiltinTool::Read.name() {
+                continue;
+            }
+            let native = checks.native_input(index);
+            if !checks.allows_hooks(index) || (native.is_some() && refusals.contains_key(&index)) {
                 continue;
             }
             let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -217,13 +223,24 @@ impl AgentLoop {
             })();
             match resolved {
                 Ok(None) => {}
-                Ok(Some(path)) => calls.to_mut()[index].arguments["path"] = Value::String(path),
+                Ok(Some(path)) => {
+                    // Resolving a URI changes the final arguments after the
+                    // hooks. Never authorize a value outside the native
+                    // contract or record a rejected private path (#1582).
+                    let args = &mut calls.to_mut()[index].arguments;
+                    let supplied = std::mem::replace(&mut args["path"], Value::String(path));
+                    if let Some(schema) = native
+                        && let Err(error) = schema.validate(args)
+                    {
+                        args["path"] = supplied;
+                        refusals.insert(index, Refusal::Other(error.to_string()));
+                    }
+                }
                 Err(message) => {
-                    errors.insert(index, message);
+                    refusals.insert(index, Refusal::Other(message));
                 }
             }
         }
-        errors
     }
 
     /// The scheduler's current top is the parent until this transaction

@@ -567,12 +567,7 @@ impl TurnPolicy {
             refusals.entry(index).or_insert(Refusal::Other(reason));
         }
         checks.recheck(calls, &edited, &mut refusals);
-        refusals.extend(
-            agent
-                .resolve_skill_reads(calls)
-                .into_iter()
-                .map(|(index, reason)| (index, Refusal::Other(reason))),
-        );
+        agent.resolve_skill_reads(calls, &checks, &mut refusals);
         // No sibling proposed under read-only authority may run using
         // the new mode. Context transitions can reorder the final call.
         for (index, call) in calls.iter().enumerate() {

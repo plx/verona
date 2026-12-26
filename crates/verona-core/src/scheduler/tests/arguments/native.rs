@@ -194,6 +194,113 @@ async fn direct_and_fallback_validate_before_hooks_and_authorize_only_final_valu
 }
 
 #[tokio::test]
+async fn resolving_a_skill_uri_cannot_authorize_an_out_of_contract_path() {
+    use verona_skills::discover::{Root, discover};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let package = root.join("guide");
+    std::fs::create_dir(&package).unwrap();
+    std::fs::write(
+        package.join("SKILL.md"),
+        "---\nname: guide\ndescription: Explore the guide.\n---\nDetails.",
+    )
+    .unwrap();
+    std::fs::write(package.join("file"), "private file").unwrap();
+    let skills = discover(
+        &[Root {
+            directory: root.clone(),
+            boundary: root,
+        }],
+        &|_, _| Ok(()),
+    );
+    let uri = "skill://guide/file";
+    let tool = Arc::new(Configure {
+        name: Some(BuiltinTool::Read.name()),
+        ..Configure::with_schema(json!({
+            "type":"object", "additionalProperties":false, "required":["path"],
+            "properties":{"path":{"type":"string","const":uri}}
+        }))
+    });
+    let contract = SchemaCache::new()
+        .native(
+            &"@builtin//read:input".parse().unwrap(),
+            Blake3Digest::of(b"first"),
+            SchemaBoundary::Arguments,
+            tool.input_schema().to_string().as_bytes(),
+        )
+        .unwrap();
+    let script = Script::new()
+        .turn(Turn::new().tool_call("open", "load_skill", json!({"name":"guide"})))
+        .turn(Turn::new().tool_call("read", "read", json!({"path":uri})))
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::tool_result("read"))
+                .text("done"),
+        );
+    let (session, mut setup) = loop_fixture(
+        script,
+        vec![Arc::<Configure>::clone(&tool)],
+        None,
+        RequestPreamble::assemble,
+    );
+    setup
+        .preamble
+        .index_skills(session.store(), &skills, 8192)
+        .unwrap();
+    setup.preamble = setup
+        .preamble
+        .with_native_input("read", &contract, &SchemaSubset::full("local"))
+        .unwrap();
+    let mut agent = AgentLoop::start(session, setup).unwrap();
+    agent
+        .submit(&Item::text(Role::User, "Read the guide."))
+        .unwrap();
+    let outcome = agent.run().await.unwrap();
+    let [_, read] = outcome.operations.as_slice() else {
+        panic!("expected one skill activation and one read")
+    };
+    let denied = request(&agent, *read);
+    assert_eq!(denied["arguments"]["path"], uri);
+    assert!(
+        denied["authorization"]["denial"]
+            .as_str()
+            .unwrap()
+            .contains("choice"),
+        "{denied}"
+    );
+    assert!(tool.calls().is_empty());
+}
+
+#[tokio::test]
+async fn retiring_dispatch_cannot_route_a_stale_native_envelope_to_hooks() {
+    let (mut agent, _) = configured(Script::new(), true);
+    let mut request = CanonicalRequest::new("scripted");
+    request.preamble = agent.setup.preamble.base.clone();
+    let presented = Presented::of(
+        &request,
+        &agent.setup.preamble,
+        agent.session.epoch().unwrap().preamble_ref,
+    );
+    let (direct, _) = configured(Script::new(), false);
+    agent.setup.preamble.clone_from(&direct.setup.preamble);
+    let envelope = json!({"name":"configure","arguments":{"before":"private proposal"}});
+    let mut calls = Cow::Owned(vec![
+        ToolCallBlock::new("direct", "call_tool", envelope.clone()),
+        ToolCallBlock::new("quoted", "call_tool", json!(envelope.to_string())),
+    ]);
+    let mut refusals = BTreeMap::new();
+    let envelopes = agent
+        .resolve_dispatch(&presented, &mut calls, &mut refusals)
+        .unwrap();
+    let checks = agent.check_arguments(&presented, &mut calls, envelopes, &mut refusals);
+    for index in 0..2 {
+        assert!(refusals.contains_key(&index));
+        assert!(!checks.allows_hooks(index));
+    }
+}
+
+#[tokio::test]
 async fn a_late_reply_cannot_select_a_new_revision_even_if_the_projection_is_identical() {
     let (mut agent, tool) = configured(Script::new(), false);
     let mut request = CanonicalRequest::new("scripted");

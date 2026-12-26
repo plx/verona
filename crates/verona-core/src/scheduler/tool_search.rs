@@ -62,9 +62,15 @@ impl AgentLoop {
         let mut envelopes = BTreeMap::new();
         let mut active = None;
         for index in 0..calls.len() {
-            if dispatch && calls[index].name == BuiltinTool::CallTool.name() {
-                if let Err(refusal) = self.check_envelope(presented, index, calls, &mut envelopes) {
+            if (dispatch || presented.dispatch) && calls[index].name == BuiltinTool::CallTool.name()
+            {
+                if let Err(refusal) =
+                    self.check_envelope(presented, dispatch, index, calls, &mut envelopes)
+                {
                     refusals.insert(index, refusal);
+                    continue;
+                }
+                if !dispatch {
                     continue;
                 }
                 // Without a presented schema, the envelope's shape is still

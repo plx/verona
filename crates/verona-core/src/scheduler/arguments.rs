@@ -45,6 +45,8 @@ pub(super) struct Presented {
     // Keep all native names, including deferred ones. A reply naming a tool
     // absent from the actual request must fail closed.
     native: BTreeSet<String>,
+    // A refresh can remove fallback dispatch while a reply is in flight.
+    pub(super) dispatch: bool,
     preamble: Option<ObjectRef>,
 }
 
@@ -73,6 +75,10 @@ impl Presented {
         Self {
             schemas,
             native: epoch.native_names().cloned().collect(),
+            dispatch: verona_context::tool_search::installed(
+                &epoch.base,
+                BuiltinTool::CallTool.name(),
+            ),
             preamble: Some(preamble),
         }
     }
@@ -237,6 +243,15 @@ pub(super) struct Checks {
 }
 
 impl Checks {
+    /// A host-side transformation after the hooks must preserve the same
+    /// strict contract as a hook edit.
+    pub(super) fn native_input(&self, index: usize) -> Option<&NativeSchema> {
+        match self.passed.get(&index) {
+            Some(Passed::Native(schema)) => Some(schema),
+            Some(Passed::Legacy(_)) | None => None,
+        }
+    }
+
     pub(super) fn allows_hooks(&self, index: usize) -> bool {
         !self
             .recorded
@@ -273,6 +288,7 @@ impl AgentLoop {
     pub(super) fn check_envelope(
         &self,
         presented: &Presented,
+        dispatch: bool,
         index: usize,
         calls: &mut Cow<'_, [ToolCallBlock]>,
         envelopes: &mut BTreeMap<usize, ArgumentCheck>,
@@ -294,10 +310,13 @@ impl AgentLoop {
         }
         if presented.native_envelope(self, envelope) {
             // Do not echo invalid arguments via a legacy validation error.
-            let checked = envelope
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|target| self.setup.preamble.deferred_tools().get(target).is_some())
+            let checked = dispatch
+                && envelope
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|target| {
+                        self.setup.preamble.deferred_tools().get(target).is_some()
+                    })
                 && presented.get(name).is_some_and(|schema| {
                     self.argument_schemas
                         .get_or_compile(schema)
@@ -308,6 +327,9 @@ impl AgentLoop {
             } else {
                 Err(refused(envelopes))
             };
+        }
+        if !dispatch {
+            return Ok(());
         }
         let Some(schema) = presented.get(name) else {
             return Ok(());
