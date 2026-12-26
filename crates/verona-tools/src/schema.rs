@@ -7,10 +7,10 @@
 //!   schemars, configured so that providers accept it: no `$schema` or root
 //!   `title`, subschemas inlined where the type is not recursive, and only the
 //!   `format` values JSON Schema defines.
-//! - [`SchemaSubset`] strips a listed set of keywords from a schema, and can
-//!   inline `$ref`s first. Its only user is the script stub renderer in
-//!   `verona-script`. Provider adapters do not use it: they send each tool's
-//!   schema as the tool defines it.
+//! - [`SchemaSubset`] strips a listed set of keywords from a schema and can
+//!   inline `$ref`s first. The script stub renderer uses it for declarations.
+//!   The host uses [`SchemaSubset::project_native`] to freeze a provider's
+//!   view of a native input contract before sending a request (#1582).
 //!
 //! Validation and repair of the arguments a model sends live in
 //! [`crate::validate`].
@@ -179,8 +179,9 @@ pub fn input_schema_for<T: JsonSchema + ?Sized>() -> Value {
 /// `oneOf`, and removes each listed keyword. Property names are never
 /// mistaken for keywords, so a property called `format` stays.
 ///
-/// No provider adapter applies a subset: tool schemas reach providers as the
-/// tools define them. The script stub renderer in `verona-script` applies
+/// Provider adapters send the prepared schemas unchanged. A host can select
+/// a subset at registration with [`SchemaSubset::project_native`]. The
+/// script stub renderer in `verona-script` applies
 /// [`SchemaSubset::full`] with [`SchemaSubset::with_inlined_refs`] to inline
 /// references before it writes type-checker declarations.
 ///
