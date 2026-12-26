@@ -114,7 +114,8 @@ pub struct Inspection {
     pub servers: BTreeMap<String, InspectedServer>,
     /// Why no session can start once the checkout is approved, for each server
     /// in use that its files make invalid. Empty if it is approved already. An
-    /// invalid server that awaits approval has its error in [`Self::servers`].
+    /// error that the server has already, or one of a server that awaits
+    /// approval, is only in [`Self::servers`].
     pub pending_errors: BTreeMap<String, Box<InvalidServer>>,
     /// Valid entries that belong to none of [`Self::servers`], by name.
     pub unmatched: BTreeMap<String, UnmatchedEntry>,
@@ -388,7 +389,10 @@ impl Servers {
                 // one are missing, and `pending_configuration` has the error.
                 if let Err(error) = candidate.enabled
                     && pending_configuration.is_ok()
-                    && !current.enabled.as_ref().is_err_and(|e| same(e, &error))
+                    && !current
+                        .enabled
+                        .as_ref()
+                        .is_err_and(|e| is_known(e, &error, config))
                 {
                     pending_errors.insert(name, error);
                 }
@@ -616,9 +620,18 @@ impl Entry {
     }
 }
 
-/// Whether two errors tell a person the same.
-fn same(one: &InvalidServer, other: &InvalidServer) -> bool {
-    ErrorChain::new(one).to_string() == ErrorChain::new(other).to_string()
+/// Whether `pending` is the error that the server in use has already.
+///
+/// The place of a table is the highest layer that writes to it. So a valid field
+/// from the checkout can move the error of a whole table, such as a `command`
+/// next to a `url`, into the checkout's file. It is still the user's error.
+fn is_known(current: &InvalidServer, pending: &InvalidServer, settings: &Config) -> bool {
+    let of_a_table = matches!(pending.at, Some(DeclaredAt::Settings(_)))
+        && settings.provenance(&pending.key).is_none();
+    current.key == pending.key
+        && ErrorChain::new(&current.source).to_string()
+            == ErrorChain::new(&pending.source).to_string()
+        && (of_a_table || current.at == pending.at)
 }
 
 fn inspect_entries(
@@ -1833,6 +1846,8 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
         let project = r#"{"command":"a","enabled":"PRIVATE-SENTINEL"}"#;
         let bad_url = r#"{"url":"PRIVATE-SENTINEL","disabled":true}"#;
         let two = "mcp.servers.lab={command='a',enabled='PRIVATE-SENTINEL'}";
+        let both = "mcp.servers.lab={command='PRIVATE-SENTINEL',url='https://a.invalid'}";
+        let env = "mcp.servers.lab={command='a',env={A=\"PRIVATE-SENTINEL\\u0000\"}}";
         for (files, enabled, expected) in [
             (
                 [NATIVE, FLAG, "", ""],
@@ -1879,6 +1894,15 @@ args = ["serve", "PRIVATE\u0000SENTINEL"]"#,
                 [two, "mcp.servers.lab.enabled_tools=[]", "", ""],
                 None,
                 None,
+            ),
+            // Nor is it if a valid field of the checkout moves the place of the table.
+            ([both, on, "", ""], None, None),
+            ([env, "mcp.servers.lab.env.B='b'", "", ""], None, None),
+            // The user's file and the one of the checkout have the same error.
+            (
+                ["", "", project, project],
+                None,
+                Some((".mcp.json", ".enabled")),
             ),
             // What a session leaves out stops none.
             ([NATIVE, "", project, ""], Some(true), None),
