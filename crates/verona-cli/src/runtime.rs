@@ -26,12 +26,13 @@
 //! # SIGCHLD
 //!
 //! A program that ignores SIGCHLD passes that on to the programs it becomes
-//! or starts. The system can then drop the exit status of their children, and
-//! a wait for one fails (#1540). [`build`] therefore gives the signal a handler
-//! before Verona starts any command. A command gets the default action,
-//! because a handler does not outlast `exec`, so it can wait for its own
-//! children too. Code that starts a command runs under one of the functions
-//! above.
+//! or starts. If Verona is one of them, its commands start with the signal
+//! ignored as well. Linux also drops the exit status of a command that ends
+//! while Verona ignores the signal, and a wait for it fails (#1540). macOS keeps
+//! that status. [`build`] therefore gives the signal a handler before Verona
+//! starts any command. A command gets the default action, because a handler
+//! does not outlast `exec`, so it can wait for its own children too. Code that
+//! starts a command runs under one of the functions above.
 
 use std::{
     io,

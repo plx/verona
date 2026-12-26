@@ -383,8 +383,9 @@ fn debug_output_does_not_show_what_the_command_wrote() {
 }
 
 /// A host whose launcher ignores `SIGCHLD` does what the crate documentation
-/// asks for (#1540). Python starts this test again as that host, so that the
-/// other tests keep the signal's default.
+/// asks for (#1540). Without that, Linux drops the status. macOS keeps it, but
+/// the command starts with the signal ignored. Python starts this test again as
+/// that host, so that the other tests keep the signal's default.
 #[tokio::test]
 async fn a_host_that_handles_sigchld_gets_the_status_although_its_launcher_ignored_it() {
     const HOST: &str = "SIGCHLD_TEST_HOST";
@@ -418,12 +419,19 @@ os.execv(sys.argv[1], sys.argv[1:])",
             .stdout(Stdio::piped());
         run(command, None)
     };
-    let error = disposition().expect_err("the system keeps no status");
-    assert!(
-        matches!(&error, RunError::Io(source)
-            if source.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())),
-        "{error:?}"
-    );
+    let ignored = disposition();
+    if cfg!(target_vendor = "apple") {
+        let output = ignored.expect("macOS keeps the status");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"SIG_IGN\n");
+    } else {
+        let error = ignored.expect_err("Linux keeps no status");
+        assert!(
+            matches!(&error, RunError::Io(source)
+                if source.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())),
+            "{error:?}"
+        );
+    }
 
     let child = tokio::signal::unix::SignalKind::child();
     drop(tokio::signal::unix::signal(child).expect("handle SIGCHLD"));

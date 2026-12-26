@@ -21,18 +21,25 @@
 //!   once the tree is gone. [`stop_runs`] kills every command that `run` is
 //!   running and refuses to start more, for a harness that is stopping.
 //!
-//! # A host whose launcher ignores `SIGCHLD`
+//! # A host that ignores `SIGCHLD`
 //!
 //! On Unix a program that ignores `SIGCHLD` passes that on to the program it
-//! becomes or starts. The system can then drop the exit status of a child as
-//! soon as the child ends. [`run`], [`main_process_exited`] and a wait on a
-//! wrapped child can then fail with "No child processes", although the
-//! command ran. The commands inherit the setting as well, so they can fail to
-//! wait for children of their own.
+//! becomes or starts. So a host can ignore the signal because its launcher
+//! does. If the signal is ignored when a command ends, its exit status can be
+//! lost. [`run`], [`main_process_exited`] and a wait on a wrapped child can
+//! then fail with "No child processes", although the command ran:
 //!
-//! A host that can be started like this handles the signal before it starts
-//! its first command. Its handling of signals is its own, so this crate does
-//! not do that for it. One call on its Tokio runtime is enough, because Tokio
+//! - On Linux this happens whether the host or its launcher chose to ignore
+//!   the signal.
+//! - On macOS it happens only if the host itself did. A host that has the
+//!   setting from its launcher still gets the status.
+//!
+//! On both systems the commands inherit the setting. On Linux they can then
+//! fail to wait for children of their own.
+//!
+//! A host that can be in this state handles the signal before it starts its
+//! first command. Its handling of signals is its own, so this crate does not
+//! do that for it. One call on its Tokio runtime is enough, because Tokio
 //! keeps its handler after the listener is dropped:
 //!
 //! ```
@@ -47,7 +54,7 @@
 //!
 //! The commands then start with the default action. The `verona` binary does
 //! this when it builds its runtime. [`main_process_exited`] makes the same
-//! call, but only once a command is running, which is too late for that one.
+//! call, but only once a command is running, which can be too late for that one.
 
 #![warn(
     clippy::map_err_ignore,
