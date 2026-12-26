@@ -1,5 +1,8 @@
 //! Snapshot capability manuals and materialize scoped loads as content (spec 11.1–11.2, #217).
 
+mod manuals;
+pub use manuals::{ManualBindingError, store_fragments};
+
 use crate::{
     prepare::{MaterializeError, RequestPreamble},
     session::{EventDraft, Session, SessionError},

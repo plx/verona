@@ -1547,7 +1547,8 @@ assets: [sections/windows.md]
 A resource has a kind (`tool`, `manual`, `command`, `schema` or `view`) and a
 package-relative source. Names are private unless explicitly public. In
 this example only the package can refer to `:input`. An asset is a private
-supporting file. A host alias selects a public resource of the requested
+supporting file. For instance, a [static manual](../crates/verona-skills/README.md#literal-manuals)
+can use `sections/windows.md` as one section. A host alias selects a public resource of the requested
 kind. Discovery runs no code and grants no permission.
 
 A scan accepts up to 256 directory entries or selected names, 512 files
