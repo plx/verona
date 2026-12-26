@@ -400,7 +400,9 @@ macro_rules! client_policy {
         match &config.proxy {
             ProxyConfig::Environment => match config.proxy.check() {
                 Ok(()) => builder,
-                Err(error) => builder.connector_layer(proxy::refuse(error)),
+                // Without the proxy, whose address could hold a part of a
+                // password (#1504). `Debug` of the client would show it.
+                Err(error) => builder.no_proxy().connector_layer(proxy::refuse(error)),
             },
             ProxyConfig::Disabled => builder.no_proxy(),
             ProxyConfig::Url(url) => {

@@ -1,6 +1,8 @@
-//! A run with a proxy variable whose value cannot be read (#1497).
+//! A run with a proxy variable whose value cannot be read (#1497), or that
+//! names a SOCKS proxy (#1504).
 
 use super::*;
+use verona_testkit::socks::{Asked, Host, SocksProxy};
 
 const PROXY: &str = "socks9://user:synthetic-password@127.0.0.1:1";
 const REFUSAL: &str =
@@ -22,25 +24,86 @@ fn holds_the_password(directory: &std::path::Path) -> bool {
 #[tokio::test]
 async fn a_model_request_is_not_sent_and_the_error_names_the_variable() {
     let provider = MockServer::start().await;
-    let fixture = Fixture::new();
-    let log = fixture.root.join("run.log");
-    let output = fixture
-        .command(&provider.uri())
-        .env("HTTPS_PROXY", PROXY)
-        .args(["Hello", "--log-level", "trace", "--log-file"])
-        .arg(&log)
-        .output()
-        .await
-        .expect("run verona");
-    assert_eq!(output.status.code(), Some(1));
-    let shown = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
-    assert!(!shown.contains("synthetic"), "the output shows the value");
-    let message = format!("verona run: invalid request: {REFUSAL}");
-    // A second attempt could not help.
-    assert_eq!(shown.matches(&message).count(), 1, "{shown}");
-    assert!(provider.received_requests().await.unwrap().is_empty());
-    assert!(log.exists());
-    assert!(!holds_the_password(&fixture.root), "a file has the value");
+    for (case, proxy) in [
+        PROXY,
+        // The second `@` and the `/` are not percent-encoded, so the client
+        // would take a part of the password into the proxy's address (#1504).
+        "http://user:password@synthetic@127.0.0.1:1",
+        "http://user:synthetic/password@127.0.0.1:1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fixture = Fixture::new();
+        let log = fixture.root.join("run.log");
+        let output = fixture
+            .command(&provider.uri())
+            .env("HTTPS_PROXY", proxy)
+            .args(["Hello", "--log-level", "trace", "--log-file"])
+            .arg(&log)
+            .output()
+            .await
+            .expect("run verona");
+        let shown = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        // The number of the case stands for the value, which no failure shows.
+        assert!(!shown.contains("synthetic"), "{case}: the output shows it");
+        assert_eq!(output.status.code(), Some(1), "{case}: {shown}");
+        let message = format!("verona run: invalid request: {REFUSAL}");
+        // A second attempt could not help.
+        assert_eq!(shown.matches(&message).count(), 1, "{case}: {shown}");
+        assert!(provider.received_requests().await.unwrap().is_empty());
+        assert!(log.exists());
+        assert!(!holds_the_password(&fixture.root), "{case}: a file has it");
+    }
+}
+
+#[tokio::test]
+async fn a_model_request_goes_through_a_socks_proxy_and_no_file_has_the_password() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .mount(&provider)
+        .await;
+    let login = Some(("user", "synthetic@password"));
+    let mut proxy = SocksProxy::start(*provider.address(), login).await.unwrap();
+    // The second password is wrong, so the proxy refuses it.
+    for (password, answered) in [("synthetic%40password", true), ("synthetic", false)] {
+        let fixture = Fixture::new();
+        let log = fixture.root.join("run.log");
+        let value = format!("socks5h://user:{password}@{}", proxy.address());
+        let output = fixture
+            .command(&provider.uri())
+            .env("HTTP_PROXY", value)
+            .env("NO_PROXY", "")
+            .args(["Hello", "--log-level", "trace", "--log-file"])
+            .arg(&log)
+            .output()
+            .await
+            .expect("run verona");
+        let shown = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(!shown.contains("synthetic"), "the output shows the value");
+        assert_eq!(output.status.success(), answered, "{shown}");
+        let expected = if answered {
+            "Hello."
+        } else {
+            "SOCKS error: credentials not accepted"
+        };
+        assert!(shown.contains(expected), "{shown}");
+        // The log has the lines of the HTTP client about the proxy.
+        let written = std::fs::read_to_string(&log).unwrap();
+        assert!(written.contains(&format!("proxy(socks5h://{}/)", proxy.address())));
+        assert!(!holds_the_password(&fixture.root), "a file has the value");
+
+        let asked = proxy.taken();
+        let server = Asked {
+            version: 5,
+            host: Host::Address(provider.address().ip()),
+            port: provider.address().port(),
+        };
+        assert_eq!(!asked.is_empty(), answered);
+        assert!(asked.iter().all(|asked| *asked == server), "{asked:?}");
+    }
 }
 
 /// The local server's answers: one call of each web tool, then the last text.
