@@ -69,9 +69,12 @@ impl Fixture {
         )
     }
 
+    fn prepared(&self) -> Exchange<'_> {
+        self.exchange().unwrap()
+    }
+
     fn reply(&self, value: &Value) -> Result<Response, ExchangeError> {
-        self.exchange()
-            .unwrap()
+        self.prepared()
             .finish(ExitStatus::default(), value.to_string().as_bytes())
     }
 
@@ -89,7 +92,7 @@ fn multiline_arguments_cannot_replace_the_host_identity_or_mode() {
     let mut fixture = Fixture::new();
     let text = format!("a\r\n'b' \"quoted\"\n🦀 {PRIVATE}");
     fixture.arguments = json!({"items":[text],"call":"other","mode":"other","version":42});
-    let exchange = fixture.exchange().unwrap();
+    let exchange = fixture.prepared();
     let decoded = decode_native_json(exchange.request(), DOCUMENT_LIMIT).unwrap();
     assert_eq!(
         decoded,
@@ -206,12 +209,7 @@ fn accept_one_complete_document_with_no_preamble_or_extra_fields() {
     let limit = DOCUMENT_LIMIT.to_usize().unwrap();
     let mut padded = encoded.as_bytes().to_vec();
     padded.resize(limit, b' ');
-    let finish = |bytes: &[u8]| {
-        fixture
-            .exchange()
-            .unwrap()
-            .finish(ExitStatus::default(), bytes)
-    };
+    let finish = |bytes: &[u8]| fixture.prepared().finish(ExitStatus::default(), bytes);
     assert!(matches!(finish(&padded), Ok(Response::Success(_))));
     padded.push(b' ');
     assert!(matches!(
@@ -272,8 +270,7 @@ fn a_crash_or_nonzero_exit_overrides_both_response_tags() {
     for body in [fixture.ok(&json!(PRIVATE)), domain] {
         for exit in [ExitStatus::from_raw(1 << 8), ExitStatus::from_raw(9)] {
             let error = fixture
-                .exchange()
-                .unwrap()
+                .prepared()
                 .finish(exit, body.to_string().as_bytes())
                 .unwrap_err();
             assert!(matches!(error, ExchangeError::Execution));
