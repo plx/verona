@@ -12,7 +12,7 @@ use oauth2::{PkceCodeChallenge, PkceCodeVerifier};
 use serde_json::json;
 use tempfile::TempDir;
 use verona_config::paths::StorageLayout;
-use verona_types::time::ManualClock;
+use verona_types::{error::ErrorChain, time::ManualClock};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{header, method, path},
@@ -438,6 +438,132 @@ async fn a_state_bound_denial_does_not_exchange_or_store_a_bearer_token() {
     })
     .await
     .unwrap();
+}
+
+/// A loopback port on which nothing listens.
+fn closed_port() -> String {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", free.local_addr().unwrap())
+}
+
+/// The error of a sign-in, a sign-in that stored no grant.
+fn refused(account: &OAuthAccount, result: Result<(), OAuthError>) -> String {
+    let error = result.unwrap_err();
+    let debug = format!("{error:?}");
+    assert!(!debug.contains("private"), "{debug}");
+    assert!(account.access_token().unwrap().is_none());
+    ErrorChain::new(&error).to_string()
+}
+
+/// These were all "the OAuth token exchange failed" (#791).
+#[tokio::test]
+async fn a_device_sign_in_that_fails_says_why_without_the_servers_text() {
+    let answers = [
+        (
+            json!({"error": "access_denied", "error_description": "private"}),
+            "OAuth authorization was declined",
+        ),
+        (
+            json!({"error": "expired_token", "error_description": "private"}),
+            "OAuth sign-in timed out",
+        ),
+        (
+            json!({"error": "private", "error_description": "private"}),
+            "the OAuth token exchange failed",
+        ),
+        (
+            json!({"access_token": ["private"]}),
+            "the OAuth token exchange failed",
+        ),
+    ];
+    for (answer, reason) in answers {
+        let server = MockServer::start().await;
+        Mock::given(path("/device"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "device_code": "private-device",
+                "user_code": "USER-123",
+                "verification_uri": format!("{}/verify", server.uri()),
+                "expires_in": 60,
+                "interval": 1
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (_home, _, account) = fixture("device");
+        let base = server.uri();
+        let shown = tokio::task::spawn_blocking(move || {
+            let client = OAuthClient::new("app", &format!("{base}/token")).unwrap();
+            let result = client.sign_in_device(&account, &format!("{base}/device"), |_, _| Ok(()));
+            refused(&account, result)
+        })
+        .await
+        .unwrap();
+        assert_eq!(shown, reason);
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain blocking client plays the browser, on a thread that the test joins"
+)]
+async fn a_sign_in_names_an_endpoint_that_fails_before_it_answers() {
+    let busy = MockServer::start().await;
+    Mock::given(path("/private"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("private"))
+        .mount(&busy)
+        .await;
+    for (base, reason) in [
+        (
+            closed_port(),
+            "the request to the OAuth endpoint failed: connection refused",
+        ),
+        (busy.uri(), "the OAuth service is temporarily unavailable"),
+    ] {
+        let (_home, _, account) = fixture("endpoint");
+        let (device, browser) = tokio::task::spawn_blocking(move || {
+            let endpoint = format!("{base}/private");
+            let client = OAuthClient::new("app", &endpoint).unwrap();
+            let device = client.sign_in_device(&account, &endpoint, |_, _| Ok(()));
+            let device = refused(&account, device);
+            let mut callback = None;
+            let browser = client.sign_in_browser(&account, &endpoint, |url| {
+                let args = fields(url.query().unwrap().as_bytes());
+                let mut redirect = Url::parse(&args["redirect_uri"]).unwrap();
+                redirect
+                    .query_pairs_mut()
+                    .append_pair("state", &args["state"])
+                    .append_pair("code", "private-code");
+                callback = Some(thread::spawn(move || {
+                    reqwest::blocking::get(redirect).unwrap().status()
+                }));
+                Ok(())
+            });
+            assert_eq!(callback.unwrap().join().unwrap(), 200);
+            (device, refused(&account, browser))
+        })
+        .await
+        .unwrap();
+        assert_eq!([device.as_str(), browser.as_str()], [reason, reason]);
+    }
+}
+
+#[test]
+fn a_damaged_record_is_refused_without_its_text() {
+    let (_home, _, account) = fixture("damaged");
+    let damaged = r#"{"client_id":"app","token_url":"https://issuer.example/token","access_token":"private-access","expires_at":"private-refresh"}"#;
+    account
+        .store
+        .add(&account.name, &Secret::new(damaged))
+        .unwrap();
+    let error = account.access_token().unwrap_err();
+    assert!(matches!(error, OAuthError::Record), "{error:?}");
+    let shown = format!("{error:?} {}", ErrorChain::new(&error));
+    assert!(!shown.contains("private"), "{shown}");
 }
 
 proptest::proptest! {

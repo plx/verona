@@ -37,7 +37,11 @@ tracks the build, and each task issue names the crate and files it owns.
   `verona_types::error::ErrorChain`.
 - Return a failure or keep it as a source. Only "not found" becomes absence.
   Code that turns an error into `None`, a default or a fixed message says why
-  at the site, in a comment or a lint's `#[expect]` reason.
+  at the site, in a comment or a lint's `#[expect]` reason. A `write!` into a
+  `String` stays `let _ = write!(..)`, and the enclosing function has
+  `#[expect(clippy::let_underscore_must_use, reason = "fmt::Write for String cannot fail")]`.
+  For an `.ok()` or `Err(_) =>` on a file, object-store or Git read, the
+  comment is `// absent-ok: <reason>` (R14).
 - A library crate's public functions and public trait methods return a
   `thiserror` type, never `Result<_, String>` or `Result<_, &'static str>`.
   The conventions test follows type aliases to find these. Only `verona-cli`

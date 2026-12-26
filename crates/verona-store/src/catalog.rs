@@ -1109,6 +1109,10 @@ mod tests {
                 let slow = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {
                     locked.send(()).expect("report the held lock");
                     let released = released.lock().expect("release channel");
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a dropped sender and a wait that is over both release the lock"
+                    )]
                     let _ = released.recv_timeout(Duration::from_secs(30));
                     Ok(Vec::new())
                 };

@@ -117,6 +117,10 @@ impl Events {
         chunks
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn durable(&mut self, event: &Durable, cwd: &Path, history: bool) -> Vec<Value> {
         match event {
             Durable::InvocationFinished {

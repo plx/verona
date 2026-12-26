@@ -245,6 +245,10 @@ impl Tool for GlobTool {
         ToolMeta::read_only()
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: GlobArgs = parse_args(args)?;
         let pattern = normalize_pattern(&args.pattern)?;
@@ -461,6 +465,8 @@ impl GlobScan {
                     }
                 }
                 GlobSort::Modified => {
+                    // absent-ok: a file without a known time sorts as the
+                    // oldest.
                     let modified = entry.metadata().ok().and_then(|meta| meta.modified().ok());
                     by_time.push((modified, entry.into_path()));
                     if by_time.len() >= self.limit.saturating_mul(2).max(64) {
@@ -1315,6 +1321,7 @@ pub(crate) mod tests {
     #[test]
     #[should_panic(expected = "walk defaults and ceilings must be positive")]
     fn walk_limits_reject_a_zero_host_ceiling_before_registration() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = GlobTool::with_config(GlobConfig {
             max_limit: 0,
             ..GlobConfig::default()

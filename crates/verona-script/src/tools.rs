@@ -134,6 +134,10 @@ struct Input {
 async fn advance(
     step: impl FnOnce() -> Result<Step, RuntimeError> + Send + 'static,
 ) -> Result<Step, ToolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a join error can hold the text of a panic, which can quote the script"
+    )]
     tokio::task::spawn_blocking(step)
         .await
         .map_err(|_| ToolError::failed("script worker stopped unexpectedly"))?
@@ -188,6 +192,10 @@ impl Tool for Run {
                 .map(|call| (call.name.to_owned(), call.arguments.clone()))
                 .collect();
             let (replies, receiver) = oneshot::channel();
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error is the batch itself, and a closed channel means that the host has stopped the script"
+            )]
             host.send
                 .send(Batch {
                     calls,
@@ -196,6 +204,10 @@ impl Tool for Run {
                 })
                 .await
                 .map_err(|_| ToolError::Cancelled)?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error says only that the host dropped the channel, which it does when it stops the script"
+            )]
             let replies = receiver.await.map_err(|_| ToolError::Cancelled)?;
             if replies.len() != count {
                 return Err(ToolError::failed(

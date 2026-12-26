@@ -153,7 +153,10 @@ impl Server {
                 self.write(&mut stream, n, &last_bytes(end), first).await;
             }
         }
-        // The client may have closed the connection already.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the client may have closed the connection already"
+        )]
         let _ = stream.shutdown().await;
         self.script().exchanges[n - 1].done = true;
     }
@@ -275,7 +278,10 @@ async fn status(stream: &mut TcpStream, n: usize, code: u16, wait: Option<u64>) 
          {hint}content-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
-    // A client that misses this answer fails the checks of the case.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a client that misses this answer fails the checks of the case"
+    )]
     let _ = stream.write_all(response.as_bytes()).await;
 }
 

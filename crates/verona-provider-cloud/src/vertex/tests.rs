@@ -20,7 +20,7 @@ use verona_provider::{
     request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_types::secret::Secret;
-use verona_types::{BilledTokens, MediaType};
+use verona_types::{BilledTokens, MediaType, error::ErrorChain};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -397,6 +397,24 @@ fn locations_select_only_the_documented_google_hosts() {
         assert!(matches!(GcpProject::new(bad), Err(ClientError::Project)));
         assert!(matches!(Location::new(bad), Err(ClientError::Location)));
     }
+}
+
+/// reqwest's error for this proxy quotes the whole URL.
+#[test]
+fn a_transport_that_cannot_be_built_does_not_show_a_proxy_password() {
+    let config = HttpConfig {
+        proxy: ProxyConfig::Url("user:private@proxy.example:99999".into()),
+        ..HttpConfig::default()
+    };
+    let error = Vertex::with_credentials(
+        &project(),
+        &location("global"),
+        Rotating::default().into(),
+        config,
+    )
+    .expect_err("a refused transport");
+    let shown = format!("{error:?} {}", ErrorChain::new(&error));
+    assert!(!shown.contains("private"), "{shown}");
 }
 
 #[test]

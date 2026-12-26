@@ -117,6 +117,10 @@ async fn execute(
         }
     }
     Ok(process::run(command, async {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a dropped sender stops the command too"
+        )]
         let _ = stopped.await;
     })
     .await?)

@@ -62,11 +62,6 @@
 //! this when it builds its runtime. [`main_process_exited`] makes the same
 //! call, but only once a command is running, which can be too late for that one.
 
-#![warn(
-    clippy::map_err_ignore,
-    reason = "on in one crate after another until #791 turns it on for the workspace"
-)]
-
 mod blocking;
 mod running;
 mod tree;

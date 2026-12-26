@@ -182,6 +182,10 @@ pub fn create_session(
         .arg(&root)
         .arg(base.to_string());
     if let Err(error) = run(add) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only an empty directory goes, and the failure of Git is the one to report"
+        )]
         let _ = fs::remove_dir(&root); // only succeeds if empty
         return Err(error);
     }

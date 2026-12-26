@@ -69,6 +69,10 @@ impl Runtime for MemoryRuntime {
         if snapshot.bytes.len() > ceiling.memory_bytes.saturating_mul(6).saturating_add(512) {
             return Err(RuntimeError::Limit(Resource::Memory));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "serde's error can quote the script's values"
+        )]
         let mut state: State =
             serde_json::from_slice(&snapshot.bytes).map_err(|_| RuntimeError::InvalidSnapshot)?;
         if state.index >= state.calls.len()
@@ -145,6 +149,10 @@ impl Suspension for State {
         self.advance(started)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the state is text, numbers and JSON, so it always serializes"
+    )]
     fn snapshot(&self) -> Result<Option<Snapshot>, RuntimeError> {
         Ok(Some(Snapshot {
             runtime: ID.into(),

@@ -1513,6 +1513,10 @@ impl Submissions {
     fn answer(&self, id: &ClientCommandId, result: &CommandResult) {
         let replies = lock(&self.0).remove(id).unwrap_or_default();
         for reply in replies {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody waits for the answer any more"
+            )]
             let _ = reply.send(result.clone());
         }
     }

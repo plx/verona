@@ -303,6 +303,8 @@ impl CatalogCache {
         if let Some(max_age) = max_age
             && fs::metadata(self.file())
                 .and_then(|m| m.modified())
+                // absent-ok: a document whose age is not known is not fresh, so
+                // a new one is downloaded.
                 .ok()
                 .map(Timestamp::from)
                 .is_some_and(|modified| {
@@ -367,6 +369,10 @@ impl Download {
             Ok(())
         };
         if let Err(error) = publish() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the failure to publish is the one to report, and no cache reads a temporary file"
+            )]
             let _ = fs::remove_file(&temporary);
             return Err(error.into());
         }

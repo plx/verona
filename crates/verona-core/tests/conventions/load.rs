@@ -274,7 +274,7 @@ fn parse(root: &Path, file: &Path) -> Parsed {
                 krate: crate_of(&rel),
                 path: &rel,
             };
-            parsed.facts = scan::file(src, &ast);
+            parsed.facts = scan::file(src, &text, &ast);
             parsed.names = names::file(&ast);
         }
         Err(err) => parsed.error = Some((scan::line(err.span()), err.to_string())),

@@ -286,6 +286,10 @@ impl AgentLoop {
         }
         // A cancelled parent is never resumed, even with partial successes.
         if !self.steering.interrupted() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when the script has ended, and its own result says why"
+            )]
             let _ = batch.replies.send(replies);
         }
         Ok(())

@@ -120,6 +120,10 @@ impl Grant {
     }
 
     // The origin, clock and timeout can only be substituted by offline tests.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+    )]
     pub(super) async fn probe(
         &self,
         origin: &str,
@@ -170,6 +174,10 @@ async fn live() -> Check {
     let clock: &dyn Clock = &SystemClock;
     let now = || u64::try_from(clock.now().as_unix_secs()).unwrap_or(0);
     let bytes = grant.probe(grant.origin(), now, TIMEOUT).await?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+    )]
     File::create_new("provider-smoke.json")
         .and_then(|mut f| f.write_all(&bytes))
         .map_err(|_| Failure::Artifact)

@@ -172,6 +172,10 @@ impl ReadTool {
 }
 
 /// Writes the tool description for the model, with the limits filled in.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn describe(limits: &ReadLimits, visibility: &PathVisibility) -> String {
     let mut description = format!(
         "Reads a text file and returns its lines. Each line starts with its line number and a \
@@ -382,6 +386,10 @@ enum Load {
 }
 
 impl ReadTool {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn read(
         &self,
         ctx: &ToolContext,
@@ -654,6 +662,10 @@ struct Page {
 impl Page {
     /// Formats `selected`, the requested lines starting at line `first`,
     /// within the caps.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn render(selected: &[&str], first: LineNumber, limits: &ReadLimits) -> Self {
         let end = first.saturating_add(selected.len() as u64);
         let width = digits(end.get() - 1);
@@ -701,6 +713,10 @@ impl Page {
     }
 
     /// The notices about what this page leaves out.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn notices(
         &self,
         shown: &str,
@@ -826,6 +842,10 @@ fn is_a_directory(shown: &str) -> ToolResult {
 
 /// The result for a missing file, with a suggestion when a sibling has a
 /// similar name. Siblings the model may not see are not suggested.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 async fn not_found(
     env: &dyn Environment,
     visibility: &PathVisibility,
@@ -975,6 +995,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     fn numbered(range: std::ops::RangeInclusive<usize>) -> String {
         range.fold(String::new(), |mut out, n| {
             let _ = writeln!(out, "line {n}");

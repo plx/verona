@@ -84,7 +84,10 @@ async fn terminate_gives_the_tree_a_grace_period() {
         &marker,
     )
     .await;
-    // The group may already be empty when the final kill runs.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the group may already be empty when the final kill runs"
+    )]
     let _ = terminate(child.as_mut(), Duration::from_secs(5)).await;
     let status = child.wait().await.expect("wait");
     assert_eq!(status.code(), Some(0));
@@ -299,6 +302,10 @@ async fn a_tree_ends_although_its_kill_was_cancelled() {
         let (mut child, output) = spawn_with_output(leader, &script, &dir.path().join("m")).await;
         // Polled once. On macOS the kill is not at its end by then.
         let kill = terminate(child.as_mut(), Duration::ZERO);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a kill that ends at once is as good as one that is cancelled"
+        )]
         let _ = tokio::time::timeout(Duration::ZERO, kill).await;
         drop(child);
         assert_all_gone(output).await;

@@ -75,7 +75,10 @@ impl<W: Write> Write for Output<W> {
 /// goes on. `eprintln!` would panic, and the exit code of the panic would
 /// replace the one that the command documents.
 pub(crate) fn tell(command: &str, message: impl Display) {
-    // There is nowhere left to report the failure.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "there is nowhere left to report the failure"
+    )]
     let _ = writeln!(io::stderr(), "verona {command}: {message}");
 }
 

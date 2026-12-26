@@ -716,7 +716,10 @@ impl<W: Write> Write for RedactingWriter<'_, W> {
 
 impl<W: Write> Drop for RedactingWriter<'_, W> {
     fn drop(&mut self) {
-        // A logger has nowhere to report its own write failure.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a logger has nowhere to report its own write failure"
+        )]
         let _ = self.flush();
     }
 }

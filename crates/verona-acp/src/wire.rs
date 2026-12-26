@@ -130,6 +130,10 @@ impl Peer {
     fn queue(&self, frame: &Value) {
         // A closed writer has no editor left to tell.
         if let Ok(line) = Line::new(frame, None) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a closed writer has no editor left to tell"
+            )]
             let _ = self.output.send(line);
         }
     }
@@ -183,6 +187,10 @@ impl Peer {
             } else {
                 Value::Null
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when the request was withdrawn, and nobody waits for the reply"
+            )]
             let _ = tx.send(result);
         }
     }

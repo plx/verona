@@ -965,6 +965,7 @@ fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<IgnorePa
                 "it might not exist, but there is no permission to look in its directory".to_owned()
             });
         }
+        // absent-ok: this is no absence, and the text says more than the error.
         Err(_) if fs::symlink_metadata(path).is_ok_and(|found| found.is_symlink()) => {
             return Err("it is a symbolic link that leads to no file".to_owned());
         }
@@ -1010,7 +1011,8 @@ fn local_link_hops(path: &Path, root: Option<&Path>) -> (Vec<Hop>, Result<(), To
     let mut followed = Ok(());
     let mut walk = LinkWalk::new(path, root);
     while let Some(entry) = walk.entry() {
-        // An entry that is missing or cannot be read is no link to follow.
+        // absent-ok: an entry that is missing or cannot be read is no link to
+        // follow.
         let target = fs::read_link(entry).ok();
         followed = walk.found(target);
         if followed.is_err() {
@@ -1092,6 +1094,9 @@ impl VisibleWalk {
         let own = own.map(|file| (dir.join(file.as_str()), true));
         let search = search_files.into_iter().map(|path| (path, false));
         own.chain(search).find_map(|(path, hides_paths)| {
+            // absent-ok: what cannot be looked at cannot block the walk.
+            // `read_patterns` reports a file that hides paths and cannot be
+            // read, and one that only holds search rules then adds none.
             let found = fs::metadata(&path).ok()?;
             if !hides_paths && !could_block(&found) {
                 return None;
@@ -1113,6 +1118,7 @@ impl VisibleWalk {
         // The way to it can have `..` in it, which would mislead the filter.
         let real = path
             .parent()
+            // absent-ok: the file then goes by its usual name.
             .and_then(|parent| parent.canonicalize().ok())
             .zip(path.file_name())
             .map(|(parent, name)| parent.join(name));
@@ -1300,6 +1306,10 @@ impl VisibleWalk {
     /// Says that the patterns of files with search rules do not apply to the
     /// walk so far, because the files cannot be opened, and names the first of
     /// them. `None` when there are none.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub(crate) fn unread_rules_notice(&self) -> Option<String> {
         let unread = self
             .unread_rules
@@ -1319,7 +1329,6 @@ impl VisibleWalk {
                     several.len()
                 );
                 for one in several.iter().take(MAX_NAMED_FILES) {
-                    // Formatting into a String cannot fail.
                     let _ = write!(notice, " `{}`: {}.", file(one), one.problem);
                 }
                 let rest = several.len().saturating_sub(MAX_NAMED_FILES);

@@ -112,6 +112,10 @@ impl InstructionSnapshot {
     /// Each entry is a discovered file and its raw bytes. `gate` cleans the
     /// text.
     #[must_use]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub fn assemble(
         contents: Vec<(Candidate, Vec<u8>)>,
         skipped: Vec<SkippedFile>,

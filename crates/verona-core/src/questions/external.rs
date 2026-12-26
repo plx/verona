@@ -250,6 +250,10 @@ impl QuestionHost for External {
             })
             .await
             .map_err(failed)?;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody waits for the answer any more, and the error is returned below"
+        )]
         let _ = submission.committed.send(
             committed
                 .as_ref()

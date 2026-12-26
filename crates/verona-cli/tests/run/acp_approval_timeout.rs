@@ -13,6 +13,10 @@ async fn an_approval_timeout_withdraws_the_editor_dialog_once_and_the_turn_goes_
     let permits = Mutex::new(permits);
     Mock::given(method("POST"))
         .respond_with(move |request: &wiremock::Request| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a failed test drops the sender, which ends the wait"
+            )]
             let _ = permits.lock().expect("one request at a time").recv();
             write_turn(request)
         })
