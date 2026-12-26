@@ -185,8 +185,8 @@ impl Tree {
     fn kill(self) {
         // Otherwise the ID can belong to another group by now. `run` drops the
         // record before it reaps the main process, but in a host that ignores
-        // `SIGCHLD` the system reaps it, maybe before `run` has noticed. There
-        // it can still be reaped between this look and the kill.
+        // `SIGCHLD` the system can reap it, maybe before `run` has noticed.
+        // There it can still be reaped between this look and the kill.
         if has_exited(self.0, false).is_ok() {
             kill_group(self.0);
         }
@@ -238,10 +238,56 @@ impl Runs {
     }
 }
 
+/// A process that a test's command leaves in its group when it exits with 3.
+#[cfg(test)]
+#[cfg(unix)]
+pub(crate) struct Background {
+    input: io::PipeWriter,
+    output: io::PipeReader,
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+impl Background {
+    /// Start such a command in `runs`. Also returns its main process.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts a command as verona_process::run does"
+    )]
+    pub(crate) fn start(runs: &Runs) -> (Self, Box<dyn ChildWrapper>, Running<'_>) {
+        let (stdin, input) = io::pipe().expect("pipe");
+        let (output, stdout) = io::pipe().expect("pipe");
+        let mut command = std::process::Command::new("/bin/sh");
+        // The process keeps the group, and so its ID, in use.
+        command
+            .args(["-c", "exec 3<&0; cat <&3 & exit 3"])
+            .stdin(stdin)
+            .stdout(stdout);
+        let mut command = CommandWrap::from(command);
+        command.wrap(process_wrap::std::ProcessGroup::leader());
+        let (child, running) = runs.start(&mut command).expect("start");
+        (Self { input, output }, child, running)
+    }
+
+    /// Check that the process still answers, then let it end.
+    pub(crate) fn assert_alive(self) {
+        use std::io::{Read as _, Write as _};
+
+        let Self {
+            mut input,
+            mut output,
+        } = self;
+        input.write_all(b"alive").expect("it still reads");
+        drop(input);
+        let mut answer = String::new();
+        output.read_to_string(&mut answer).expect("read");
+        assert_eq!(answer, "alive");
+    }
+}
+
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use std::io::{Read, Write};
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
     use std::sync::mpsc;
@@ -345,36 +391,12 @@ mod tests {
     /// The system can reap the main process of a recorded command, in a host
     /// that ignores `SIGCHLD`. Here the test reaps it.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test starts a command as verona_process::run does"
-    )]
     fn stopping_does_not_signal_a_group_whose_main_process_has_been_reaped() {
-        let (input, mut to_background) = io::pipe().expect("pipe");
-        let (mut from_background, output) = io::pipe().expect("pipe");
-        let mut command = Command::new("/bin/sh");
-        // The background process keeps the group, and so its ID, in use.
-        command
-            .args(["-c", "exec 3<&0; cat <&3 & exit 3"])
-            .stdin(input)
-            .stdout(output);
-        let mut command = CommandWrap::from(command);
-        command.wrap(ProcessGroup::leader());
         let runs = Runs::new();
-        let (mut child, _running) = runs.start(&mut command).expect("start");
-        // Closes the test's copies of the background process's pipe ends.
-        drop(command);
+        let (background, mut child, _running) = Background::start(&runs);
         assert_eq!(child.wait().expect("reap").code(), Some(3));
-
         runs.stop(Duration::ZERO);
-
-        to_background
-            .write_all(b"alive")
-            .expect("the background process still reads");
-        drop(to_background);
-        let mut answer = String::new();
-        from_background.read_to_string(&mut answer).expect("read");
-        assert_eq!(answer, "alive");
+        background.assert_alive();
     }
 
     #[test]

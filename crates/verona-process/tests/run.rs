@@ -427,8 +427,9 @@ fn assert_status_lost(error: &RunError) {
     assert_eq!(text(lost.and_then(Error::source)), no_child.to_string());
 }
 
-/// The system reaps the main process as it ends, so the ID of its group can
-/// already belong to another one (#1544).
+/// Linux reaps the main process as it ends, so the ID of its group can already
+/// belong to another one (#1544). macOS does not reap it in this host, so there
+/// the background process is killed as usual.
 #[test]
 fn a_group_whose_main_process_the_system_reaped_is_not_signalled() {
     if !plays_the_host("a_group_whose_main_process_the_system_reaped_is_not_signalled")
@@ -443,28 +444,37 @@ fn a_group_whose_main_process_the_system_reaped_is_not_signalled() {
         // the group would reach it and no other process.
         let mut command = sh("exec 3<&0; cat <&3 & exit 3");
         command.stdin(input).stdout(output);
-        assert_status_lost(&run(command, timeout).expect_err("the system keeps no status"));
+        let result = run(command, timeout);
 
-        // It answers only if it was not killed.
-        to_background
-            .write_all(b"alive")
-            .expect("the background process still reads");
+        // It answers only if it was not killed. If it was, this can fail.
+        let sent = to_background.write_all(b"alive");
         drop(to_background);
         let mut answer = String::new();
         from_background.read_to_string(&mut answer).expect("read");
-        assert_eq!(answer, "alive");
+        if KEEPS_STATUS {
+            assert_eq!(result.expect("run").status.code(), Some(3));
+            assert_eq!(answer, "");
+        } else {
+            assert_status_lost(&result.expect_err("Linux keeps no status"));
+            sent.expect("the background process still reads");
+            assert_eq!(answer, "alive");
+        }
     }
 }
 
-/// The kill at the timeout ends the main process, which the system then reaps
-/// (#1544).
+/// The kill at the timeout ends the main process, which Linux then reaps
+/// (#1544). macOS keeps its status, so there this is a timeout as usual.
 #[test]
 fn a_timeout_says_that_the_status_was_lost_if_the_system_reaped_the_command() {
     if plays_the_host("a_timeout_says_that_the_status_was_lost_if_the_system_reaped_the_command")
         .expect("run the host")
     {
         let error = run(sh("sleep 30"), Some(Duration::ZERO)).expect_err("times out");
-        assert_status_lost(&error);
+        if KEEPS_STATUS {
+            assert!(matches!(error, RunError::TimedOut { .. }), "{error:?}");
+        } else {
+            assert_status_lost(&error);
+        }
     }
 }
 

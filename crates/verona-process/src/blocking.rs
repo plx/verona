@@ -543,6 +543,24 @@ mod tests {
     use process_wrap::std::{CommandWrapper, KillOnDrop, ProcessGroup};
 
     use super::*;
+    use crate::running::Background;
+
+    /// The system can reap the main process before `run` reads its status, in a
+    /// host that ignores `SIGCHLD`. Here the test reaps it. On macOS a host does
+    /// not lose the status if only its launcher ignores the signal, so there
+    /// `tests/run.rs` cannot check this.
+    #[test]
+    fn a_group_whose_main_process_has_been_reaped_is_left_alone() {
+        let runs = Runs::new();
+        let (background, child, running) = Background::start(&runs);
+        let main = process_id(child.as_ref()).expect("its ID");
+        rustix::process::waitpid(Some(main), rustix::process::WaitOptions::empty()).expect("reap");
+
+        // `run` has seen its wait fail.
+        let error = end(child, running, false).expect_err("its status is lost");
+        assert!(error.to_string().contains("status of the command was lost"));
+        background.assert_alive();
+    }
 
     /// The commands of [`ending_a_command_never_signals_its_group_after_the_reap`],
     /// which its [`Spy`] also reads.
