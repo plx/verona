@@ -137,6 +137,165 @@ async fn final_bytes(scoped: bool, extra: usize) -> usize {
 }
 
 #[tokio::test]
+async fn consulting_a_skill_leaves_both_explicit_activations_and_their_grants_available() {
+    use verona_content::item::{Item, Role};
+    use verona_core::{
+        r#loop::AgentLoop,
+        session::{EventDraft, Session, SessionEnv},
+    };
+    use verona_model::{
+        apply::Payload,
+        control::{ApprovalMode, ControlChange, DecisionKind, GrantScope},
+        refs::ActorRef,
+    };
+    use verona_skills::skill::SkillName;
+    use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
+
+    for scoped in [false, true] {
+        let f = Fixture::new();
+        let skills = install_skill(&f, 0, "allowed-tools: Read\n");
+        let mut policy = permissions();
+        policy.skill_grants = preapproved(&f, &skills);
+        let provider = ScriptedProvider::new(
+            Script::new()
+                .turn(if scoped { enter("guide") } else { load() })
+                .turn(Turn::new().text("Pause.")),
+        );
+        let mut session = Session::create(SessionEnv::new(
+            Arc::new(SqliteJournal::open_in_memory().unwrap()),
+            Arc::new(MemoryObjectStore::new()),
+        ))
+        .unwrap();
+        session
+            .commit(vec![EventDraft::new(
+                session.next_id(),
+                ActorRef::User,
+                Payload::ControlChanged(ControlChange::ApprovalMode {
+                    decision: DecisionKind::LifecycleProposal,
+                    mode: ApprovalMode::AcceptAll,
+                }),
+            )])
+            .unwrap();
+        let mut preamble = RequestPreamble::default();
+        preamble
+            .index_skills(session.store(), &skills, 8192)
+            .unwrap();
+        let setup = LoopSetup {
+            adapter: Arc::new(provider.clone()),
+            credentials: Credentials::None,
+            preamble,
+            tools: Arc::new(ToolRegistry::new()),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("scripted")),
+        }
+        .with_scope_tools()
+        .unwrap();
+        let mut agent = AgentLoop::start(session, setup).unwrap();
+        agent.set_scheduler(policy);
+        agent.submit(&Item::text(Role::User, "Start.")).unwrap();
+        let name = SkillName::new("guide").unwrap();
+        let consult =
+            |session: &mut Session| session.load_imported_manual(&name, ActorRef::User).unwrap();
+        assert_eq!(consult(agent.session_mut()).len(), 1);
+        assert_eq!(agent.session().state().grants.active().count(), 0);
+        agent.run().await.unwrap();
+        provider.assert_finished();
+        let sent = provider.canonical_requests();
+        assert_eq!(results(&sent[1], "open"), [false]);
+        for request in sent {
+            assert_eq!(
+                serde_json::to_string(&request.items)
+                    .unwrap()
+                    .matches(MARKER)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(
+            consult(agent.session_mut()),
+            Vec::<verona_model::id::EntryId>::new()
+        );
+        let state = agent.session().state();
+        let grants: Vec<_> = state.grants.active().collect();
+        assert_eq!(grants.len(), 1);
+        let expected = if scoped {
+            GrantScope::Attempt {
+                attempt_id: state.context.stack().unwrap().top().unwrap().attempt_id,
+            }
+        } else {
+            GrantScope::Session
+        };
+        assert_eq!(grants[0].scope, expected);
+    }
+}
+
+#[tokio::test]
+async fn retrying_an_omitted_skill_body_keeps_the_original_grant_and_activation() {
+    use verona_content::item::{Item, Role};
+    use verona_model::entry::{CapabilityAction, EntryBody};
+
+    let f = Fixture::new();
+    let skills = install_skill(&f, 0, "allowed-tools: Read\n");
+    let mut policy = permissions();
+    policy.skill_grants = preapproved(&f, &skills);
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(load())
+            .turn(Turn::new().tool_call("again", "load_skill", json!({"name":"guide"})))
+            .turn(Turn::new().text("Done.")),
+    );
+    let guide = Item::text(
+        Role::User,
+        format!("Capability guide:\n{}", skills.skills[0].source),
+    );
+    let engine = f
+        .builder_with_resources(
+            omitting::Omitting::new(provider.clone(), guide.clone()),
+            f.fixture_tools(),
+            true,
+            &[],
+            Some(&skills),
+            None,
+        )
+        .permissions(policy)
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let requests = provider.canonical_requests();
+    let count = |index: usize| {
+        requests[index]
+            .items
+            .iter()
+            .filter(|item| item.item == guide)
+            .count()
+    };
+    assert_eq!([count(0), count(1), count(2)], [0, 0, 1]);
+    assert_eq!(results(&requests[2], "again"), [false]);
+    let state = replayed(&handle).await;
+    assert_eq!(state.grants.active().count(), 1);
+    let references = state
+        .context
+        .head()
+        .unwrap()
+        .iter_rev()
+        .filter_map(|entry| {
+            if let EntryBody::Capability {
+                action: CapabilityAction::Add,
+                capability_ref,
+            } = entry.body
+            {
+                return Some(capability_ref);
+            }
+            None
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(references.len(), 2);
+    assert_ne!(references[0], references[1]);
+}
+
+#[tokio::test]
 async fn scoped_skill_body_leaves_context_with_its_attempt() {
     let short = final_bytes(false, 0).await;
     let plain = final_bytes(false, 256).await;
