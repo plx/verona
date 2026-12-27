@@ -123,8 +123,10 @@ and `manuals`. Each requested tool is a logical name such as `read`.
 A command can request up to 512 manuals or sections in total, including
 repeated requests. Each selection is a label or a record such as
 `{manual: ":advanced", section: selection}`. A cross-package reference
-must also be a declared dependency. Preview displays requests without
-loading manuals or granting tools. For a plain expansion use
+must also be a declared dependency. Preview and entry allow up to 32 MiB
+of manual bodies together. Each distinct label counts once, including
+all its sections, even if several labels share a file. Preview displays
+requests without loading manuals or granting tools. For a plain expansion use
 `placement: prompt` and omit all of these fields, including `goal`.
 
 A host resolves aliases in its frozen package bindings, then calls

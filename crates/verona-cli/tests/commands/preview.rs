@@ -224,6 +224,39 @@ fn required_dependencies_and_project_read_denials_stop_preview() {
 }
 
 #[test]
+fn preview_charges_one_complete_manual_per_label_even_when_the_files_are_shared() {
+    let fixture = Fixture::new();
+    let manifest = fixture.package.join("package.yaml");
+    let mut declarations = fs::read_to_string(&manifest).unwrap();
+    for label in ["two", "three", "four", "five"] {
+        declarations.extend(["  ", label, ": {kind: manual, source: MANUAL.md}\n"]);
+    }
+    fs::write(manifest, declarations).unwrap();
+    let bytes = usize::try_from(verona_types::ByteSize::from_mib(8).get()).unwrap();
+    fs::write(fixture.package.join("MANUAL.md"), vec![b'x'; bytes]).unwrap();
+
+    // Four labels reach 32 MiB. A repeated selection uses the cached manual.
+    let command = fixture.package.join("COMMAND.md");
+    let at_limit = REVIEW.replace(
+        r#"[":advanced"]"#,
+        r#"[":advanced",":two",":three",":four",":advanced"]"#,
+    );
+    fs::write(&command, &at_limit).unwrap();
+    let accepted = fixture.run("scope", VALUES, &[]);
+    assert!(accepted.status.success(), "{accepted:?}");
+
+    fs::write(&command, at_limit.replacen(":advanced", ":five", 1)).unwrap();
+    let rejected = fixture.run("scope", VALUES, &[]);
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(rejected.stdout.is_empty());
+    assert!(
+        String::from_utf8(rejected.stderr)
+            .unwrap()
+            .contains("manual registration exceeds the package byte limit")
+    );
+}
+
+#[test]
 fn plain_expansion_has_no_scoped_requests_and_uses_its_prompt_as_goal() {
     let fixture = Fixture::new();
     fs::write(fixture.package.join("COMMAND.md"), "---\ndescription: Plain\nparameters: ':inputs'\ncaller: user\nplacement: prompt\n---\nSee {{ params.path }}").unwrap();
