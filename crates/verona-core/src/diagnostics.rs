@@ -29,7 +29,7 @@ use verona_model::id::SessionId;
 use verona_permissions::paths::PathViolation;
 use verona_tools::{
     context::{EnvironmentHandle, ToolContext},
-    meta::ToolMeta,
+    meta::{FileAccess, ToolMeta},
     result::{ToolError, ToolResult},
     tool::Tool,
 };
@@ -288,7 +288,7 @@ impl Tool for DiagnosticsTool {
         json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})
     }
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Diagnostics)
     }
     async fn call(&self, ctx: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;

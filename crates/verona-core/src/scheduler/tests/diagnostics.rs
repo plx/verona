@@ -215,7 +215,7 @@ impl Tool for Relink {
         json!({"type": "object"})
     }
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative()
+        ToolMeta::conservative().with_files(FileAccess::Edit)
     }
     async fn call(&self, _: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
         std::fs::remove_file(&self.link).unwrap();

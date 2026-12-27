@@ -159,7 +159,7 @@ impl ToolStubs {
                 &(
                     registered.origin(),
                     registered.local_name(),
-                    definition,
+                    registered.legacy_definition().as_ref(),
                     &declaration,
                 ),
             )

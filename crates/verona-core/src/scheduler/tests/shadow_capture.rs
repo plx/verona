@@ -170,6 +170,7 @@ async fn run_observer(enabled: bool, approve: bool) -> (Vec<String>, Vec<Value>)
     let mut tools = probes(&trace);
     tools.push(Arc::new(Probe {
         name: "blocked",
+        meta: ToolMeta::read_only(),
         timeline: Arc::clone(&trace),
     }));
     let mut agent = agent(two_turns(turn, "c"), tools, None);

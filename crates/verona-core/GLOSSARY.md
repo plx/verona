@@ -70,7 +70,8 @@ Shared terms and the Types table are in the
 - **After-edit check**: the `[checks] after_edit` command
   (`crates/verona-core/src/checks.rs`), run after a tool round that changed a
   file; a failure opens a repair scope whose contract freezes the command.
-  `changed_file` decides by tool name; #766 has tools declare it.
+  `changed_file` checks declared file access and the reported mutations,
+  including the successful edits of a partially failed patch.
 - **Reconciliation**: `recovery::reconcile`
   (`crates/verona-core/src/recovery.rs`). In one commit, calling no model or
   tool, it fails invocations never dispatched, marks dispatched ones and
