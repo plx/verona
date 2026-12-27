@@ -103,7 +103,8 @@ impl LoopSetup {
     }
 
     fn script_target(&self, name: &str) -> bool {
-        // A script stub has no generating-request binding for a native mode.
+        // Script replies cannot settle a native mode's checked result.
+        // Recheck the live binding even when resuming an older stub.
         if self
             .tools
             .get(name)

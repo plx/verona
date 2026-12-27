@@ -105,8 +105,10 @@ The host sets memory, execution time, recursion and cumulative host-call limits.
 ## Browse typed tools
 
 Use `verona_script::stubs::ToolStubs::from_registry(&registry)` with the
-host-selected registry. Each tool keeps its actual registry origin and
-qualified name. Offer the model just the next requested level.
+host-selected registry. Stubs omit native tool families because scripts
+cannot record a mode's checked result. A preserved ordinary default such
+as `read` stays available. Each selected tool keeps its registry origin
+and qualified name. Offer the model just the next requested level.
 
 1. `stubs.origins()` lists built-in tools and the available extension and
    MCP groups.
