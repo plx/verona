@@ -477,7 +477,7 @@ async fn a_nested_command_delivers_the_manual_omitted_by_its_parent() {
     );
     let engine = fixture
         .builder_with_resources(
-            crate::omitting::Omitting::new(provider.clone(), manual),
+            omitting::Omitting::new(provider.clone(), manual),
             fixture.fixture_tools(),
             true,
             &[],
