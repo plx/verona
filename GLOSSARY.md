@@ -1189,6 +1189,7 @@ by line, so every row keeps this format:
 | Package under a named root | `ResourcePackage` | `crates/verona-types/src/resource.rs` |  | `@root//package` |  |
 | Native target or alias name | `ResourceName` | `crates/verona-types/src/resource.rs` |  | `[a-z][a-z0-9_-]*` |  |
 | Absolute resource label | `ResourceLabel` | `crates/verona-types/src/resource.rs` |  | `@root//package:name` |  |
+| Resolved manual request | `ManualSelection` | `crates/verona-types/src/resource.rs` |  | Absolute label and optional static section key |  |
 | Declared resource reference | `ResourceRef` | `crates/verona-types/src/resource.rs` |  | absolute label, `//package:name` or `:name` |  |
 | Declared resource kind | `ResourceKind` | `crates/verona-types/src/resource.rs` |  | `tool`, `manual`, `command`, `schema` or `view` |  |
 | Alias in a resource namespace | `ResourceAlias` | `crates/verona-config/src/resources.rs` |  | kind and name |  |

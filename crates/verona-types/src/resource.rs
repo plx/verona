@@ -8,6 +8,8 @@
 //!   the declaring [`ResourcePackage`] before comparing or storing labels.
 //! - Aliases, command syntax, modes, sections and pointers are separate from
 //!   the address. A label says nothing about visibility or authority.
+//! - A [`ManualSelection`] (#1585) names a whole manual or one declared
+//!   section. It carries no arguments, revision or permission.
 
 use std::fmt;
 use std::str::FromStr;
@@ -132,6 +134,17 @@ impl From<ResourceLabel> for String {
     }
 }
 
+/// A resolved manual request shared by commands, tools and the engine.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManualSelection {
+    /// Absolute identity of the manual, independent of its aliases.
+    pub label: ResourceLabel,
+    /// A declared section, or the whole manual when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<ResourceName>,
+}
+
 /// A declaration before resolving its explicit package context.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
@@ -214,6 +227,22 @@ pub enum ResourceKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_sections_are_separate_from_labels_and_accept_no_arguments() {
+        let whole = r#"{"label":"@acme//tools:read"}"#;
+        let selection: ManualSelection = serde_json::from_str(whole).unwrap();
+        assert_eq!(selection.section, None);
+        assert_eq!(serde_json::to_string(&selection).unwrap(), whole);
+        for invalid in [
+            r#"{"label":":read"}"#,
+            r#"{"label":"@acme//tools:read#intro"}"#,
+            r#"{"label":"@acme//tools:read","section":"../file"}"#,
+            r#"{"label":"@acme//tools:read","arguments":{}}"#,
+        ] {
+            assert!(serde_json::from_str::<ManualSelection>(invalid).is_err());
+        }
+    }
 
     #[test]
     fn only_absolute_labels_round_trip_as_identities() {

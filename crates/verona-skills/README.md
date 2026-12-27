@@ -19,6 +19,55 @@ Each immediate package directory is checked for `SKILL.md`, with `skill.md` acce
 
 The epoch's stored preamble includes `skill_catalog_ref` and the selected metadata. Read the corresponding invocation's `request_ref` for the exact transmitted listing. Each manual retains the original source even after the manifest is edited or removed. [Agent Skills catalog and progressive disclosure](https://agentskills.io/client-implementation/adding-skills-support)
 
+## Literal manuals
+
+`RequestPreamble::imported_manual` returns the winning skill's original
+source location, listing decision and manual reference. The reference
+selects the complete captured `SKILL.md` as one literal fragment, including
+its front matter. Its `allowed-tools` line alone grants no permission.
+
+Hosts can also register a native `MANUAL.md` from a
+[captured package](../../docs/configuration.md#native-package-discovery).
+With no front matter the whole body is the manual. The optional header
+accepts a short name, a one-line description and an ordered section list.
+Declare each section file as an asset in `package.yaml`.
+
+```markdown
+---
+name: guide
+description: Choose a range or a matching window.
+sections:
+  - key: windows
+    description: How overlapping windows merge.
+    source: sections/windows.md
+---
+Example command /review {{ path }}
+```
+
+Use `FrozenPackages::manual` for a public label or `manual_dependency`
+for a command or tool's own reference. Registration validates the entire
+manual. `select(None)` returns the body and all sections in author order.
+Selecting a key returns only its section. A repeated key or file, missing
+asset, blank body, invalid UTF-8 or unsupported header field fails registration.
+The example command and braces above remain literal. Neither a section nor
+the body accepts arguments. Recording the fragments loads no tools.
+
+A host can bind public manuals to aliases when it freezes the package
+selection. An eligible model can then use `load_skill` with
+`{"manual":"reader","section":"selection"}`. Omit `section` for the whole
+manual. The engine lists complete lines within the space left in the
+capability listing budget. A known alias that did not fit still works.
+A child without `load_skill` receives no listing. Registration limits
+the total body bytes across distinct manuals to the package capture
+limit of 32 MiB, counting shared section files in each manual that uses them.
+
+The engine resolves each alias to the same immutable fragment references
+on every use. It appends missing fragments together and checks the selected
+path and the previous request's source map for coverage. Folding removes
+local loads. Command openings record all required references for retry
+and compaction, including inherited fragments. Each visible body appears
+once. Loading literal guidance grants no permissions and activates no tool.
+
 ## Activation and bundled files
 
 The engine registers `load_skill` when the frozen catalog has available packages. Calling it with `{"name":"guide"}` loads the winning manifest as a region-scoped capability. A known name omitted by the listing budget can also be loaded. Each startup records the physical directory that owns the package. After activation, use `read` with a `skill://guide/references/file.md` path, or use `shell` to run a bundled script from the recorded directory. These operations use the normal execution environment, approvals and path protections. The environment must make the package directory accessible for file or script operations.

@@ -5,38 +5,103 @@ use super::{
     Grant, GrantScope, LoopError, Path, Payload, Pending, ProtocolGroupId, Refusal, ScheduleError,
     SourceRef, Spiller, ToolCallBlock, Value, append,
 };
-use crate::{controls::read_object, r#loop::LoopSetup, session::Session};
+use crate::{
+    capabilities::{ManualBindingError, ManualRecords, visible_manuals},
+    controls::read_object,
+    r#loop::LoopSetup,
+    session::Session,
+};
 use std::collections::BTreeMap;
 use verona_model::{
     capability,
     id::{AttemptId, EntryId},
 };
-use verona_provider::request::{PreambleSource, ToolDefinition, ToolSpec};
+use verona_provider::request::{PreambleSource, SystemBlock, ToolDefinition, ToolSpec};
 use verona_skills::{
     load::{LoadSkill, parse_resource_uri, resolve_resource},
-    scope::{ScopedSkill, extend_schema},
+    scope::{ManualReferences, ScopedSkill, extend_schema},
     skill::SkillName,
-    snapshot::{Available, Snapshot},
+    snapshot::{Available, DEFAULT_LISTING_BYTES, Snapshot},
 };
 use verona_tools::registry::ToolOrigin;
 use verona_tools::tool::Tool;
 use verona_types::BuiltinTool;
+use verona_types::resource::{ResourceKind, ResourceName};
 
 const SOURCE: PreambleSource<'static> = PreambleSource::Builtin(BuiltinTool::LoadSkill.name());
+const MANUAL_INDEX: PreambleSource<'static> = PreambleSource::Block("package-manual-index");
+
+/// Only selected aliases are public. Hold references in the installed
+/// dispatcher, independent of a tool receipt or any tool output (#1586).
+#[derive(Default)]
+struct Manuals {
+    aliases: BTreeMap<ResourceName, Arc<ManualReferences>>,
+    listing: String,
+}
+
+impl Manuals {
+    fn register(
+        session: &Session,
+        setup: &LoopSetup,
+        catalog: &Snapshot,
+    ) -> Result<Self, ManualBindingError> {
+        let mut registered = Self::default();
+        let Some(packages) = setup.preamble.load_packages(session.store())? else {
+            return Ok(registered);
+        };
+        let index = setup.preamble.capability_index();
+        let used = if index.is_empty() {
+            0
+        } else {
+            capability::Index::HEADING.len() + index.lines().len()
+        };
+        let limit = catalog.max_listing_bytes.saturating_sub(used);
+        let mut recorded = ManualRecords::new(session, &packages, None);
+        for (alias, label) in packages.prepared().bindings().aliases() {
+            if alias.kind != ResourceKind::Manual {
+                continue;
+            }
+            let (references, summary) = recorded.register(label)?;
+            registered
+                .aliases
+                .insert(alias.name.clone(), Arc::clone(references));
+            let prefix = if registered.listing.is_empty() {
+                "Available static manuals:\n"
+            } else {
+                "\n"
+            };
+            let line = format!("{prefix}{}: {summary}", alias.name);
+            if line.len() <= limit.saturating_sub(registered.listing.len()) {
+                registered.listing.push_str(&line);
+            }
+        }
+        Ok(registered)
+    }
+}
 
 pub(crate) fn install_skill_tool(
     session: &Session,
     setup: &mut LoopSetup,
     allowed: bool,
-) -> Result<Option<Arc<Snapshot>>, LoopError> {
-    let Some(reference) = setup.preamble.skill_catalog_ref() else {
+) -> Result<Option<Arc<LoadSkill>>, LoopError> {
+    let reference = setup.preamble.skill_catalog_ref();
+    if reference.is_none() && setup.preamble.package_index_ref().is_none() {
         return Ok(None);
-    };
-    // Apply the child's limit before adding the skill argument. A recorded
-    // epoch keeps its original listing and schema, even from before #1403.
-    if !allowed && session.epoch().is_none() {
-        let catalog = read_object(session, reference)?;
-        setup.preamble.omit_skills(&catalog);
+    }
+    // Apply the child's limit before reading native aliases or adding any
+    // new guidance. Recorded epochs keep their original listing and schema.
+    if !allowed {
+        if session.epoch().is_none() {
+            setup
+                .preamble
+                .base
+                .system
+                .retain(|block| block.source.as_preamble() != Some(MANUAL_INDEX));
+            if let Some(reference) = reference {
+                let catalog = read_object(session, reference)?;
+                setup.preamble.omit_skills(&catalog);
+            }
+        }
         return Ok(None);
     }
     let recorded = setup.preamble.base.tools.iter().any(|t| {
@@ -54,13 +119,39 @@ pub(crate) fn install_skill_tool(
     {
         return Ok(None);
     }
-    let catalog: Arc<Snapshot> = Arc::new(read_object(session, reference)?);
-    if catalog.available.is_empty() {
+    let catalog = match reference {
+        Some(reference) => read_object(session, reference)?,
+        None => Snapshot {
+            max_listing_bytes: DEFAULT_LISTING_BYTES,
+            available: Vec::new(),
+        },
+    };
+    let native = !recorded
+        || setup.preamble.base.tools.iter().any(|t| {
+            t.source.as_preamble() == Some(SOURCE)
+                && matches!(&t.spec,
+            ToolSpec::Function { name, input_schema, .. }
+            if name == BuiltinTool::LoadSkill.name() && input_schema["properties"].get("manual").is_some())
+        });
+    let manuals = if native {
+        Manuals::register(session, setup, &catalog)?
+    } else {
+        Manuals::default()
+    };
+    if catalog.available.is_empty() && manuals.aliases.is_empty() {
         return Ok(None);
     }
-    let tool = Arc::new(LoadSkill::new(Arc::clone(&catalog)));
+    let tool = Arc::new(LoadSkill::new(Arc::new(catalog)).with_manuals(manuals.aliases));
     if !recorded {
-        if crate::scope_tools::command(setup, BuiltinTool::ScopeEnter.name()).is_some()
+        if !manuals.listing.is_empty() {
+            setup
+                .preamble
+                .base
+                .system
+                .push(SystemBlock::new(MANUAL_INDEX, manuals.listing));
+        }
+        if !tool.catalog().available.is_empty()
+            && crate::scope_tools::command(setup, BuiltinTool::ScopeEnter.name()).is_some()
             && crate::scope_tools::command(setup, BuiltinTool::ScopeFinish.name()).is_some()
         {
             for tool in &mut setup.preamble.base.tools {
@@ -83,9 +174,9 @@ pub(crate) fn install_skill_tool(
     let registry = Arc::make_mut(&mut setup.tools);
     registry.unregister(BuiltinTool::LoadSkill.name());
     registry
-        .register(ToolOrigin::Builtin, tool)
+        .register(ToolOrigin::Builtin, Arc::<LoadSkill>::clone(&tool))
         .map_err(ScheduleError::from)?;
-    Ok(Some(catalog))
+    Ok(Some(tool))
 }
 
 impl AgentLoop {
@@ -119,7 +210,7 @@ impl AgentLoop {
             .ok_or("No active context.")?;
         let name = skill.as_str().ok_or("Expected a skill name.")?;
         let name = SkillName::new(name).map_err(|error| error.to_string())?;
-        ScopedSkill::resolve(catalog, path, &name, self.session.next_id())
+        ScopedSkill::resolve(catalog.catalog(), path, &name, self.session.next_id())
             .map(Some)
             .map_err(|error| error.to_string())
     }
@@ -207,7 +298,7 @@ impl AgentLoop {
                 let skill = self
                     .skill_catalog
                     .as_ref()
-                    .and_then(|c| c.package(&name))
+                    .and_then(|c| c.catalog().package(&name))
                     .ok_or("unknown skill in the frozen catalog")?;
                 if !self
                     .session
@@ -318,6 +409,11 @@ impl AgentLoop {
             .context
             .head()
             .map_or_default(capability::active);
+        let mut visible = if pending.iter().any(|op| self.native_skill(op.call)) {
+            visible_manuals(&self.session)?
+        } else {
+            std::collections::BTreeSet::new()
+        };
         let mut loads = Vec::new();
         let mut grants = Vec::new();
         let mut loaded = self.active_tools()?;
@@ -326,22 +422,39 @@ impl AgentLoop {
         let mut causes = Vec::new();
         for (op, (result, end, _)) in pending.iter().zip(results) {
             if matches!(end, End::Known) && !result.is_error && op.denied.is_none() {
-                // `load_skill` succeeded, so it parsed this argument into a
-                // `SkillName` and found the skill; parsing it again cannot fail.
-                let skill = self
-                    .native_skill(op.call)
-                    .then(|| {
-                        let name = SkillName::new(op.call.arguments["name"].as_str()?).ok()?;
-                        self.skill_catalog.as_ref()?.package(&name)
-                    })
-                    .flatten();
-                let references = if let Some(skill) = skill {
-                    vec![skill.manual_ref]
+                // Re-resolve the exact arguments passed to the dispatcher.
+                // Native manual loads never enter the skill-grant branch.
+                let mut skill = None;
+                let (references, covered) = if self.native_skill(op.call) {
+                    let dispatcher = self
+                        .skill_catalog
+                        .as_ref()
+                        .ok_or(ManualBindingError::Unavailable)?;
+                    let args = &op.call.arguments;
+                    let references = if let Some(selection) =
+                        dispatcher.manual(args).map_err(ManualBindingError::from)?
+                    {
+                        selection.to_vec()
+                    } else {
+                        let raw = args["name"]
+                            .as_str()
+                            .ok_or(ManualBindingError::Unavailable)?;
+                        // The dispatcher has already parsed this name. A mismatch
+                        // is a broken binding, never a second lookup by raw text.
+                        let name = SkillName::new(raw).map_err(ManualBindingError::from)?;
+                        let origin = dispatcher
+                            .catalog()
+                            .package(&name)
+                            .ok_or(ManualBindingError::Inconsistent)?;
+                        skill = Some(origin);
+                        vec![origin.manual_ref]
+                    };
+                    (references, &mut visible)
                 } else {
-                    self.tool_loads(op.call, &result, &mut loaded)?
+                    (self.tool_loads(op.call, &result, &mut loaded)?, &mut active)
                 };
                 for reference in references {
-                    if active.insert(reference) {
+                    if covered.insert(reference) {
                         let id = self.session.next_id();
                         if let Some(skill) = skill {
                             grants.extend(self.skill_grant(skill, id, self.top_attempt()?)?);

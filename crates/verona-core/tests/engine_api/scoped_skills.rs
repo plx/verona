@@ -602,3 +602,180 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
     assert!(!Matcher::contains_text(MARKER).matches(&requests[1]));
     assert_eq!(results(&requests[1], "open"), [false]);
 }
+
+/// A manual with two names. The exact same fragment references should be
+/// used through either name, without activating a skill or a tool (#1586).
+#[cfg(unix)]
+pub(super) fn native(f: &Fixture) -> verona_core::prepare::packages::FrozenPackages {
+    use verona_config::{packages::Candidates, resources::ResourceAlias};
+    use verona_core::prepare::packages::PackagePlan;
+    use verona_types::resource::ResourceKind;
+    let directory = f.root.join("packages");
+    let guide = directory.join("reader");
+    std::fs::create_dir_all(&guide).unwrap();
+    std::fs::write(guide.join("package.yaml"), "version: 1\nassets: [selection.md]\nresources:\n  manual: {kind: manual, source: MANUAL.md, public: true}\n").unwrap();
+    std::fs::write(guide.join("MANUAL.md"), "---\nname: reader\ndescription: Native window guide.\nsections:\n  - {key: selection, description: Select lines., source: selection.md}\n---\nLiteral root {{ broken\n").unwrap();
+    std::fs::write(guide.join("selection.md"), "Literal selection /review\n").unwrap();
+    let aliases = ["reader", "reference"].map(|name| {
+        (
+            ResourceAlias {
+                kind: ResourceKind::Manual,
+                name: name.parse().unwrap(),
+            },
+            "@host//reader:manual".parse().unwrap(),
+        )
+    });
+    PackagePlan {
+        hosts: vec![(
+            "host".parse().unwrap(),
+            directory.try_into().unwrap(),
+            Candidates::Immediate,
+        )],
+        aliases: aliases.into(),
+        ..PackagePlan::default()
+    }
+    .prepare(
+        &permissions(),
+        &verona_testkit::checkout::config_root(&f.root),
+        &verona_exec::env::Roots::new(&f.root).unwrap(),
+    )
+    .unwrap()
+    .freeze([])
+    .unwrap()
+}
+
+#[cfg(unix)]
+fn shown(provider: &ScriptedProvider) -> Vec<[usize; 2]> {
+    provider
+        .requests()
+        .iter()
+        .map(|request| {
+            let sent = std::str::from_utf8(&request.body).unwrap();
+            ["Literal root {{ broken", "Literal selection /review"].map(|s| sent.matches(s).count())
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn both_load_orders_and_aliases_send_each_fragment_once_without_a_grant() {
+    for section_first in [true, false] {
+        let f = Fixture::new();
+        let packages = native(&f);
+        let whole = json!({"manual":"reader"});
+        let section = json!({"manual":"reference","section":"selection"});
+        let (first, second) = if section_first {
+            (section, whole)
+        } else {
+            (whole, section)
+        };
+        let load = |id, args| Turn::new().tool_call(id, "load_skill", args);
+        let provider = ScriptedProvider::new(
+            Script::new()
+                .turn(load(
+                    "invalid",
+                    json!({"manual":"reader","section":"missing"}),
+                ))
+                .turn(load("first", first))
+                .turn(load("second", second))
+                .turn(load("again", json!({"manual":"reference"})))
+                .turn(Turn::new().text("Done.")),
+        );
+        let engine = f
+            .builder_with_resources(
+                provider.clone(),
+                f.fixture_tools(),
+                true,
+                &[],
+                None,
+                Some(&packages),
+            )
+            .permissions(permissions())
+            .build();
+        let handle = engine.open(start()).await.unwrap();
+        handle.submit(message(&handle)).await.unwrap();
+        handle.wait_idle().await.unwrap();
+        provider.assert_finished();
+        let requests = provider.canonical_requests();
+        assert_eq!(results(&requests[1], "invalid"), [true]);
+        assert_eq!(results(&requests[2], "first"), [false]);
+        assert!(!offered(&requests[0]));
+        assert_eq!(
+            shown(&provider),
+            [
+                [0, 0],
+                [0, 0],
+                [usize::from(!section_first), 1],
+                [1, 1],
+                [1, 1],
+            ]
+        );
+        assert!(requests.iter().all(|request| request.preamble.tools
+            == requests[0].preamble.tools
+            && request.items.iter().all(|item| item.tool_load.is_none())));
+        let state = replayed(&handle).await;
+        assert_eq!(capability::active(state.context.head().unwrap()).len(), 2);
+        assert_eq!(state.attempts.attempts().count(), 0);
+        assert_eq!(state.grants.active().count(), 0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn inherited_sections_survive_a_fold_and_a_sibling_can_reload_local_guidance() {
+    let f = Fixture::new();
+    let packages = native(&f);
+    let open = |id| Turn::new().tool_call(id, "scope_enter", json!({"goal":"Read."}));
+    let whole = |id| Turn::new().tool_call(id, "load_skill", json!({"manual":"reader"}));
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().tool_call(
+                "parent",
+                "load_skill",
+                json!({"manual":"reference","section":"selection"}),
+            ))
+            .turn(open("open1"))
+            .turn(whole("whole1"))
+            .turn(finish())
+            .turn(open("open2"))
+            .turn(whole("whole2"))
+            .turn(Turn::new().tool_call("finish2", "scope_finish", json!({"narrative":"Read."})))
+            .turn(Turn::new().text("Done.")),
+    );
+    let engine = f
+        .builder_with_resources(
+            provider.clone(),
+            f.fixture_tools(),
+            true,
+            &[],
+            None,
+            Some(&packages),
+        )
+        .permissions(permissions())
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    approve_lifecycle(
+        &handle,
+        &["scope_enter", "scope_finish", "scope_enter", "scope_finish"],
+    )
+    .await;
+    handle.wait_idle().await.unwrap();
+    provider.assert_finished();
+    assert_eq!(
+        shown(&provider),
+        [
+            [0, 0],
+            [0, 1],
+            [0, 1],
+            [1, 1],
+            [0, 1],
+            [0, 1],
+            [1, 1],
+            [0, 1]
+        ]
+    );
+    let state = replayed(&handle).await;
+    assert_eq!(capability::active(state.context.head().unwrap()).len(), 1);
+}
