@@ -1616,3 +1616,36 @@ The built-in defaults are option 1 and 30 seconds. Set `default_option` to 1 thr
 `[ask_user]` and `[budgets]` after overrides. An error names the full key,
 such as `ask_user.timeout_ms`, and the file and line that set it when
 available. Validation opens no session.
+
+## Native command and view templates
+
+An embedding host [registers a template](../crates/verona-prompt/src/registry/profile.rs)
+with a profile, a resource label, a package revision and the complete set
+of declared sources. The command profile sees `params`. The view profile
+sees `result`, `invocation` and `presentation`. A missing field fails the
+render. Guard an optional field with `is defined`.
+
+```jinja
+Inspect {{ params.path }}{% if params.depth is defined %} at {{ params.depth }} depth{% endif %}.
+```
+
+Verona expands the text once. If `params.path` contains `{{ other }}`,
+those characters appear literally in the output. The command's static
+header contributes to its identity. Manuals, schemas and policy stay
+outside rendering.
+
+Use `if`, `for`, local macros and literal includes of declared sources.
+There is no loader or access to the environment. Use `join` with a
+separator, `indent` for indentation and `json` for compact JSON.
+Use `~` to join strings. Comparisons, subtraction, division, floor
+division, remainder and exponentiation are available. Both profiles
+reject `+` and `*`, even on numbers, because these operators can also
+build sequences of unbounded size. A final newline is preserved.
+
+Keep all source text and template names within 256 KiB in total.
+A root can declare up to 32 includes. Registration limits each expression
+or statement to 96 tokens and statement nesting to 24 levels, counting
+`elif` branches. A rendering context can use 1 MiB of compact JSON,
+32 levels and 65,536 values. Each render has 100,000 units of MiniJinja
+fuel, a recursion limit of 32 and a 256 KiB output limit. A failed
+render returns no partial text.

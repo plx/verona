@@ -11,7 +11,7 @@
 //! iterating, or filtering an undefined variable is an error rather than an
 //! empty string. Auto-escaping is off, since prompts are not HTML.
 //!
-//! Besides the minijinja builtins (including `indent`), every environment
+//! Besides the minijinja builtins (including `indent`), the harness environment
 //! carries these filters:
 //!
 //! - `truncate_middle(max_chars, marker="…")` keeps the start and end of a
@@ -22,14 +22,15 @@
 //!   compact; with an indent it is pretty-printed with that many spaces.
 
 use std::fmt;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use minijinja::syntax::SyntaxConfig;
-use minijinja::value::{Kwargs, StringInput};
+use minijinja::value::{Kwargs, Rest, StringInput, ValueOrKwargs, from_args};
 use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior, Value};
 use serde::{Deserialize, Serialize};
-use verona_types::{Blake3Digest, ParseDigestError};
+use verona_types::{Blake3Digest, ByteSize, ParseDigestError};
 
 /// The marker `truncate_middle` uses when none is given.
 pub const DEFAULT_TRUNCATION_MARKER: &str = "…";
@@ -176,7 +177,7 @@ pub enum TemplateError {
         /// The path that could not be read.
         path: PathBuf,
         /// The underlying error.
-        source: std::io::Error,
+        source: io::Error,
     },
 }
 
@@ -246,6 +247,187 @@ pub fn new_environment() -> Environment<'static> {
     env.add_filter("truncate_middle", truncate_middle_filter);
     env.add_filter("json", json_filter);
     env
+}
+
+/// A host-selected profile for a native resource (#1583). Existing harness
+/// templates and legacy command adapters keep using [`new_environment`].
+///
+/// Both native profiles exclude `+` and `*` even for numbers.
+/// They can create lazy sequences whose expanded size is unknown until
+/// formatting. Use `~` for concatenation. Subtraction, division, floor
+/// division, remainder, exponentiation and comparisons remain available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderProfile {
+    /// A command sees only its validated named parameters.
+    Command,
+    /// A view sees the result and two records supplied by the host.
+    View,
+}
+
+impl RenderProfile {
+    /// Include this in the bound definition alongside its context contract.
+    /// Changing the allowed syntax, filters or limits requires a new version.
+    #[must_use]
+    pub const fn version(self) -> &'static str {
+        match self {
+            Self::Command => "command-v1",
+            Self::View => "view-v1",
+        }
+    }
+
+    pub(crate) const fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Command => &["params"],
+            Self::View => &["result", "invocation", "presentation"],
+        }
+    }
+
+    pub(crate) fn accepts(self, context: &serde_json::Value) -> bool {
+        let Some(object) = context.as_object() else {
+            return false;
+        };
+        let fields = self.fields();
+        object.len() == fields.len()
+            && fields.iter().all(|&name| {
+                object
+                    .get(name)
+                    .is_some_and(|value| name == "result" || value.is_object())
+            })
+    }
+}
+
+const CONTEXT_BYTES: ByteSize = ByteSize::from_mib(1);
+pub(crate) const OUTPUT_BYTES: ByteSize = ByteSize::from_kib(256);
+
+/// No loader, globals or host objects. Registration checks the short filter
+/// list on the compiled template, including code on unexecuted branches.
+pub(crate) fn profile_environment() -> Environment<'static> {
+    let mut env = new_environment();
+    let globals: Vec<_> = env.globals().map(|(name, _)| name.to_owned()).collect();
+    for name in globals {
+        env.remove_global(&name);
+    }
+    env.set_debug(false);
+    env.set_fuel(Some(100_000));
+    env.set_recursion_limit(32);
+    env.add_filter("json", compact_json);
+    env.add_filter("indent", strict_indent);
+    env.add_filter("join", strict_join);
+    env
+}
+
+/// Check before optional filter parameters convert a missing lookup into
+/// an omitted argument. This includes keyword arguments to `indent`.
+fn strict_args(args: Rest<ValueOrKwargs>) -> Result<Vec<Value>, minijinja::Error> {
+    let values = args.into_values();
+    if values.iter().any(Value::is_undefined) {
+        return Err(ErrorKind::UndefinedError.into());
+    }
+    let (_, kwargs): (&[Value], Kwargs) = from_args(&values)?;
+    for name in kwargs.args() {
+        if kwargs.peek::<&Value>(name)?.is_undefined() {
+            return Err(ErrorKind::UndefinedError.into());
+        }
+    }
+    Ok(values)
+}
+
+/// The built-in metered indent parses its arguments without the strict
+/// state. Check the allocation before calling the public built-in, which
+/// does not receive a fuel tracker.
+fn strict_indent(args: Rest<ValueOrKwargs>) -> Result<Value, minijinja::Error> {
+    let args = strict_args(args)?;
+    let (value, width, first, blank, kwargs): (
+        StringInput<'_>,
+        Option<usize>,
+        Option<bool>,
+        Option<bool>,
+        Kwargs,
+    ) = from_args(&args)?;
+    let columns = width.or(kwargs.peek("width")?).unwrap_or(4);
+    let text = value.as_str();
+    let lines = text.bytes().filter(|&byte| byte == b'\n').count() + 1;
+    let bytes = columns.saturating_mul(lines).saturating_add(text.len());
+    if ByteSize::from_len(bytes) > OUTPUT_BYTES {
+        return Err(ErrorKind::WriteFailure.into());
+    }
+    minijinja::filters::indent(value, width, first, blank, kwargs)
+}
+
+/// Joining an attribute can turn a missing field into empty text. Use a
+/// loop for field access so that the strict undefined rule applies there.
+fn strict_join(
+    state: &mut minijinja::State<'_, '_>,
+    args: Rest<ValueOrKwargs>,
+) -> Result<Value, minijinja::Error> {
+    let args = strict_args(args)?;
+    let (value, separator, kwargs): (&Value, Option<StringInput<'_>>, Kwargs) = from_args(&args)?;
+    kwargs.assert_all_used()?;
+    minijinja::filters::join(state, value, separator, None, kwargs)
+}
+
+/// Bound a custom filter's allocation before `MiniJinja` charges for its
+/// return value. Only compact JSON is available in these profiles.
+fn compact_json(value: &Value) -> Result<String, minijinja::Error> {
+    if value.is_undefined() {
+        return Err(ErrorKind::UndefinedError.into());
+    }
+    let mut bytes = Vec::new();
+    serde_json::to_writer(Limited::new(&mut bytes, OUTPUT_BYTES), value)
+        .map_err(|source| minijinja::Error::from(ErrorKind::WriteFailure).with_source(source))?;
+    String::from_utf8(bytes)
+        .map_err(|source| minijinja::Error::from(ErrorKind::InvalidOperation).with_source(source))
+}
+
+/// Check depth before either serializer descends. The node budget bounds
+/// this walk even for a caller-built value that never passed a JSON parser.
+pub(crate) fn fits_context(context: &serde_json::Value) -> bool {
+    fn fits(value: &serde_json::Value, depth: usize, left: &mut usize) -> bool {
+        if depth == 0 || *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        let next = |child| fits(child, depth - 1, left);
+        match value {
+            serde_json::Value::Array(array) => array.iter().all(next),
+            serde_json::Value::Object(map) => map.values().all(next),
+            _ => true,
+        }
+    }
+    let mut nodes = 65_536;
+    // JSON values serialize infallibly into a sink unless the byte cap trips.
+    fits(context, 32, &mut nodes)
+        && serde_json::to_writer(Limited::new(io::sink(), CONTEXT_BYTES), context).is_ok()
+}
+
+/// Reject a write before any bytes past the limit leave the renderer.
+pub(crate) struct Limited<W> {
+    writer: W,
+    remaining: u64,
+}
+
+impl<W> Limited<W> {
+    pub(crate) const fn new(writer: W, limit: ByteSize) -> Self {
+        Self {
+            writer,
+            remaining: limit.get(),
+        }
+    }
+}
+
+impl<W: Write> Write for Limited<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if ByteSize::from_len(buf.len()).get() > self.remaining {
+            return Err(io::Error::other("rendering byte limit exceeded"));
+        }
+        let written = self.writer.write(buf)?;
+        self.remaining -= ByteSize::from_len(written).get();
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
 }
 
 /// Shortens `text` to at most `max_chars` characters by replacing its middle
