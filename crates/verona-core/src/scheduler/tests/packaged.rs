@@ -14,7 +14,7 @@ use verona_tools::{
     tool::{FamilyDefault, NativeMode, NativeTool},
     validate::SchemaCache,
 };
-use verona_types::resource::ResourceKind;
+use verona_types::resource::{ResourceKind, ResourceLabel as PackageLabel};
 
 use super::*;
 use crate::prepare::{
@@ -30,7 +30,7 @@ const HELPER: &str = concat!(
 );
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-fn label() -> verona_types::resource::ResourceLabel {
+fn label() -> PackageLabel {
     "@example//demo:worker".parse().unwrap()
 }
 
