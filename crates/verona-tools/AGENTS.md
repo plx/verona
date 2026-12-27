@@ -19,16 +19,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - `ToolResult`, `ToolDefinition` and `ToolMeta` are stored, and
   `ToolOrigin` is hashed into script stub fingerprints: a new field is
   `#[serde(default, skip_serializing_if = ..)]`.
-- A new `ToolContent` or `ClientRendering` variant also updates the
-  protocol mirror and the `verona-core` conversions. The conversions name
-  every variant, so the build fails until each handles the new one.
+- Mirror new `ToolContent` and `ClientRendering` variants in the protocol.
+  Match every variant explicitly in `verona-core` conversions.
 - Parse the tool's own arguments. The scheduler calls
   `CompiledSchema::validate_or_repair` for legacy presented schemas it can
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
-- Bind with `SchemaCache::native` before publication and project only for
-  providers with `SchemaSubset::project_native`. Validate strictly. Keep
-  instance data out of diagnostics.
+- Bind with `SchemaCache::native` before publication. Embed checked inputs
+  with `SchemaCache::embedded_context`. Use `SchemaSubset::project_native`
+  only for providers. Validate strictly. Keep instance data out of diagnostics.
 - Send one `Exchange::request`. Give `Exchange::finish` the observed exit
   and complete stdout. Treat all replies as untrusted.
 - What `verona-core` must know about a tool goes in `ToolMeta`, or in a
