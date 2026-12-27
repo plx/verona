@@ -355,6 +355,87 @@ async fn compaction_and_retry_restore_requirements_but_only_the_first_attempt_ha
 }
 
 #[tokio::test]
+async fn nested_commands_record_both_requirements_but_show_inherited_guidance_once() {
+    use verona_model::entry::{CapabilityAction, EntryBody};
+
+    let fixture = Fixture::new();
+    let frozen = capture(&fixture, SOURCE);
+    let parent = preview(&frozen, "command");
+    let nested = parent
+        .command()
+        .preview(User, Scope, json!({"path":"second.rs","depth":"quick"}))
+        .unwrap();
+    let outer = ScriptedProvider::new(Script::new().turn(Turn::new().text("Done.")));
+    let reviewer = ScriptedProvider::new(
+        Script::new()
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text(MANUAL))
+                    .text("Check a second file."),
+            )
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text("Inspect second.rs at quick depth."))
+                    .expect(Matcher::contains_text(MANUAL))
+                    .text("Ready to finish."),
+            )
+            .turn(finish("inner", &json!({"passed":true})))
+            .turn(finish("parent", &json!({"passed":true}))),
+    );
+    let engine = engine_with_catalog(
+        &fixture,
+        &outer,
+        &reviewer,
+        Catalog::default(),
+        Some(&frozen),
+    );
+    let handle = engine.open(start()).await.unwrap();
+    for command in [parent, nested] {
+        handle
+            .invoke_typed_command(User, Scope, command, grants(&["scope_finish"]))
+            .await
+            .unwrap();
+        handle.wait_idle().await.unwrap();
+    }
+
+    // Both openings must retain the same immutable requirement for retries
+    // and compaction, even when the parent already delivered its text.
+    let state = replayed(&handle).await;
+    assert_eq!(state.context.stack().unwrap().attempt_ids().len(), 2);
+    let requirements: Vec<_> = state
+        .context
+        .head()
+        .unwrap()
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry.body {
+            EntryBody::Capability {
+                action: CapabilityAction::Add,
+                capability_ref,
+            } => Some((entry.id(), capability_ref)),
+            _ => None,
+        })
+        .collect();
+    let [(first, parent_manual), (second, nested_manual)] = requirements.as_slice() else {
+        panic!("expected one recorded requirement per opening");
+    };
+    assert_ne!(first, second);
+    assert_eq!(parent_manual, nested_manual);
+    assert_eq!(opened_with(&reviewer), [[1, 1], [1, 2]]);
+
+    // Returning from the child must leave the parent's copy available.
+    handle.submit(message(&handle)).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    reviewer.assert_finished();
+    outer.assert_finished();
+    assert_eq!(opened_with(&reviewer), [[1, 1], [1, 2], [1, 2], [1, 1]]);
+    assert_eq!(opened_with(&outer), [[0, 0]]);
+    let done = replayed(&handle).await;
+    assert!(done.context.stack().unwrap().is_empty());
+    assert_eq!(done.grants.active().count(), 0);
+}
+
+#[tokio::test]
 async fn a_scope_needs_a_matching_package_epoch_and_a_finish_tool() {
     for (pinned, tools, message) in [
         (false, true, "no native packages"),
