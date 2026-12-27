@@ -1586,6 +1586,10 @@ mod cooldown;
 mod omitting;
 #[path = "engine_api/proposals.rs"]
 mod proposals;
+
+#[cfg(unix)]
+#[path = "engine_api/reader.rs"]
+mod reader;
 #[path = "engine_api/scoped_skills.rs"]
 mod scoped_skills;
 #[path = "engine_api/store_crash.rs"]

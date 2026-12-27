@@ -14,7 +14,11 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Read before write**: `FileStateTracker::check_write` refuses to change a
   file the agent has not read, or that changed since (`StaleFile`).
   Replacing a whole file needs a whole-file record; a
-  `ReadRange::DocumentView` (PDF pages, notebook cells) never counts as one.
+  `ReadRange::DocumentView` (PDF pages, notebook cells) or
+  `ReadRange::MatchWindows` (literal hits and context) is partial.
+- **Matching window** (`crates/verona-tools-fs/src/read/matches.rs`)
+  is a contiguous selection around one or more hit lines. The scan covers a
+  prefix of one snapshot. A view may show fewer windows than the scan found.
 - **File snapshot**: `FileSnapshot`, a file's modification time, length and
   [content digest](../../GLOSSARY.md#digests) as a tool saw it. It is not a file checkpoint; see
   [snapshot](../../GLOSSARY.md#other-words-with-more-than-one-meaning).

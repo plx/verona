@@ -4,9 +4,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns the file tools, `FileStateTracker`, text decoding and encoding
+- Own the file tools, `FileStateTracker`, text decoding and encoding
   (`crates/verona-tools-fs/src/text.rs`), search rules, `PathVisibility`
-  and `FileWatch`. `verona-tools-patch` reuses them, never copies them.
+  and `FileWatch`. `verona-tools-patch` reuses them.
 - File I/O goes through the call's `Environment` (`verona-exec`), never
   `std::fs` on a path the model gave. Only `glob`, `list` and `grep` walk
   host files, after `Environment::has_host_files`.
@@ -18,8 +18,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Every change to a file passes `FileStateTracker::check_write`, then
-  records the write. `apply_patch` shares the tracker: test both crates.
+- Check each write with `FileStateTracker::check_write`, then record it.
+  Test both crates. A `read.matches` selection is always partial.
 - Refuse to edit a `lossy` decode. Match on a normalized view, splice into
   `Decoded.text` and write with `TextFormat::encode_verbatim` to preserve
   mixed line endings.
@@ -46,8 +46,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   line-ending type; the patch tool uses it.
   `FileSnapshot.digest` is a `Blake3Digest`. Track files by
   `ResolvedPath`.
-- read's `offset` is a `LineNumber` once `Request::new` checks it. grep's
-  `offset` counts results to skip and is not a line number.
+- Use `LineNumber` for read's checked `offset` and hits. In grep, `offset`
+  counts results to skip.
 
 ## Tests
 

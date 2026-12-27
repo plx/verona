@@ -6,7 +6,10 @@ to `verona-tools-fs`.
 - Every change to a file passes `FileStateTracker::check_write` and then
   records the write. Replacing a whole file needs a `ReadRange::Full` record,
   an exact edit needs any record, and a `DocumentView` (PDF pages, notebook
-  cells) never counts as a full read. Records are keyed by the
+  cells) never counts as a full read. For `read.matches`, verify that a
+  stable selection records only `MatchWindows`, a miss or unstable source
+  grants no new edit, and a view omission leaves scan coverage alone.
+  Records are keyed by the
   `ResolvedPath` that `Environment::resolve` returns. `apply_patch` shares the
   tracker, so a change to these rules changes `verona-tools-patch` too.
   ([GLOSSARY.md](GLOSSARY.md))
@@ -81,7 +84,8 @@ to `verona-tools-fs`.
   error with `walk_error` (`src/glob.rs`), never with their own `Display`,
   which has the absolute path. A message about the `path` argument itself may
   repeat it as the model wrote it, as `shown` in `src/read.rs` does. The
-  structured `path` of `read` and `view_image` stays absolute.
+  structured `path` of `read` and `view_image` stays absolute. The
+  `read.matches` views share a workspace display path.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines),
   [GLOSSARY.md](../../GLOSSARY.md#paths))
 - Walks, searches and image and PDF work run in `spawn_blocking`, and each walk
