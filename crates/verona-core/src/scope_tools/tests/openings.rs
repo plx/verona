@@ -26,8 +26,8 @@ pub(super) fn fixture(filler: [usize; 2]) -> (AgentLoop, Arc<ScriptedProvider>, 
         description: format!("How to follow {name}."),
         body: format!("{}{name}-text", "rule ".repeat(filler)),
     };
-    // Only the lookup of a command's manuals reads this index.
-    let mut preamble = RequestPreamble::default();
+    // Entry checks the advertised finish route as well as the manual index.
+    let mut preamble = agent.setup.preamble.clone();
     preamble
         .index_manuals(
             agent.session.store(),
@@ -35,6 +35,32 @@ pub(super) fn fixture(filler: [usize; 2]) -> (AgentLoop, Arc<ScriptedProvider>, 
         )
         .unwrap();
     (agent, p, preamble)
+}
+
+/// A command needs the same finish route that dispatch recognizes (#1596).
+#[test]
+fn a_hidden_finish_tool_or_a_different_instance_cannot_close_a_command() {
+    let (mut agent, _) = compacting();
+    let command = verona_commands::command::Command::parse(
+        std::path::Path::new("check.md"),
+        "---\ndescription: Check\nresult_contract: {type: boolean}\n---\nCheck it.",
+    )
+    .unwrap();
+    let call = crate::commands::Prepared::new(&command, &[], None, Vec::new()).unwrap();
+    let initial = agent.session.state().context.stack().unwrap();
+    let mut rejected = |preamble: &RequestPreamble, tools: &ToolRegistry| {
+        let error = call.enter(&mut agent.session, preamble, tools).unwrap_err();
+        assert!(error.to_string().contains("scope_finish"), "{error}");
+        assert_eq!(agent.session.state().context.stack().unwrap(), initial);
+    };
+    rejected(&RequestPreamble::default(), &agent.setup.tools);
+
+    let tools = Arc::make_mut(&mut agent.setup.tools);
+    tools.unregister(Command::Finish.name()).unwrap();
+    tools
+        .register(ToolOrigin::Builtin, Arc::new(Command::Finish))
+        .unwrap();
+    rejected(&agent.setup.preamble, tools);
 }
 
 /// Opens a command with the goal `Do <name>.` and a contract titled

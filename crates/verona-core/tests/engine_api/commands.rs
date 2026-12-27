@@ -14,6 +14,7 @@ use verona_testkit::scripted::Matcher;
 
 mod decision_evaluation;
 mod telemetry;
+mod typed_commands;
 
 const REVIEW: &str = "---\ndescription: Review one branch\nrole: reviewer\ncapabilities: [guide]\ntool_grants: [change]\nresult_contract: {type: object, required: [passed], properties: {passed: {type: boolean}}}\n---\nReview {{ args[0] }}.";
 
@@ -226,7 +227,7 @@ fn scoped_engine(
     outer: &ScriptedProvider,
     reviewer: &ScriptedProvider,
 ) -> verona_core::api::Engine {
-    engine_with_catalog(fixture, outer, reviewer, Catalog::default())
+    engine_with_catalog(fixture, outer, reviewer, Catalog::default(), None)
 }
 
 fn engine_with_catalog(
@@ -234,6 +235,7 @@ fn engine_with_catalog(
     outer: &ScriptedProvider,
     reviewer: &ScriptedProvider,
     catalog: Catalog,
+    packages: Option<&verona_core::prepare::packages::FrozenPackages>,
 ) -> verona_core::api::Engine {
     let mut roles = verona_core::roles::RoleProviders::new(catalog);
     roles.register("outer", Arc::new(outer.clone()), Credentials::None);
@@ -269,7 +271,14 @@ fn engine_with_catalog(
             .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
     }
     fixture
-        .builder_with_manuals(outer.clone(), true, &[manual])
+        .builder_with_resources(
+            outer.clone(),
+            fixture.fixture_tools(),
+            true,
+            &[manual],
+            None,
+            packages,
+        )
         .with_commands(registry(&[("review", REVIEW), ("check", CHECK)]))
         .permissions(scheduler)
         .roles(roles)
@@ -483,7 +492,7 @@ async fn a_command_keeps_its_manual_and_contract_through_a_compaction_and_a_retr
         None,
     )
     .unwrap();
-    let engine = engine_with_catalog(&fixture, &outer, &reviewer, catalog);
+    let engine = engine_with_catalog(&fixture, &outer, &reviewer, catalog, None);
     let handle = engine.open(start()).await.unwrap();
     handle
         .submit(invoke(&handle, "review/1", "review", &[]))

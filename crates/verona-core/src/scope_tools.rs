@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use verona_provider::request::{PreambleSource, SystemBlock, ToolDefinition};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
-use verona_tools::registry::{RegistryError, ToolOrigin};
+use verona_tools::registry::{RegistryError, ToolOrigin, ToolRegistry};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::BuiltinTool;
@@ -127,21 +127,24 @@ impl RequestPreamble {
             .system
             .push(SystemBlock::new(SCOPE_GUIDANCE_SOURCE, SCOPE_GUIDANCE));
     }
+
+    /// Entry and dispatch must agree on which registered scope operation
+    /// the epoch can actually call. A matching spelling alone cannot grant
+    /// lifecycle authority (#1596).
+    pub(crate) fn scope_command(&self, tools: &ToolRegistry, name: &str) -> Option<Command> {
+        if !self.tool_names().any(|advertised| advertised == name) {
+            return None;
+        }
+        let registered = tools.get(name)?;
+        TOOLS
+            .iter()
+            .find(|(_, tool)| Arc::ptr_eq(registered.tool(), tool))
+            .map(|(command, _)| *command)
+    }
 }
 
 pub(crate) fn command(setup: &LoopSetup, name: &str) -> Option<Command> {
-    if !setup
-        .preamble
-        .tool_names()
-        .any(|advertised| advertised == name)
-    {
-        return None;
-    }
-    let registered = setup.tools.get(name)?;
-    TOOLS
-        .iter()
-        .find(|(_, tool)| Arc::ptr_eq(registered.tool(), tool))
-        .map(|(command, _)| *command)
+    setup.preamble.scope_command(&setup.tools, name)
 }
 
 impl Command {
