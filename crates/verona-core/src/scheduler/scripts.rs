@@ -162,9 +162,9 @@ impl AgentLoop {
         let mut input = TurnPolicy {
             observations: policy.observations,
             local_search: policy.local_search,
-            // Script calls are checked against the script stubs, before
-            // they reach the host and again after any hook rewrite.
-            presented: Box::default(),
+            // Native calls must also satisfy the generating request's
+            // contract before hooks, independently of the final stub check.
+            presented: Box::new(policy.presented.for_script()),
         };
         let (result, end) = loop {
             // Meter only active interpreter time here. Host operations have

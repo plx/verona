@@ -194,6 +194,74 @@ async fn direct_and_fallback_validate_before_hooks_and_authorize_only_final_valu
 }
 
 #[tokio::test]
+async fn a_script_uses_the_frozen_native_input_across_suspensions() {
+    // MemoryRuntime sends an empty input first, then the previous reply.
+    // Only the first value is valid under the canonical contract.
+    let document = json!({
+        "type":"object", "additionalProperties":false, "required":["input"],
+        "properties":{"input":{"type":"string","maxLength":0}}
+    });
+    let schema = SchemaCache::new()
+        .native(
+            &"@user//config:input".parse().unwrap(),
+            Blake3Digest::of(b"script"),
+            SchemaBoundary::Arguments,
+            document.to_string().as_bytes(),
+        )
+        .unwrap();
+    for count in 1..=2 {
+        let tool = Arc::new(Configure::with_schema(document.clone()));
+        let source = json!(vec!["configure"; count]).to_string();
+        let turn = Turn::new().tool_call("script", "run_script", json!({"source": source}));
+        let (session, setup) = loop_fixture(
+            two_turns(turn, "script"),
+            vec![Arc::<Configure>::clone(&tool)],
+            None,
+            |prompt, tools| {
+                RequestPreamble::assemble(prompt, tools)
+                    .with_native_input(
+                        "configure",
+                        &schema,
+                        &SchemaSubset::new("limited", ["maxLength"]),
+                    )
+                    .unwrap()
+            },
+        );
+        let setup = setup
+            .with_scripts(
+                verona_script::fixture::MemoryRuntime,
+                super::super::scripts::LIMITS,
+            )
+            .unwrap();
+        let mut agent = AgentLoop::start(session, setup).unwrap();
+        agent.scheduler.rules.push(
+            Layer::Session,
+            Rule::allow(ToolSelector::name(BuiltinTool::RunScript.name())),
+        );
+        agent
+            .submit(&Item::text(Role::User, "Run the script."))
+            .unwrap();
+        let outcome = agent.run().await.unwrap();
+        assert_eq!(outcome.operations.len(), count + 1);
+        assert_eq!(tool.calls(), [json!({"input":""})]);
+        let parent = recorded(&agent, outcome.operations[0]);
+        assert_eq!(parent["is_error"] == true, count == 2);
+        if count == 2 {
+            let denied = request(&agent, outcome.operations[2]);
+            assert_eq!(denied["arguments"], json!({"input":"configured"}));
+            let authorization = &denied["authorization"];
+            assert!(
+                authorization["denial"]
+                    .as_str()
+                    .unwrap()
+                    .contains("tool arguments schema")
+            );
+            assert!(authorization.get("argument_repairs").is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn resolving_a_skill_uri_cannot_authorize_an_out_of_contract_path() {
     use verona_skills::discover::{Root, discover};
 
@@ -282,6 +350,11 @@ async fn retiring_dispatch_cannot_route_a_stale_native_envelope_to_hooks() {
         &agent.setup.preamble,
         agent.session.epoch().unwrap().preamble_ref,
     );
+    // A script must not gain access to an unexposed deferred contract.
+    let script = presented.for_script();
+    assert!(script.get("call_tool").is_none());
+    assert!(script.get("configure").is_none());
+    assert_native_call_refused(&agent, &script);
     let (direct, _) = configured(Script::new(), false);
     agent.setup.preamble.clone_from(&direct.setup.preamble);
     let envelope = json!({"name":"configure","arguments":{"before":"private proposal"}});
@@ -335,14 +408,19 @@ async fn a_late_reply_cannot_select_a_new_revision_even_if_the_projection_is_ide
             .schema,
         projection
     );
+    assert_native_call_refused(&agent, &presented);
+    assert_native_call_refused(&agent, &presented.for_script());
+    assert_eq!(tool.calls(), Vec::<Value>::new());
+}
+
+fn assert_native_call_refused(agent: &AgentLoop, presented: &Presented) {
     let mut refusals = BTreeMap::new();
     let mut calls = Cow::Owned(vec![ToolCallBlock::new(
         "call",
         "configure",
         json!({"before":2}),
     )]);
-    let checks = agent.check_arguments(&presented, &mut calls, BTreeMap::new(), &mut refusals);
+    let checks = agent.check_arguments(presented, &mut calls, BTreeMap::new(), &mut refusals);
     assert!(refusals.contains_key(&0));
     assert!(!checks.allows_hooks(0));
-    assert_eq!(tool.calls(), Vec::<Value>::new());
 }
