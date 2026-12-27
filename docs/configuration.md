@@ -1709,3 +1709,28 @@ or statement to 96 tokens and statement nesting to 24 levels, counting
 32 levels and 65,536 values. Each render has 100,000 units of MiniJinja
 fuel, a recursion limit of 32 and a 256 KiB output limit. A failed
 render returns no partial text.
+
+### Checked contexts and text helpers
+
+[Bind a checked template](../crates/verona-core/src/prepare/render.rs)
+to the command's parameter schema or the tool mode's success schema.
+Verona validates the entire context before rendering. The host supplies
+`invocation.tool`, `invocation.mode`, `presentation.shown_windows` and
+`presentation.omitted_windows`. The omitted count can be `null` when
+unknown. Values in `result` cannot replace these fields.
+
+Use `attr_escape` for a double-quoted attribute. It escapes ampersands,
+double quotes and angle brackets. Use `fenced` for a Markdown block.
+The fence uses three backticks. If the body has a run of three or more,
+the fence is one backtick longer than the longest run. Both delimiters
+have their own lines. Write the final newline in the template when you
+want one.
+
+```jinja
+<file path="{{ result.path | attr_escape }}">
+{{ result.text | fenced }}
+</file>
+```
+
+The filters format text. They cannot guarantee valid XML or change
+the authority of any content.

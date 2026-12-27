@@ -1,0 +1,7 @@
+<read-result path="{{ result.path | attr_escape }}">
+{% for w in result.windows[:presentation.shown_windows] %}
+<window hits="{{ w.hits | join(',') }}">
+{{ w.text | fenced }}
+</window>
+{% endfor %}
+</read-result>

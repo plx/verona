@@ -270,12 +270,14 @@ impl RenderProfile {
     #[must_use]
     pub const fn version(self) -> &'static str {
         match self {
-            Self::Command => "command-v1",
-            Self::View => "view-v1",
+            Self::Command => "command-v1.1",
+            Self::View => "view-v1.1",
         }
     }
 
-    pub(crate) const fn fields(self) -> &'static [&'static str] {
+    /// All and only the top-level fields of the closed context contract.
+    #[must_use]
+    pub const fn fields(self) -> &'static [&'static str] {
         match self {
             Self::Command => &["params"],
             Self::View => &["result", "invocation", "presentation"],
@@ -313,6 +315,8 @@ pub(crate) fn profile_environment() -> Environment<'static> {
     env.add_filter("json", compact_json);
     env.add_filter("indent", strict_indent);
     env.add_filter("join", strict_join);
+    env.add_filter("attr_escape", attr_escape);
+    env.add_filter("fenced", fenced);
     env
 }
 
@@ -372,8 +376,57 @@ fn compact_json(value: &Value) -> Result<String, minijinja::Error> {
     if value.is_undefined() {
         return Err(ErrorKind::UndefinedError.into());
     }
+    filter_text(|output| serde_json::to_writer(output, value))
+}
+
+/// Escape one double-quoted attribute. The surrounding text may mix
+/// Markdown, tag-like delimiters and arbitrary data (#1584).
+fn attr_escape(text: &str) -> Result<String, minijinja::Error> {
+    filter_text(|output| {
+        for byte in text.bytes() {
+            output.write_all(match byte {
+                b'&' => b"&amp;",
+                b'"' => b"&quot;",
+                b'<' => b"&lt;",
+                b'>' => b"&gt;",
+                _ => std::slice::from_ref(&byte),
+            })?;
+        }
+        io::Result::Ok(())
+    })
+}
+
+/// Keep the original body and its final newline(s). Add a separator only
+/// when one is needed to place the closing fence on its own line (#1584).
+fn fenced(text: &str) -> Result<String, minijinja::Error> {
+    let longest = text
+        .as_bytes()
+        .split(|&byte| byte != b'`')
+        .map(<[u8]>::len)
+        .max()
+        .unwrap_or_default();
+    let width = longest.saturating_add(1).max(3);
+    let separator = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let size = width
+        .saturating_mul(2)
+        .saturating_add(text.len())
+        .saturating_add(1 + separator.len());
+    if ByteSize::from_len(size) > OUTPUT_BYTES {
+        return Err(ErrorKind::WriteFailure.into());
+    }
+    let fence = "`".repeat(width);
+    Ok(format!("{fence}\n{text}{separator}{fence}"))
+}
+
+fn filter_text<E: std::error::Error + Send + Sync + 'static>(
+    write: impl FnOnce(&mut Limited<&mut Vec<u8>>) -> Result<(), E>,
+) -> Result<String, minijinja::Error> {
     let mut bytes = Vec::new();
-    serde_json::to_writer(Limited::new(&mut bytes, OUTPUT_BYTES), value)
+    write(&mut Limited::new(&mut bytes, OUTPUT_BYTES))
         .map_err(|source| minijinja::Error::from(ErrorKind::WriteFailure).with_source(source))?;
     String::from_utf8(bytes)
         .map_err(|source| minijinja::Error::from(ErrorKind::InvalidOperation).with_source(source))

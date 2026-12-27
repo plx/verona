@@ -34,7 +34,7 @@ fn register(
 }
 
 fn view(result: &Value) -> Value {
-    json!({"result": result, "invocation": {"tool":"read"}, "presentation": {"count":1}})
+    json!({"result": result, "invocation": {"tool":"read", "mode":"matches"}, "presentation": {"shown_windows":1,"omitted_windows":0}})
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn command_keeps_the_static_header_in_its_reference_only() {
     let text = "---\ndescription: '{{ invalid syntax'\n---\n\
                 {% if params.name is defined %}\nHello {{ params.name }}!\n{% endif %}\nDone.\n";
     let command = register(Command, text, &[]).unwrap();
-    assert_eq!(command.profile().version(), "command-v1");
+    assert_eq!(command.profile().version(), "command-v1.1");
     assert_eq!(command.render(&json!({"params":{}})).unwrap(), "Done.\n");
     assert_eq!(
         command
@@ -65,12 +65,12 @@ fn command_keeps_the_static_header_in_its_reference_only() {
 fn view_renders_only_its_closed_fields_with_pinned_filters_and_local_macros() {
     let text = "{% macro item(v) %}[{{ v }}]{% endmacro %}\n\
                 {{ invocation.tool }}:\n\
-                {% for row in result.rows[:presentation.count] %}\n\
+                {% for row in result.rows[:presentation.shown_windows] %}\n\
                 {{ item(row.ids | join(', ')) }}\n{{ row.text | indent(2, true) }}\n\
                 {% endfor %}\n\
                 {% if result.metadata is defined %}\n{{ result.metadata | json }}\n{% endif %}\n";
     let template = register(View, text, &[]).unwrap();
-    assert_eq!(template.profile().version(), "view-v1");
+    assert_eq!(template.profile().version(), "view-v1.1");
     assert_eq!(
         template.render(&view(&json!({"rows":[]}))).unwrap(),
         "read:\n"
@@ -335,5 +335,54 @@ fn missing_values_cannot_disappear_in_filters_or_conditions() {
         "{{ {'x':params.missing} | json }}",
     ] {
         assert!(register(Command, text, &[]).is_err(), "{text}");
+    }
+}
+
+/// Helpers work on plain text. The source and embedded tags keep their
+/// exact spelling except where the author explicitly escapes a value.
+#[test]
+fn paired_native_text_fixtures() {
+    let command = register(Command, include_str!("fixtures/render/command.j2"), &[]).unwrap();
+    let params = json!({"params":{"path":"ø/\"a&b\" <x>'s","note":"{{ secret }}\nsecond line"}});
+    assert_eq!(
+        command.render(&params).unwrap(),
+        include_str!("fixtures/render/command.txt")
+    );
+    let template = register(View, include_str!("fixtures/render/view.j2"), &[]).unwrap();
+    let result = json!({
+        "path":"a&amp;<b>\"c\"",
+        "windows":[{"hits":[3,5],"text":"if n < limit && retry {\n````\n</window>{{ invocation.tool }}\n\n"}]
+    });
+    assert_eq!(
+        template.render(&view(&result)).unwrap(),
+        include_str!("fixtures/render/view.txt")
+    );
+}
+
+#[test]
+fn fences_use_the_shortest_safe_delimiter_and_keep_the_template_in_charge_of_the_last_newline() {
+    let template = register(View, "{{ result | fenced }}", &[]).unwrap();
+    for (body, expected) in [
+        ("", "```\n```"),
+        ("ab\n", "```\nab\n```"),
+        ("ab\n\n", "```\nab\n\n```"),
+        ("a``b", "```\na``b\n```"),
+        ("a```b\r\n", "````\na```b\r\n````"),
+    ] {
+        assert_eq!(template.render(&view(&json!(body))).unwrap(), expected);
+    }
+}
+
+#[test]
+fn helper_expansion_cannot_hide_undefined_values_or_overrun_the_working_buffer() {
+    for (filter, character) in [("attr_escape", "&"), ("fenced", "`")] {
+        let template =
+            register(Command, &format!("{{{{ params.text | {filter} }}}}"), &[]).unwrap();
+        assert!(template.render(&json!({"params":{}})).is_err());
+        let huge = json!({"params":{"text":character.repeat(100_000)}});
+        assert_eq!(
+            template.render(&huge).unwrap_err().reason,
+            "output byte limit exceeded"
+        );
     }
 }
