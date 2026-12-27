@@ -66,6 +66,9 @@ pub enum ReadRange {
     Full,
     /// A paged or rendered document view. It does not authorize a whole-file overwrite.
     DocumentView,
+    /// Selected literal matches and context. Even a complete scan only
+    /// shows a selection, which cannot authorize a whole-file overwrite.
+    MatchWindows,
     /// Some lines of the file. A read that happens to return every line
     /// should be recorded as [`ReadRange::Full`].
     Lines {

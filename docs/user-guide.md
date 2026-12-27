@@ -349,11 +349,12 @@ Use the ordinary `read` tool with a path such as `skill://guide/references/check
 
 ### Consult a static manual
 
-When a host offers a package manual under the alias `reader`, call
-`load_skill` with `{"manual":"reader","section":"selection"}` to read
-one section. Omit `section` to load the main text and all declared
-sections. Use `name` only for an installed skill. Looking up a manual
-does not start a task, grant a permission or make a tool callable.
+When a host offers the [matching reader](#read-matching-lines) manual
+under the alias `reader`, call `load_skill` with
+`{"manual":"reader","section":"windows"}` to read its worked example.
+Omit `section` to load the main text and all declared sections.
+Use `name` only for an installed skill. Consulting a manual leaves
+permissions, tasks and callable tools unchanged.
 
 Two aliases for the same manual share visible text. A whole load after
 a section adds only the missing fragments. Guidance inherited from an
@@ -488,6 +489,30 @@ cannot use the new definition. Loading a manual grants no access.
 Before reading the target, Verona checks the `call_tool` envelope, the arguments that name the target and hold its arguments, against the `call_tool` schema. A native mode requires an exact envelope and valid input. For legacy tools, Verona repairs the envelope the same way as the target’s arguments. For example, `arguments` sent as a string that holds a JSON object is parsed. Each envelope repair in `argument_repairs` carries `"envelope": "call_tool"` beside its `pointer` and `kind`, and its `pointer` points into the envelope, such as `/arguments`. Envelope repairs come first, ahead of any repairs to the target’s arguments, which have no `envelope` field. The model reads a note for each set of repairs ahead of the target’s output. An envelope that still fails, or that names a tool this epoch does not defer, reads `call_tool was not run: <reason>`, and the operation records `call_tool` as its name. Once the envelope passes, the operation records the target’s name and arguments, and the target’s arguments are checked against the definition the search loaded. Any later refusal names the target, such as `mcp__notes__archive was not run: the tool is deferred and has not been loaded`.
 
 Both routes use the target’s ordinary permission checks. A load belongs to the current region. It survives a restart on that path and expires when the region leaves context. If the live implementation’s recorded definition has changed, open a new session to use it. Sessions created before tool search keep their original tools.
+
+### Read matching lines
+
+The [bundled reader](../crates/verona-tools/README.md#enable-the-bundled-matching-reader)
+defers matching by default. If its definition is missing from the request,
+call `tool_search` with `{"query":"read.matches"}`. Wait for the definition
+on the next request. Use its exact name with arguments such as
+`{"path":"src/retry.rs","patterns":["retry","limit"],"before":1,"after":1}`.
+
+The reader searches for either case-sensitive literal within each line
+of one UTF-8 text file. Use 1 to 32 patterns of 1 to 1,024 characters
+each. Both context counts default to zero. The result gives inclusive
+line numbers, distinct hit lines and the original text. Overlapping
+windows merge. For hits on lines 3, 5 and 10 in a ten-line file, the
+example returns lines 2–6 and 9–10. The next ordinary `read` still
+returns numbered lines.
+
+The pilot examines at most 65,536 lines. The usual file cap applies.
+It stops before adding a line that would exceed the selection limits
+of 2,000 lines, 100 KiB or the reader's per-line character limit.
+A host may lower those limits. An incomplete scan or a source change
+leaves later matches unknown. A display can omit windows even after
+a complete scan. A matching selection alone never authorizes a
+whole-file replacement.
 
 ### Defer tool definitions in an embedding
 

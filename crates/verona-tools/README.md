@@ -99,6 +99,29 @@ Only the static binder generates dotted mode names. An ordinary
 stub cannot select a native mode. Use `RegisteredTool::native_mode` to
 inspect the binding independently of provider spelling or model variant.
 
+## Enable the bundled matching reader
+
+The [reader package](../verona-tools-fs/resources/read/package.yaml) is
+an opt-in example for hosts. Register the same `Arc<ReadTool>` first as
+the existing built-in and then as the implementation for the captured
+`@builtin//read:tool`. Select `FamilyDefault::KeepBuiltin`. The package
+pins the standard default input for compatibility. A host with a custom
+line limit supplies its own matching copy of `ReadTool::input_schema()`.
+The preserved reader keeps its original text, image and document handling.
+
+Bind the `plain` and `xml` views to the same `:records` schema. The
+[registry fixture](../verona-core/tests/engine_api/reader.rs) shows
+how to bind the package and compare both views of one value. The
+[matching inputs](../verona-tools-fs/resources/read/matches.json) are
+deferred. A literal manual section called `windows` explains the result.
+
+A selection retains the original line endings and reports the digest of
+the entire capture. `scan_complete` requires a whole scan and stable
+metadata. The reader compares size and modification time around the
+capture. A concurrent edit that preserves those fields can escape this
+check. Edits still compare the content digest. An omitted window in a
+view leaves the recorded evidence and coverage unchanged.
+
 ## Returning a native result
 
 Return a successful value with `ToolResult::new(vec![]).with_structured(value)`.

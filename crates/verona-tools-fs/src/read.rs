@@ -32,6 +32,8 @@
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
 //! [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
 
+mod matches;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,7 +42,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
+use verona_exec::env::{EnvError, Environment, FileKind, Metadata, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
@@ -369,6 +371,12 @@ impl Request {
     }
 }
 
+/// The common path policy for all read modes, before selecting any decoder.
+enum Open {
+    File(ResolvedPath, Metadata),
+    Response(ToolResult),
+}
+
 /// A file loaded and decoded, ready to be paged.
 struct Loaded {
     /// The resolved path, the tracker's key.
@@ -507,18 +515,16 @@ impl ReadTool {
         }
     }
 
-    /// Resolves, checks, reads and decodes the file, or explains why not.
-    async fn load(
+    async fn open(
         &self,
         ctx: &ToolContext,
         env: &dyn Environment,
         shown: &str,
-        image_only: bool,
-    ) -> Result<Load, ToolError> {
+    ) -> Result<Open, ToolError> {
         if shown.is_empty() {
             return Err(ToolError::invalid_arguments("`path` cannot be empty"));
         }
-        let refuse = |result| Ok(Load::Response(result));
+        let refuse = |result| Ok(Open::Response(result));
         let path = match env.resolve(Path::new(shown)) {
             Ok(path) => path,
             Err(error) => return refuse(env_error_result(env.roots(), shown, error)),
@@ -526,8 +532,6 @@ impl ReadTool {
         self.visibility
             .refuse(env, &path, false, shown, AgentAccess::Read)
             .await?;
-        // For the client, which did not see how the model wrote the path.
-        let display = env.roots().display(&path);
         let metadata = match env.metadata(&path).await {
             Ok(metadata) => metadata,
             Err(EnvError::NotFound { .. }) => {
@@ -551,6 +555,24 @@ impl ReadTool {
                 )));
             }
         }
+        Ok(Open::File(path, metadata))
+    }
+
+    /// Resolves, checks, reads and decodes the file, or explains why not.
+    async fn load(
+        &self,
+        ctx: &ToolContext,
+        env: &dyn Environment,
+        shown: &str,
+        image_only: bool,
+    ) -> Result<Load, ToolError> {
+        let refuse = |result| Ok(Load::Response(result));
+        let (path, metadata) = match self.open(ctx, env, shown).await? {
+            Open::File(path, metadata) => (path, metadata),
+            Open::Response(result) => return refuse(result),
+        };
+        // For the client, which did not see how the model wrote the path.
+        let display = env.roots().display(&path);
         let prefix = if !image_only
             && self.limits.file.check(ByteSize::new(metadata.len)).is_err()
             && metadata.len <= image::MAX_SOURCE_BYTES as u64
@@ -962,6 +984,8 @@ fn env_error_result(roots: &Roots, shown: &str, error: EnvError) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
+    mod matches;
+
     use verona_exec::local::LocalEnvironment;
     use verona_tools::context::{EnvironmentHandle, ReadPathFilter, test_operation_id};
 
