@@ -6,7 +6,7 @@ use verona_content::block::ToolResultBlock;
 use verona_content::item::Item;
 use verona_model::cut::protocol_group;
 use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
-use verona_model::id::{EntryId, EpochId, ProtocolGroupId};
+use verona_model::id::{EntryId, EpochId, ObjectRef, ProtocolGroupId};
 use verona_model::refs::SourceRef;
 use verona_provider::request::{Provenance, RequestItem};
 use verona_types::ToolCallId;
@@ -39,6 +39,7 @@ impl MaterializedItem {
 }
 
 struct Segment {
+    manual: Option<ObjectRef>,
     items: Vec<MaterializedItem>,
     cached: Option<Vec<MaterializedItem>>,
     trace: bool,
@@ -47,6 +48,7 @@ struct Segment {
 impl Segment {
     fn placed(items: Vec<MaterializedItem>) -> Self {
         Self {
+            manual: None,
             items,
             cached: None,
             trace: false,
@@ -73,7 +75,7 @@ pub(crate) fn materialize(
         }
         segments.push(segment);
     }
-    show_manuals_once(sequence, &mut segments);
+    show_manuals_once(sequence, &mut segments, epoch, materializer)?;
     if !segments.iter().any(|s| s.trace) {
         return Ok(segments.into_iter().map(|s| s.items).collect());
     }
@@ -104,11 +106,17 @@ pub(crate) fn materialize(
 }
 
 /// A command opening records even the guidance it inherits, for rebuilds
-/// (#1320). Keep the inherited placement when the body actually materialized.
-/// An explicit retry after an omission uses the fresh placement instead
-/// (#1586). A retained trace is neither an activation nor a removal.
-fn show_manuals_once(sequence: &[&ContextEntry], segments: &mut [Segment]) {
-    let mut shown = HashMap::new();
+/// (#1320). Only reuse a placement the adapter delivered in full. Keep
+/// explicit activations separate from consultations when checking receipts
+/// even though they show the same instructions (#1586).
+fn show_manuals_once(
+    sequence: &[&ContextEntry],
+    segments: &mut [Segment],
+    epoch: EpochId,
+    materializer: &dyn Materialize,
+) -> Result<(), (EntryId, MaterializeError)> {
+    let mut shown = HashMap::<ObjectRef, (ObjectRef, usize)>::new();
+    let mut delivered = None;
     let mut opening = None;
     for (index, entry) in sequence.iter().enumerate() {
         if entry.body.is_scope_marker() {
@@ -121,22 +129,38 @@ fn show_manuals_once(sequence: &[&ContextEntry], segments: &mut [Segment]) {
         else {
             continue;
         };
+        let key = segments[index].manual.unwrap_or(capability_ref);
         if action == CapabilityAction::Remove {
-            shown.remove(&capability_ref);
+            if shown.get(&key).is_some_and(|(r, _)| *r == capability_ref) {
+                shown.remove(&key);
+            }
             continue;
         }
-        let [item] = segments[index].items.as_slice() else {
+        let Some(manual) = segments[index].manual else {
             continue;
         };
-        if item.request.tool_load.is_some() {
-            continue;
-        }
-        if opening == Some(entry.base.defined_by) && shown.contains_key(&capability_ref) {
-            segments[index].items.clear();
-        } else if let Some(earlier) = shown.insert(capability_ref, index) {
+        if let Some(&(reference, earlier)) = shown.get(&manual) {
+            if opening == Some(entry.base.defined_by) && reference == capability_ref {
+                if delivered.is_none() {
+                    delivered = Some(
+                        materializer
+                            .delivered_manuals(epoch)
+                            .map_err(|e| (entry.id(), e))?,
+                    );
+                }
+                if delivered
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(&sequence[earlier].id()))
+                {
+                    segments[index].items.clear();
+                    continue;
+                }
+            }
             segments[earlier].items.clear();
         }
+        shown.insert(manual, (capability_ref, index));
     }
+    Ok(())
 }
 
 fn call_ids(items: &[MaterializedItem]) -> Vec<ToolCallId> {
@@ -168,17 +192,20 @@ fn segment(
             action,
             capability_ref,
         } => materializer
-            .capability_item(entry, *action, capability_ref)?
+            .capability_placement(entry, *action, capability_ref)?
             .map_or_else(
                 || Segment::placed(Vec::new()),
-                |request| {
-                    Segment::placed(vec![MaterializedItem {
+                |(request, identity)| {
+                    let manual = request.tool_load.is_none().then_some(identity);
+                    let mut placed = Segment::placed(vec![MaterializedItem {
                         request,
                         sources: vec![SourceRef::Object {
                             object: *capability_ref,
                         }],
                         group: protocol_group(entry),
-                    }])
+                    }]);
+                    placed.manual = manual;
+                    placed
                 },
             ),
         EntryBody::ScopeResult {
@@ -205,6 +232,7 @@ fn segment(
                     single(Item::user(vec![result.into()]))
                 }
                 ResultLowering::Trace { native, cached } => Segment {
+                    manual: None,
                     items: native,
                     cached,
                     trace: true,

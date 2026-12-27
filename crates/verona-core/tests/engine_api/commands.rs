@@ -323,6 +323,67 @@ fn finish(call: &str, structured: &Value) -> Turn {
 }
 
 #[tokio::test]
+async fn a_nested_command_restores_omitted_guidance_and_keeps_complete_placements() {
+    use verona_content::item::{Item, Role};
+    use verona_core::capabilities::manual_item;
+    use verona_model::entry::CapabilityAction;
+    use verona_provider::request::RequestSourceRef;
+
+    for truncate in [false, true] {
+        let fixture = Fixture::new();
+        let manual = |name: &str| Manual {
+            name: name.into(),
+            description: "Short summary".into(),
+            body: format!("Frozen {name} guidance."),
+        };
+        let manuals = [manual("missing"), manual("visible")];
+        let [missing, visible] = manuals
+            .each_ref()
+            .map(|m| manual_item(m, CapabilityAction::Add));
+        let provider = ScriptedProvider::new(
+            Script::new()
+                .turn(Turn::new().text("Keep this attempt open."))
+                .turn(Turn::new().text("Checked.")),
+        );
+        let sources = [(
+            "check",
+            "---\ndescription: Check\ncapabilities: [missing, visible]\nresult_contract: {type: boolean}\n---\nCheck this.",
+        )];
+        let mut adapter = omitting::Omitting::new(provider.clone(), missing.clone());
+        adapter.truncate = truncate;
+        let engine = fixture
+            .builder_with_resources(adapter, fixture.fixture_tools(), true, &manuals, None, None)
+            .with_commands(registry(&sources))
+            .build();
+        let handle = engine.open(start()).await.unwrap();
+        for id in ["outer", "inner"] {
+            handle
+                .submit(invoke(&handle, id, "check", &[]))
+                .await
+                .unwrap();
+            handle.wait_idle().await.unwrap();
+        }
+        provider.assert_finished();
+        let requests = provider.canonical_requests();
+        let placements = |index: usize, target: &Item| {
+            requests[index]
+                .items
+                .iter()
+                .filter(|i| &i.item == target)
+                .map(|i| i.source.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(placements(0, &missing), Vec::<RequestSourceRef>::new());
+        assert_eq!(placements(1, &missing).len(), 1);
+        assert_eq!(placements(0, &visible).len(), 1);
+        assert_eq!(placements(1, &visible), placements(0, &visible));
+        let prefix = Item::text(Role::User, "Capability");
+        assert_eq!(placements(0, &prefix).len(), usize::from(truncate));
+        assert_eq!(placements(1, &prefix), Vec::<RequestSourceRef>::new());
+    }
+}
+
+#[tokio::test]
 async fn a_new_command_id_runs_again_and_a_nested_command_returns_to_its_parent() {
     let fixture = Fixture::new();
     let outer = ScriptedProvider::new(
