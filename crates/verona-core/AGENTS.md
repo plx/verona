@@ -33,9 +33,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Bind views and commands with `CheckedTemplate`.
 - Identify tools by registration or metadata, never just names.
   Use `RegisteredTool::builtin_files` for file access.
-- Pass every `ToolResult` through `redact::result` before the journal or
-  the spill store sees it.
-- Decide whether a run completed in one place: `StopReason::ends_turn`.
+- Apply `redact::result` before journaling or spilling any `ToolResult`.
+- Bind evidence to its operation.
+- Use only `StopReason::ends_turn` for completion.
 - Log edit, capture, compare, hook, login and symbol-query failure kinds,
   without paths or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.

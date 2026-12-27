@@ -34,6 +34,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and only `migrate` reads the version under the write lock.
 - Keep the `Payload` matches in `ModelIndexer::facts` and `index_event`
   exhaustive. Explain why an event adds no catalog fact or search record.
+- Bundle only host-issued evidence links.
 - Hold a `rusqlite` or `rusqlite_migration` error in a `ForeignError`
   (`crates/verona-types/src/error.rs`). Their messages can repeat a cause.
 - Take times and ids from a `Clock` and `IdGen` the caller chose. The
@@ -49,8 +50,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   from `verona-types`.
 - Objects are addressed by `verona_types::Blake3Digest`. Read an
   `ObjectRef` with `as_digest`, and name a stored object with
-  `ObjectMeta::object_ref`. A bundle follows a `SpillHandle` only in its
-  `spill:` form. `MediaType` from `verona-types`. `SessionRecord.status` is
+  `ObjectMeta::object_ref`. Bundle only the `spill:` form of a
+  `SpillHandle`. `MediaType` from `verona-types`. `SessionRecord.status` is
   `verona-model`'s `SessionStatus`, and `ArchiveHit.kind` an
   `ArchiveRecordKind`.
 

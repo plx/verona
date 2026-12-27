@@ -9,6 +9,9 @@ to `verona-context`.
   returns a `TruncationRecord`. `SpillHandle`'s text form, `spill:` and 64
   hex digits, appears in model-visible markers and is parsed back from
   model input, so it stays byte-identical.
+- A native evidence object is complete, checked and separate from text
+  spills. A short read, contract mismatch or missing object must fail
+  before rendering any part of the value.
 - `ReadWindow` and `SpillPage` keep their JSON. Their lines are
   `LineNumber`s, an empty page's `first_line` and `last_line` are `None` and
   serialize as 0, and a window's `start` of 0 still reads as line 1.

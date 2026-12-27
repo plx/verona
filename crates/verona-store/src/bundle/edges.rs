@@ -354,10 +354,16 @@ impl Edges {
                 return Ok(());
             }
             Kind::ToolResult => {
-                if value["content"].is_array()
-                    && value.get("decision").is_some()
-                    && let Some(handle) = value.pointer("/truncation/handle")
-                {
+                if !value["content"].is_array() || value.get("decision").is_none() {
+                    return Ok(());
+                }
+                // Only a host-owned object receipt creates an evidence edge.
+                // Inline values, text and MCP data can contain arbitrary keys.
+                let evidence = &value["native"]["evidence"];
+                if evidence["retention"] == "object" {
+                    self.plain([serde_json::from_value(evidence["object_ref"].clone())?]);
+                }
+                if let Some(handle) = value.pointer("/truncation/handle") {
                     // Only the form `SpillHandle` writes names an object
                     // here, not the bare digest its lenient parser also reads.
                     let hex = handle

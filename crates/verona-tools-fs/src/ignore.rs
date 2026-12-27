@@ -722,6 +722,7 @@ mod irregular_files {
                 .build()
                 .expect("runtime");
             send.send(runtime.block_on(tool.call(&ctx, args)))
+                .expect("the test receiver is waiting for the call");
         });
         ended
             .recv_timeout(Duration::from_secs(10))

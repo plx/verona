@@ -27,6 +27,9 @@ to `verona-tools`.
   name before it replaces anything, a failed refresh keeps the last good
   catalogue and stays pending, and `detach_source` keeps the host's own
   registrations.
+- A native success must match its bound output contract before observers
+  see it. An implementation cannot supply a stored receipt. Old results,
+  including MCP values, retain their JSON bytes.
 - These types are stored. Each operation's result object flattens a
   `ToolResult` (`RecordedResult`, `crates/verona-core/src/scheduler.rs`), and
   the transcript reads it back (`crates/verona-core/src/api/transcript.rs`).

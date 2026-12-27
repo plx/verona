@@ -15,6 +15,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   pressure tier at a percentage of that budget. This crate counts no
   tokens: `verona-core` counts the built request with its own
   `RequestCosts` (`crates/verona-core/src/prepare.rs`).
+- **Checked evidence** is the original validated JSON of a native success.
+  `EvidenceLimits` in `crates/verona-context/src/spill/evidence.rs` bounds
+  the encoded size inline and in the object store separately from the
+  presentation budget. Only a complete value can be read back.
 - **Spill**: `Spiller` (`crates/verona-context/src/spill.rs`) stores a
   tool's text output whole in the object store when it exceeds
   `SpillLimits`: `max_bytes` or `max_tokens` (baseline tokens), 32 KiB and
