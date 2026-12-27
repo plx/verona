@@ -287,6 +287,10 @@ async fn the_recorded_preview_and_literal_load_survive_correction_fold_and_repla
     let reopened = fixture.builder(Script::new()).build();
     let handle = reopened.open(start()).await.unwrap();
     assert_eq!(replayed(&handle).await, state);
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("effects")).unwrap(),
+        "approved once\n"
+    );
 }
 
 #[tokio::test]
