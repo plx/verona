@@ -23,6 +23,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Render harness text from a template in the strict environment, so an
   undefined variable is an error. Keep `TemplateRef`'s `blake3:<hex>` text
   byte-identical: the journal records it.
+- Use `ProfileTemplate::register` in
+  `crates/verona-prompt/src/registry/profile.rs` for native commands and
+  views. The host chooses `RenderProfile`, binds the revision and checks
+  the context schema. Keep manuals literal. Meter new filters before
+  allocation and omit source text, context values and output from errors.
 - Keep `SystemBlockKind` order, most stable first, so the cached prefix
   survives.
 - Render all three `GitFacts` cases in `crates/verona-prompt/src/system.rs`.
