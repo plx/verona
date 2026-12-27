@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     browse::{Anchor, Item},
-    data::{Bundle, Card, Checkout, Record, Setting, Snapshot},
+    data::{Bundle, Card, Checkout, Record, Recorded, Setting, Snapshot},
     theme::Palette,
 };
 
@@ -200,6 +200,43 @@ pub fn setting(key: &Setting, c: &Checkout, p: Palette) -> Document {
         d.field("Section", &s.id, p.strong());
         d.field("Owner", &s.owner, Style::new());
         d.field("Scope", &s.scope, Style::new());
+    }
+    d
+}
+
+/// Keep layer order, including replacements and reordering in other bundles.
+pub fn changes(before: &Recorded, after: &Recorded, p: Palette) -> Document {
+    let mut d = Document::default();
+    for (field, old, new) in [
+        ("Role", &before.role, &after.role),
+        ("Mode", &before.mode, &after.mode),
+        ("Override", &before.model_override, &after.model_override),
+    ] {
+        if old != new {
+            let old = old.as_deref().unwrap_or("not recorded yet");
+            let new = new.as_deref().unwrap_or("not recorded yet");
+            d.field(field, &format!("{old} → {new}"), p.strong());
+        }
+    }
+    if before.layers != after.layers {
+        let refs = |layers: &[usize]| {
+            layers
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let layers = if let Some(added) = after.layers.strip_prefix(before.layers.as_slice()) {
+            format!("Added {}", refs(added))
+        } else if let Some(removed) = before.layers.strip_prefix(after.layers.as_slice()) {
+            format!("Removed {}", refs(removed))
+        } else {
+            format!("{} → {}", refs(&before.layers), refs(&after.layers))
+        };
+        d.field("Layers", &layers, p.accent());
+    }
+    if d.lines.is_empty() {
+        d.text("No recorded settings changed.", p.muted());
     }
     d
 }

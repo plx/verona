@@ -8,9 +8,14 @@ use ratatui::{
     widgets::{Block, BorderType, Clear},
 };
 
-use super::{SCROLL, SELECT, document::Document, heading, inset, paint, row, rows::clip};
+use super::{
+    SCROLL, SELECT,
+    document::{self, Document},
+    heading, inset, paint, row,
+    rows::clip,
+};
 use crate::{
-    app::{App, Dialog, Modal, ScrollMap},
+    app::{App, Comparison, Dialog, Modal, ScrollMap},
     browse::Focus,
     semantic::{Action, Node, Role, Target, Tree},
     theme::Palette,
@@ -25,6 +30,7 @@ pub fn render(f: &mut Frame, app: &mut App, tree: &mut Tree) {
     let view = f.area();
     let width = (view.width - 4).min(78);
     let height = (view.height - 2).min(match kind {
+        Dialog::Recorded if m.comparing() => 9,
         Dialog::Recorded | Dialog::Diagnostics => 19,
         Dialog::Sections | Dialog::Help => 27,
     });
@@ -62,18 +68,36 @@ pub fn render(f: &mut Frame, app: &mut App, tree: &mut Tree) {
         parent,
         Node::new("dismiss", Role::Button, "Close", close).bind(Target::Close, &[Action::Dismiss]),
     );
-    let count = app.choices(kind);
+    let count = app.choices(m);
+    let mut hints = Rect::new(bottom.x, bottom.y, bottom.width - close.width, 1);
+    if kind == Dialog::Recorded {
+        let button = Rect::new(hints.x, hints.y, 11, 1);
+        let (label, style) = if m.comparing() {
+            (" v Values  ", p.inverse())
+        } else {
+            (" v Changes ", p.accent())
+        };
+        f.render_widget(Line::styled(label, style), button);
+        let mut node = Node::new(
+            "compare",
+            Role::Button,
+            "Compare with preceding event",
+            button,
+        )
+        .bind(Target::Compare, &[Action::Activate]);
+        node.pressed = Some(m.comparing());
+        tree.add(parent, node);
+        hints.x += button.width + 1;
+        hints.width -= button.width + 1;
+    }
     let hint = match kind {
         Dialog::Help => "↑↓ Scroll    PgUp / PgDn",
         Dialog::Sections => "↑↓ Select    Enter Jump",
         Dialog::Diagnostics if count > 0 => "↑↓ Select    Enter Key    Tab Focus",
-        Dialog::Recorded if count > 0 => "↑↓ Layer    o Journal    Tab Focus",
+        Dialog::Recorded if count > 0 => "↑↓ Layer  o Journal  Tab Focus",
         Dialog::Recorded | Dialog::Diagnostics => "↑↓ Scroll",
     };
-    f.render_widget(
-        Line::styled(hint, p.muted()),
-        Rect::new(bottom.x, bottom.y, bottom.width - 10, 1),
-    );
+    f.render_widget(Line::styled(hint, p.muted()), hints);
     let body = Rect::new(inner.x, inner.y, inner.width, inner.height - 2);
     let list_h = match kind {
         Dialog::Sections => body.height,
@@ -220,6 +244,7 @@ fn narrative(
     let p = app.palette();
     let mut d = Document::default();
     let c = &app.data.checkout;
+    let comparison;
     let name = match m.kind {
         Dialog::Help => {
             help(&mut d, p);
@@ -239,6 +264,24 @@ fn narrative(
                 d.text("No diagnostics supplied.", p.muted());
             }
             "Reason"
+        }
+        Dialog::Recorded if m.comparing() => {
+            comparison = if app.n > 1 {
+                format!("Changes   #{} → #{}", app.n - 1, app.n)
+            } else {
+                format!("Changes   #{}", app.n)
+            };
+            match app.comparison() {
+                Comparison::Reading => d.text("Reading history…", p.muted()),
+                Comparison::NoPrevious => d.text("No previous event.", p.muted()),
+                Comparison::Unavailable(n) => {
+                    d.text(&format!("History unavailable at #{n}."), p.warning());
+                }
+                Comparison::Ready(before, after) => {
+                    d = document::changes(before, after, p);
+                }
+            }
+            &comparison
         }
         Dialog::Recorded => {
             match app.state() {
@@ -312,6 +355,10 @@ fn help(d: &mut Document, p: Palette) {
         ("g", "Enter an event number, then press Enter"),
         ("[ ]  h", "Previous event, next event, head"),
         ("i", "Recorded settings. Choose a layer and press o."),
+        (
+            "v",
+            "In Recorded settings, compare with the previous event.",
+        ),
         ("Enter", "Inspect a card or apply a journal event"),
         ("Space", "Inspect a journal row without applying it"),
         ("← →  o", "Choose an origin and follow it from detail"),

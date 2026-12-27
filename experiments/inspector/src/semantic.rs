@@ -23,6 +23,7 @@ pub enum Target {
     DialogList,
     Choice(usize),
     DialogText,
+    Compare,
     Close,
 }
 
@@ -75,6 +76,8 @@ pub struct Node {
     pub enabled: bool,
     pub focused: bool,
     pub selected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressed: Option<bool>,
     pub expanded: Option<bool>,
     pub bounds: Cells,
     pub visible_bounds: Cells,
@@ -98,6 +101,7 @@ impl Node {
             enabled: true,
             focused: false,
             selected: None,
+            pressed: None,
             expanded: None,
             bounds: area.into(),
             visible_bounds: area.into(),

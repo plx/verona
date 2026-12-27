@@ -150,7 +150,7 @@ impl App {
         };
         use KeyCode::*;
         let kind = modal.kind;
-        let count = self.choices(kind);
+        let count = self.choices(modal);
         if let Some(m) = motion(key) {
             self.move_modal(modal.focus, m);
             return;
@@ -163,6 +163,7 @@ impl App {
                 }
             }
             Enter => self.choose(host),
+            Char('v') => self.toggle_comparison(),
             Char('o') if kind == Dialog::Recorded => self.choose(host),
             _ => {}
         }
@@ -184,10 +185,10 @@ impl App {
     }
 
     fn move_modal(&mut self, focus: Focus, motion: Motion) {
-        let Some(kind) = self.modal.as_ref().map(|m| m.kind) else {
+        let Some(modal) = &self.modal else {
             return;
         };
-        let count = self.choices(kind);
+        let count = self.choices(modal);
         if let Some(m) = &mut self.modal {
             match focus {
                 Focus::List => {
@@ -248,7 +249,7 @@ impl App {
                 Target::Detail => self.move_region(Focus::Detail, motion),
                 Target::Choice(_) | Target::DialogList => self.move_modal(Focus::List, motion),
                 Target::DialogText => self.move_modal(Focus::Detail, motion),
-                Target::Tab(_) | Target::Close => return false,
+                Target::Tab(_) | Target::Compare | Target::Close => return false,
             }
             return true;
         }
@@ -295,6 +296,7 @@ impl App {
                     };
                 }
             }
+            Target::Compare => self.toggle_comparison(),
             Target::Close => self.modal = None,
         }
         true

@@ -64,6 +64,49 @@ fn renamed_sparse_history_and_reordered_keys() {
 }
 
 #[test]
+fn comparison_scroll_is_independent_of_the_recorded_values_anchor() {
+    let mut b = example();
+    b["session"]["states"][11]["recorded"]["model_override"] =
+        json!(format!("{}override-end", "long identifier ".repeat(30)));
+    let mut r = Rig::mount(prepared(&b).unwrap(), 60, 18);
+    r.type_text("2");
+    r.go(12);
+    r.type_text("i");
+    r.key(KeyCode::Tab);
+    r.key(KeyCode::End);
+    r.sees(&["override-end"]);
+    let scrolled = r.screen();
+    r.type_text("v");
+    r.sees(&["default → accept-edits", "Override"]);
+    r.lacks(&["override-end"]);
+    r.key(KeyCode::End);
+    r.sees(&["override-end", "Added #12"]);
+    r.type_text("v");
+    assert_eq!(r.screen(), scrolled);
+}
+
+#[test]
+fn comparison_resolves_adjacent_events_even_across_sparse_or_unreadable_states() {
+    let mut b = example();
+    let states = b["session"]["states"].as_array_mut().unwrap();
+    states[13]["error"] = json!("missing record");
+    states.retain(|s| s["from"] != 13);
+    let mut r = Rig::mount(prepared(&b).unwrap(), 60, 18);
+    r.type_text("2");
+    r.go(13);
+    r.type_text("iv");
+    r.sees(&["#12 → #13", "No recorded settings changed."]);
+    r.key(KeyCode::Esc);
+    r.go(15);
+    r.type_text("iv");
+    r.sees(&["#14 → #15", "History unavailable at #14."]);
+    assert_eq!(
+        r.node("text/Recorded").description,
+        "History unavailable at #14."
+    );
+}
+
+#[test]
 fn missing_false_zero_unknown_and_disallowed_are_distinct() {
     let mut b = example();
     b["checkout"]["settings"][0]["merged"] = Value::Null;

@@ -7,7 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     browse::{Anchor, Cursor, Focus, Item, Motion, Page, View},
-    data::{Bundle, Session, Snapshot, escape},
+    data::{Bundle, Recorded, Session, Snapshot, escape},
     semantic::Tree,
     theme::{Palette, Themes},
 };
@@ -76,6 +76,13 @@ pub enum Dialog {
     Recorded,
 }
 
+pub enum Comparison<'a> {
+    Reading,
+    NoPrevious,
+    Unavailable(usize),
+    Ready(&'a Recorded, &'a Recorded),
+}
+
 impl Dialog {
     pub fn title(self) -> &'static str {
         match self {
@@ -93,6 +100,14 @@ pub struct Modal {
     pub cursor: Cursor,
     pub focus: Focus,
     pub anchor: Anchor,
+    // While comparing, keep the layer selection and bookmark the values pane.
+    values: Option<(Focus, Anchor)>,
+}
+
+impl Modal {
+    pub fn comparing(&self) -> bool {
+        self.values.is_some()
+    }
 }
 
 struct Return {
@@ -225,6 +240,24 @@ impl App {
         Some(self.data.session.as_ref()?.snapshot(self.resolved?))
     }
 
+    /// Compare only a settled prefix. Sparse snapshots can span both events.
+    pub fn comparison(&self) -> Comparison<'_> {
+        let (Some(session), Some(current)) = (&self.data.session, self.state()) else {
+            return Comparison::Reading;
+        };
+        let Some(after) = &current.recorded else {
+            return Comparison::Unavailable(self.n);
+        };
+        if self.n <= 1 {
+            return Comparison::NoPrevious;
+        }
+        let previous = session.snapshot(session.resolve(self.n - 1));
+        match &previous.recorded {
+            Some(before) => Comparison::Ready(before, after),
+            None => Comparison::Unavailable(self.n - 1),
+        }
+    }
+
     fn open(&mut self, view: View, host: &mut impl Host) {
         self.nav.view = view;
         if view == View::Journal && self.sync_journal && self.n != 0 {
@@ -304,8 +337,14 @@ impl App {
         self.request = None;
         // Opening while loading had no layers to focus. Use the same default
         // as opening after delivery, only if the dialog is still open.
-        if self.modal.as_ref().is_some_and(|m| m.kind == Dialog::Recorded) {
+        if let Some(m) = &self.modal
+            && m.kind == Dialog::Recorded
+        {
+            let comparing = m.comparing();
             self.show(Dialog::Recorded);
+            if comparing {
+                self.toggle_comparison();
+            }
         }
     }
 
@@ -376,11 +415,12 @@ impl App {
         }
     }
 
-    pub fn choices(&self, kind: Dialog) -> usize {
-        match kind {
+    pub fn choices(&self, modal: &Modal) -> usize {
+        match modal.kind {
             Dialog::Help => 0,
             Dialog::Diagnostics => self.data.checkout.diagnostics.len(),
             Dialog::Sections => self.data.checkout.sections.len(),
+            Dialog::Recorded if modal.comparing() => 0,
             Dialog::Recorded => self
                 .state()
                 .and_then(|s| s.recorded.as_ref())
@@ -388,22 +428,36 @@ impl App {
         }
     }
 
-    fn show(&mut self, kind: Dialog) {
-        let count = self.choices(kind);
-        let mut cursor = Cursor::default();
-        if kind == Dialog::Recorded {
-            cursor.index = count.saturating_sub(1);
+    fn toggle_comparison(&mut self) {
+        let Some(m) = self.modal.as_mut().filter(|m| m.kind == Dialog::Recorded) else {
+            return;
+        };
+        if let Some((focus, anchor)) = m.values.take() {
+            m.focus = focus;
+            m.anchor = anchor;
+        } else {
+            m.values = Some((m.focus, m.anchor));
+            m.focus = Focus::Detail;
+            m.anchor = Anchor::default();
         }
-        self.modal = Some(Modal {
+    }
+
+    fn show(&mut self, kind: Dialog) {
+        let mut modal = Modal {
             kind,
-            cursor,
+            values: None,
+            cursor: Cursor::default(),
             anchor: Anchor::default(),
-            focus: if count > 0 {
-                Focus::List
-            } else {
-                Focus::Detail
-            },
-        });
+            focus: Focus::Detail,
+        };
+        let count = self.choices(&modal);
+        if count > 0 {
+            modal.focus = Focus::List;
+            if kind == Dialog::Recorded {
+                modal.cursor.index = count - 1;
+            }
+        }
+        self.modal = Some(modal);
     }
 
     fn visit(&mut self, view: View, host: &mut impl Host) {
@@ -499,7 +553,7 @@ impl App {
             return;
         };
         let i = m.cursor.index;
-        if i >= self.choices(m.kind) {
+        if i >= self.choices(m) {
             return;
         }
         match m.kind {

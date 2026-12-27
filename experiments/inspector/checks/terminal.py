@@ -189,8 +189,14 @@ def tour(config):
         call("key", "press", "Enter")
         screen(call, "12/24", "North gate")
         call("type", "i")
-        screen(call, "Recorded settings", "accept-edits", "12/24")
+        values = screen(call, "Recorded settings", "accept-edits", "12/24", "v Changes")
+        call("type", "v")
+        screen(call, "12/24", "#11 → #12", "default → accept-edits", "Added #12", "v Values")
+        call("type", "v")
+        assert screen(call, "v Changes", "12/24") == values
         call("key", "press", "Escape")
+        screen(call, "12/24", "North gate", absent=("Recorded settings",))
+        report["recorded_comparison"] = "PASS"
         report["journal_pointer_modal_apply"] = "PASS"
         report["restored"] = exit_check(call)
     return report

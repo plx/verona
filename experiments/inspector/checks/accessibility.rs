@@ -132,6 +132,52 @@ fn six_semantic_states_from_gallery_actions() {
 }
 
 #[test]
+fn compare_button_matches_the_painted_frame_and_rejects_stale_activation() {
+    let mut r = Rig::new("gate");
+    r.type_text("2");
+    r.go(12);
+    r.type_text("i");
+    save(&r, "values", View::Resolved, 12, "card/request", "layer/12");
+    let button = r.node("compare");
+    assert_eq!(button.role, Role::Button);
+    assert_eq!(button.name, "Compare with preceding event");
+    assert_eq!(button.actions, [Action::Activate]);
+    assert_eq!(button.pressed, Some(false));
+    r.sees(&["v Changes", "Mode        accept-edits"]);
+    let generation = r.tree().generation;
+    let activate = || ActionRequest {
+        generation,
+        id: "compare".into(),
+        action: Action::Activate,
+    };
+    assert!(r.app.action(activate(), &mut r.host));
+    r.draw();
+    save(
+        &r,
+        "changes",
+        View::Resolved,
+        12,
+        "card/request",
+        "text/Recorded",
+    );
+    assert!(!r.app.action(activate(), &mut r.host));
+    assert_eq!(r.node("compare").pressed, Some(true));
+    assert!(!r.tree().nodes.iter().any(|n| n.id.starts_with("layer/")));
+    assert_eq!(
+        r.node("text/Recorded").description,
+        "Mode  default → accept-edits\nLayers  Added #12"
+    );
+    r.sees(&["v Values", "default → accept-edits", "Added #12"]);
+    let compared = r.screen();
+    let hit = r.node("compare").visible_bounds;
+    r.click(hit.x + 1, hit.y);
+    assert_eq!(r.node("compare").pressed, Some(false));
+    assert_eq!(r.focus(), "layer/12");
+    r.type_text("v");
+    assert_eq!(r.screen(), compared);
+}
+
+#[test]
 fn focus_activate_and_stale_target() {
     let mut r = Rig::new("gate");
     r.type_text("3");

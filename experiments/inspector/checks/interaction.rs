@@ -474,6 +474,128 @@ fn h6_gap_unknown_schema_and_empty_checkout() {
 }
 
 #[test]
+fn compare_recorded_from_scrolled_detail_and_filtered_journal() {
+    let mut r = Rig::mount(fixture("gate"), 60, 18);
+    r.type_text("2");
+    r.go(12);
+    r.filter("North gate");
+    r.key(Enter);
+    r.key(End);
+    let anchor = r.app.page().anchor;
+    assert!(anchor.line > 0);
+    let detail = r.screen();
+    let effects = r.host.effects.clone();
+    r.type_text("i");
+    r.sees(&["v Changes", "Tab Focus", "Esc Close"]);
+    r.key(Up);
+    assert_eq!(r.focus(), "layer/3");
+    let values = r.screen();
+    r.type_text("v");
+    r.sees(&[
+        "12/24",
+        "#11 → #12",
+        "default → accept-edits",
+        "Added #12",
+        "v Values",
+    ]);
+    assert_eq!(r.focus(), "text/Recorded");
+    r.type_text("o]h");
+    r.key(Enter);
+    r.key(Tab);
+    r.type_text("v");
+    assert_eq!(r.focus(), "layer/3");
+    assert_eq!(r.screen(), values);
+    r.key(Esc);
+    assert_eq!(r.focus(), "detail/card/read");
+    assert_eq!(r.app.page().query, "North gate");
+    assert_eq!(r.app.page().anchor, anchor);
+    assert_eq!(r.screen(), detail);
+    assert_eq!(r.host.effects, effects);
+
+    r.type_text("3");
+    r.filter("config.applied");
+    r.key(End);
+    let journal = r.screen();
+    r.type_text("iv");
+    r.sees(&["#11 → #12", "Added #12"]);
+    r.key(Esc);
+    assert_eq!(r.focus(), "event/14");
+    assert_eq!(r.app.n, 12);
+    assert_eq!(r.screen(), journal);
+}
+
+#[test]
+fn compare_recorded_boundaries_exclude_unrelated_transition() {
+    let mut r = Rig::new("gate");
+    r.type_text("2");
+    for (n, title, changes) in [
+        (14, "#13 → #14", "Layers  Added #14"),
+        (15, "#14 → #15", "No recorded settings changed."),
+        (1, "Changes   #1", "No previous event."),
+        (
+            2,
+            "#1 → #2",
+            "Role  not recorded yet → main\nMode  not recorded yet → default\nLayers  Added #2",
+        ),
+    ] {
+        r.go(n);
+        r.type_text("iv");
+        r.sees(&[title]);
+        assert_eq!(r.node("text/Recorded").description, changes);
+        assert_eq!(r.app.n, n);
+        r.key(Esc);
+    }
+    assert!(
+        !r.host
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::Read(req) if req.n == 0))
+    );
+}
+
+#[test]
+fn compare_damaged_archive_recovers_without_stale_changes() {
+    let mut r = Rig::new("gap");
+    r.type_text("2");
+    for n in [26, 25, 24, 26] {
+        r.go(n);
+        r.type_text("iv");
+        let message = if n == 24 {
+            "No recorded settings changed.".into()
+        } else {
+            format!("History unavailable at #{n}.")
+        };
+        r.sees(&[&format!("{n}/26"), &message]);
+        assert_eq!(r.node("text/Recorded").description, message);
+        r.key(Esc);
+    }
+}
+
+#[test]
+fn compare_while_pending_ignores_late_and_same_position_replies() {
+    let mut r = Rig::new("gate");
+    r.host.hold = true;
+    r.type_text("2");
+    r.go(12);
+    r.go(14);
+    r.go(12);
+    r.type_text("iv");
+    r.app.deliver(r.host.pending.remove(0));
+    r.draw();
+    r.sees(&["Reading history"]);
+    r.lacks(&["accept-edits", "Added", "plan"]);
+    r.app.deliver(r.host.pending.pop().unwrap());
+    r.draw();
+    r.sees(&["#11 → #12", "default → accept-edits", "Added #12"]);
+    let current = r.screen();
+    r.app.deliver(r.host.pending.pop().unwrap());
+    r.draw();
+    assert_eq!(r.screen(), current);
+    r.type_text("v");
+    assert_eq!(r.focus(), "layer/12");
+}
+
+#[test]
 fn pending_recorded_dialog_follows_the_latest_layer_on_delivery() {
     let mut r = Rig::new("gate");
     r.host.hold = true;

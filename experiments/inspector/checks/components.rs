@@ -39,6 +39,32 @@ fn render(doc: &Document, width: u16, height: u16, anchor: Anchor) -> (Buffer, S
 }
 
 #[test]
+fn recorded_changes_compose_absence_override_and_ordered_layers() {
+    let before = serde_json::from_str(
+        r#"{"role":null,"mode":"default","model_override":"local","layers":[2,3]}"#,
+    )
+    .unwrap();
+    let after = serde_json::from_str(
+        r#"{"role":"main","mode":"default","model_override":null,"layers":[3,2]}"#,
+    )
+    .unwrap();
+    let doc = document::changes(&before, &after, themes().dark);
+    let (buf, _) = render(&doc, 48, 3, Anchor::default());
+    assert_eq!(
+        lines(&buf),
+        [
+            "Role        not recorded yet → main",
+            "Override    local → not recorded yet",
+            "Layers      #2, #3 → #3, #2",
+        ]
+    );
+    assert_eq!(buf[(12, 2)].fg, themes().dark.accent);
+    let empty = serde_json::from_str(r#"{"layers":[]}"#).unwrap();
+    let removed = document::changes(&after, &empty, themes().dark);
+    assert!(removed.describe().contains("Removed #3, #2"));
+}
+
+#[test]
 fn setting_provenance_at_wrap_threshold_and_scroll() {
     let data = fixture("gate");
     let p = themes().dark;
