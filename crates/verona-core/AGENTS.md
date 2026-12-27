@@ -29,7 +29,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   command ids from `SystemIdGen` (no issue yet).
 - Use `ProviderAdapter::dialect` for live requests and `recorded_dialect`
   for past ones. Never infer behavior from adapter ids.
-- Bind `CheckedTemplate`. Verify the preview epoch.
+- Bind views and commands with `CheckedTemplate`.
 - Recognize a tool by its registered instance or metadata, never by name
   alone. Get file access from `RegisteredTool::builtin_files`.
 - Pass every `ToolResult` through `redact::result` before the journal or
@@ -39,7 +39,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   without paths or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
 - Propagate `controls::read_object` and `read_stored_object` errors.
-  Use `FrozenPackages::for_invocation` for the generating request.
+  Use `FrozenPackages::for_invocation`. Verify the preview epoch.
 
 ## Types
 
