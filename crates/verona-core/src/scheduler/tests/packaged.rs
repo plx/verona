@@ -49,7 +49,7 @@ fn frozen(platform: &str) -> FrozenPackages {
     ).unwrap();
     fs::write(
         demo.join("tool.yaml"),
-        r#"name: worker
+        r"name: worker
 description: Example worker.
 input_schemas:
   default:
@@ -59,7 +59,7 @@ input_schemas:
     additionalProperties: false
 output_schemas: {default: {type: string}}
 modes: {default: {input: default, output: default}}
-"#,
+",
     )
     .unwrap();
     fs::copy(HELPER, demo.join("helper")).unwrap();
@@ -285,20 +285,20 @@ impl NativeTool for Marker {
     async fn call(
         &self,
         mode: &NativeMode,
-        context: &ToolContext,
-        arguments: Value,
+        ctx: &ToolContext,
+        args: Value,
     ) -> Result<ToolResult, ToolError> {
         let exchange = Exchange::new(
-            context.operation_id(),
+            ctx.operation_id(),
             mode.mode(),
             mode.input(),
             mode.success(),
             None,
-            &arguments,
+            &args,
         )
         .unwrap();
         let marker = self.0.join("started");
-        let args = [
+        let fixed = [
             OsString::from(HELPER),
             OsString::from("marker"),
             marker.clone().into_os_string(),
@@ -310,7 +310,7 @@ impl NativeTool for Marker {
         };
         let output = run_piped(
             Path::new("/bin/sh"),
-            &args,
+            &fixed,
             &self.0,
             exchange.request(),
             PipeLimits {

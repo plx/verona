@@ -146,8 +146,8 @@ impl NativeTool for PackagedTool {
     async fn call(
         &self,
         mode: &NativeMode,
-        context: &ToolContext,
-        arguments: Value,
+        ctx: &ToolContext,
+        args: Value,
     ) -> Result<ToolResult, ToolError> {
         if mode.package_index_ref() != self.package_index_ref
             || mode.label() != &self.label
@@ -155,16 +155,16 @@ impl NativeTool for PackagedTool {
         {
             return Ok(rejected("the executable does not match this tool revision"));
         }
-        if context.is_cancelled() {
+        if ctx.is_cancelled() {
             return Ok(cancelled_before_launch());
         }
         let exchange = match Exchange::new(
-            context.operation_id(),
+            ctx.operation_id(),
             mode.mode(),
             mode.input(),
             mode.success(),
             mode.manual().map(|manual| &manual.label),
-            &arguments,
+            &args,
         ) {
             Ok(exchange) => exchange,
             Err(error) => return Ok(rejected(ErrorChain::new(&error).to_string())),
@@ -177,7 +177,7 @@ impl NativeTool for PackagedTool {
                 &self.fixed,
                 exchange.request(),
                 self.limits,
-                context.cancellation().cancelled(),
+                ctx.cancellation().cancelled(),
             )
             .await;
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
