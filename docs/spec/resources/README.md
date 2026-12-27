@@ -4,7 +4,7 @@
 
 A model may need a reader's advanced interface for just one part of a task. It should be able to learn that interface, use it and pass a finding back to its parent without carrying all the instructions and intermediate output forward. The evidence must remain identifiable even when the package changes.
 
-This proposal extends the [accepted session data model](../data-model.md), especially §§3, 4, 6–9, 11–13 and 16. It describes future behavior. Use the [documentation index](../../README.md) for current behavior. The contracts and invariants below are the design reference. Manifest spellings, example file layouts, limits and the proposed division of new modules are starting points for review. Record a change to the data model there before implementing any incompatible behavior.
+This proposal extends the [accepted session data model](../data-model.md), especially §§3, 4, 6–9, 11–13 and 16. The [headless review](../../testing/scoped-resources.md) exercises stages 1–5 with a scripted provider. Use the [documentation index](../../README.md) for the current APIs and limits. The contracts and invariants below are the design reference. Manifest spellings, example file layouts, limits and the proposed division of new modules are starting points for review. Record a change to the data model there before implementing any incompatible behavior.
 
 ## Design and delivery order
 

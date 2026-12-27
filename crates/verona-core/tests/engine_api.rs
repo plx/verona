@@ -126,10 +126,7 @@ impl Fixture {
         skills: Option<&verona_skills::discover::Discovery>,
         packages: Option<&verona_core::prepare::packages::FrozenPackages>,
     ) -> EngineBuilder {
-        let store = Arc::new(
-            ProjectStore::open(self.root.join("data"), Arc::new(ModelIndexer))
-                .expect("open project"),
-        );
+        let store = self.project_store();
         let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools);
         if !manuals.is_empty() {
             preamble
@@ -141,10 +138,34 @@ impl Fixture {
                 .index_skills(store.objects().as_ref(), skills, 8192)
                 .expect("freeze installed skills");
         }
+        self.builder_with_preamble(provider, tools, scope_tools, store, preamble, packages)
+    }
+
+    fn project_store(&self) -> Arc<ProjectStore> {
+        Arc::new(
+            ProjectStore::open(self.root.join("data"), Arc::new(ModelIndexer))
+                .expect("open project"),
+        )
+    }
+
+    fn builder_with_preamble(
+        &self,
+        provider: impl verona_provider::adapter::ProviderAdapter + 'static,
+        tools: ToolRegistry,
+        scope_tools: bool,
+        store: Arc<ProjectStore>,
+        mut preamble: RequestPreamble,
+        packages: Option<&verona_core::prepare::packages::FrozenPackages>,
+    ) -> EngineBuilder {
         if let Some(packages) = packages {
             preamble
                 .pin_packages(store.objects().as_ref(), packages)
                 .expect("freeze fixture packages");
+            for mode in tools.iter().filter_map(|tool| tool.native_mode()) {
+                preamble = preamble
+                    .with_native_mode(mode, &verona_tools::schema::SchemaSubset::full("scripted"))
+                    .unwrap();
+            }
         }
         let setup = LoopSetup {
             adapter: Arc::new(provider),
@@ -1590,6 +1611,9 @@ mod proposals;
 #[cfg(unix)]
 #[path = "engine_api/reader.rs"]
 mod reader;
+#[cfg(unix)]
+#[path = "engine_api/resources.rs"]
+mod resources;
 #[path = "engine_api/scoped_skills.rs"]
 mod scoped_skills;
 #[path = "engine_api/store_crash.rs"]

@@ -24,7 +24,7 @@ use verona_tools::{
     meta::FileAccess,
     registry::{ToolOrigin, ToolRegistry},
     result::{EffectCertainty, ExecutionStatus, SourceCompleteness},
-    tool::FamilyDefault,
+    tool::{FamilyDefault, NativeTool},
     validate::{SchemaBoundary, SchemaCache},
 };
 use verona_tools_fs::{read::ReadTool, state::FileStateTracker};
@@ -64,18 +64,16 @@ pub(super) fn implementation() -> (ResourceLabel, PackageImplementation) {
     )
 }
 
-pub(super) fn register(
-    registry: &mut ToolRegistry,
-    reader: Arc<ReadTool>,
+pub(super) fn views(
     frozen: &FrozenPackages,
+    cache: &SchemaCache,
 ) -> BTreeMap<ResourceLabel, CheckedTemplate> {
-    let cache = SchemaCache::new();
     let (owner, _) = implementation();
     let revision = frozen.revision(&owner.package).unwrap();
     let contract = frozen
         .prepared()
         .bind_schema(
-            &cache,
+            cache,
             &owner,
             SchemaBoundary::Success,
             SchemaSource::Reference(":records".parse().unwrap()),
@@ -99,12 +97,21 @@ pub(super) fn register(
         .unwrap();
         views.insert(
             label,
-            CheckedTemplate::bind(&cache, template, &contract).unwrap(),
+            CheckedTemplate::bind(cache, template, &contract).unwrap(),
         );
     }
-    registry
-        .register(ToolOrigin::Builtin, Arc::<ReadTool>::clone(&reader))
-        .unwrap();
+    views
+}
+
+pub(super) fn register(
+    registry: &mut ToolRegistry,
+    reader: Arc<ReadTool>,
+    native: Arc<dyn NativeTool>,
+    frozen: &FrozenPackages,
+) -> BTreeMap<ResourceLabel, CheckedTemplate> {
+    let cache = SchemaCache::new();
+    let views = views(frozen, &cache);
+    registry.register(ToolOrigin::Builtin, reader).unwrap();
     let original = registry.get("read").unwrap().definition().clone();
     let added = frozen
         .register_tool(
@@ -116,7 +123,7 @@ pub(super) fn register(
                 default: FamilyDefault::KeepBuiltin,
                 views: &views,
             },
-            reader,
+            native,
         )
         .unwrap();
     assert_eq!(registry.get("read").unwrap().definition(), &original);
@@ -141,11 +148,8 @@ async fn two_views_of_one_checked_result_leave_the_source_and_default_alone() {
         .unwrap();
     let mut registry = ToolRegistry::new();
     let tracker = Arc::new(FileStateTracker::new());
-    let views = register(
-        &mut registry,
-        Arc::new(ReadTool::new(Arc::clone(&tracker))),
-        &frozen,
-    );
+    let reader = Arc::new(ReadTool::new(Arc::clone(&tracker)));
+    let views = register(&mut registry, Arc::clone(&reader), reader, &frozen);
     let named = registry.get("read.matches").unwrap();
     assert_eq!(named.builtin_files(), Some(FileAccess::Read));
     let mode = named.native_mode().unwrap();
