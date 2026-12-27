@@ -1,4 +1,4 @@
-//! Turns a permission-checked tool call into a scope proposal (#113, #657).
+//! Turns a permission-checked tool call into a scope proposal (#113, #657, #1596).
 
 use serde_json::{Value, json};
 use verona_content::block::{ContentBlock, ToolCallBlock, ToolResultBlock};
@@ -24,7 +24,7 @@ use verona_permissions::matcher::Reason;
 use verona_skills::scope::{ScopedSkill, extend_schema};
 use verona_tools::result::ToolResult;
 use verona_tools::tool::Tool;
-use verona_tools::validate::CompiledSchema;
+use verona_tools::validate::{CompiledSchema, SchemaBoundary, SchemaCache};
 
 use super::{Command, materialize::StoreMaterializer};
 use crate::controls::read_object;
@@ -77,6 +77,44 @@ impl From<crate::controls::SettingsError> for DraftError {
 impl From<TransitionError> for DraftError {
     fn from(e: TransitionError) -> Self {
         Self::Refuse(e.to_string())
+    }
+}
+
+/// A typed command retains its own contract identity through replay.
+/// Validate at the original native boundary so a refusal names the field
+/// and a correction, without echoing the model's rejected values.
+fn check_structured(
+    session: &Session,
+    scope: &Scope,
+    schema: &Value,
+    structured: Option<&Value>,
+) -> Result<(), DraftError> {
+    fn invalid(error: impl std::fmt::Display) -> DraftError {
+        DraftError::Refuse(format!("Invalid recorded outcome contract: {error}"))
+    }
+    fn mismatch(error: impl std::fmt::Display) -> DraftError {
+        DraftError::Refuse(format!(
+            "The structured outcome does not meet the scope's contract: {error}"
+        ))
+    }
+    let result = || {
+        structured.ok_or_else(|| {
+            DraftError::Refuse("The scope's contract requires a structured outcome.".into())
+        })
+    };
+    if let Some(binding) = crate::commands::typed_outcome(session, scope)? {
+        let contract = SchemaCache::new()
+            .native(
+                &binding.label,
+                binding.revision,
+                SchemaBoundary::Outcome,
+                &serde_json::to_vec(schema).map_err(invalid)?,
+            )
+            .map_err(invalid)?;
+        contract.validate(result()?).map_err(mismatch)
+    } else {
+        let contract = CompiledSchema::compile(schema).map_err(invalid)?;
+        contract.validate(result()?).map_err(mismatch)
     }
 }
 
@@ -568,18 +606,7 @@ impl ScopeCall<'_> {
         let mut contract_check = None;
         if let Some(contract_ref) = scope.outcome_contract_ref() {
             let schema: Value = read_object(s, contract_ref)?;
-            let contract = CompiledSchema::compile(&schema).map_err(|e| {
-                DraftError::Refuse(format!("Invalid recorded outcome contract: {e}"))
-            })?;
-            contract
-                .validate(structured.ok_or_else(|| {
-                    DraftError::Refuse("The scope's contract requires a structured outcome.".into())
-                })?)
-                .map_err(|e| {
-                    DraftError::Refuse(format!(
-                        "The structured outcome does not meet the scope's contract: {e}"
-                    ))
-                })?;
+            check_structured(s, scope, &schema, structured)?;
             contract_check = Some(ContractCheck {
                 contract_ref,
                 result: ContractResult::Met,

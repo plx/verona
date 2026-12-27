@@ -1,11 +1,11 @@
-//! Frozen user attachments and harness-authored notice receipts (#260).
+//! Frozen user attachments, harness notices and command expansions (#260, #1596).
 
 use crate::session::{Session, SessionError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use verona_content::{
     block::{ContentBlock, ImageBlock, MediaSource},
-    item::Item,
+    item::{Item, Role},
 };
 use verona_exec::env::Environment;
 use verona_model::{
@@ -69,6 +69,7 @@ pub(crate) struct Incoming {
     attachments: Vec<Attachment>,
     submitted_parts: Option<Vec<InputPart>>,
     notice: Option<NoticeSource>,
+    command_source: Option<ObjectRef>,
     pub(crate) budget_notice: Option<crate::budgets::BudgetStop>,
 }
 
@@ -88,7 +89,17 @@ impl Incoming {
             attachments: vec![],
             submitted_parts: None,
             notice: None,
+            command_source: None,
             budget_notice: None,
+        }
+    }
+
+    /// Preserve the package definition with a normal user receipt. The
+    /// existing input-sources edge includes this record in session bundles.
+    pub(crate) fn expansion(text: &str, source: ObjectRef) -> Self {
+        Self {
+            command_source: Some(source),
+            ..Self::plain(Item::text(Role::User, text))
         }
     }
 
@@ -178,6 +189,7 @@ impl Incoming {
             attachments: Vec::new(),
             submitted_parts: None,
             budget_notice: None,
+            command_source: None,
             notice: Some(NoticeSource {
                 notice,
                 template: rendered.template,
@@ -199,6 +211,7 @@ impl Incoming {
             .iter()
             .map(|a| s.put_json(a))
             .collect::<Result<_, _>>()?;
+        sources.extend(self.command_source);
         if let Some(notice) = &self.notice {
             sources.push(s.put_json(notice)?);
         }

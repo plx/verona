@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1328, #1329, #1490).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1328, #1329, #1490, #1596).
 
 pub(crate) mod blocking;
 mod child_tools;
@@ -21,7 +21,7 @@ use crate::{
     controls::with_model_id,
     interrupt::{Steering, SteeringError},
     r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome, Starting},
-    prepare::RequestPreamble,
+    prepare::{RequestPreamble, commands::CommandPreview},
     roles::{RoleError, RoleProviders},
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
@@ -39,6 +39,7 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 use verona_catalog::model::Catalog;
+use verona_commands::command::typed::{CommandCaller, CommandPlacement};
 use verona_config::{load::Config, lock::FileLock};
 use verona_context::{archive::ArchiveTools, tool_search};
 use verona_exec::env::Environment;
@@ -63,8 +64,7 @@ use verona_store::{
 };
 use verona_telemetry::export::{Exporter, Writer};
 use verona_tools::registry::ToolOrigin;
-use verona_types::BuiltinTool;
-use verona_types::error::ErrorChain;
+use verona_types::{BuiltinTool, error::ErrorChain, resource::ResourceName};
 
 type CommandResult = Result<(), ErrorInfo>;
 
@@ -1281,6 +1281,36 @@ impl SessionHandle {
                 Err(error) => return Err(storage(error)),
             }
         }
+    }
+
+    /// Submit an exact offline preview as explicit user work. Authenticate
+    /// the caller and placement independently of the package. Supply only
+    /// grants approved for this attempt. The preview must match this
+    /// session's recorded package revision when the writer accepts it.
+    ///
+    /// This host API adds no protocol command or model tool. It returns
+    /// after the writer accepts the work, as [`Self::submit`] does.
+    ///
+    /// # Errors
+    ///
+    /// Rejects denied invocations, stale previews, unavailable requirements,
+    /// unrequested grants and failed commits without entering a scope.
+    pub async fn invoke_typed_command(
+        &self,
+        caller: CommandCaller,
+        placement: CommandPlacement,
+        preview: CommandPreview,
+        grants: Vec<ResourceName>,
+    ) -> Result<(), ErrorInfo> {
+        let place = self.inner.line.join();
+        let call = crate::commands::Prepared::typed(caller, placement, &preview, grants)
+            .map_err(invalid)?;
+        // The accepted text and evidence are owned by the call. Release
+        // the compiler and bound schemas before waiting on other turns.
+        drop(preview);
+        place.wait().await;
+        self.dispatch(&engine_command_id(), Action::Command(Box::new(call)))
+            .await
     }
 
     /// Resolves a new user prompt while the caller may still cancel attachment

@@ -1,13 +1,19 @@
-//! Run registered command templates as user-authorized scopes (data model spec 11.4, #279).
+//! Run registered command templates as user-authorized scopes (data model spec 11.4, #279, #1596).
 
 use crate::{
+    capabilities::{ManualBindingError, command_manuals},
+    controls::{SettingsError, read_object},
+    inputs::Incoming,
     r#loop::LoopError,
-    prepare::RequestPreamble,
+    prepare::{RequestPreamble, commands::CommandPreview, packages::FreezeError},
     session::{EventDraft, Session, SessionError},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use verona_commands::command::{Command, RenderedCommand};
+use verona_commands::command::{
+    Command, RenderedCommand,
+    typed::{CommandCaller, CommandPlacement},
+};
 use verona_content::item::{Item, Role};
 use verona_model::{
     apply::Payload,
@@ -22,16 +28,68 @@ use verona_model::{
 };
 use verona_permissions::rule::{Layer, Rule, RuleSet, ToolSelector};
 use verona_prompt::template::TemplateRef;
-use verona_tools::registry::ToolRegistry;
-use verona_types::{BuiltinTool, RoleId, error::ErrorChain};
+use verona_tools::{registry::ToolRegistry, validate::NativeSchema};
+use verona_types::{
+    Blake3Digest, BuiltinTool, RoleId,
+    error::ErrorChain,
+    resource::{ManualSelection, ResourceLabel, ResourceName},
+};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename = "verona_command_template")]
 struct Definition {
     /// Include the original source, including grant declarations and the contract.
     source: String,
     template: TemplateRef,
     role: Option<RoleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    typed: Option<TypedEvidence>,
+}
+
+/// The exact inputs and expansion are protected session evidence. None of
+/// the digests in this record are new object-store edges. The selected
+/// package files are retained by the originating epoch.
+#[derive(Serialize, Deserialize)]
+struct TypedEvidence {
+    label: ResourceLabel,
+    revision: Blake3Digest,
+    package_revision: Blake3Digest,
+    caller: CommandCaller,
+    placement: CommandPlacement,
+    parameters: serde_json::Value,
+    parameter_schema: SchemaIdentity,
+    prompt: String,
+    goal: String,
+    manuals: Vec<ManualSelection>,
+    result_contract: Option<SchemaIdentity>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SchemaIdentity {
+    pub(crate) label: ResourceLabel,
+    pub(crate) revision: Blake3Digest,
+}
+
+impl From<&NativeSchema> for SchemaIdentity {
+    fn from(schema: &NativeSchema) -> Self {
+        Self {
+            label: schema.label().clone(),
+            revision: schema.revision(),
+        }
+    }
+}
+
+/// A native scope reuses the declared contract saved at entry, even after
+/// a retry, an epoch rebuild or a subsequent change to the installed file.
+pub(crate) fn typed_outcome(
+    session: &Session,
+    scope: &Scope,
+) -> Result<Option<SchemaIdentity>, SettingsError> {
+    let ActorRef::Command { template_ref } = scope.goal_authority() else {
+        return Ok(None);
+    };
+    let definition: Definition = read_object(session, *template_ref)?;
+    Ok(definition.typed.and_then(|record| record.result_contract))
 }
 
 /// A requested rule becomes active only with explicit client authorization.
@@ -88,9 +146,8 @@ impl CommandGrant {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct Prepared {
-    source: String,
+    definition: Definition,
     pub(crate) rendered: RenderedCommand,
     grants: BTreeSet<String>,
 }
@@ -103,6 +160,10 @@ pub(crate) enum EnterError {
     Session(#[from] SessionError),
     #[error(transparent)]
     Transition(#[from] TransitionError),
+    #[error(transparent)]
+    Packages(#[from] FreezeError),
+    #[error(transparent)]
+    Manual(#[from] ManualBindingError),
 }
 
 impl Prepared {
@@ -117,6 +178,66 @@ impl Prepared {
             None => definition.render(arguments),
         }
         .map_err(|e| ErrorChain::new(&e).to_string())?;
+        Self::checked(definition.source(), rendered, grants, None)
+    }
+
+    pub(crate) fn typed(
+        caller: CommandCaller,
+        placement: CommandPlacement,
+        preview: &CommandPreview,
+        grants: Vec<ResourceName>,
+    ) -> Result<Self, String> {
+        let command = preview.command();
+        let declaration = command.definition();
+        // The invoking host authenticates the caller again. A checked
+        // preview must never become a transferable approval.
+        declaration
+            .authorize(caller, placement)
+            .map_err(|error| ErrorChain::new(&error).to_string())?;
+        if preview.caller() != caller {
+            return Err("the command preview belongs to a different caller".into());
+        }
+        let rendered = RenderedCommand {
+            goal: preview.goal().to_owned(),
+            template: command.template().clone(),
+            capabilities: Vec::new(),
+            tool_grants: declaration
+                .tool_grants()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            role: declaration.role().cloned(),
+            result_contract: command
+                .outcome()
+                .map(|contract| contract.canonical().clone()),
+        };
+        let typed = TypedEvidence {
+            label: declaration.label().clone(),
+            revision: command.revision(),
+            package_revision: command.package_revision(),
+            caller,
+            placement,
+            parameters: preview.parameters().clone(),
+            parameter_schema: command.parameters().into(),
+            prompt: preview.prompt().to_owned(),
+            goal: preview.goal().to_owned(),
+            manuals: command.manuals().to_vec(),
+            result_contract: command.outcome().map(SchemaIdentity::from),
+        };
+        Self::checked(
+            declaration.source(),
+            rendered,
+            grants.into_iter().map(Into::into).collect(),
+            Some(typed),
+        )
+    }
+
+    fn checked(
+        source: &str,
+        rendered: RenderedCommand,
+        grants: Vec<String>,
+        typed: Option<TypedEvidence>,
+    ) -> Result<Self, String> {
         let grants = grants.into_iter().collect::<BTreeSet<_>>();
         if let Some(unrequested) = grants
             .iter()
@@ -130,7 +251,12 @@ impl Prepared {
             return Err("plain prompt expansions cannot grant attempt-scoped permissions".into());
         }
         Ok(Self {
-            source: definition.source().to_owned(),
+            definition: Definition {
+                source: source.to_owned(),
+                template: rendered.template.clone(),
+                role: rendered.role.clone(),
+                typed,
+            },
             rendered,
             grants,
         })
@@ -141,7 +267,9 @@ impl Prepared {
         preamble: &RequestPreamble,
         tools: &ToolRegistry,
     ) -> Result<Vec<ObjectRef>, EnterError> {
-        if !tools.contains(BuiltinTool::ScopeFinish.name()) {
+        if preamble.scope_command(tools, BuiltinTool::ScopeFinish.name())
+            != Some(crate::scope_tools::Command::Finish)
+        {
             return Err(EnterError::Invalid(
                 "contracted commands require the scope_finish tool".into(),
             ));
@@ -172,18 +300,47 @@ impl Prepared {
         preamble: &RequestPreamble,
         tools: &ToolRegistry,
     ) -> Result<(), EnterError> {
+        let mut loads = if self.rendered.result_contract.is_some() {
+            self.loads(preamble, tools)?
+        } else {
+            Vec::new()
+        };
+        if let Some(typed) = &self.definition.typed {
+            let packages = preamble
+                .load_packages(session.store())?
+                .ok_or_else(|| EnterError::Invalid("this epoch has no native packages".into()))?;
+            if packages.revision(&typed.label.package) != Some(typed.package_revision) {
+                return Err(EnterError::Invalid(
+                    "the command preview does not match this epoch".into(),
+                ));
+            }
+            if typed.placement == CommandPlacement::Prompt {
+                let source = session.put_json(&self.definition)?;
+                session.receive_input(&Incoming::expansion(&typed.prompt, source))?;
+                return Ok(());
+            }
+            loads.extend(command_manuals(
+                session,
+                &packages,
+                &typed.label,
+                &typed.manuals,
+            )?);
+        }
         let contract = self
             .rendered
             .result_contract
             .as_ref()
             .ok_or_else(|| EnterError::Invalid("missing command scope contract".into()))?;
-        let loads = self.loads(preamble, tools)?;
-        let definition = Definition {
-            source: self.source.clone(),
-            template: self.rendered.template.clone(),
-            role: self.rendered.role.clone(),
-        };
-        let template_ref = session.put_json(&definition)?;
+        self.enter_scope(session, contract, loads)
+    }
+
+    fn enter_scope(
+        &self,
+        session: &mut Session,
+        contract: &serde_json::Value,
+        loads: Vec<ObjectRef>,
+    ) -> Result<(), EnterError> {
+        let template_ref = session.put_json(&self.definition)?;
         let author = ActorRef::Command { template_ref };
         let id = session.next_id();
         let at = session.event_ref(id);
@@ -202,9 +359,18 @@ impl Prepared {
             template_ref: Some(template_ref),
             defined_by: at,
         });
+        let prompt = self
+            .definition
+            .typed
+            .as_ref()
+            .map_or(&self.rendered.goal, |typed| &typed.prompt);
+        // User-authored work stays in the user role. The first request
+        // includes a separate goal exactly once when it differs.
+        let goal = (prompt != &self.rendered.goal)
+            .then(|| (Item::text(Role::User, &self.rendered.goal), goal_ref));
         let mut initial = Vec::new();
-        for (item, source) in [
-            (Item::text(Role::User, &self.rendered.goal), template_ref),
+        for (item, source) in goal.into_iter().chain([
+            (Item::text(Role::User, prompt), template_ref),
             (
                 Item::text(
                     Role::System,
@@ -212,7 +378,7 @@ impl Prepared {
                 ),
                 contract_ref,
             ),
-        ] {
+        ]) {
             initial.push(NewEntry::new(
                 session.next_id(),
                 EntryBody::Content {

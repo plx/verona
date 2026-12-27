@@ -40,7 +40,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   without paths or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
 - Propagate `controls::read_object` and `read_stored_object` errors.
-  Use `FrozenPackages::for_invocation` for the generating request.
+  Use `FrozenPackages::for_invocation`. Verify the preview epoch.
 
 ## Types
 

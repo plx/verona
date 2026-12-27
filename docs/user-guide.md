@@ -103,6 +103,22 @@ goal once, even when an argument contains template syntax. Preview starts
 no session, loads no manuals and grants no tools. Its output can include
 input values. Keep secrets out of command-line arguments.
 
+An embedding host can submit that checked preview with
+`SessionHandle::invoke_typed_command`. The host supplies the authenticated
+caller and requested placement again, along with any approved tool names.
+A different package revision, a model caller, a different placement or a
+grant the command did not request stops the invocation. Only explicitly
+requested, host-approved grants apply. Other permission checks still run.
+
+A plain expansion enters the conversation as user text. It creates no
+scope or grant. For a scoped command, Verona records the exact command
+file, named input, caller, rendered prompt and goal. The selected role and
+required manual fragments apply in the scope. Manual text stays literal.
+A structured result that fails the outcome schema leaves the scope open
+for correction. Compaction and retry preserve the goal, outcome contract
+and required manuals. Closing the attempt ends its grants, including when
+a retry starts another attempt. Replay reads the recorded inputs and text.
+
 The template identity includes an id like `commands/review.md` and a digest of the whole file, including its front matter. Verona checks the id when registering a template and when reading a saved reference. Use a nonempty relative path with `/` separators. Backslashes, empty path segments, `.` and `..` are invalid, so a saved id such as `commands/../review.md` fails even with a valid digest.
 
 Run a template with `verona run --command review --command-arg main`. Repeat `--command-arg` for each argument. A definition without a result contract submits its rendered goal as a user message. A contracted command opens a scope, loads its indexed manuals and uses its optional role while the scope is active. Embedding applications can supply manuals through `RequestPreamble::index_manuals`. A missing manual rejects the command before the scope opens.
