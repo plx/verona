@@ -6,7 +6,7 @@ Part of [#144](https://github.com/plx/verona/issues/144) · [Draft #1631](https:
 
 To try the change, open Resolved with `2`, type `g12`, press Enter, then `i` and `v`. The dialog compares #11 with #12. Press `v` again for the original values or Esc to return to the same entry.
 
-[Visual review and capture locations](#visual-review-and-terminal-evidence) · [Delivery limits](#delivery-and-open-checks)
+[Compare · 60×18 dark](review-round-2/comparison-60x18-dark.png) · [Compare · 96×28 light](review-round-2/comparison-96x28-light.png) · [All six captures](#visual-review-and-terminal-evidence)
 
 ## Starting point
 
@@ -111,18 +111,16 @@ I reviewed the 24 gallery images and the 60×18 dark and 96×28 light comparison
 
 **Deliberate visual changes.** Recorded settings has a `v Changes` button and tighter footer spacing. The compact scrollable changes pane highlights `v Values` and replaces the layer list. Help describes the shortcut. On delayed delivery the newest layer gains focus. Clicking a resized Journal row leaves it under the pointer. The original gallery never opens these dialogs or performs that click.
 
-**Checks on the captures.** I built a separate release from an archive of `f7116627` and ran the same unmodified driver and profile on this host. All 24 original PNG files and all 24 corresponding frame JSON files were byte-identical across releases. The gallery verifier checked 77,184 cells, 12 dark/light text pairs, the four semantic screen matches, hashes, hidden cursors and absence of links. The two comparison frames added 3,768 checked cells with hidden cursors and no links. The image files are direct captures. The six requested images are in local evidence commit `777dedc0` in the task worktree. The cloud terminal disconnected before that commit could be pushed. The table below identifies the local files and the outputs of the supplied capture commands. Access to the original images depends on recovery of the worktree. Visual selection remains with the independent reviewer.
+**Checks on the captures.** I built a separate release from an archive of `f7116627` and ran the same unmodified driver and profile on this host. All 24 original PNG files and all 24 corresponding frame JSON files were byte-identical across releases. The gallery verifier checked 77,184 cells, 12 dark/light text pairs, the four semantic screen matches, hashes, hidden cursors and absence of links. The two comparison frames added 3,768 checked cells with hidden cursors and no links. The task attachment interface links PRs and worktrees. The six requested synthetic images are in a separate [evidence commit](https://github.com/plx/verona/commit/dc906b3035fe0e45f4c3cfa4b23af5cb89818441). Each file matches its original capture byte for byte. Visual selection remains with the independent reviewer.
 
-The task worktree holds the images under `/workspace/verona/experiments/inspector/review-round-2/`. The last verified sizes in bytes were
-
-| Local file | Reproduction subdirectory | Bytes |
-| --- | --- | ---: |
-| `comparison-60x18-dark.png` | `$run/compare` | 58,676 |
-| `comparison-96x28-light.png` | `$run/compare` | 111,937 |
-| `budget-96x28-dark.png` | `$run/gallery` | 102,597 |
-| `resolved-96x28-dark.png` | `$run/gallery` | 151,998 |
-| `retry-96x28-dark.png` | `$run/gallery` | 138,297 |
-| `journal-96x28-dark.png` | `$run/gallery` | 157,703 |
+| Direct capture | Observation |
+| --- | --- |
+| [Changes · 60×18 dark](review-round-2/comparison-60x18-dark.png) | Both changed fields, positions and return key fit. |
+| [Changes · 96×28 light](review-round-2/comparison-96x28-light.png) | The comparison stays centered over the historical Resolved view. |
+| [Budget · 96×28 dark](review-round-2/budget-96x28-dark.png) | The project supplied 5. Host authority applied 50000. |
+| [Resolved · 96×28 dark](review-round-2/resolved-96x28-dark.png) | At 24/24 the request, summary and final answer remain. |
+| [Retry · 96×28 dark](review-round-2/retry-96x28-dark.png) | At 15/24 R3 and Entrance B2 appear with North gate. |
+| [Journal · 96×28 dark](review-round-2/journal-96x28-dark.png) | The retry at #15 is highlighted and pinned. |
 
 **Capture setup.** Microsoft tui-test 0.1.2 on Linux x86_64, Alacritty 0.26.0, portable-pty 0.9.0, JetBrains Mono Regular 2.304 and the supplied [profile](../../docs/ratatui/inputs/tui-test.toml). The driver launched the binary directly and checked exit code zero and no signal for every session. The older exit adapter was only exercised separately by the terminal harness on its controls. The first round's exit-check limitation did not recur. Both final manifests identify the same release SHA-256, `801cbd9188dd974b7f9a78a1daebed31a532a58adb7d95be644826a27fd2e4ff`.
 
@@ -181,10 +179,14 @@ For the root checks I unset `CARGO_TARGET_DIR`, set `CARGO_BUILD_JOBS=3` and dis
 
 **Open baseline difference.** With `origin/main` fetched at `00e0a023`, `just coherence-base origin/main` passed the conventions comparison and fixtures, then failed the duplicate check. `just dupes origin/main` also reported four new matches relative to main. Three pair `verona-context/src/archive.rs` with LSP symbols and filesystem grep and read. One pairs the core spill reader with filesystem image handling. `git diff --quiet 8bc81d47 -- crates` succeeded. All four matches are inherited on this stack. No engine edits or suppressions were made.
 
-## Delivery and open checks
+**Hosted checks.** On the [published code and report at `e1c3436b`](https://github.com/plx/verona/actions/runs/52166067492), 17 of 18 CI jobs passed. This includes Ubuntu and macOS tests, docs, logging profiles, Clippy, hk, and duplicate detection on the actual PR base. Parser fuzzing also passed. The [root dependency audit](https://github.com/plx/verona/actions/runs/52166067492/job/161309940931) failed on `RUSTSEC-2026-0724`. This stack leaves the affected root dependency set and its policy unchanged. The only subsequent changes are this report and the six images.
 
-The host stopped accepting terminal connections (HTTP 502) during the distribution build. The final `just ci` and `just lint` attempts had passed the development and release profile checks. The distribution result, subsequent root documentation build and overall exit statuses remain unverified. All Inspector tests, captures and the second offline build had already finished.
+## Recovery and verification
 
-I recovered the changes through GitHub from the recorded diffs and the exact starting revision. The local fix and feature checkpoints were `8c846463` and `bddb2b7d`. The published checkpoints are [`92749d1b`](https://github.com/plx/verona/commit/92749d1b6407d31fd7d24dc608e1d2596419afe4) and [`b03b832d`](https://github.com/plx/verona/commit/b03b832dec70376bb26e963cb7e938824d422b29). Their per-file change counts match the local stages. The final SHA-256 of the 25-file source manifest, including the checks, Cargo manifest and lock, matches the verified release run exactly. The digest is `caa701f63a8bce95a10a1adf9972ca884cdcba5d1dbe38b6993f6d0959aae026` using [measure.py](checks/measure.py)'s `code.json` format.
+The original cloud host disconnected during the root distribution build (HTTP 502). All Inspector tests, captures and the clean offline rebuild had finished. I used the recorded changes and the exact starting revision to publish the fixes and feature separately through GitHub. The local checkpoints were `8c846463` and `bddb2b7d`. The published checkpoints are [`92749d1b`](https://github.com/plx/verona/commit/92749d1b6407d31fd7d24dc608e1d2596419afe4) and [`b03b832d`](https://github.com/plx/verona/commit/b03b832dec70376bb26e963cb7e938824d422b29).
 
-The task includes a worktree link for the local evidence. The six original images could not be transferred through the unavailable terminal. They remain an open delivery item. The capture commands above use the supplied inputs directly. This remains a draft for independent review.
+The workspace reconnected on `4e852dd8dbf4`. The intermediate fix commit differs by one equivalent dialog guard. Rustfmt requested a line wrap there. The feature replaces that guard and the complete feature trees are identical (`git diff --exit-code bddb2b7d b03b832d`). The 25-file source manifest including tests, Cargo manifest and lock matched the release run with SHA-256 `caa701f63a8bce95a10a1adf9972ca884cdcba5d1dbe38b6993f6d0959aae026` using [measure.py](checks/measure.py)'s `code.json` format. I recovered the original images from local commit `777dedc0` without recapturing them.
+
+On the recovered host I ran the published fix checkpoint from a fresh archive. It passed 37 tests with two ignored and all five standalone probes. The final checkout passed formatting, Clippy, all 47 tests and the five probes. The semantic records and verifier output were byte-identical to the first run. The frozen-parent coherence comparison passed again.
+
+A second terminal disconnect interrupted the local root reruns. I cannot confirm final local exit codes for `just ci` and `just lint`. The hosted results above cover the distribution and documentation stages. I retained the six original captures, checked their SHA-256 digests against the local files, and sent them through GitHub in their own commit. The remote draft is the delivery record. Local recovery commits have different IDs. The final selection remains with the independent reviewer.
