@@ -3,7 +3,7 @@
 mod coverage;
 mod manuals;
 pub use coverage::command_manuals;
-pub(crate) use coverage::{ManualRecords, delivered_manuals, visible_manuals};
+pub(crate) use coverage::{ManualBudget, ManualRecords, delivered_manuals, visible_manuals};
 pub use manuals::{ManualBindingError, store_fragments};
 
 use crate::{

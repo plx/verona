@@ -21,7 +21,7 @@ use verona_types::{
     resource::{ManualSelection, ResourceKind, ResourceLabel, ResourceRef},
 };
 
-use crate::capabilities::ManualBindingError;
+use crate::capabilities::{ManualBindingError, ManualBudget};
 
 use super::{
     packages::FrozenPackages,
@@ -115,6 +115,7 @@ impl BoundCommand {
             .transpose()?;
         let mut manuals = Vec::new();
         let mut bound = BTreeMap::new();
+        let mut budget = ManualBudget::new();
         for request in definition.manuals() {
             let (reference, section) = match request {
                 ManualRequest::Whole(manual) => (manual, None),
@@ -128,7 +129,10 @@ impl BoundCommand {
             let manual = match bound.entry(label.clone()) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    entry.insert(frozen.manual_dependency(definition.label(), &label)?)
+                    let manual = frozen.manual_dependency(definition.label(), &label)?;
+                    let fragments = manual.select(None).map_err(ManualBindingError::from)?;
+                    budget.charge(fragments)?;
+                    entry.insert(manual)
                 }
             };
             manual
