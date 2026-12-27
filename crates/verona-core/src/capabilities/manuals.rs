@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::Serialize;
 use verona_config::resources::BindingError;
+use verona_model::capability::Manual;
 use verona_model::id::ObjectRef;
 use verona_skills::{
     skill::SkillName,
@@ -21,6 +22,21 @@ use verona_types::{
 /// Invalid or unavailable reference material.
 #[derive(Debug, thiserror::Error)]
 pub enum ManualBindingError {
+    /// References would expand shared assets beyond the inventory cap.
+    #[error("manual registration exceeds the package byte limit")]
+    Limit,
+    /// A skill invocation name failed normalization.
+    #[error(transparent)]
+    SkillName(#[from] verona_skills::skill::SkillNameError),
+    /// The requested guidance is outside the current selection.
+    #[error("manual is unavailable in this session")]
+    Unavailable,
+    /// The immutable package selection cannot be restored.
+    #[error(transparent)]
+    Packages(#[from] crate::prepare::packages::FreezeError),
+    /// An invalid selection or journal conflict prevented a load.
+    #[error(transparent)]
+    Session(#[from] crate::session::SessionError),
     /// The caller cannot use this public name.
     #[error(transparent)]
     Binding(#[from] BindingError),
@@ -142,6 +158,16 @@ impl RequestPreamble {
         store: &dyn ObjectStore,
         name: &SkillName,
     ) -> Result<Option<Available>, ManualBindingError> {
+        Ok(self
+            .imported_guidance(store, name)?
+            .map(|(origin, _)| origin))
+    }
+
+    pub(super) fn imported_guidance(
+        &self,
+        store: &dyn ObjectStore,
+        name: &SkillName,
+    ) -> Result<Option<(Available, Manual)>, ManualBindingError> {
         let Some(reference) = self.skill_catalog_ref() else {
             return Ok(None);
         };
@@ -153,6 +179,6 @@ impl RequestPreamble {
         if manual.name != origin.name.as_str() || manual.description != origin.description {
             return Err(ManualBindingError::Inconsistent);
         }
-        Ok(Some(origin.clone()))
+        Ok(Some((origin.clone(), manual)))
     }
 }

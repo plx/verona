@@ -1,6 +1,9 @@
 //! Snapshot capability manuals and materialize scoped loads as content (spec 11.1–11.2, #217).
 
+mod coverage;
 mod manuals;
+pub use coverage::command_manuals;
+pub(crate) use coverage::{ManualRecords, delivered_manuals, visible_manuals};
 pub use manuals::{ManualBindingError, store_fragments};
 
 use crate::{
@@ -190,17 +193,29 @@ impl Session {
         actor: ActorRef,
     ) -> Result<EntryId, CapabilityRecordError> {
         read_manual(self.store(), reference)?;
+        let entry = self.next_id();
+        self.commit_capabilities(
+            vec![capability::entry(entry, reference, action, retention)],
+            actor,
+        )?;
+        Ok(entry)
+    }
+
+    fn commit_capabilities(
+        &mut self,
+        added: Vec<transition::NewEntry>,
+        actor: ActorRef,
+    ) -> Result<(), SessionError> {
         if self.epoch().is_none() {
-            return Err(SessionError::NoEpoch.into());
+            return Err(SessionError::NoEpoch);
         }
         let event = self.next_id();
-        let entry = self.next_id();
         let change = transition::load_capability(
             self.state(),
             Append {
                 expected_head: self.state().head_revision_id,
                 revision_id: self.next_id(),
-                added: vec![capability::entry(entry, reference, action, retention)],
+                added,
                 defined_by: self.event_ref(event),
             },
         )
@@ -210,8 +225,17 @@ impl Session {
             actor,
             Payload::ContextTransitionCommitted(Box::new(change)),
         )])?;
-        Ok(entry)
+        Ok(())
     }
+}
+
+/// A consultation renders the original frozen manual but has a separate
+/// capability identity. Only the original reference activates the skill.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Consultation {
+    imported_from: ObjectRef,
+    #[serde(flatten)]
+    manual: Manual,
 }
 
 /// A tool load is a separate object type. Neither user text, ordinary manuals
@@ -221,6 +245,7 @@ impl Session {
 pub(crate) enum Document {
     // Session::change_capability accepts a manual with SDK-specific fields.
     // A valid manual always wins, even when those fields resemble a load.
+    Consultation(Consultation),
     Manual(Manual),
     Tool(ToolLoad),
 }
@@ -231,8 +256,18 @@ pub(crate) fn materialize(
     action: CapabilityAction,
     reference: ObjectRef,
 ) -> Result<RequestItem, MaterializeError> {
+    Ok(placement(store, entry, action, reference)?.0)
+}
+
+pub(crate) fn placement(
+    store: &dyn ObjectStore,
+    entry: EntryId,
+    action: CapabilityAction,
+    reference: ObjectRef,
+) -> Result<(RequestItem, ObjectRef), MaterializeError> {
     let object = store.get(reference.as_digest())?;
-    decode_document(&object.bytes, entry, action)
+    let (item, original) = decode_placement(&object.bytes, entry, action)?;
+    Ok((item, original.unwrap_or(reference)))
 }
 
 /// Render a recorded manual or tool definition for preparation and inspection.
@@ -246,25 +281,45 @@ pub fn decode_document(
     entry: EntryId,
     action: CapabilityAction,
 ) -> Result<RequestItem, MaterializeError> {
+    Ok(decode_placement(bytes, entry, action)?.0)
+}
+
+fn decode_placement(
+    bytes: &[u8],
+    entry: EntryId,
+    action: CapabilityAction,
+) -> Result<(RequestItem, Option<ObjectRef>), MaterializeError> {
     let source = crate::prepare::entry_source(entry);
-    match serde_json::from_slice::<Document>(bytes)? {
+    let mut original = None;
+    let item = match serde_json::from_slice::<Document>(bytes)? {
+        Document::Consultation(consulted) => {
+            let manual = consulted.manual;
+            manual.validate()?;
+            // SDK manuals may carry arbitrary fields. Only share a placement
+            // with the exact immutable manual that supplied these bytes.
+            if ObjectRef::of(&serde_json::to_vec(&manual)?) == consulted.imported_from {
+                original = Some(consulted.imported_from);
+            }
+            RequestItem::new(source, manual_item(&manual, action))
+        }
         Document::Manual(manual) => {
             manual.validate()?;
-            Ok(RequestItem::new(source, manual_item(&manual, action)))
+            RequestItem::new(source, manual_item(&manual, action))
         }
         Document::Tool(load) if action == CapabilityAction::Add => {
             let mut item = RequestItem::new(source, load.manual());
             item.tool_load = Some(load);
-            Ok(item)
+            item
         }
-        Document::Tool(load) => Ok(RequestItem::new(
+        Document::Tool(load) => RequestItem::new(
             source,
             Item::text(
                 Role::User,
                 format!("Tool {} is no longer loaded.", load.name),
             ),
-        )),
-    }
+        ),
+    };
+    Ok((item, original))
 }
 
 /// Canonical content for a manual addition or removal.

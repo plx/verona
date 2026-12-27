@@ -217,21 +217,39 @@ fn a_skill_is_the_original_single_object_even_when_omitted_for_space() {
         }
     });
     let catalog = discover(&roots, &|_, _| Ok(()));
-    let store = MemoryObjectStore::new();
+    let mut session = coverage::session();
+    let store = session.store();
     let name = SkillName::new("guide").unwrap();
     let mut preamble = RequestPreamble::default();
-    assert!(preamble.imported_manual(&store, &name).unwrap().is_none());
-    let recorded = preamble.index_skills(&store, &catalog, 0).unwrap();
+    assert!(preamble.imported_manual(store, &name).unwrap().is_none());
+    let recorded = preamble.index_skills(store, &catalog, 0).unwrap();
     assert!(preamble.capability_index().is_empty());
     let snapshot: Snapshot =
         serde_json::from_slice(&store.get(recorded.as_digest()).unwrap().bytes).unwrap();
     assert_eq!(snapshot.available[1].inclusion, Inclusion::Shadowed);
     fs::rename(roots[0].directory.join("guide"), root.join("removed")).unwrap();
     let replay: RequestPreamble = serde_json::from_slice(&preamble.to_bytes().unwrap()).unwrap();
-    let origin = replay.imported_manual(&store, &name).unwrap().unwrap();
+    let origin = replay.imported_manual(store, &name).unwrap().unwrap();
     assert_eq!(origin.inclusion, Inclusion::OverLimit);
     assert_eq!(origin, snapshot.available[0]);
     assert_eq!(origin.package_root, roots[0].directory.join("guide"));
-    check_content(&store, origin.manual_ref, manifest);
+    check_content(store, origin.manual_ref, manifest);
+    session.start_epoch(&replay).unwrap();
+    let load = |s: &mut verona_core::session::Session| {
+        s.load_imported_manual(&name, verona_model::refs::ActorRef::User)
+            .unwrap()
+    };
+    assert_eq!(load(&mut session).len(), 1);
+    assert_eq!(load(&mut session), Vec::<verona_model::id::EntryId>::new());
+    let state = session.state();
+    assert_eq!(state.grants.active().count(), 0);
+    assert_eq!(state.attempts.attempts().count(), 0);
+    let active = verona_model::capability::active(state.context.head().unwrap());
+    assert!(!active.contains(&origin.manual_ref));
+    assert_eq!(active.len(), 1);
+    check_content(session.store(), *active.first().unwrap(), manifest);
     assert!(!marker.exists());
 }
+
+mod coverage;
+mod omitting;

@@ -52,6 +52,22 @@ asset, blank body, invalid UTF-8 or unsupported header field fails registration.
 The example command and braces above remain literal. Neither a section nor
 the body accepts arguments. Recording the fragments loads no tools.
 
+A host can bind public manuals to aliases when it freezes the package
+selection. An eligible model can then use `load_skill` with
+`{"manual":"reader","section":"selection"}`. Omit `section` for the whole
+manual. The engine lists complete lines within the space left in the
+capability listing budget. A known alias that did not fit still works.
+A child without `load_skill` receives no listing. Registration limits
+the total body bytes across distinct manuals to the package capture
+limit of 32 MiB, counting shared section files in each manual that uses them.
+
+The engine resolves each alias to the same immutable fragment references
+on every use. It appends missing fragments together and checks the selected
+path and the previous request's source map for coverage. Folding removes
+local loads. Command openings record all required references for retry
+and compaction, including inherited fragments. Each visible body appears
+once. Loading literal guidance grants no permissions and activates no tool.
+
 ## Activation and bundled files
 
 The engine registers `load_skill` when the frozen catalog has available packages. Calling it with `{"name":"guide"}` loads the winning manifest as a region-scoped capability. A known name omitted by the listing budget can also be loaded. Each startup records the physical directory that owns the package. After activation, use `read` with a `skill://guide/references/file.md` path, or use `shell` to run a bundled script from the recorded directory. These operations use the normal execution environment, approvals and path protections. The environment must make the package directory accessible for file or script operations.

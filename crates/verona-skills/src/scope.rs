@@ -5,16 +5,61 @@
 
 use crate::{
     skill::SkillName,
-    snapshot::{Available, Snapshot},
+    snapshot::{Available, ManualError, Snapshot, StaticManual},
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use verona_model::{
     capability,
     entry::{CapabilityAction, Retention},
-    id::EntryId,
+    id::{EntryId, ObjectRef},
     transition::NewEntry,
     tree::Path,
 };
+use verona_types::resource::ResourceName;
+
+/// Ordered host records for an eligible native manual (#1586). No result
+/// or receipt supplied by a tool can choose a new object reference.
+#[derive(Debug)]
+pub struct ManualReferences {
+    ordered: Vec<ObjectRef>,
+    sections: BTreeMap<ResourceName, usize>,
+}
+
+impl ManualReferences {
+    /// Pair each recorded fragment with its key in declaration order.
+    ///
+    /// # Errors
+    ///
+    /// A partial or extended record set cannot be registered.
+    pub fn new(manual: &StaticManual, ordered: Vec<ObjectRef>) -> Result<Self, ManualError> {
+        let fragments = manual.select(None)?;
+        if fragments.len() != ordered.len() {
+            return Err(ManualError::Missing);
+        }
+        let sections = fragments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, fragment)| Some((fragment.section()?.clone(), index)))
+            .collect();
+        Ok(Self { ordered, sections })
+    }
+
+    /// Select the complete registered set, or a single registered section.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a section absent from this manual.
+    pub fn select(&self, section: Option<&ResourceName>) -> Result<&[ObjectRef], ManualError> {
+        match section {
+            None => Ok(&self.ordered),
+            Some(key) => {
+                let index = self.sections.get(key).ok_or(ManualError::Section)?;
+                Ok(std::slice::from_ref(&self.ordered[*index]))
+            }
+        }
+    }
+}
 
 /// Extend the enter tool's object schema only when the epoch offers both
 /// scope control and the native skill loader.

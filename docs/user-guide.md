@@ -363,6 +363,20 @@ The model can call `load_skill` with a skill's name. Verona normalizes the name 
 
 Use the ordinary `read` tool with a path such as `skill://guide/references/checklist.md` to read a file relative to an active package. Verona resolves the physical file within the frozen package and applies the environment's normal read permissions. Run a bundled script using its recorded package directory and the usual `shell` tool. By default activation grants no file or shell permissions. A host can [preapprove specific skill allowances](configuration.md#skill-allowances) for the lifetime of the activation. [Installed skill activation](../crates/verona-skills/README.md#activation-and-bundled-files)
 
+### Consult a static manual
+
+When a host offers a package manual under the alias `reader`, call
+`load_skill` with `{"manual":"reader","section":"selection"}` to read
+one section. Omit `section` to load the main text and all declared
+sections. Use `name` only for an installed skill. Looking up a manual
+does not start a task, grant a permission or make a tool callable.
+
+Two aliases for the same manual share visible text. A whole load after
+a section adds only the missing fragments. Guidance inherited from an
+outer scope stays visible when the inner scope finishes. Local additions
+leave with that scope. A later load can restore a fragment that was
+omitted from a request or lost in compaction.
+
 ## Work inside a scope
 
 Before the first epoch, the engine records a `policy.selected` event in
@@ -499,6 +513,14 @@ At startup, headless runs use the first valid Agent Skill for each name. Verona 
 The model receives skill names and one-line descriptions in a listing capped at 8,192 UTF-8 bytes. The journal's epoch preamble identifies a snapshot of all valid manifests, including the sources omitted by the cap or shadowed by another package. The frozen invocation request shows which text reached that provider. [Skill discovery and snapshots](../crates/verona-skills/README.md)
 
 Use `RequestPreamble::index_manuals` with the session's object store before the epoch starts. Each manual has a name, a one-line description and a full body. Startup requests show the names and descriptions. Look up a name with `RequestPreamble::capability_index` and pass its reference to `Session::change_capability` to add or remove the manual at the current context position. A host can also store a newly created manual during the session and load its immutable reference. [Capability indexes and loads](spec/data-model.md#111-an-index-in-the-preamble-loads-in-the-sequence)
+
+If the epoch pins packages, call `Session::load_manual` with a public
+label and an optional section key. `Session::load_imported_manual`
+consults a frozen Agent Skill as plain text, even if its description did
+not fit the listing. Consulting a skill leaves it available for a later
+explicit activation with `load_skill` or `scope_enter`. Only that activation
+can request a grant. Both manual methods return the entries they added.
+An empty result means the request needs no new entries.
 
 Choose region retention for guidance used in one attempt. After that attempt folds, the next request contains its result and the manual's body leaves the path. Use session anchoring for standing guidance and rederivable retention for trigger-driven rules. During rebuild planning, `plan_hoist` can place repeated loads from sibling attempts in their nearest shared region. The replacement names its sources and keeps the trigger. [Lifetimes and hoisting](spec/data-model.md#112-lifetimes-and-hoisting)
 

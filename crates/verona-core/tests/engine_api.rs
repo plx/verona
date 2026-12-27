@@ -94,11 +94,15 @@ impl Fixture {
         manuals: &[verona_model::capability::Manual],
         skills: Option<&verona_skills::discover::Discovery>,
     ) -> EngineBuilder {
+        self.builder_with_tools(provider, self.fixture_tools(), scope_tools, manuals, skills)
+    }
+
+    fn fixture_tools(&self) -> ToolRegistry {
         let mut tools = ToolRegistry::new();
         tools
             .register(ToolOrigin::Builtin, Arc::new(Change(self.root.clone())))
             .expect("register tool");
-        self.builder_with_tools(provider, tools, scope_tools, manuals, skills)
+        tools
     }
 
     fn builder_with_tools(
@@ -108,6 +112,19 @@ impl Fixture {
         scope_tools: bool,
         manuals: &[verona_model::capability::Manual],
         skills: Option<&verona_skills::discover::Discovery>,
+    ) -> EngineBuilder {
+        self.builder_with_resources(provider, tools, scope_tools, manuals, skills, None)
+    }
+
+    /// Freeze native packages alongside the other session inputs (#1586).
+    fn builder_with_resources(
+        &self,
+        provider: impl verona_provider::adapter::ProviderAdapter + 'static,
+        tools: ToolRegistry,
+        scope_tools: bool,
+        manuals: &[verona_model::capability::Manual],
+        skills: Option<&verona_skills::discover::Discovery>,
+        packages: Option<&verona_core::prepare::packages::FrozenPackages>,
     ) -> EngineBuilder {
         let store = Arc::new(
             ProjectStore::open(self.root.join("data"), Arc::new(ModelIndexer))
@@ -123,6 +140,11 @@ impl Fixture {
             preamble
                 .index_skills(store.objects().as_ref(), skills, 8192)
                 .expect("freeze installed skills");
+        }
+        if let Some(packages) = packages {
+            preamble
+                .pin_packages(store.objects().as_ref(), packages)
+                .expect("freeze fixture packages");
         }
         let setup = LoopSetup {
             adapter: Arc::new(provider),
@@ -1560,6 +1582,8 @@ mod command_order;
 mod commands;
 #[path = "engine_api/cooldown.rs"]
 mod cooldown;
+#[path = "manuals/omitting.rs"]
+mod omitting;
 #[path = "engine_api/proposals.rs"]
 mod proposals;
 #[path = "engine_api/scoped_skills.rs"]
