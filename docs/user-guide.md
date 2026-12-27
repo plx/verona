@@ -87,6 +87,22 @@ Run `verona commands list` to see available slash commands with their names, arg
 
 Use `verona commands invoke /review main` to print the rendered goal for a local `review.md` command. A command name is not empty and has no `/`, `\`, whitespace or control characters, and one leading slash is optional, so `verona commands invoke //review` and `verona run --command "two words"` are usage errors that exit with status 2. `verona commands invoke /review main --json` also prints its template identity, requested capabilities, tool grants, role and result contract. Listing and local invocation work without provider credentials. Embedded clients can register a connected MCP server's prompts in this registry and invoke them by qualified name. [Slash command definitions and runtime](../crates/verona-commands/README.md#list-and-invoke-commands)
 
+For a [typed package command](../crates/verona-commands/README.md#preview-a-package-command),
+request an offline preview explicitly.
+
+```sh
+verona commands preview @workspace//review:command --packages .verona/packages \
+  --placement scope --params '{"path":"src/retry.rs","depth":"quick"}' --json
+```
+
+The package directory is relative to the project configuration root. Verona
+checks project read access and searches only immediate package directories.
+Choose `prompt` or `scope` to match the declaration. The JSON object must
+match the command's named inputs. Verona expands the prompt and optional
+goal once, even when an argument contains template syntax. Preview starts
+no session, loads no manuals and grants no tools. Its output can include
+input values. Keep secrets out of command-line arguments.
+
 The template identity includes an id like `commands/review.md` and a digest of the whole file, including its front matter. Verona checks the id when registering a template and when reading a saved reference. Use a nonempty relative path with `/` separators. Backslashes, empty path segments, `.` and `..` are invalid, so a saved id such as `commands/../review.md` fails even with a valid digest.
 
 Run a template with `verona run --command review --command-arg main`. Repeat `--command-arg` for each argument. A definition without a result contract submits its rendered goal as a user message. A contracted command opens a scope, loads its indexed manuals and uses its optional role while the scope is active. Embedding applications can supply manuals through `RequestPreamble::index_manuals`. A missing manual rejects the command before the scope opens.

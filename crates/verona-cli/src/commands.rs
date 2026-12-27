@@ -1,20 +1,34 @@
-//! Keyless client for listing slash commands and inspecting their invocation results (#237, #1071).
+//! Keyless client for listing slash commands and inspecting their invocation results (#237, #1071),
+//! including opt-in native package previews (#1595).
 
 use crate::{
-    args::{ConfigOverride, OverrideParser},
+    args::{ConfigOverride, OverrideParser, rejected},
     output::{lines, tell, write_json, write_json_pretty},
     settings,
 };
 use anyhow::Result;
-use clap::{Args, Subcommand};
-use std::{io::Write, path::PathBuf};
+use clap::{Args, Subcommand, builder::TypedValueParser};
+use serde_json::{Value, json};
+use std::{ffi::OsStr, fmt, io::Write, path::PathBuf};
 use verona_commands::{
     claude::Sources,
-    command::CommandName,
+    command::{
+        CommandName,
+        typed::{CommandCaller, CommandPlacement},
+    },
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
-use verona_config::paths::StorageLayout;
-use verona_types::escape::Escaped;
+use verona_config::{
+    packages::{Candidates, PackageFile},
+    paths::StorageLayout,
+};
+use verona_core::prepare::{
+    commands::{BoundCommand, CommandPreview},
+    packages::PackagePlan,
+};
+use verona_exec::env::Roots;
+use verona_tools::validate::{NativeSchema, SchemaCache, decode_native_json};
+use verona_types::{ByteSize, escape::Escaped, resource::ResourceLabel};
 
 /// Options shared by slash-command operations.
 #[derive(Debug, Args)]
@@ -44,30 +58,93 @@ enum Action {
         /// Arguments passed in the given order. Use -- before option-like values.
         arguments: Vec<String>,
     },
+    /// Check and render a package command offline, with no loads or grants.
+    Preview {
+        /// Absolute public command label, such as @workspace//review:command.
+        label: ResourceLabel,
+        /// Package directory relative to the project configuration root.
+        #[arg(long, value_name = "DIR")]
+        packages: PackageFile,
+        /// Requested placement, prompt or scope.
+        #[arg(long)]
+        placement: CommandPlacement,
+        /// Named inputs as a single JSON object.
+        #[arg(long, value_name = "JSON", value_parser = ParametersParser)]
+        params: Parameters,
+    },
+}
+
+#[derive(Clone)]
+struct Parameters(Value);
+
+impl fmt::Debug for Parameters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Parameters(..)")
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ParametersParser;
+
+impl TypedValueParser for ParametersParser {
+    type Value = Parameters;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<Parameters, clap::Error> {
+        // The native parser reports only a structural rule. Keep the value
+        // out of clap's default invalid-argument diagnostic as well.
+        decode_native_json(value.as_encoded_bytes(), ByteSize::from_mib(1))
+            .map(Parameters)
+            .map_err(|error| rejected(cmd, arg, &error.to_string()))
+    }
 }
 
 pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let layout = StorageLayout::from_env()?;
     let (config, host) = settings::load(&cwd, &layout, &args.overrides)?;
-    let claude = settings::instruction_settings(&config, &host)?
-        .sources
-        .claude;
     let rules =
         settings::validate_permissions(&config, &host, cwd.as_path(), settings::permission_home())?;
     let reads = settings::reads(rules, settings::visibility(&config)?);
     let files = settings::ProjectFiles::new(&cwd, &reads)?;
-    let (registry, diagnostics) = discover(&layout, &files, claude);
-    for diagnostic in diagnostics {
-        // A parser's excerpt has lines of its own. Indent them, so that a line
-        // break from the file can't start a line that looks like Verona's own.
-        let text = Escaped::block(diagnostic).to_string();
-        tell("commands", text.replace('\n', "\n  "));
-    }
+    let registry = || -> Result<Registry> {
+        let claude = settings::instruction_settings(&config, &host)?
+            .sources
+            .claude;
+        let (registry, diagnostics) = discover(&layout, &files, claude);
+        for diagnostic in diagnostics {
+            // A parser's excerpt has lines of its own. Indent them, so that a line
+            // break from the file can't start a line that looks like Verona's own.
+            let text = Escaped::block(diagnostic).to_string();
+            tell("commands", text.replace('\n', "\n  "));
+        }
+        Ok(registry)
+    };
     match &args.action {
-        Action::List => write_list(out, registry.list(), args.json)?,
+        Action::Preview {
+            label,
+            packages,
+            placement,
+            params,
+        } => {
+            let plan = PackagePlan {
+                workspace: Some((packages.clone(), Candidates::Immediate)),
+                ..PackagePlan::default()
+            };
+            let capture = plan
+                .prepare(&reads, &files.root, &Roots::new(cwd.as_path())?)?
+                .freeze([])?;
+            let command = BoundCommand::bind(&capture, &SchemaCache::new(), label.clone())?;
+            let preview = command.preview(CommandCaller::User, *placement, params.0.clone())?;
+            write_preview(out, &preview, args.json)?;
+        }
+        Action::List => write_list(out, registry()?.list(), args.json)?,
         Action::Invoke { name, arguments } => {
-            let result = crate::runtime::one_shot(registry.invoke(
+            let result = crate::runtime::one_shot(registry()?.invoke(
                 name.as_str(),
                 arguments,
                 &arguments.join(" "),
@@ -82,6 +159,37 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn write_preview(out: &mut impl Write, preview: &CommandPreview, json: bool) -> Result<()> {
+    if json {
+        let command = preview.command();
+        let declaration = command.definition();
+        write_json(
+            out,
+            &json!({
+                "label": declaration.label(),
+                "revision": command.revision(),
+                "package_revision": command.package_revision(),
+                "template": command.template(),
+                "caller": preview.caller(),
+                "placement": declaration.placement(),
+                "parameters": command.parameters().label(),
+                "prompt": preview.prompt(),
+                "goal": preview.goal(),
+                "role": declaration.role(),
+                "manuals": command.manuals(),
+                "tool_grants": declaration.tool_grants(),
+                "result_contract": command.outcome().map(NativeSchema::label),
+            }),
+        )?;
+    } else {
+        if preview.goal() != preview.prompt() {
+            writeln!(out, "Goal\n{}\n\nPrompt", lines(preview.goal()))?;
+        }
+        writeln!(out, "{}", lines(preview.prompt()))?;
     }
     Ok(())
 }

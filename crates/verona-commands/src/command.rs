@@ -1,6 +1,8 @@
 //! Parse native command definitions and render their versioned scope templates (#180),
 //! and the validated command name (#775).
 
+pub mod typed;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
