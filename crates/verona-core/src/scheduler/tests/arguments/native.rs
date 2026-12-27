@@ -228,10 +228,7 @@ async fn a_script_uses_the_frozen_native_input_across_suspensions() {
             },
         );
         let setup = setup
-            .with_scripts(
-                verona_script::fixture::MemoryRuntime,
-                super::super::scripts::LIMITS,
-            )
+            .with_scripts(verona_script::fixture::MemoryRuntime, scripts::LIMITS)
             .unwrap();
         let mut agent = AgentLoop::start(session, setup).unwrap();
         agent.scheduler.rules.push(
