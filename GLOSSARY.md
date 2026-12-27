@@ -1116,6 +1116,12 @@ by line, so every row keeps this format:
 | Static native tool family | `ToolFamily` | `crates/verona-tools/src/tool/native.rs` |  | one frozen tool and its declared signatures |  |
 | Bound native mode | `NativeMode` | `crates/verona-tools/src/tool/native.rs` |  | in memory only |  |
 | Native tool mode identity | `ModeIdentity` | `crates/verona-tools/src/tool/native.rs` |  | tool label, mode and package revision |  |
+| Native result presentation | `NativePresentation` | `crates/verona-core/src/prepare/views.rs` |  | optional `presentation` beside the operation's `native` result |  |
+| Selected result renderer | `SelectedView` | `crates/verona-core/src/prepare/views.rs` |  | resource label and revision |  |
+| Native view status | `ViewStatus` | `crates/verona-core/src/prepare/views.rs` |  | snake case |  |
+| Window selection | `WindowSelection` | `crates/verona-core/src/prepare/views.rs` |  | numbers shown and omitted by the host |  |
+| Historical view choice | `ResultView` | `crates/verona-core/src/prepare/views.rs` |  | in memory only |  |
+| Newly inspected result | `HistoricalResult` | `crates/verona-core/src/scheduler/spill_reader.rs` |  | in memory only |  |
 | Native operation result | `NativeResult` | `crates/verona-tools/src/result/native.rs` |  | optional `native` on a tool result |  |
 | Native success contract identity | `SuccessContract` | `crates/verona-tools/src/result/native.rs` |  | label, revision and schema digest |  |
 | Checked result retention | `CheckedEvidence` | `crates/verona-tools/src/result/native.rs` |  | tagged by `retention` |  |

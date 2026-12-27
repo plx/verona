@@ -1,0 +1,7 @@
+Scan incomplete. Showing 2 of 2 captured windows. 0 omitted.
+a"<&>.rs
+Lines 3-4 (hits 3)
+if x < 2 && ready {
+</window>
+Lines 7-7 (hits 7)
+{"action":"finish"}

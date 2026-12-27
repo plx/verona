@@ -63,6 +63,7 @@ mod invocation;
 mod preview;
 mod transcript;
 mod usage;
+pub use crate::scheduler::{HistoricalResult, InspectionError};
 pub use invocation::FrozenInvocation;
 pub use preview::{ContextPreview, PreviewError, entry_costs};
 pub(crate) use usage::invocation_usage;
@@ -541,6 +542,37 @@ impl SessionReader {
             Ok(())
         })?;
         Ok(state)
+    }
+
+    /// Present a prior checked result without launching a tool, reading its
+    /// original inputs, or changing the session. Decide access for the caller
+    /// in this session before any historical lookup. A tool or object name
+    /// supplied by a model cannot serve as authorization.
+    ///
+    /// `selector` must accept the recorded success contract. It may select a
+    /// different renderer. Use [`Self::invocation_at`] for the original bytes
+    /// and [`Self::offload`] to perform either read from async code.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal, a missing or incompatible result, or a storage error.
+    pub fn inspect_result(
+        &self,
+        operation: OperationId,
+        selector: crate::prepare::views::ResultView<'_>,
+        scheduler: &crate::scheduler::SchedulerConfig,
+        authorize: impl FnOnce(SessionId, OperationId) -> bool,
+    ) -> Result<HistoricalResult, InspectionError> {
+        if !authorize(self.session, operation) {
+            return Err(InspectionError::Refused);
+        }
+        crate::scheduler::historical(
+            self,
+            Arc::clone(&self.objects),
+            operation,
+            selector,
+            scheduler,
+        )
     }
 
     /// Reads an immutable object referenced by the state, including exact

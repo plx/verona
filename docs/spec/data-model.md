@@ -1368,6 +1368,8 @@ The host validates a successful value before choosing its presentation. It retai
 
 The host applies its secret policy (3.6) before storing any value. A missing or corrupt evidence object leaves its operation receipt intact. If even the receipt or settlement cannot be committed, preserve the last committed state. Recovery cannot infer completion or a safe retry from a missing result.
 
+A checked native result can record its presentation separately from its evidence. The presentation names the selected view and revision when applicable, the byte and baseline token limits, the host's count of selected and omitted records and any fallback. These counts certify only the host's selection. The result's content holds the actual text. Historical inspection requires permission for that operation in its session. It can select a different view compatible with the original result contract and cannot alter that operation, its original presentation or any frozen invocation.
+
 **Anchoring.** Every operation is anchored to an attempt or to the session. The anchor defaults to the attempt that started the operation and can be set higher: a build started inside a discovery attempt may belong to the strategy or the task above it. Closing an attempt requires a disposition only for the operations anchored to it, and attempts below the anchor can close freely while the operation runs. So an operation may outlive the attempt that started it exactly when it is anchored above that attempt.
 
 Closing a scope is separate from stopping its operations. A closure records, for each outstanding operation anchored to the attempt, whether it is retained, awaited, cancellation-requested, or transferred to another owner. Retaining or transferring an operation moves its anchor.

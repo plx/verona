@@ -30,7 +30,8 @@ mod patch;
 pub use instructions::InstructionError;
 pub(crate) use instructions::record_start;
 pub(crate) use skills::install_skill_tool;
-pub(crate) use spill_reader::install_spill_reader;
+pub use spill_reader::{HistoricalResult, InspectionError};
+pub(crate) use spill_reader::{historical, install_spill_reader};
 pub(crate) use web_search::{Offer, Sent, ToolChange};
 
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::decisions::shadow;
+use crate::prepare::{render::CheckedTemplate, views::NativePresentation};
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -79,6 +81,7 @@ use verona_tools::meta::{FileAccess, PathArgument};
 use verona_tools::registry::{RegisteredTool, ToolRegistry};
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_fs::visibility::PathVisibility;
+use verona_types::resource::ResourceLabel;
 use verona_types::{BuiltinTool, McpDescriptionId, PermissionMode, ToolCallId};
 
 use crate::controls::SettingsError;
@@ -139,6 +142,8 @@ pub struct SchedulerConfig {
     pub spill: SpillPolicy,
     /// Retention of complete native values, independent of presentation.
     pub evidence: EvidenceLimits,
+    /// Renderers captured with the active native signatures.
+    pub views: Arc<std::collections::BTreeMap<ResourceLabel, CheckedTemplate>>,
     /// Named checkpoints the scope cut policy may offer when they belong to the live epoch.
     pub scope_checkpoints: Vec<verona_model::revision::ContextCheckpoint>,
 }
@@ -163,6 +168,7 @@ impl Default for SchedulerConfig {
             tool_timeouts: std::collections::BTreeMap::new(),
             spill: SpillPolicy::default(),
             evidence: EvidenceLimits::default(),
+            views: Arc::default(),
             scope_checkpoints: Vec::new(),
         }
     }
@@ -423,6 +429,8 @@ struct RecordedResult<'a> {
     denial: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     truncation: Option<TruncationRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presentation: Option<&'a NativePresentation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_update: Option<verona_tools_session::plan::Plan>,
 }
@@ -753,17 +761,6 @@ impl AgentLoop {
         }
         let edited = matches!(end, End::Known)
             && crate::checks::changed_file(&self.setup.tools, op.call, &result);
-        let source = self.session.archive.as_ref().and_then(|archive| {
-            archive.loaded_source(&self.setup.preamble.base, op.call.name.as_str(), &result)
-        });
-        let context = if op.call.name.as_str() == BuiltinTool::SubmitPlan.name()
-            && matches!(end, End::Known)
-            && !result.is_error
-        {
-            self.plan_result(op, &mut result)?
-        } else {
-            ResultContext::Tool(source)
-        };
         let name = op.call.name.as_str();
         let mode = self
             .setup
@@ -773,10 +770,26 @@ impl AgentLoop {
             .filter(|mode| {
                 self.setup.preamble.package_index_ref() == Some(mode.package_index_ref())
             });
-        let spill = if let Some(mode) = mode {
-            native::settle(&self.scheduler, spiller, op, mode, end, result)
+        let (spill, context) = if let Some(mode) = mode {
+            let (spill, presentation) =
+                native::settle(&self.scheduler, spiller, op, mode, end, result);
+            let context = presentation.map_or(ResultContext::Tool(None), |view| {
+                ResultContext::View(Box::new(view))
+            });
+            (spill, context)
         } else {
-            self.visible_result(spiller, name, result)?
+            let source = self.session.archive.as_ref().and_then(|archive| {
+                archive.loaded_source(&self.setup.preamble.base, op.call.name.as_str(), &result)
+            });
+            let context = if op.call.name.as_str() == BuiltinTool::SubmitPlan.name()
+                && matches!(end, End::Known)
+                && !result.is_error
+            {
+                self.plan_result(op, &mut result)?
+            } else {
+                ResultContext::Tool(source)
+            };
+            (self.visible_result(spiller, name, result)?, context)
         };
         let cause = self.settle(op, group, &spill.result, spill.record, end, context)?;
         self.queue_diagnostics(reports)?;
@@ -1827,6 +1840,7 @@ impl AgentLoop {
         result: &ToolResult,
         truncation: Option<TruncationRecord>,
         end: End,
+        presentation: Option<&NativePresentation>,
     ) -> Result<EventDraft, SessionError> {
         let result_ref = self.session.put_json(&RecordedResult {
             result,
@@ -1834,6 +1848,7 @@ impl AgentLoop {
             approval: op.approval.as_ref(),
             denial: op.denied.as_ref().map(Refusal::reason),
             truncation,
+            presentation,
             plan_update: self
                 .settled_plan(op.call, matches!(end, End::Known) && !result.is_error)?,
         })?;
@@ -1912,7 +1927,11 @@ impl AgentLoop {
         end: End,
         context: ResultContext,
     ) -> Result<EventRef, LoopError> {
-        let event = self.settled_event(op, result, truncation, end)?;
+        let presentation = match &context {
+            ResultContext::View(view) => Some(view.as_ref()),
+            _ => None,
+        };
+        let event = self.settled_event(op, result, truncation, end, presentation)?;
         let mut cause = self.session.event_ref(event.id);
         let mut drafts = Vec::new();
         if let Some(withdrawn) = self.questions.withdraw(&self.session, op.id) {
@@ -1935,7 +1954,7 @@ impl AgentLoop {
             source_refs.push(SourceRef::Event { event: *event });
         }
         let (events, replaces_result) = match context {
-            ResultContext::Tool(_) => (Vec::new(), false),
+            ResultContext::Tool(_) | ResultContext::View(_) => (Vec::new(), false),
             ResultContext::Action(events, replaces) => (events, replaces),
             ResultContext::Check(check, status) => {
                 let state = self.session.preview(&drafts)?;
@@ -2048,6 +2067,7 @@ fn spill_output(
 
 enum ResultContext {
     Tool(Option<EventRef>),
+    View(Box<NativePresentation>),
     Action(Vec<EventDraft>, bool),
     Check(crate::checks::Check, crate::checks::CheckStatus),
 }

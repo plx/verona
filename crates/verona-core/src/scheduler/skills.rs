@@ -469,7 +469,7 @@ impl AgentLoop {
                 }
             }
             let spill = self.visible_result(spiller, op.call.name.as_str(), result)?;
-            let event = self.settled_event(op, &spill.result, spill.record, end)?;
+            let event = self.settled_event(op, &spill.result, spill.record, end, None)?;
             causes.push(self.session.event_ref(event.id));
             drafts.push(event);
             entries.push(self.result_entry(

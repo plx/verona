@@ -8,6 +8,7 @@ use verona_tools::result::{
 use verona_tools::tool::NativeMode;
 
 use super::{End, Pending, SchedulerConfig, redact};
+use crate::prepare::views::{DisplayPlan, NativePresentation};
 
 pub(super) fn outcome(value: Result<ToolResult, ToolError>) -> (ToolResult, End) {
     let result = match value {
@@ -54,20 +55,10 @@ pub(super) fn settle(
     op: &Pending<'_>,
     mode: &NativeMode,
     end: End,
-    result: ToolResult,
-) -> SpilledResult {
-    let original = (!scheduler.secrets.is_empty()).then(|| result.structured.clone());
+    mut result: ToolResult,
+) -> (SpilledResult, Option<NativePresentation>) {
+    let value = result.structured.take();
     let mut result = redact::result(&scheduler.secrets, result);
-    // Check both decoded fields and the encoded JSON. An encoded escape
-    // or a match spanning several fields can be absent from either alone.
-    let secrets = original.is_some_and(|before| {
-        before != result.structured
-            || before.as_ref().is_some_and(|value| {
-                scheduler
-                    .secrets
-                    .contains_bytes(value.to_string().as_bytes())
-            })
-    });
     let observed = result.take_observation();
     let (mut status, effects) = if op.denied.is_some() {
         (ExecutionStatus::Rejected, EffectCertainty::NotStarted)
@@ -79,10 +70,12 @@ pub(super) fn settle(
             End::Unknown => (ExecutionStatus::Interrupted, EffectCertainty::Unknown),
         })
     };
-    let value = result.structured.take();
     let evidence = if status != ExecutionStatus::Success {
         CheckedEvidence::None
-    } else if secrets {
+    } else if value
+        .as_ref()
+        .is_some_and(|v| redact::restricted(&scheduler.secrets, v))
+    {
         CheckedEvidence::Redacted
     } else if let Some(value) = &value {
         match spiller.retain_evidence(mode.success(), value, scheduler.evidence) {
@@ -119,17 +112,13 @@ pub(super) fn settle(
     // Presentation is a separate bounded copy. Do not place the receipt,
     // structured value or another spill of the same JSON in a provider block.
     let name = op.call.name.as_str();
+    let mut presentation = None;
     let text = match (&receipt.evidence, value) {
         (CheckedEvidence::Inline { .. } | CheckedEvidence::Object { .. }, Some(value)) => {
-            let text = match value {
-                serde_json::Value::String(text) => text,
-                other => other.to_string(),
-            };
-            if spiller.fit_preview(name, &text).len() == text.len() {
-                text
-            } else {
-                "The complete checked result was retained. It exceeds the display limit.".into()
-            }
+            let (text, record) =
+                DisplayPlan::live(mode, scheduler, spiller).present(&receipt, value);
+            presentation = Some(record);
+            text
         }
         (CheckedEvidence::OverLimit { .. }, _) => {
             "The checked result exceeded the retention limit.".into()
@@ -144,8 +133,9 @@ pub(super) fn settle(
     result.content = vec![ToolContent::text(spiller.fit_preview(name, &text))];
     result.is_error = status != ExecutionStatus::Success;
     result.native = Some(Box::new(receipt));
-    SpilledResult {
+    let spill = SpilledResult {
         result: redact::result(&scheduler.secrets, result),
         record: None,
-    }
+    };
+    (spill, presentation)
 }

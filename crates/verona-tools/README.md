@@ -119,6 +119,36 @@ status intact and records why no complete value is available. Model text
 has its own byte and token limits. Neither a short display nor missing
 evidence grants permission to run the operation again.
 
+## Presenting and inspecting evidence
+
+A mode can name a checked template with `view: ":plain"`. Declare `plain`
+as a view resource, bind it to the mode's success schema with
+`CheckedTemplate::bind` and pass the same captured view map to
+`ToolBinding::views` and `SchedulerConfig::views`. A template such as
+`{{ result.report }}` returns that field as text. A template can use
+`invocation.tool` and `invocation.mode` in addition to the checked value.
+
+The host reserves space for its scan and selection counts. For a result
+with a `windows` array it supplies only a prefix of complete records.
+`presentation.shown_windows` and `presentation.omitted_windows` count
+those records independently of how much of the source the tool scanned.
+The host charges each selected record's compact JSON before rendering
+once and checks the finished text against both display limits. Mock XML,
+including closing tags inside source text, remains plain tool output.
+
+An unavailable, failed or oversized view leaves the checked value in place
+and shows a short diagnostic within the allowed space. The operation
+receipt records the selected renderer, its revision, limits, counts and
+rendering outcome. The original model request keeps the delivered bytes.
+
+To inspect the value later, use `SessionReader::inspect_result` with the
+operation id, a `ResultView`, current scheduler policy and a host decision
+about access for that session and operation. A compatible revised template
+can display the same value. A refusal, missing object or incompatible
+contract stops inspection. The reader never calls the tool or rereads
+the source. Use `SessionReader::invocation_at` for the original request.
+Async callers use `SessionReader::offload` for both reads.
+
 ## Connecting an MCP server
 
 Use `verona_mcp::McpSource::connect(endpoint, lifecycle, timeout)` to connect an approved server. For a local process, `Endpoint::Stdio` takes a program, its argument vector, a working directory and the host's credential environment policy. For a Streamable HTTP server with anonymous access, pass the server URL to `Endpoint::Http`. The timeout covers the handshake and initial notification subscription.
