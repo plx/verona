@@ -2018,7 +2018,7 @@ mod tests {
     fn definition_is_read_only_and_described() {
         let tool = ReadTool::new(Arc::new(FileStateTracker::new()));
         let definition = tool.definition();
-        assert_eq!(definition.name, "read");
+        assert_eq!(definition.name.as_str(), "read");
         assert_eq!(
             definition.meta,
             ToolMeta::read_only().with_files(FileAccess::Read)

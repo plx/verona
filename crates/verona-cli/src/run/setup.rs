@@ -1349,7 +1349,7 @@ impl Prompts {
                     .filter(|d| {
                         d.variants.is_empty()
                             && !matches!(
-                                BuiltinTool::from_name(&d.name),
+                                BuiltinTool::from_name(d.name.as_str()),
                                 Some(
                                     BuiltinTool::Edit
                                         | BuiltinTool::MultiEdit
@@ -1359,7 +1359,7 @@ impl Prompts {
                             )
                     })
                     .map(|d| ToolGuidance {
-                        name: d.name.clone(),
+                        name: d.name.to_string(),
                         guidance: d.description.clone(),
                     })
                     .collect(),

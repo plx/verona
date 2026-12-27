@@ -329,7 +329,10 @@ async fn an_mcp_schema_that_does_not_compile_leaves_the_call_unchecked() {
         );
     let mut registry = ToolRegistry::new();
     registry
-        .register(ToolOrigin::mcp("demo"), Arc::<Configure>::clone(&tool))
+        .register(
+            ToolOrigin::mcp("demo".parse().unwrap()),
+            Arc::<Configure>::clone(&tool),
+        )
         .unwrap();
     let (session, mut setup) = loop_fixture(script, Vec::new(), None, RequestPreamble::assemble);
     setup.preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry);

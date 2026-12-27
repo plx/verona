@@ -12,6 +12,7 @@ use verona_tools::{
     registry::{ToolOrigin, ToolRegistry},
     source::{MCP_INLINE_LIMIT, SourceTrust, ToolSource},
 };
+use verona_types::{ToolName, ToolNamespace};
 
 /// The MCP tools that a client adds to one session.
 #[derive(Debug)]
@@ -40,10 +41,10 @@ impl ClientTools {
                 }
                 let tool = entry.definition();
                 if let Some(id) = tool.mcp_description_id {
-                    preamble.mcp_descriptions.insert(tool.name.clone(), id);
+                    preamble.mcp_descriptions.insert(tool.name.to_string(), id);
                 }
                 preamble.base.tools.push(ToolDefinition::function(
-                    PreambleSource::ClientTool(&tool.name),
+                    PreambleSource::ClientTool(tool.name.as_str()),
                     tool.name.clone(),
                     tool.description.clone(),
                     tool.input_schema.clone(),
@@ -59,8 +60,8 @@ impl ClientTools {
 impl Engine {
     /// Whether the host has reserved this MCP namespace, even if its catalogue is empty.
     #[must_use]
-    pub fn has_mcp_server(&self, server: &str) -> bool {
-        let origin = ToolOrigin::mcp(server);
+    pub fn has_mcp_server(&self, server: &ToolNamespace) -> bool {
+        let origin = ToolOrigin::mcp(server.clone());
         self.builder
             .setup
             .tools
@@ -78,7 +79,7 @@ impl Engine {
     pub async fn open_with_client_mcp(
         &self,
         command: ClientCommand,
-        sources: BTreeMap<String, Arc<dyn ToolSource>>,
+        sources: BTreeMap<ToolNamespace, Arc<dyn ToolSource>>,
     ) -> Result<SessionHandle, Rejection> {
         let mut tools = Arc::clone(&self.builder.setup.tools);
         let registry = Arc::make_mut(&mut tools);
@@ -147,12 +148,20 @@ pub(super) fn validate_epoch(
                 "client MCP descriptions must match the saved session",
             ));
         }
-        let origins: BTreeSet<_> = supplied
+        let servers: BTreeSet<_> = supplied
             .filter_map(|tool| client.tools.get(tool.spec.name()))
-            .map(|entry| entry.origin().prefix())
+            .filter_map(|entry| match entry.origin() {
+                ToolOrigin::Mcp { server } => Some(server.as_str()),
+                ToolOrigin::Builtin | ToolOrigin::Extension { .. } => None,
+            })
             .collect();
+        // Check every saved name with this prefix, including an old local
+        // spelling the current registry would reject.
         let belongs = |tool: &&verona_tools::tool::ToolDefinition| {
-            origins.iter().any(|prefix| tool.name.starts_with(prefix))
+            matches!(
+                ToolName::split_mcp(tool.name.as_str()),
+                Some((server, Some(_))) if servers.contains(server)
+            )
         };
         if !recorded
             .deferred_tools()

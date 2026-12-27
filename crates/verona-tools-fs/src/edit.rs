@@ -2031,7 +2031,7 @@ mod tests {
         );
 
         let edit = EditTool::new(Arc::clone(&files)).definition();
-        assert_eq!(edit.name, "edit");
+        assert_eq!(edit.name.as_str(), "edit");
         assert_eq!(
             edit.input_schema["required"],
             json!(["path", "old_string", "new_string"])
@@ -2042,7 +2042,7 @@ mod tests {
         );
 
         let multi = MultiEditTool::new(files).definition();
-        assert_eq!(multi.name, "multi_edit");
+        assert_eq!(multi.name.as_str(), "multi_edit");
         assert_eq!(multi.input_schema["required"], json!(["path", "edits"]));
         assert_eq!(
             multi.input_schema["properties"]["edits"]["items"]["required"],

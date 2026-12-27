@@ -37,8 +37,8 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   `script_tools`. A tool has three names here: the qualified name
   (`Stub.tool`, `HostCall.name`), the local name it is listed under, and the
   Python function (`Stub.function`: `tool_<name>`, or `toolx_…` when the name
-  has a `-`). #767 gives the qualified name the type `ToolName` and keeps the
-  function name apart.
+  has a `-`). The qualified name is a `ToolName`. `checked_name` maps
+  the Python function back to that name before dispatch.
 - **Stub fingerprint**: `ToolStubs::fingerprint` returns a `StubFingerprint`.
   It covers the JSON tuples of origin, local name, full tool definition and
   declaration in registry order. The epoch records its 64 lowercase hex

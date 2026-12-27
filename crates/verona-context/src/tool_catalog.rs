@@ -70,12 +70,12 @@ impl DeferredTools {
     /// Look up an exact qualified name in this snapshot.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&ToolDefinition> {
-        self.0.iter().find(|tool| tool.name == name)
+        self.0.iter().find(|tool| tool.name.as_str() == name)
     }
 
     /// Apply a child scope's tool restrictions before storing its epoch.
     pub fn retain(&mut self, allows: impl Fn(&str) -> bool) {
-        self.0.retain(|tool| allows(&tool.name));
+        self.0.retain(|tool| allows(tool.name.as_str()));
     }
 }
 
@@ -147,7 +147,7 @@ impl ToolReceipt {
                     .deferred_tools
                     .definitions()
                     .iter()
-                    .map(|tool| tool.name.clone()),
+                    .map(|tool| tool.name.to_string()),
             )
             .collect();
         let prepared = mappings.as_ref().map(|map| {

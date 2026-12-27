@@ -33,7 +33,7 @@ impl AgentLoop {
         let Some(tracker) = self.scheduler.file_tracker.as_ref() else {
             return;
         };
-        let Some(action) = watch(self.setup.tools.get(&call.name)) else {
+        let Some(action) = watch(self.setup.tools.get(call.name.as_str())) else {
             return;
         };
         let Some(env) = self

@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn definition_is_read_only_and_schema_matches_config() {
         let definition = tool().definition();
-        assert_eq!(definition.name, "list");
+        assert_eq!(definition.name.as_str(), "list");
         assert_eq!(
             definition.meta,
             ToolMeta::read_only().with_files(FileAccess::Walk)

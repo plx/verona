@@ -9,9 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Update root `AGENTS.md` with any rule change in
   `crates/verona-core/tests/workspace_layout.rs` or
   `crates/verona-core/tests/conventions/`.
-- Does not own the qualified tool name grammar (`ToolOrigin`,
-  `crates/verona-tools/src/registry.rs`): never spell `mcp__` by hand.
-  Today `crates/verona-core/src/prepare.rs` does (#767).
+- Use the qualified tool name grammar in `verona_types::tool_name`.
+  Check `ToolOrigin` in the registry for the actual origin.
 
 ## Rules
 

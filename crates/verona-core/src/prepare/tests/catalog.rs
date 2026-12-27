@@ -74,7 +74,7 @@ fn catalog(servers: impl IntoIterator<Item = u8>) -> RequestPreamble {
     for server in servers {
         tools
             .register(
-                ToolOrigin::mcp(format!("s{server}")),
+                ToolOrigin::mcp(format!("s{server}").parse().unwrap()),
                 Arc::<variants::Echo>::clone(&tool),
             )
             .unwrap();

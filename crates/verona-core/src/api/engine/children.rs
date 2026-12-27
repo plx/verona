@@ -576,7 +576,9 @@ pub(crate) fn apply_child_profile(task: Policy, s: &Session, setup: &mut crate::
         // recorded preamble says which of them the child has, because a limit
         // from before #1328 can lack them.
         let deferred = setup.preamble.deferred_tools().definitions();
-        let deferred = deferred.iter().any(|tool| tools.contains(&tool.name));
+        let deferred = deferred
+            .iter()
+            .any(|tool| tools.contains(tool.name.as_str()));
         let listed = task.profile.as_ref().and_then(|p| p.tools.as_ref());
         for name in tool_search::NAMES {
             if tool_search::installed(&setup.preamble.base, name) {
