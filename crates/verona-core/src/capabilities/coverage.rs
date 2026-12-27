@@ -4,9 +4,9 @@
 //! Entries added since then are pending for the next request. Never count a
 //! summary, a reference in a trace, an index line or an earlier branch.
 
-use super::{ManualBindingError, RequestPreamble, store_fragments};
+use super::{Consultation, ManualBindingError, RequestPreamble, store_fragments};
 use crate::{
-    controls::{SettingsError, read_object},
+    controls::{SettingsError, read_object, read_stored_object},
     prepare::{entry_of, entry_source, last_conversation_input, packages::FrozenPackages},
     session::{Session, SessionError},
 };
@@ -18,12 +18,14 @@ use verona_config::packages::PackageInventory;
 use verona_model::{
     capability,
     entry::{CapabilityAction, EntryBody, Retention},
-    id::{EntryId, ObjectRef},
+    id::{EntryId, ObjectRef, SessionId},
+    invocation::InvocationInput,
     refs::{ActorRef, SourceRef},
 };
 use verona_provider::adapter::{Change, SourceMap, Transformation};
 use verona_skills::scope::ManualReferences;
 use verona_skills::skill::SkillName;
+use verona_store::objects::ObjectStore;
 use verona_types::resource::{ManualSelection, ResourceLabel};
 use verona_types::{ByteSize, resource::ResourceName};
 
@@ -61,12 +63,24 @@ pub(crate) fn visible_manuals(session: &Session) -> Result<BTreeSet<ObjectRef>, 
         return Ok(capability::active(path));
     }
 
+    let delivered = delivered_manuals(session.store(), session.id(), input)?;
+    Ok(capability::active_among(path.entries().into_iter().filter(
+        |entry| !attempted.contains(&entry.id()) || delivered.contains(&entry.id()),
+    )))
+}
+
+/// A materialized entry may still have been left out by the provider adapter.
+/// Require both a direct placement and the receipt for the complete source.
+pub(crate) fn delivered_manuals(
+    store: &dyn ObjectStore,
+    session: SessionId,
+    input: &InvocationInput,
+) -> Result<BTreeSet<EntryId>, SettingsError> {
     let mut delivered = BTreeSet::new();
     if let Some(reference) = input.source_map_ref {
-        let map: SourceMap = read_object(session, reference)?;
+        let map: SourceMap = read_stored_object(store, reference)?;
         for mapping in map.mappings() {
             if let Some(entry) = entry_of(&mapping.source)
-                && attempted.contains(&entry)
                 && mapping.source == entry_source(entry)
                 && mapping.loaded_tool.is_none()
             {
@@ -75,7 +89,7 @@ pub(crate) fn visible_manuals(session: &Session) -> Result<BTreeSet<ObjectRef>, 
         }
     }
     if let Some(reference) = input.reported_transformations_ref {
-        let changes: Vec<Transformation> = read_object(session, reference)?;
+        let changes: Vec<Transformation> = read_stored_object(store, reference)?;
         for change in changes {
             if matches!(
                 change.change,
@@ -86,24 +100,19 @@ pub(crate) fn visible_manuals(session: &Session) -> Result<BTreeSet<ObjectRef>, 
             }
         }
     }
-    let represented: BTreeSet<_> = input
+    Ok(input
         .included_source_refs
         .iter()
         .filter_map(|source| {
             if let SourceRef::Entry { entry } = source
-                && entry.session_id == session.id()
+                && entry.session_id == session
+                && delivered.contains(&entry.entry_id)
             {
                 return Some(entry.entry_id);
             }
             None
         })
-        .collect();
-    Ok(capability::active_among(path.entries().into_iter().filter(
-        |entry| {
-            !attempted.contains(&entry.id())
-                || (delivered.contains(&entry.id()) && represented.contains(&entry.id()))
-        },
-    )))
+        .collect())
 }
 
 fn check_eligible(session: &Session) -> Result<(), ManualBindingError> {
@@ -238,7 +247,7 @@ impl Session {
             .ok_or(ManualBindingError::Unavailable)?;
         let manual = packages.manual(&selection.label)?;
         let refs = store_fragments(self.store(), &manual, selection.section.as_ref())?;
-        self.add_fragments(refs, actor)
+        self.add_fragments(refs, actor, visible_manuals(self)?)
     }
 
     /// Consult a frozen Agent Skill as plain guidance. This does not request
@@ -252,19 +261,41 @@ impl Session {
         name: &SkillName,
         actor: ActorRef,
     ) -> Result<Vec<EntryId>, ManualBindingError> {
-        let source = self
+        let visible = visible_manuals(self)?;
+        let refs = self
+            .missing_consultation(name, &visible)?
+            .into_iter()
+            .collect();
+        self.add_fragments(refs, actor, visible)
+    }
+
+    /// Restoring an omitted body must preserve the exact entry that owns
+    /// the permission, even when the caller is retrying an activation.
+    pub(crate) fn missing_consultation(
+        &self,
+        name: &SkillName,
+        visible: &BTreeSet<ObjectRef>,
+    ) -> Result<Option<ObjectRef>, ManualBindingError> {
+        let (source, manual) = self
             .manual_preamble()?
-            .imported_manual(self.store(), name)?
+            .imported_guidance(self.store(), name)?
             .ok_or(ManualBindingError::Unavailable)?;
-        self.add_fragments(vec![source.manual_ref], actor)
+        if visible.contains(&source.manual_ref) {
+            return Ok(None);
+        }
+        let guidance = self.put_json(&Consultation {
+            imported_from: source.manual_ref,
+            manual,
+        })?;
+        Ok((!visible.contains(&guidance)).then_some(guidance))
     }
 
     fn add_fragments(
         &mut self,
         refs: Vec<ObjectRef>,
         actor: ActorRef,
+        mut visible: BTreeSet<ObjectRef>,
     ) -> Result<Vec<EntryId>, ManualBindingError> {
-        let mut visible = visible_manuals(self)?;
         let mut ids = Vec::new();
         let mut entries = Vec::new();
         for reference in refs {

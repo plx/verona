@@ -10,10 +10,10 @@ use crate::{
     r#loop::LoopSetup,
     session::Session,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use verona_model::{
     capability,
-    id::{AttemptId, EntryId},
+    id::{AttemptId, EntryId, ObjectRef},
 };
 use verona_provider::request::{PreambleSource, SystemBlock, ToolDefinition, ToolSpec};
 use verona_skills::{
@@ -375,6 +375,40 @@ impl AgentLoop {
         )))
     }
 
+    /// Resolve the exact arguments that succeeded in the installed dispatcher.
+    /// Only a new skill activation is eligible for a grant. Retrying an
+    /// omitted body must leave the original activation entry in force.
+    fn skill_load(
+        &self,
+        args: &Value,
+        active: &BTreeSet<ObjectRef>,
+        visible: &BTreeSet<ObjectRef>,
+    ) -> Result<(Vec<ObjectRef>, Option<&Available>), ManualBindingError> {
+        let dispatcher = self
+            .skill_catalog
+            .as_ref()
+            .ok_or(ManualBindingError::Unavailable)?;
+        if let Some(selection) = dispatcher.manual(args)? {
+            return Ok((selection.to_vec(), None));
+        }
+        let raw = args["name"]
+            .as_str()
+            .ok_or(ManualBindingError::Unavailable)?;
+        let name = SkillName::new(raw)?;
+        let origin = dispatcher
+            .catalog()
+            .package(&name)
+            .ok_or(ManualBindingError::Inconsistent)?;
+        if !active.contains(&origin.manual_ref) {
+            return Ok((vec![origin.manual_ref], Some(origin)));
+        }
+        if visible.contains(&origin.manual_ref) {
+            return Ok((Vec::new(), None));
+        }
+        let missing = self.session.missing_consultation(&name, visible)?;
+        Ok((missing.into_iter().collect(), None))
+    }
+
     /// Complete the operation receipts, native tool-result blocks and fresh capability
     /// entries in one append. A lost writer cannot leave a successful activation without
     /// its manual, or an unresolved call with a manual already loaded.
@@ -395,7 +429,7 @@ impl AgentLoop {
         let mut visible = if pending.iter().any(|op| self.native_skill(op.call)) {
             visible_manuals(&self.session)?
         } else {
-            std::collections::BTreeSet::new()
+            BTreeSet::new()
         };
         let mut loads = Vec::new();
         let mut grants = Vec::new();
@@ -405,36 +439,15 @@ impl AgentLoop {
         let mut causes = Vec::new();
         for (op, (result, end, _)) in pending.iter().zip(results) {
             if matches!(end, End::Known) && !result.is_error && op.denied.is_none() {
-                // Re-resolve the exact arguments passed to the dispatcher.
-                // Native manual loads never enter the skill-grant branch.
-                let mut skill = None;
-                let (references, covered) = if self.native_skill(op.call) {
-                    let dispatcher = self
-                        .skill_catalog
-                        .as_ref()
-                        .ok_or(ManualBindingError::Unavailable)?;
-                    let args = &op.call.arguments;
-                    let references = if let Some(selection) =
-                        dispatcher.manual(args).map_err(ManualBindingError::from)?
-                    {
-                        selection.to_vec()
-                    } else {
-                        let raw = args["name"]
-                            .as_str()
-                            .ok_or(ManualBindingError::Unavailable)?;
-                        // The dispatcher has already parsed this name. A mismatch
-                        // is a broken binding, never a second lookup by raw text.
-                        let name = SkillName::new(raw).map_err(ManualBindingError::from)?;
-                        let origin = dispatcher
-                            .catalog()
-                            .package(&name)
-                            .ok_or(ManualBindingError::Inconsistent)?;
-                        skill = Some(origin);
-                        vec![origin.manual_ref]
-                    };
-                    (references, &mut visible)
+                let (references, skill, covered) = if self.native_skill(op.call) {
+                    let (refs, skill) = self.skill_load(&op.call.arguments, &active, &visible)?;
+                    (refs, skill, &mut visible)
                 } else {
-                    (self.tool_loads(op.call, &result, &mut loaded)?, &mut active)
+                    (
+                        self.tool_loads(op.call, &result, &mut loaded)?,
+                        None,
+                        &mut active,
+                    )
                 };
                 for reference in references {
                     if covered.insert(reference) {
