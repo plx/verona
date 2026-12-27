@@ -1519,6 +1519,52 @@ chunks. Review the scratch output before sharing any part of it.
 Keep provider observations separate from independent labels and
 follow [SubQ's terms](https://subq.ai/terms) on model development.
 
+## Native package discovery
+
+An embedding host can opt into static packages with
+[`PackagePlan`](../crates/verona-core/src/prepare/packages.rs). The default
+plan is empty. There is no automatic search of the working directory.
+The host names approved installation and user directories. Only the host
+can enable `workspace`, relative to the project's config root. Project
+definitions and supporting files have to pass the same [read checks as
+startup instructions](#which-instruction-files-a-session-may-load).
+
+Select packages by logical path, or inspect immediate non-hidden
+subdirectories. A directory called `read` under `builtin` can export
+`@builtin//read:tool`. In the absence of `package.yaml`, Verona recognizes
+`MANUAL.md`, `COMMAND.md` and `tool.yaml` as public `:manual`, `:command`
+and `:tool`. A manifest replaces this list completely. A nested package
+needs its own manifest and explicit selection. Discovery never searches
+examples or fixtures recursively.
+
+```yaml
+version: 1
+resources:
+  tool:
+    kind: tool
+    source: tool.yaml
+    public: true
+    dependencies: [{kind: schema, label: ":input"}]
+  input: {kind: schema, source: schemas/input.json}
+  guide: {kind: manual, source: MANUAL.md, public: true}
+assets: [sections/windows.md]
+```
+
+A resource has a kind (`tool`, `manual`, `command`, `schema` or `view`) and a
+package-relative source. Names are private unless explicitly public. In
+this example only the package can refer to `:input`. An asset is a private
+supporting file. A host alias selects a public resource of the requested
+kind. Discovery runs no code and grants no permission.
+
+A scan accepts up to 256 directory entries or selected names, 512 files
+and 32 MiB in all. A manifest can use 64 KiB and any one other file 8 MiB.
+Use at most 16 components per relative path and 1024 bytes per filename
+including directories. Package directories must be real directories.
+A source link must stay inside the package at every hop. A parent cannot
+name a file inside another package. Native capture currently requires Unix
+and regular files with a single hard link. A failed scan or invalid alias
+leaves the previous registration intact.
+
 ## Other harness layouts
 
 New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.

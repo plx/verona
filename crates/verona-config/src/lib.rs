@@ -12,6 +12,7 @@ pub mod ignore_patterns;
 pub mod layer;
 pub mod load;
 pub mod lock;
+pub mod packages;
 pub mod paths;
 pub mod personal;
 pub mod resources;

@@ -1,0 +1,183 @@
+//! Host-selected native package roots and atomic refresh (#1579).
+//!
+//! Only the embedding host enables a source. The project selection is
+//! relative to its config root and always uses the scheduler's read policy.
+
+use verona_config::{
+    packages::{Candidates, PackageError, PackageFile, PackageInventory, PackageSource},
+    resources::{BindingError, ResourceAlias, ResourceBindings},
+};
+use verona_exec::env::Roots;
+use verona_types::{
+    AbsolutePath, ConfigRoot,
+    resource::{ResourceLabel, ResourceRoot},
+};
+
+use crate::scheduler::{InstructionError, SchedulerConfig};
+
+/// The host could not prepare the requested set of packages.
+#[derive(Debug, thiserror::Error)]
+pub enum RegistrationError {
+    /// The project read policy could not be prepared.
+    #[error("cannot check project package visibility")]
+    Policy(#[from] InstructionError),
+    /// A source was unavailable or its contents invalid.
+    #[error(transparent)]
+    Package(#[from] PackageError),
+    /// A selected alias conflicted or its export was unavailable.
+    #[error(transparent)]
+    Binding(#[from] BindingError),
+}
+
+/// Static registration inputs. The default enables no discovery.
+#[derive(Clone, Debug, Default)]
+pub struct PackagePlan {
+    /// Named installation and user sources, with their exact boundaries.
+    pub hosts: Vec<(ResourceRoot, AbsolutePath, Candidates)>,
+    /// An enabled source beneath the config root, if any.
+    pub workspace: Option<(PackageFile, Candidates)>,
+    /// Names reserved by the host, including unavailable built-ins.
+    pub protected: Vec<ResourceAlias>,
+    /// Explicit host decisions, checked together without precedence by order.
+    pub aliases: Vec<(ResourceAlias, ResourceLabel)>,
+}
+
+impl PackagePlan {
+    /// Capture the selected files and bind the exports. Call off async workers.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a failed policy check, invalid source or conflicting binding.
+    pub fn prepare(
+        &self,
+        scheduler: &SchedulerConfig,
+        project: &ConfigRoot,
+        roots: &Roots,
+    ) -> Result<PreparedPackages, RegistrationError> {
+        let gate;
+        let mut sources = Vec::new();
+        for (name, directory, candidates) in &self.hosts {
+            sources.push(PackageSource::host(
+                name.clone(),
+                directory,
+                candidates.clone(),
+            )?);
+        }
+        if let Some((directory, candidates)) = &self.workspace {
+            gate = scheduler.discovery_gate(project, roots)?;
+            sources.push(PackageSource::project(
+                project,
+                directory,
+                candidates.clone(),
+                &gate,
+            )?);
+        }
+        let inventory = PackageInventory::discover(&sources)?;
+        let bindings = inventory
+            .bindings(self.protected.iter().cloned())?
+            .with_aliases(self.aliases.iter().cloned())?;
+        Ok(PreparedPackages {
+            inventory,
+            bindings,
+        })
+    }
+}
+
+/// One coherent registration, including the bytes that the names select.
+#[derive(Clone, Debug)]
+pub struct PreparedPackages {
+    inventory: PackageInventory,
+    bindings: ResourceBindings,
+}
+
+impl PreparedPackages {
+    /// The inputs selected by the most recent successful registration.
+    #[must_use]
+    pub const fn inventory(&self) -> &PackageInventory {
+        &self.inventory
+    }
+
+    /// The aliases and exports corresponding to this inventory.
+    #[must_use]
+    pub const fn bindings(&self) -> &ResourceBindings {
+        &self.bindings
+    }
+
+    /// Replace both the bytes and the aliases at an explicit update boundary.
+    ///
+    /// # Errors
+    ///
+    /// On any [`PackagePlan::prepare`] error, leave this registration intact.
+    pub fn refresh(
+        &mut self,
+        plan: &PackagePlan,
+        scheduler: &SchedulerConfig,
+        project: &ConfigRoot,
+        roots: &Roots,
+    ) -> Result<(), RegistrationError> {
+        *self = plan.prepare(scheduler, project, roots)?;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use verona_types::resource::ResourceKind;
+
+    #[test]
+    fn a_failed_project_refresh_preserves_the_earlier_bytes_and_alias() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let dir = root.join("packages/guide");
+        fs::create_dir_all(&dir).unwrap();
+        let manual = dir.join("MANUAL.md");
+        fs::write(&manual, "first").unwrap();
+        let project = verona_testkit::checkout::config_root(&root);
+        let roots = Roots::new(&root).unwrap();
+        let scheduler = SchedulerConfig::default();
+        let alias = ResourceAlias {
+            kind: ResourceKind::Manual,
+            name: "intro".parse().unwrap(),
+        };
+        let target: ResourceLabel = "@workspace//guide:manual".parse().unwrap();
+        let mut plan = PackagePlan {
+            workspace: Some(("packages".parse().unwrap(), Candidates::Immediate)),
+            aliases: vec![(alias.clone(), target.clone())],
+            ..PackagePlan::default()
+        };
+        let mut prepared = plan.prepare(&scheduler, &project, &roots).unwrap();
+        fs::write(&manual, "second").unwrap();
+        let saved = prepared.clone();
+        plan.aliases.push((alias.clone(), target.clone()));
+        assert!(matches!(
+            prepared.refresh(&plan, &scheduler, &project, &roots),
+            Err(RegistrationError::Binding(_))
+        ));
+        assert_eq!(prepared.bindings().lookup(&alias), Ok(&target));
+        assert_eq!(
+            prepared.inventory().source(&target),
+            Some(b"first".as_slice())
+        );
+        plan.aliases.truncate(1);
+        fs::write(root.join(".veronaignore"), "packages/guide/MANUAL.md\n").unwrap();
+        assert!(matches!(
+            prepared.refresh(&plan, &scheduler, &project, &roots),
+            Err(RegistrationError::Package(PackageError::Io(_)))
+        ));
+        assert_eq!(
+            prepared.inventory().source(&target),
+            Some(b"first".as_slice())
+        );
+        fs::remove_file(root.join(".veronaignore")).unwrap();
+        prepared
+            .refresh(&plan, &scheduler, &project, &roots)
+            .unwrap();
+        assert_eq!(
+            prepared.inventory().source(&target),
+            Some(b"second".as_slice())
+        );
+        assert_eq!(saved.inventory().source(&target), Some(b"first".as_slice()));
+    }
+}
