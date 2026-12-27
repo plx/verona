@@ -29,6 +29,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Bind native contracts with `SchemaCache::native` before publishing them.
   Keep validation strict and diagnostics free of instance data
   (`crates/verona-tools/src/validate/native.rs`).
+- Send a packaged tool one `Exchange::request`. Pass only a complete
+  stdout stream and the observed exit to `Exchange::finish`. Treat
+  both returned values and domain errors as untrusted.
 - What `verona-core` must know about a tool goes in `ToolMeta`, or in a
   method of `Tool` if it depends on the call (`missing_path_text`).
   Declare file behavior with `ToolMeta::with_files` and read it through

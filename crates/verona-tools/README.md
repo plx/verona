@@ -6,6 +6,49 @@ Attach a source with `attach_source`. For example, the MCP server `code` and the
 
 A dynamic source returns a Tokio watch receiver from `subscribe` and sends a notification when its catalogue changes. At a session boundary that permits tool updates, call `refresh_source`. Verona lists once for pending changes and atomically replaces that source's entries. Invalid lists leave the previous catalogue available and can be retried. A closed watch channel removes the source. The host can also call `detach_source` explicitly. Previously captured definition lists and registry snapshots retain their original ordering and content.
 
+## One call to a packaged helper
+
+The [`json-stdio/v1` codec](src/exchange.rs) takes a host operation id,
+the selected mode, its checked input and success schemas, its optional
+manual label and the final authorized arguments. A `RequestError` rejects
+the call before launch. Only the `arguments` object comes from the proposal.
+
+Write `Exchange::request()` to stdin and close it. A helper might read
+
+```json
+{"version":1,"call":"opn_00000000000000000000000000000007","mode":"default","arguments":{"items":["a","b"]}}
+```
+
+Exit zero after writing one response to stdout. Echo the exact `call`.
+A success always includes `value`, even for a declared nullable result.
+A string is a complete result when the schema accepts it.
+
+```json
+{"version":1,"call":"opn_00000000000000000000000000000007","status":"ok","value":"a, b"}
+```
+
+For a domain failure, return `error` in place of `value`.
+
+```json
+{"version":1,"call":"opn_00000000000000000000000000000007","status":"error","error":{"code":"empty","argument":"/items","message":"Supply at least one item."}}
+```
+
+Use a lowercase name for `code` matching `[a-z][a-z0-9_-]*` up to
+64 bytes. Give a nonblank `message` up to 4096 UTF-8 bytes. Of the
+control characters, only newline and tab are accepted. The optional
+`argument` is an [RFC 6901 pointer](https://www.rfc-editor.org/rfc/rfc6901)
+to a supplied value. The optional `manual` must match the mode's bound
+absolute manual label exactly. Both references are limited to 1024 bytes.
+Neither gives the helper or the caller access to any file.
+
+Allow one UTF-8 JSON document per direction, including up to 1 MiB
+total for its envelope, payload and surrounding JSON whitespace. Reject
+extra fields, duplicate names, banners and additional documents. Drain
+stderr separately. Give `Exchange::finish` the exit status and complete
+stdout only. A failed exit overrides a response. Validate a success
+before using it and treat all returned content as untrusted. Even if the
+helper reports an error or sends nothing, it may already have made changes.
+
 ## Connecting an MCP server
 
 Use `verona_mcp::McpSource::connect(endpoint, lifecycle, timeout)` to connect an approved server. For a local process, `Endpoint::Stdio` takes a program, its argument vector, a working directory and the host's credential environment policy. For a Streamable HTTP server with anonymous access, pass the server URL to `Endpoint::Http`. The timeout covers the handshake and initial notification subscription.

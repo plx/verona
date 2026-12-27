@@ -5,6 +5,12 @@ Types table are in the [root glossary](../../GLOSSARY.md).
 
 ## Terms
 
+- **Packaged exchange**. `Exchange` in
+  `crates/verona-tools/src/exchange.rs` binds the host's operation and
+  mode to one request for a helper. A `Response` carries a checked
+  success or a `DomainError`. A protocol or execution failure has no
+  accepted response. The supervisor owns any diagnostic stderr.
+
 - **Origin**: where a registered tool came from, `ToolOrigin`
   (`crates/verona-tools/src/registry.rs`): `Builtin`, `Extension` with a
   namespace, or `Mcp` with a server name. It sets the qualified-name prefix
