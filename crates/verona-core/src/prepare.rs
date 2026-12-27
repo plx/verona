@@ -119,6 +119,7 @@ pub mod render;
 pub mod schemas;
 pub(crate) mod sequence;
 pub mod tools;
+pub mod views;
 pub(crate) use counts::RequestCounter;
 pub use sequence::MaterializedItem;
 

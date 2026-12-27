@@ -98,6 +98,10 @@ conversions to the client protocol.
   `crates/verona-model/src/id.rs`.
   (`an_answer_to_the_first_question_of_a_call_never_settles_the_second`,
   [#1460](https://github.com/plx/verona/issues/1460))
+- A native view uses its captured renderer and checked context once, with
+  complete selected windows. Historical inspection requires authorization
+  for the exact session and operation, rechecks evidence and credentials,
+  and never runs the tool or rewrites an old request.
 - Every `ToolResult` passes through `redact::result`
   (`src/scheduler/redact.rs`) before the journal or the spill store sees
   it, as the calls in `src/scheduler.rs` and `src/scheduler/scripts.rs`

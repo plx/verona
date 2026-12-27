@@ -1,5 +1,8 @@
 //! Native success, interruption, retention and portable operation receipts (#1590).
 
+mod views;
+
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use verona_store::{
@@ -16,6 +19,7 @@ use verona_tools::validate::SchemaCache;
 use verona_types::MediaType;
 
 use super::*;
+use crate::prepare::packages::FrozenPackages;
 use crate::prepare::tools::{
     ToolBinding,
     tests::{RECORDS, TOOL, frozen, views},
@@ -25,12 +29,17 @@ struct Report {
     answer: ToolResult,
     launches: AtomicUsize,
     wait: bool,
+    marker: Option<PathBuf>,
 }
 
 #[async_trait]
 impl NativeTool for Report {
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        if self.marker.is_some() {
+            ToolMeta::conservative()
+        } else {
+            ToolMeta::read_only()
+        }
     }
 
     async fn call(
@@ -40,6 +49,9 @@ impl NativeTool for Report {
         _: Value,
     ) -> Result<ToolResult, ToolError> {
         self.launches.fetch_add(1, Ordering::SeqCst);
+        if let Some(marker) = &self.marker {
+            tokio::fs::write(marker, b"written").await.unwrap();
+        }
         if self.wait {
             ctx.cancellation().cancelled().await;
         }
@@ -57,7 +69,19 @@ fn fixture(
         answer,
         launches: AtomicUsize::new(0),
         wait,
+        marker: None,
     });
+    let renderers = views(&frozen, RECORDS);
+    configured("read", &frozen, renderers, report, project)
+}
+
+fn configured(
+    name: &str,
+    frozen: &FrozenPackages,
+    renderers: BTreeMap<ResourceLabel, CheckedTemplate>,
+    report: Arc<Report>,
+    project: Option<&Arc<ProjectStore>>,
+) -> (AgentLoop, Arc<Report>, ScriptedProvider) {
     let mut registry = ToolRegistry::new();
     frozen
         .register_tool(
@@ -67,7 +91,7 @@ fn fixture(
                 alias: "read".parse().unwrap(),
                 origin: ToolOrigin::Builtin,
                 default: FamilyDefault::Register,
-                views: &views(&frozen, RECORDS),
+                views: &renderers,
             },
             Arc::<Report>::clone(&report),
         )
@@ -77,20 +101,27 @@ fn fixture(
         Session::create(SessionEnv::for_project(project)).unwrap()
     });
     let provider = ScriptedProvider::new(two_turns(
-        Turn::new().tool_call("a", "read", json!({"path":"file"})),
+        Turn::new().tool_call("a", name, json!({"path":"file"})),
         "a",
     ));
     let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry);
-    preamble.pin_packages(session.store(), &frozen).unwrap();
+    preamble.pin_packages(session.store(), frozen).unwrap();
     setup.preamble = preamble
         .with_native_mode(
-            registry.get("read").unwrap().native_mode().unwrap(),
+            registry.get(name).unwrap().native_mode().unwrap(),
             &SchemaSubset::full("fixture"),
         )
         .unwrap();
     setup.adapter = Arc::new(provider.clone());
     setup.tools = Arc::new(registry);
     let mut agent = AgentLoop::start(session, setup).unwrap();
+    agent.scheduler.views = Arc::new(renderers);
+    if report.marker.is_some() {
+        agent
+            .scheduler
+            .rules
+            .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
+    }
     agent
         .submit(&Item::text(Role::User, "Run the check."))
         .unwrap();

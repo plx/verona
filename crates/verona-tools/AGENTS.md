@@ -25,9 +25,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `CompiledSchema::validate_or_repair` for legacy presented schemas it can
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
-- Bind with `SchemaCache::native` before publication. Embed checked inputs
-  with `SchemaCache::embedded_context`. Use `SchemaSubset::project_native`
-  only for providers. Validate strictly. Keep instance data out of diagnostics.
+- Bind with `SchemaCache::native` before publication. Use
+  `SchemaCache::embedded_context` for full inputs,
+  `embedded_prefix_context` for checked prefixes.
+  Use `SchemaSubset::project_native` only for providers. Validate
+  strictly. Omit instance data from diagnostics.
 - Send one `Exchange::request`. Give `Exchange::finish` the observed exit
   and complete stdout. Treat all replies as untrusted.
 - What `verona-core` must know about a tool goes in `ToolMeta`, or in a

@@ -51,6 +51,10 @@ fn label() -> ResourceLabel {
 }
 
 fn prepare(declaration: &str) -> PreparedPackages {
+    prepare_with(declaration, OUTPUT, VIEW)
+}
+
+fn prepare_with(declaration: &str, output: &str, view: &str) -> PreparedPackages {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let package = root.join("read");
@@ -72,8 +76,8 @@ resources:
         ("args.json", ARGS),
         ("undeclared.json", ARGS),
         ("MANUAL.md", "This manual is literal."),
-        ("output.json", OUTPUT),
-        ("plain.md", VIEW),
+        ("output.json", output),
+        ("plain.md", view),
     ] {
         fs::write(package.join(file), text).unwrap();
     }
@@ -106,7 +110,11 @@ fn implementation(build: &[u8]) -> PackageImplementation {
 }
 
 pub(crate) fn frozen(declaration: &str) -> FrozenPackages {
-    prepare(declaration)
+    frozen_with(declaration, OUTPUT, VIEW)
+}
+
+pub(crate) fn frozen_with(declaration: &str, output: &str, view: &str) -> FrozenPackages {
+    prepare_with(declaration, output, view)
         .freeze([(label(), implementation(b"v1"))])
         .unwrap()
 }
@@ -114,6 +122,15 @@ pub(crate) fn frozen(declaration: &str) -> FrozenPackages {
 pub(crate) fn views(
     frozen: &FrozenPackages,
     input: &str,
+) -> BTreeMap<ResourceLabel, CheckedTemplate> {
+    views_with(frozen, input, OUTPUT, VIEW)
+}
+
+pub(crate) fn views_with(
+    frozen: &FrozenPackages,
+    input: &str,
+    output: &str,
+    view: &str,
 ) -> BTreeMap<ResourceLabel, CheckedTemplate> {
     let label: ResourceLabel = "@builtin//read:plain".parse().unwrap();
     let revision = frozen.revision(&label.package).unwrap();
@@ -123,7 +140,7 @@ pub(crate) fn views(
             &input.parse().unwrap(),
             revision,
             SchemaBoundary::Success,
-            OUTPUT.as_bytes(),
+            output.as_bytes(),
         )
         .unwrap();
     let template = ProfileTemplate::register(
@@ -132,7 +149,7 @@ pub(crate) fn views(
         revision,
         TemplateSource {
             id: &TemplateId::new("plain.md").unwrap(),
-            text: VIEW,
+            text: view,
         },
         &[],
     )

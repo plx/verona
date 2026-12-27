@@ -79,6 +79,17 @@ fn redact_string(secrets: &SecretList, value: &mut String) {
     }
 }
 
+/// Checked evidence cannot be edited to remove a credential. Match decoded
+/// fields as well as raw JSON escapes and credentials spanning several fields.
+pub(super) fn restricted(secrets: &SecretList, value: &Value) -> bool {
+    if secrets.is_empty() {
+        return false;
+    }
+    let mut clean = value.clone();
+    redact_json(secrets, &mut clean);
+    clean != *value || secrets.contains_bytes(value.to_string().as_bytes())
+}
+
 fn redact_json(secrets: &SecretList, value: &mut Value) {
     match value {
         Value::String(text) => redact_string(secrets, text),

@@ -34,7 +34,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Identify tools by registration or metadata, never just names.
   Use `RegisteredTool::builtin_files` for file access.
 - Apply `redact::result` before journaling or spilling any `ToolResult`.
-- Bind evidence to its operation.
+- Authorize evidence with `SessionReader::inspect_result`.
 - Use only `StopReason::ends_turn` for completion.
 - Log edit, capture, compare, hook, login and symbol-query failure kinds,
   without paths or causes.
