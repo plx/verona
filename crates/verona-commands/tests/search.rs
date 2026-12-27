@@ -41,6 +41,7 @@ fn find(project: &Path, personal: Option<&Path>) -> Report<LocatedAgent> {
         &[project.to_owned()],
         personal,
         &Sources::default(),
+        &|_, _| Ok(()),
     )
 }
 
@@ -93,6 +94,7 @@ fn verona_agents_come_from_the_directory_itself() {
         &layout,
         &config_root(&project),
         std::slice::from_ref(&project),
+        &|_, _| Ok(()),
     );
     assert!(found.problems.is_empty(), "{:?}", found.problems);
     let found: Vec<_> = found.agents.into_iter().map(|a| a.path).collect();
@@ -211,7 +213,12 @@ fn the_files_of_a_home_directory_that_is_the_project_are_found_once() {
     };
     assert_eq!(problem.path, bad);
 
-    let commands = discover_commands(&config_root(&home), Some(&personal), &Sources::default());
+    let commands = discover_commands(
+        &config_root(&home),
+        Some(&personal),
+        &Sources::default(),
+        &|_, _| Ok(()),
+    );
     let found: Vec<_> = commands.definitions.iter().map(|c| &c.path).collect();
     assert_eq!(found, [&command]);
 }
@@ -244,12 +251,18 @@ fn a_file_with_several_links_is_one_agent_unless_the_path_names_it() {
         &directories,
         None,
         &Sources::default(),
+        &|_, _| Ok(()),
     );
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     assert_eq!(paths(&report), [nested.join(".claude/agents/a.md")]);
     assert_eq!(report.warnings.len(), 1);
 
-    let found = discover::discover_agents(&layout, &config_root(&project), &directories);
+    let found = discover::discover_agents(
+        &layout,
+        &config_root(&project),
+        &directories,
+        &|_, _| Ok(()),
+    );
     assert!(found.problems.is_empty(), "{:?}", found.problems);
     let found: Vec<_> = found.agents.into_iter().map(|a| a.path).collect();
     let expected = ["a.md", "b.md"].map(|name| nested.join(".verona/agents").join(name));
@@ -303,4 +316,32 @@ fn a_file_that_the_project_refuses_still_loads_for_the_user() {
         .map(|p| p.path.clone())
         .collect();
     assert_eq!(refused, [linked.join("shared.md")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_path_does_not_consume_a_later_eligible_path_to_the_same_directory() {
+    let (_temp, project) = root();
+    let outer = project.join(".claude/agents");
+    let guide = agent(outer.join("guide.md"), "guide");
+    let nested = project.join("nested");
+    let personal = nested.join(".claude");
+    fs::create_dir_all(&personal).unwrap();
+    std::os::unix::fs::symlink(&outer, personal.join("agents")).unwrap();
+    let report = discover_agents(
+        &config_root(&project),
+        &[nested.clone(), project.clone()],
+        None,
+        &Sources::default(),
+        &|path, _| {
+            if path.starts_with(&nested) {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert_eq!(paths(&report), [guide]);
+    assert_eq!(report.problems.len(), 1);
+    assert_eq!(report.problems[0].path, personal.join("agents/guide.md"));
 }

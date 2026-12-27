@@ -20,9 +20,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Take a command's `Place` (`crates/verona-core/src/api/engine/order.rs`)
   before any await. Let answers and interrupts pass waiting commands.
 - Choose a request's edit tools and search only in `select_tools`.
-- Keep store calls, file locks, replays and process work off runtime
-  workers and outside `std::sync::Mutex` guards. From async code, read a
-  session through `SessionReader::offload`.
+- Keep store calls, file locks, replays and process work off runtime workers
+  and outside `std::sync::Mutex` guards. Read sessions from async code with
+  `SessionReader::offload`.
+- Check project definitions with `SchedulerConfig::discovery_gate`.
 - Take the times and ids the journal records from `SessionEnv`. Today
   `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).
@@ -41,9 +42,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Types
 
-- Record and recognize `verona_hooks::HandlerName` with `hook_actor` and
-  `actor_handler` in `crates/verona-core/src/hooks.rs`. Other external
-  actors keep arbitrary names.
+- Use `hook_actor` and `actor_handler` (`crates/verona-core/src/hooks.rs`)
+  for `verona_hooks::HandlerName`. Other external actors keep arbitrary names.
 - `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
   An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
   ids (`SessionEnv::for_project`).
@@ -53,10 +53,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Tests
 
-- `crates/verona-core/tests/`. The `e2e` test and
-  `tests/engine_api/decision_evaluation.rs` compile sources from
-  `crates/verona-testkit/tests/`; `wire_stdio` runs an engine as a child
-  process.
+- `crates/verona-core/tests/`. `e2e` and `engine_api/decision_evaluation.rs`
+  compile `crates/verona-testkit/tests/` sources. `wire_stdio` runs a child
+  engine.
 - `cargo test -p verona-core`
 - `cargo clippy -p verona-core --all-targets -- -D warnings`
 

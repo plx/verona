@@ -6,14 +6,20 @@
 //! [`PathBoundary::locate`] says where a path leads, and each caller reports
 //! a path that leads outside as its own error.
 //!
-//! The check follows every link and judges only where the path ends. It
-//! decides which files Verona itself loads. Whether a tool may touch a path
-//! is the permission policy's decision, and that checks each link on the way
-//! ([`LinkWalk`](verona_types::links::LinkWalk)).
+//! The boundary judges only where the path ends. Before opening a definition
+//! the host's [`DiscoveryGate`] also checks each link on the way with the
+//! permission policy ([`LinkWalk`](verona_types::links::LinkWalk)).
 
 use std::{io, path::Path};
 
 use crate::canonical::CanonicalPath;
+
+/// The host's read check for a discovered definition (#1392).
+///
+/// Give it the path as found, with its links, and the target that
+/// [`PathBoundary::locate`] found inside the boundary. On success open only
+/// that target. On failure report the problem and leave out the definition.
+pub type DiscoveryGate<'a> = dyn Fn(&Path, &CanonicalPath) -> io::Result<()> + 'a;
 
 /// A directory that a path must stay inside.
 ///

@@ -127,7 +127,7 @@ fn discovery_retains_both_origins_and_reports_individual_bad_files() {
     let u = layout.config_dir().join("commands");
     fs::create_dir_all(&p).unwrap();
     assert!(
-        discover(&layout, &config_root(&project))
+        discover(&layout, &config_root(&project), &|_, _| Ok(()))
             .commands
             .is_empty()
     );
@@ -136,7 +136,7 @@ fn discovery_retains_both_origins_and_reports_individual_bad_files() {
     fs::write(p.join("review.md"), SOURCE).unwrap();
     fs::write(p.join("unrelated.txt"), "ignore").unwrap();
     fs::write(u.join("review.md"), SOURCE).unwrap();
-    let found = discover(&layout, &config_root(&project));
+    let found = discover(&layout, &config_root(&project), &|_, _| Ok(()));
     assert_eq!(
         found
             .commands
@@ -164,7 +164,7 @@ fn a_problem_names_its_file_and_returns_its_cause() {
         fs::write(file, "---\ndescription: [\n---\nbody").unwrap();
     }
 
-    let found = discover(&layout, &config_root(&project));
+    let found = discover(&layout, &config_root(&project), &|_, _| Ok(()));
     let [problem] = &found.problems[..] else {
         panic!("{found:?}");
     };
@@ -174,7 +174,12 @@ fn a_problem_names_its_file_and_returns_its_cause() {
 
     // The registry's lines name the file and then every cause.
     let sources = claude::Sources::default();
-    let (_, issues) = discover_local(&layout, &config_root(&project), Some((None, &sources)));
+    let (_, issues) = discover_local(
+        &layout,
+        &config_root(&project),
+        Some((None, &sources)),
+        &|_, _| Ok(()),
+    );
     let [first, second] = &issues[..] else {
         panic!("{issues:?}");
     };
@@ -215,7 +220,7 @@ fn discovery_keeps_both_directory_and_file_links_within_their_origin() {
     symlink(outside.join("external.md"), commands.join("file.md")).unwrap();
     fs::create_dir_all(layout.config_dir()).unwrap();
     symlink(&outside, layout.config_dir().join("commands")).unwrap();
-    let found = discover(&layout, &config_root(&project));
+    let found = discover(&layout, &config_root(&project), &|_, _| Ok(()));
     assert!(found.commands.is_empty());
     assert_eq!(found.problems.len(), 2);
     assert!(
@@ -231,7 +236,11 @@ fn a_command_directory_that_does_not_exist_is_no_problem() {
     let root = tempdir().unwrap();
     let layout = StorageLayout::under_home(root.path().join("home"));
     // A boundary that is missing too does not matter when nothing is in it.
-    let found = discover(&layout, &config_root(&root.path().join("project")));
+    let found = discover(
+        &layout,
+        &config_root(&root.path().join("project")),
+        &|_, _| Ok(()),
+    );
     assert!(found.commands.is_empty());
     assert!(found.problems.is_empty(), "{:?}", found.problems);
 }
@@ -248,7 +257,7 @@ fn a_dangling_link_reads_as_no_directory_but_as_a_broken_file() {
     fs::create_dir_all(layout.config_dir()).unwrap();
     symlink("nowhere", layout.config_dir().join("commands")).unwrap();
     symlink("nowhere.md", commands.join("broken.md")).unwrap();
-    let found = discover(&layout, &config_root(&project));
+    let found = discover(&layout, &config_root(&project), &|_, _| Ok(()));
     let [problem] = found.problems.as_slice() else {
         panic!("{:?}", found.problems)
     };
@@ -312,7 +321,11 @@ fn a_command_directory_outside_its_origin_is_refused_as_a_whole() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("external.md"), SOURCE).unwrap();
     std::os::unix::fs::symlink(&outside, &commands).unwrap();
-    let found = discover(&layout, &config_root(&root.path().join("project")));
+    let found = discover(
+        &layout,
+        &config_root(&root.path().join("project")),
+        &|_, _| Ok(()),
+    );
     assert!(found.commands.is_empty());
     let [problem] = found.problems.as_slice() else {
         panic!("{:?}", found.problems)

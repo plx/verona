@@ -1,7 +1,7 @@
 //! What the `read` tool may read without asking anyone (#1385).
 //!
 //! The harness reads some files without a call of the model: the instruction
-//! files of a checkout, and a file whose change it reports. [`UnaskedReads`]
+//! files and definitions of a checkout, and a file whose change it reports. [`UnaskedReads`]
 //! says for each path whether a call of `read` would have shown it without a
 //! question. The answer needs no session, so a start can ask before there is
 //! one.
@@ -38,6 +38,8 @@ pub(super) enum NotUnasked {
     Path(PathViolation),
     /// A rule denies it or asks, or no rule can judge it.
     Rules(Refusal),
+    /// An ignore file hides it or cannot be checked.
+    Hidden(String),
 }
 
 impl NotUnasked {
@@ -46,6 +48,7 @@ impl NotUnasked {
         match self {
             Self::Path(violation) => ErrorChain::new(violation).to_string(),
             Self::Rules(refusal) => refusal.reason().to_owned(),
+            Self::Hidden(reason) => reason.clone(),
         }
     }
 }

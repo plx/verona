@@ -1,6 +1,9 @@
 //! What a new session may load of the instruction files in a checkout, seen
 //! through the first request to a fake provider (#1385).
 
+#[path = "startup_discovery.rs"]
+mod discovery;
+
 use std::{
     fs,
     os::unix::fs::symlink,

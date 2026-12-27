@@ -22,10 +22,9 @@ pub(super) fn check(
     host: &Config,
 ) -> anyhow::Result<()> {
     let settings = settings::instruction_settings(config, host)?;
-    super::agents::check(report, cwd, layout, host, settings.sources.claude)?;
+    let claude_agents = settings.sources.claude;
     let homes = settings::harness_homes();
     let loader = settings::instruction_loader(cwd.as_path(), layout, settings, homes.clone());
-    let plan = loader.plan()?;
     let root = config_root(cwd)?;
     let (claude, inspection) = settings::inspect_mcp_servers(config, host, layout, cwd)?;
     super::check_servers(report, &inspection);
@@ -50,7 +49,31 @@ pub(super) fn check(
             };
         }
     }
-    let skills = crate::skills::discover(layout, &plan, &homes, &paths);
+    let home = settings::permission_home();
+    let snapshot = match settings::validate_permissions(config, host, cwd.as_path(), home) {
+        Ok(rules) => {
+            let reads = settings::reads(rules, settings::visibility(config)?);
+            let files = settings::ProjectFiles::new(cwd, &reads)?;
+            super::agents::check(report, cwd, layout, &files, host, claude_agents)?;
+            let loader = loader.with_root(files.root.as_path());
+            let skills = crate::skills::discover(
+                layout,
+                &loader.plan()?,
+                &homes,
+                &paths,
+                files.gate.as_ref(),
+            );
+            describe_skills(report, skills);
+            Some(settings::start_instructions(&loader, &reads, cwd.as_path())?.snapshot)
+        }
+        // The permissions check reports the error. No session starts with it.
+        Err(_) => None,
+    };
+    describe(report, paths, snapshot.as_ref(), &inspection);
+    Ok(())
+}
+
+fn describe_skills(report: &mut Report, skills: discover::Discovery) {
     for skill in skills.skills {
         report.add(
             "layouts.skill",
@@ -72,17 +95,6 @@ pub(super) fn check(
             None,
         );
     }
-    let home = settings::permission_home();
-    let snapshot = match settings::validate_permissions(config, host, cwd.as_path(), home) {
-        Ok(rules) => {
-            let reads = settings::reads(rules, settings::visibility(config)?);
-            Some(settings::start_instructions(&loader, &reads, cwd.as_path())?.snapshot)
-        }
-        // The permissions check reports the error. No session starts with it.
-        Err(_) => None,
-    };
-    describe(report, paths, snapshot.as_ref(), &inspection);
-    Ok(())
 }
 
 fn describe(

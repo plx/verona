@@ -1,7 +1,7 @@
 //! Resolve native and compatibility child profiles for the headless host (#238, #1071, #1234, #1275, #1276, #1328, #1370, #1371, #1372).
 
 use super::DiscoveryFailure;
-use crate::settings::providers::BuiltinProvider;
+use crate::settings::{ProjectFiles, providers::BuiltinProvider};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -15,7 +15,7 @@ use verona_commands::{
 };
 use verona_config::paths::StorageLayout;
 use verona_core::api::Engine;
-use verona_instructions::{DiscoverError, SearchPlan, config_root};
+use verona_instructions::{DiscoverError, SearchPlan};
 use verona_tools::registry::ToolRegistry;
 use verona_types::AbsolutePath;
 
@@ -249,13 +249,14 @@ impl Found {
 pub(crate) fn discover(
     layout: &StorageLayout,
     cwd: &AbsolutePath,
+    files: &ProjectFiles,
     sources: Option<&Sources>,
 ) -> Result<Found, DiscoverError> {
-    let root = config_root(cwd)?;
+    let root = &files.root;
     let plan = SearchPlan::new(cwd.as_path(), Some(root.as_path()), None)?;
     let mut directories = plan.project_dirs();
     directories.reverse();
-    let native = discover::discover_agents(layout, &root, &directories);
+    let native = discover::discover_agents(layout, root, &directories, files.gate.as_ref());
     let mut found = Found {
         agents: native.agents,
         native: native.problems,
@@ -265,7 +266,8 @@ pub(crate) fn discover(
     if let Some(sources) = sources {
         let homes = crate::settings::harness_homes();
         let personal = homes.claude.as_deref();
-        let imported = claude::discover_agents(&root, &directories, personal, sources);
+        let imported =
+            claude::discover_agents(root, &directories, personal, sources, files.gate.as_ref());
         found.agents.extend(imported.definitions);
         // Stable sort retains Verona before Claude within each scope, and the
         // closest directory first within each of them.
@@ -279,12 +281,13 @@ pub(crate) fn discover(
 pub(super) fn load(
     layout: &StorageLayout,
     cwd: &AbsolutePath,
+    files: &ProjectFiles,
     claude: bool,
     tools: &ToolRegistry,
     models: BTreeMap<String, ModelPin>,
 ) -> Result<Vec<Agent>, DiscoverError> {
     let sources = claude.then(|| sources(tools.names().map(str::to_owned).collect(), models));
-    let found = discover(layout, cwd, sources.as_ref())?;
+    let found = discover(layout, cwd, files, sources.as_ref())?;
     for problem in found.native {
         let (field, failure) = rejection(&problem.cause);
         verona_log::warn!("skipping invalid child agent profile; run `verona doctor` for details";

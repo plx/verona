@@ -4,7 +4,7 @@ A skill is a directory containing a `SKILL.md` manifest. Its YAML frontmatter re
 
 ## Discovery order
 
-Pass an ordered slice of `Root` values to `discover::discover`. The first valid manifest for each name wins when the host captures a snapshot. The [CLI](../verona-cli/src/skills.rs) combines native roots with [`SearchPlan::harness_layouts`](../verona-instructions/src/layouts.rs) in this order.
+Pass an ordered slice of `Root` values and a [discovery gate](../../docs/configuration.md#which-skills-commands-and-agent-profiles-load) to `discover::discover`. The first eligible, valid manifest for each name wins when the host captures a snapshot. The [CLI](../verona-cli/src/skills.rs) combines native roots with [`SearchPlan::harness_layouts`](../verona-instructions/src/layouts.rs) in this order.
 
 1. Starting in the working directory and moving up to the project root, search each directory's `.verona/skills`, `.agents/skills`, `.codex/skills` and `.claude/skills`. A closer directory wins even over a native skill in a parent.
 2. Search `skills` under Verona's user configuration directory, then `~/.codex/skills`, `~/.claude/skills` and `~/.agents/skills`.

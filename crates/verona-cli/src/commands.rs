@@ -14,8 +14,7 @@ use verona_commands::{
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::paths::StorageLayout;
-use verona_instructions::{DiscoverError, config_root};
-use verona_types::{AbsolutePath, escape::Escaped};
+use verona_types::escape::Escaped;
 
 /// Options shared by slash-command operations.
 #[derive(Debug, Args)]
@@ -54,7 +53,11 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     let claude = settings::instruction_settings(&config, &host)?
         .sources
         .claude;
-    let (registry, diagnostics) = discover(&layout, &cwd, claude)?;
+    let rules =
+        settings::validate_permissions(&config, &host, cwd.as_path(), settings::permission_home())?;
+    let reads = settings::reads(rules, settings::visibility(&config)?);
+    let files = settings::ProjectFiles::new(&cwd, &reads)?;
+    let (registry, diagnostics) = discover(&layout, &files, claude);
     for diagnostic in diagnostics {
         // A parser's excerpt has lines of its own. Indent them, so that a line
         // break from the file can't start a line that looks like Verona's own.
@@ -85,16 +88,17 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
 
 pub(crate) fn discover(
     layout: &StorageLayout,
-    cwd: &AbsolutePath,
+    files: &settings::ProjectFiles,
     claude: bool,
-) -> Result<(Registry, Vec<String>), DiscoverError> {
+) -> (Registry, Vec<String>) {
     let homes = settings::harness_homes();
     let sources = Sources::default();
-    Ok(discover_local(
+    discover_local(
         layout,
-        &config_root(cwd)?,
+        &files.root,
         claude.then_some((homes.claude.as_deref(), &sources)),
-    ))
+        files.gate.as_ref(),
+    )
 }
 
 fn write_list<'a>(

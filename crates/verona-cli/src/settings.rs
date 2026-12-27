@@ -11,6 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use verona_config::{
+    boundary::DiscoveryGate,
     env_snapshot::EnvSnapshot,
     ignore_files,
     layer::{KeyPath, Layer, Origin, Source},
@@ -30,7 +31,7 @@ use verona_permissions::section::{check_keys, default_mode};
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_sandbox::Sandbox;
 use verona_tools_fs::visibility::PathVisibility;
-use verona_types::{AbsolutePath, escape::Escaped};
+use verona_types::{AbsolutePath, ConfigRoot, escape::Escaped};
 
 /// The host's shell choice before any worker or shell runs (#1013).
 pub(crate) enum ShellSettings {
@@ -140,6 +141,24 @@ pub(crate) fn reads(rules: RuleSet, visibility: PathVisibility) -> SchedulerConf
         visibility,
         home: permission_home(),
         ..SchedulerConfig::default()
+    }
+}
+
+/// The root and read check for discovery of skills, commands and agents.
+/// Keep them together so every search uses the root the policy was built for.
+pub(crate) struct ProjectFiles {
+    pub(crate) root: ConfigRoot,
+    pub(crate) gate: Box<DiscoveryGate<'static>>,
+}
+
+impl ProjectFiles {
+    pub(crate) fn new(cwd: &AbsolutePath, reads: &SchedulerConfig) -> Result<Self> {
+        let root = config_root(cwd)?;
+        let gate = reads.discovery_gate(&root, &Roots::new(cwd.as_path())?)?;
+        Ok(Self {
+            root,
+            gate: Box::new(gate),
+        })
     }
 }
 

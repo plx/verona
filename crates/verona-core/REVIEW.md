@@ -177,6 +177,8 @@ conversions to the client protocol.
   user's links lead into. A new load of text from a checkout that no tool call
   asks for goes through `UnaskedReads`
   ([`src/scheduler/reads.rs`](src/scheduler/reads.rs)) too. (#1385)
+  Skills, commands and agent profiles use `SchedulerConfig::discovery_gate`
+  before reading a definition. `external_imports` never exempts them (#1392).
 - A file that joins the context after the start also passes `decide`, which
   alone says whether a file that may be read is loaded, so no caller assumes
   its answer. What a session has loaded comes from its journal and its live

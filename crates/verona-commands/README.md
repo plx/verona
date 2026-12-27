@@ -24,6 +24,8 @@ The remaining fields are optional. `capabilities` specifies capability names to 
 
 `discover::discover` returns definitions and diagnostics with their paths. When a project and user define the same command, both entries retain their origin. `Command::parse` and `Command::render` also work with source supplied directly by an embedding client.
 
+Pass the host's [discovery gate](../../docs/configuration.md#which-skills-commands-and-agent-profiles-load) to each search for commands and agent profiles. A file that fails the check never reaches the parser and leaves the name available to later files.
+
 ## Named child agent profiles
 
 Put a profile in `.verona/agents/<name>.md` or your Verona user config's `agents/<name>.md`. The CLI reads the project's profiles from the working directory [up to the repository root](../../docs/user-guide.md#delegate-to-a-child-session). The name follows the command name rule (`AgentName`). The body is the child's prompt. For example, `reviewer.md` can contain:

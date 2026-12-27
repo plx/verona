@@ -25,10 +25,13 @@ fn install_skill(f: &Fixture, extra: usize, metadata: &str) -> Discovery {
         EXTRA.repeat(extra)
     );
     std::fs::write(directory.join("guide/SKILL.md"), source).expect("write guide");
-    discover(&[Root {
-        directory,
-        boundary: f.root.clone(),
-    }])
+    discover(
+        &[Root {
+            directory,
+            boundary: f.root.clone(),
+        }],
+        &|_, _| Ok(()),
+    )
 }
 
 fn permissions() -> SchedulerConfig {

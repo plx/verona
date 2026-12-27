@@ -61,6 +61,7 @@ fn listed_profiles_resolve_their_own_roles_and_pins_without_modifying_the_parent
         &layout,
         &config_root(&project),
         std::slice::from_ref(&project),
+        &|_, _| Ok(()),
     );
     assert_eq!(found.problems.len(), 1);
     assert_eq!(found.problems[0].path, local.join("empty.md"));
@@ -168,9 +169,15 @@ fn directories_are_searched_in_the_order_given_with_the_project_as_their_boundar
     let imported = [&nested, &project].map(|dir| write(&dir.join(".claude/agents/a.md")));
     let sources = Sources::default();
     let find = |directories: &[_]| {
-        let found = discover_agents(&layout, &config_root(&project), directories);
+        let found = discover_agents(&layout, &config_root(&project), directories, &|_, _| Ok(()));
         assert!(found.agents.is_empty());
-        let report = claude::discover_agents(&config_root(&project), directories, None, &sources);
+        let report = claude::discover_agents(
+            &config_root(&project),
+            directories,
+            None,
+            &sources,
+            &|_, _| Ok(()),
+        );
         assert!(report.problems.is_empty());
         (
             found.problems.into_iter().map(|p| p.path).collect(),
@@ -197,7 +204,7 @@ fn a_link_in_a_nested_directory_must_stay_inside_the_project() {
         fs::write(&target, definition("")).unwrap();
         std::os::unix::fs::symlink(target, agents.join(link)).unwrap();
     }
-    let found = discover_agents(&layout, &config_root(&project), &[nested]);
+    let found = discover_agents(&layout, &config_root(&project), &[nested], &|_, _| Ok(()));
     let names: Vec<_> = found.agents.iter().map(|a| a.agent.name.as_str()).collect();
     assert_eq!(names, ["inside"]);
     assert_eq!(found.problems.len(), 1);
