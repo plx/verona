@@ -332,6 +332,84 @@ async fn a_child_gets_a_way_to_load_tools_only_if_one_on_its_list_is_deferred() 
     assert_eq!(sent("talker"), Preamble::default());
 }
 
+/// The child's tool list controls both the discovery cue and the call, even
+/// if it knows a parent's spelling for the matching reader (#1597).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_matching_reader_needs_the_named_mode_in_the_child_profile() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use verona_content::block::ContentBlock;
+
+    for (list, allowed) in [("[read]", false), ("[read, read.matches]", true)] {
+        let fixture = resources::review_fixture();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let main = ScriptedProvider::new(
+            Script::new()
+                .turn(delegate(&["examiner"]))
+                .turn(Turn::new().text("Done.")),
+        );
+        let other = ScriptedProvider::new(
+            Script::new()
+                .turn(Turn::new().tool_call("find", "tool_search", json!({"query":"read.matches"})))
+                .turn(Turn::new().tool_call(
+                    "inspect",
+                    "read_matches",
+                    json!({"path":"src/retry.rs","patterns":["retry"]}),
+                ))
+                .turn(Turn::new().text("Checked.")),
+        );
+        let engine = builder_with_roles(&main, &other, |parent| {
+            resources::with_deferred_reader(&fixture, parent, &calls)
+        })
+        .with_child_tools([agent("examiner", list)])
+        .build();
+        let parent = engine.open(start()).await.unwrap();
+        parent.submit(message(&parent)).await.unwrap();
+        parent.wait_idle().await.unwrap();
+        let children = replayed(&parent).await.session.children;
+        assert_eq!(children.len(), 1);
+        let id = children.keys().next().unwrap();
+        if let Some(child) = engine.active(*id) {
+            child.wait_idle().await.unwrap();
+        }
+        main.assert_finished();
+        other.assert_finished();
+        let sent = other.canonical_requests();
+        assert_eq!(sent.len(), 3);
+        let initial = &sent[0].preamble;
+        let offered = |name| initial.tools.iter().any(|tool| tool.spec.name() == name);
+        assert!(offered("read"));
+        assert_eq!(offered("tool_search"), allowed);
+        assert_eq!(offered("call_tool"), allowed);
+        assert!(!offered("read_matches"));
+        assert_eq!(
+            initial
+                .system
+                .iter()
+                .any(|block| block.text.contains("read.matches")),
+            allowed
+        );
+        let loads: Vec<_> = sent[1]
+            .items
+            .iter()
+            .filter_map(|item| item.tool_load.as_ref().map(|load| load.name.as_str()))
+            .collect();
+        assert_eq!(loads, if allowed { &["read_matches"][..] } else { &[] });
+        let result = sent[2]
+            .items
+            .iter()
+            .flat_map(|item| item.item.tool_results())
+            .find(|result| result.call_id.as_str() == "inspect")
+            .unwrap();
+        assert_eq!(result.is_error, !allowed);
+        let shows_match = result.content.iter().any(|block| {
+            matches!(block, ContentBlock::Text(text) if text.text.contains("if !retry() { break; }"))
+        });
+        assert_eq!(shows_match, allowed);
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(allowed));
+    }
+}
+
 /// A host can use one preamble for all sessions, with its own manuals and
 /// installed skills in the same index. Only the latter depend on the child's
 /// access to the skill loader (#1403).

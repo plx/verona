@@ -288,11 +288,21 @@ fn engine_with_catalog(
 }
 
 pub(super) async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str]) {
+    approve_lifecycle_with_timeout(handle, expected, Duration::from_secs(5)).await;
+}
+
+/// Some experiments issue several tools and an isolated process before the
+/// first approval. The original short deadline remains for direct calls.
+pub(super) async fn approve_lifecycle_with_timeout(
+    handle: &SessionHandle,
+    expected: &[&str],
+    timeout: Duration,
+) {
     let mut approvals = handle.approvals();
     let mut answered = std::collections::BTreeSet::new();
     for tool in expected {
         let question = tokio::time::timeout(
-            Duration::from_secs(5),
+            timeout,
             approvals.wait_for(|q| q.iter().any(|r| !answered.contains(r.id.as_str()))),
         )
         .await

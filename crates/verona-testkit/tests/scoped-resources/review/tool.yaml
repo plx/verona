@@ -1,0 +1,13 @@
+name: report
+description: Count the matching lines in the review fixture.
+input_schemas:
+  default:
+    type: object
+    properties:
+      lines: {type: array, items: {type: integer, minimum: 1}, minItems: 1, maxItems: 10}
+    required: [lines]
+    additionalProperties: false
+output_schemas:
+  default: {type: string}
+modes:
+  default: {input: default, output: default}

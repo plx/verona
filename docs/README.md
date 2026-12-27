@@ -25,6 +25,7 @@
 | [Binary packages](releases.md) | Download, install, verify and stage a release | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Dependency audit](dependency-audit.md) | License allowlist, RustSec advisories, and checks for release dependencies | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Decision evaluation](testing/decision-evaluation.md) | Approval rubric, frozen evidence and grouped evaluation cases | [Decision evaluation](https://github.com/plx/verona/issues/546) |
+| [Scoped review experiment](testing/scoped-resources.md) | Compare eager and deferred tools, manual fragments and retained views offline | [Headless review](https://github.com/plx/verona/issues/1597) |
 | [Prompt regressions](testing/prompt-regressions.md) | Score headless tasks and compare decision contexts offline | [Test kit](https://github.com/plx/verona/issues/44) |
 | [Provider smoke tests](testing/provider-smoke.md) | Approve a limited live check and review offline replay candidates | [Test kit](https://github.com/plx/verona/issues/44) |
 | [Harbor adapter](../bench/harbor/README.md) | Run Verona in Linux tasks and collect each trial's journal | [Benchmark adapter](https://github.com/plx/verona/issues/45) |
