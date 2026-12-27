@@ -45,8 +45,8 @@ to `verona-commands`.
   where a missing argument is an error; Claude bodies use single-pass
   substitution.
 - An MCP prompt registers as `mcp__{server}__{prompt}`, and its messages are
-  server content. Today `valid_part` (`src/registry.rs`) accepts server names
-  that `validate_namespace` refuses (#767).
+  server content. Server names construct a `ToolNamespace`. The prompt
+  follows `valid_prompt_name` in `src/registry.rs`.
 - Precedence is fixed. A built-in command beats a file and the first file
   wins; the others stay in `shadowed`. Within a scope a native agent
   profile beats a Claude one, and project beats personal. Project agent

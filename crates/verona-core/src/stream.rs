@@ -246,7 +246,7 @@ fn output_part(block: &ContentBlock) -> OutputPart {
         },
         ContentBlock::ToolCall(call) => OutputPart::ToolCall {
             call: call.id.clone(),
-            tool: call.name.clone(),
+            tool: call.name.to_string(),
             arguments: call.arguments.clone(),
         },
         other => OutputPart::Other {

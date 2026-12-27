@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use verona_catalog::family::ModelFamily;
-use verona_types::McpDescriptionId;
+use verona_types::{McpDescriptionId, ToolName};
 
 use crate::context::ToolContext;
 use crate::meta::ToolMeta;
@@ -156,7 +156,7 @@ pub trait Tool: Send + Sync {
     /// A snapshot of the tool's definition under its own name.
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: self.name().to_owned(),
+            name: self.name().into(),
             description: self.description().to_owned(),
             mcp_description_id: None,
             input_schema: self.input_schema(),
@@ -199,7 +199,7 @@ impl ToolVariant {
 #[non_exhaustive]
 pub struct ToolDefinition {
     /// The name the model calls the tool by.
-    pub name: String,
+    pub name: ToolName,
     /// The description written for the model.
     pub description: String,
     /// Host fingerprint of the complete, untrusted MCP description before
@@ -222,7 +222,7 @@ impl ToolDefinition {
     /// Describe a source tool using its local name, description and input schema.
     /// The initial metadata is conservative. Trusted sources can supply explicit hints.
     pub fn new(
-        name: impl Into<String>,
+        name: impl Into<ToolName>,
         description: impl Into<String>,
         input_schema: Value,
     ) -> Self {

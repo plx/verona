@@ -921,7 +921,7 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
                 block: ServerToolCallBlock {
                     provider: ANTHROPIC_NAMESPACE.clone(),
                     id: ServerToolCallId::new(call.id),
-                    name: call.name,
+                    name: call.name.into(),
                     input: call.input,
                     caller,
                 }

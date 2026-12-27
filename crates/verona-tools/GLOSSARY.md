@@ -15,11 +15,9 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-tools/src/registry.rs`): `Builtin`, `Extension` with a
   namespace, or `Mcp` with a server name. It sets the qualified-name prefix
   and the registry order: built-in tools, then extensions, then MCP servers.
-- **Namespace**: an extension's namespace or an MCP server's name.
-  `validate_namespace` allows ASCII letters, digits, `_` and `-`, but no `__`
-  and no `_` at either end. `ToolOrigin::extension` and `ToolOrigin::mcp`
-  accept any string; the check runs in `register` and `attach_source`. #767
-  adds `ToolNamespace`.
+- A **namespace** is an extension's namespace or an MCP server's name.
+  `ToolOrigin::extension` and `ToolOrigin::mcp` require a validated
+  [`ToolNamespace`](../../GLOSSARY.md#tool-names).
 - **Local name**: the registry's word for a
   [tool name](../../GLOSSARY.md#tool-names), `RegisteredTool::local_name`.
   A `ToolSource` is called by local name; `ToolRegistry::get` and
@@ -37,8 +35,10 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-tools/src/meta.rs`), the four MCP annotation hints plus a
   `ConcurrencyClass`: `Read` calls may run together, a `Write` call runs
   alone. The default assumes the worst: destructive, open world, alone.
-  Whether a tool edits files or takes a path is still matched by name in
-  `verona-core`; #766 moves it into `ToolMeta`.
+- **File access**. A built-in declares its `FileAccess` in `ToolMeta::files`
+  (`crates/verona-tools/src/meta.rs`). It determines the `PathArgument`,
+  changes to files, and whether a result needs the read filter.
+  `RegisteredTool::builtin_files` checks the registration origin.
 - **Variant**: `ToolVariant`, a description and input schema for one
   [model family](../../GLOSSARY.md#model-id-and-model-family).
 - **Result and error**: a `ToolResult` (`crates/verona-tools/src/result.rs`)

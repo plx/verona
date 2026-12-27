@@ -208,7 +208,7 @@ pub(super) fn called(agent: &AgentLoop, operation: OperationId) -> String {
     let request = state.operations.get(operation).unwrap().request_ref;
     let call: verona_content::block::ToolCallBlock =
         crate::controls::read_object(agent.session(), request).unwrap();
-    call.name
+    call.name.into()
 }
 
 /// The tool whose call the newest entry, a stated contract, names as a source.

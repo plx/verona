@@ -16,7 +16,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::BuiltinTool;
+use verona_types::{BuiltinTool, ToolName};
 
 use crate::{
     HostReply, Limits, Resource, Runtime, RuntimeError, Step,
@@ -45,7 +45,7 @@ pub fn tools(
 #[derive(Debug)]
 pub struct Batch {
     /// Qualified names and their JSON arguments, in source order.
-    pub calls: Vec<(String, Value)>,
+    pub calls: Vec<(ToolName, Value)>,
     /// Snapshot against which to validate final requests, including rewrites.
     pub stubs: Arc<ToolStubs>,
     /// Complete the batch once. Dropping this sender cancels the execution.
@@ -185,7 +185,7 @@ impl Tool for Run {
             }
             let calls = ready
                 .into_iter()
-                .map(|call| (call.name.to_owned(), call.arguments.clone()))
+                .map(|call| (call.name.clone(), call.arguments.clone()))
                 .collect();
             let (replies, receiver) = oneshot::channel();
             #[expect(

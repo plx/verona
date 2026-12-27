@@ -13,7 +13,7 @@ use verona_permissions::{
     matcher::{Decision, Matcher, ToolInfo},
     paths::{Access, CheckedPath, PathPolicy},
 };
-use verona_tools::{result::ToolResult, tool::Tool};
+use verona_tools::{registry::RegisteredTool, result::ToolResult};
 use verona_tools_fs::visibility::{AgentAccess, AgentExclusion};
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
@@ -194,7 +194,7 @@ fn refused_by_name(
 /// An ask rule for the path counts as answered with yes, since nobody is asked
 /// about a call that is refused.
 fn nothing_there(
-    tool: &dyn Tool,
+    tool: &RegisteredTool,
     info: &ToolInfo,
     call: &ToolCallBlock,
     matcher: &Matcher,
@@ -228,7 +228,13 @@ fn nothing_there(
         let (canonical, route) = names.split_first()?;
         let canonical = super::with_path(&call.arguments, field, canonical);
         Some(super::call_decision(
-            matcher, info, call, &canonical, route, mode,
+            Some(tool),
+            matcher,
+            info,
+            call,
+            &canonical,
+            route,
+            mode,
         ))
     };
     let mut on_the_file = call.clone();
@@ -241,7 +247,8 @@ fn nothing_there(
     if is_denied(&decision) {
         return Some(Refusal::permission(decision.explanation()));
     }
-    tool.missing_path_text(&shown, &env.roots().display(&absolute))
+    tool.tool()
+        .missing_path_text(&shown, &env.roots().display(&absolute))
         .map(Refusal::NothingThere)
 }
 
@@ -373,35 +380,42 @@ impl AgentLoop {
         env: Option<&SharedEnvironment>,
         mode: PermissionMode,
     ) -> (Arguments, Vec<NamedPath>) {
-        if call.name == BuiltinTool::ApplyPatch.name()
+        if call.name.as_str() == BuiltinTool::ApplyPatch.name()
             && self
                 .setup
                 .tools
-                .get(&call.name)
+                .get(call.name.as_str())
                 .is_some_and(|tool| tool.origin() == &verona_tools::registry::ToolOrigin::Builtin)
         {
             return evaluate(info, call, matcher, paths, env, mode);
         }
         let mut args = call.arguments.clone();
-        let (path, denied) =
-            match paths.map(|p| super::check_argument_path(info, &mut args, p, env)) {
-                None => (None, None),
-                Some(Ok(path)) => (path, None),
-                Some(Err(denied)) => {
-                    let tool = self.setup.tools.get(&call.name);
-                    let model = tool.and_then(|tool| {
-                        let tool = tool.tool().as_ref();
-                        nothing_there(tool, info, call, matcher, paths, env, mode)
-                    });
-                    let denied = match model {
-                        Some(model) => denied.with_nothing_there(model),
-                        None => denied,
-                    };
-                    (None, Some(denied))
-                }
-            };
+        let (path, denied) = match paths
+            .map(|p| super::check_argument_path(info, &mut args, p, env))
+        {
+            None => (None, None),
+            Some(Ok(path)) => (path, None),
+            Some(Err(denied)) => {
+                let tool = self.setup.tools.get(call.name.as_str());
+                let model = tool
+                    .and_then(|tool| nothing_there(tool, info, call, matcher, paths, env, mode));
+                let denied = match model {
+                    Some(model) => denied.with_nothing_there(model),
+                    None => denied,
+                };
+                (None, Some(denied))
+            }
+        };
         let route = path.as_ref().map_or(&[][..], CheckedPath::route);
-        let decision = super::call_decision(matcher, info, call, &args, route, mode);
+        let decision = super::call_decision(
+            self.setup.tools.get(call.name.as_str()),
+            matcher,
+            info,
+            call,
+            &args,
+            route,
+            mode,
+        );
         let named = env
             .filter(|_| path.is_some() || denied.is_some())
             .and_then(|env| named_path(info, call, env));

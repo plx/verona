@@ -11,10 +11,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - In `crates/verona-commands/src/claude/tools.rs` use
   `verona_permissions::claude::builtin_tools` for agent tool lists and
   `rule_tools` for `allowed-tools`.
-- Qualified tool names and their grammar are `verona-tools`'. Today
-  `crates/verona-commands/src/registry.rs` and `claude/tools.rs` spell
-  `mcp__` by hand, and `valid_part` accepts server names that
-  `validate_namespace` refuses (#767).
+- Use `verona_types::ToolNamespace` for MCP server names. Keep prompt
+  names under the command rules in `crates/verona-commands/src/registry.rs`.
 - Front matter splitting is `verona_types::FrontMatter::split`'s, shared
   with `verona-skills`. Look for no `---` line or byte-order mark here.
 

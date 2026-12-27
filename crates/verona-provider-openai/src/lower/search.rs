@@ -46,7 +46,7 @@ impl<'a> ClientSearch<'a> {
             for block in &item.item.content {
                 match block {
                     ContentBlock::ToolCall(call)
-                        if call.name == BuiltinTool::ToolSearch.name()
+                        if call.name.as_str() == BuiltinTool::ToolSearch.name()
                             && call.arguments.is_object()
                             && call.caller.is_none()
                             && call.toolset.is_none() =>

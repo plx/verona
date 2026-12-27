@@ -192,7 +192,7 @@ async fn the_log_of_an_oauth_server_leaves_out_its_path_and_query() {
     .await
     .unwrap();
     clock.advance(Duration::from_secs(7200));
-    assert_eq!(source.list().await.unwrap()[0].name, "probe");
+    assert_eq!(source.list().await.unwrap()[0].name.as_str(), "probe");
     source.shutdown().await;
     vl::trace!("control");
 

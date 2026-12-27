@@ -31,8 +31,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   the module docs of `crates/verona-permissions/src/matcher.rs`.
 - **Tool info**: `ToolInfo`, the permission view of a tool: `read_only`,
   `edits_files`, `path_args`, `command_arg` and `opaque_shell`. `tool_info`
-  (`crates/verona-core/src/scheduler.rs`) fills it by matching tool names;
-  #766 has tools declare it.
+  (`crates/verona-core/src/scheduler.rs`) reads the registered file
+  behavior and handles the shell according to its environment.
 - **Approval**: for an `ask`, the engine sends an `ApprovalRequest`
   (`crates/verona-permissions/src/approval.rs`) through an `ApprovalFlow` to
   the client's `Approver`. A person answers with an `ApprovalDecision`

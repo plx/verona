@@ -203,7 +203,7 @@ impl Decoder {
             }
             let block = self.block(
                 events,
-                ToolCallBlock::new(id.as_str(), &name, json!({})).into(),
+                ToolCallBlock::new(id.as_str(), name.as_str(), json!({})).into(),
             )?;
             let implicit_stop =
                 matches!(self.local, Some(LocalServer::LmStudio | LocalServer::Vllm))

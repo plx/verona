@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_types::{
     BindingNamespace, MediaType, ModelId, ProviderFileId, ReasoningItemId, ServerToolCallId,
-    ToolCallId,
+    ToolCallId, ToolName,
 };
 
 /// One unit of canonical content.
@@ -367,7 +367,7 @@ pub struct ToolCallBlock {
     /// The call id. Its [`ToolResultBlock`] refers to it.
     pub id: ToolCallId,
     /// The tool's name.
-    pub name: String,
+    pub name: ToolName,
     /// The arguments.
     ///
     /// When the model's argument text was not valid JSON, the decoder keeps
@@ -388,7 +388,7 @@ pub struct ToolCallBlock {
 impl ToolCallBlock {
     /// A direct call to a tool outside any toolset.
     #[must_use]
-    pub fn new(id: impl Into<ToolCallId>, name: impl Into<String>, arguments: Value) -> Self {
+    pub fn new(id: impl Into<ToolCallId>, name: impl Into<ToolName>, arguments: Value) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
@@ -522,7 +522,7 @@ pub struct ServerToolCallBlock {
     /// The provider's call id. The matching result refers to it.
     pub id: ServerToolCallId,
     /// The tool's name, such as `"web_search"`.
-    pub name: String,
+    pub name: ToolName,
     /// The tool's input, verbatim.
     pub input: Value,
     /// The server tool whose code made this call. `None` when the model

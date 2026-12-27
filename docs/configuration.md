@@ -402,6 +402,12 @@ server availability.
 
 ### MCP servers
 
+Use a nonempty server name made of ASCII letters, digits, underscores
+and hyphens. An underscore cannot come first or last. Two consecutive
+underscores separate the parts of a qualified tool name, so they cannot
+appear in the server name. For example, `team-notes_1` is valid and
+`team.notes` is invalid.
+
 Verona checks `mcp.servers.<name>.url` when it loads an enabled HTTP
 server. Supply an HTTP or HTTPS URL without a user name or password.
 Queries and fragments are allowed. A rejected URL reports the setting,
