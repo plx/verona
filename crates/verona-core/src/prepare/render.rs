@@ -85,29 +85,32 @@ impl CheckedTemplate {
         template: ProfileTemplate,
         input: &NativeSchema,
     ) -> Result<Self, RenderError> {
-        let fields = match (template.profile(), input.boundary()) {
+        let (field, fields) = match (template.profile(), input.boundary()) {
             (RenderProfile::Command, SchemaBoundary::Parameters) => {
-                json!({"params": input.inlined()})
+                ("params", json!({"params":null}))
             }
-            (RenderProfile::View, SchemaBoundary::Success) => json!({
-                "result": input.inlined(),
-                "invocation": {
-                    "type":"object", "additionalProperties":false,
-                    "required":["tool","mode"],
-                    "properties":{
-                        "tool":{"type":"string","minLength":1},
-                        "mode":{"type":"string","minLength":1}
+            (RenderProfile::View, SchemaBoundary::Success) => (
+                "result",
+                json!({
+                    "result":null,
+                    "invocation": {
+                        "type":"object", "additionalProperties":false,
+                        "required":["tool","mode"],
+                        "properties":{
+                            "tool":{"type":"string","minLength":1},
+                            "mode":{"type":"string","minLength":1}
+                        }
+                    },
+                    "presentation": {
+                        "type":"object", "additionalProperties":false,
+                        "required":["shown_windows","omitted_windows"],
+                        "properties":{
+                            "shown_windows":{"type":"integer","minimum":0},
+                            "omitted_windows":{"type":["integer","null"],"minimum":0}
+                        }
                     }
-                },
-                "presentation": {
-                    "type":"object", "additionalProperties":false,
-                    "required":["shown_windows","omitted_windows"],
-                    "properties":{
-                        "shown_windows":{"type":"integer","minimum":0},
-                        "omitted_windows":{"type":["integer","null"],"minimum":0}
-                    }
-                }
-            }),
+                }),
+            ),
             _ => return Err(RenderError::profile(&template)),
         };
         let contract = json!({
@@ -122,13 +125,16 @@ impl CheckedTemplate {
             template.dependencies(),
             input.label(),
             input.revision(),
+            input.inlined(),
+            field,
             &contract,
         ))?);
-        let context = cache.native(
+        let context = cache.embedded_context(
             template.label(),
             revision,
-            SchemaBoundary::Context,
             &serde_json::to_vec(&contract)?,
+            field,
+            input,
         )?;
         Ok(Self {
             template,
@@ -234,6 +240,51 @@ mod tests {
                 &serde_json::to_vec(document).unwrap(),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn local_definitions_can_expand_beyond_the_schema_source_limit_in_both_profiles() {
+        let cache = SchemaCache::new();
+        let source = json!({
+            "type":"object", "additionalProperties":false,
+            "$defs":{"text":{"type":"string","description":"x".repeat(100_000)}},
+            "properties":{
+                "a":{"$ref":"#/$defs/text"},
+                "b":{"$ref":"#/$defs/text"},
+                "c":{"$ref":"#/$defs/text"}
+            }
+        });
+        let params = schema(&cache, SchemaBoundary::Parameters, b"params", &source);
+        let command = CheckedTemplate::bind(
+            &cache,
+            template(RenderProfile::Command, "{{ params.a }}"),
+            &params,
+        )
+        .unwrap();
+        assert_eq!(
+            command.render_command(json!({"a":"ready"})).unwrap(),
+            "ready"
+        );
+        assert!(matches!(
+            command.render_command(json!({"a":1})),
+            Err(RenderError::Schema(_))
+        ));
+
+        let result = schema(&cache, SchemaBoundary::Success, b"success", &source);
+        let view = CheckedTemplate::bind(
+            &cache,
+            template(RenderProfile::View, "{{ result.b }}"),
+            &result,
+        )
+        .unwrap();
+        let name = ResourceName::new("default").unwrap();
+        let facts = ViewFacts {
+            tool: &name,
+            mode: &name,
+            shown_windows: 0,
+            omitted_windows: None,
+        };
+        assert_eq!(view.render_view(json!({"b":"ok"}), facts).unwrap(), "ok");
     }
 
     #[test]
