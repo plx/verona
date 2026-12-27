@@ -269,7 +269,7 @@ async fn resolving_a_skill_uri_cannot_authorize_an_out_of_contract_path() {
             .contains("choice"),
         "{denied}"
     );
-    assert!(tool.calls().is_empty());
+    assert_eq!(tool.calls(), Vec::<Value>::new());
 }
 
 #[tokio::test]
