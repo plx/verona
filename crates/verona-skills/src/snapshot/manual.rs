@@ -13,6 +13,9 @@ use verona_types::{
 /// A declaration or selection that cannot produce immutable guidance.
 #[derive(Debug, thiserror::Error)]
 pub enum ManualError {
+    /// The caller supplied an invalid alias or section key.
+    #[error(transparent)]
+    Name(#[from] verona_types::resource::LabelError),
     /// A file is missing, undeclared or the wrong kind.
     #[error("manual source is unavailable")]
     Missing,

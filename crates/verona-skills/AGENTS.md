@@ -17,6 +17,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
+- Resolve manual aliases with `ManualReferences` in
+  `crates/verona-skills/src/scope.rs`. Keep the `manual` and `name`
+  requests separate. A plain manual never requests a grant.
 - A skill only requests tools; the host grants them. Ceilings come from host
   settings only, and a `Permit` intersects whole `Rule`s, never tool names.
 - Every file discovery or `resolve_resource` returns is canonical, a regular
