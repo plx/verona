@@ -32,9 +32,7 @@ impl AgentLoop {
         {
             for reference in capability::active(path) {
                 if let Document::Tool(load) = read_object(&self.session, reference)?
-                    && let Some(tool) = catalog.get(&load.name)
-                    && tool.input_schema == load.input_schema
-                    && tool.description == load.description
+                    && self.setup.preamble.matches_load(&load)
                 {
                     names.insert(load.name);
                 }
@@ -48,7 +46,8 @@ impl AgentLoop {
     /// accounting. All calls in a batch see the same pre-search context.
     ///
     /// A `call_tool` call's own arguments are checked against the schema
-    /// `presented` for it, with repair, before its target is read (#912).
+    /// `presented` for it, with repair for legacy targets, before
+    /// its target is read (#912, #1582).
     /// Returns what that check repaired or skipped, by call index, and adds
     /// each call it cannot resolve to `refusals`.
     pub(super) fn resolve_dispatch(
@@ -63,9 +62,16 @@ impl AgentLoop {
         let mut envelopes = BTreeMap::new();
         let mut active = None;
         for index in 0..calls.len() {
-            if dispatch && calls[index].name.as_str() == BuiltinTool::CallTool.name() {
-                if let Err(refusal) = self.check_envelope(presented, index, calls, &mut envelopes) {
+            if (dispatch || presented.dispatch)
+                && calls[index].name.as_str() == BuiltinTool::CallTool.name()
+            {
+                if let Err(refusal) =
+                    self.check_envelope(presented, dispatch, index, calls, &mut envelopes)
+                {
                     refusals.insert(index, refusal);
+                    continue;
+                }
+                if !dispatch {
                     continue;
                 }
                 // Without a presented schema, the envelope's shape is still

@@ -1219,6 +1219,17 @@ Capabilities are tools, tool manuals, skills, rules, and other guidance. Listing
 - Because a load is an entry, it has a position and a retention class, and it leaves with its region like anything else. Opening a scope, loading what the task needs, and folding the scope is enough to scope the capabilities. No further mechanism is involved.
 - A capability created during the session enters the same way as one installed before it started. Nothing privileges what was available at session start.
 
+For a native tool input, the immutable epoch preamble keeps the canonical
+schema, its resource label and bound revision, the selected provider subset,
+the projected input and any keywords omitted from that projection. A
+mode binding also identifies its tool label, tool package revision and
+mode name. A referenced schema can belong to a different package.
+This host record does not grant access. The actual invocation request establishes
+whether the model had that tool, directly or through a load. Validate calls
+and hook edits against the original contract for that request. If the
+binding has changed, refuse the call. Older preambles without these inputs
+retain their existing schema and repair rules.
+
 The adapter maps capability entries to whatever the provider offers. On the Claude API the tool list sits at the front of the cached prefix, so editing it bills the whole request again. Tools can instead be added and removed by blocks in the message sequence, with full definitions carried inline; this is a beta at the time of writing. [6] Where no such mechanism exists, the fallback is a manual presented as content together with a generic dispatch tool.
 
 One thing to verify per adapter: whether calls retained in a trace remain valid input after the entry that loaded their tool has left the context.

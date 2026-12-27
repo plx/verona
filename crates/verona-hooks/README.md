@@ -122,7 +122,7 @@ refusals and interruptions. Replay never resends a request.
 | --- | --- |
 | `SessionStart` | Installation on the first epoch of a new session |
 | `UserMessage` | A newly received user message before the next preparation |
-| `BeforeTool` | Each model proposal, in model order, after deferred dispatch resolution and before authorization |
+| `BeforeTool` | Model proposals in order after deferred dispatch resolution and before authorization. Native package calls must first pass their original input contract. |
 | `AfterTool` | A recorded tool outcome, including a refusal or failure, before the next preparation or stop |
 | `ScopeEnter` and `ScopeClose` | Each attempt opened or closed in a committed transition |
 | `Stop` | Each candidate turn ending or a terminal interruption, budget, iteration or provider stop |

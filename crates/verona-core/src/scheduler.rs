@@ -65,7 +65,9 @@ use verona_permissions::paths::{Access, CheckedPath, PathPolicy, PathPolicyError
 use verona_permissions::provenance::{Authority, Observations, Source};
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
-use verona_provider::request::{CanonicalRequest, ToolSpec};
+#[cfg(test)]
+use verona_provider::request::CanonicalRequest;
+use verona_provider::request::ToolSpec;
 use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{EnvironmentHandle, ReadPathFilter, ToolContext};
@@ -486,7 +488,7 @@ impl Authorizer {
 pub(crate) struct TurnPolicy {
     observations: Observations,
     local_search: bool,
-    presented: Presented,
+    presented: Box<Presented>,
 }
 
 /// What resolving a response's calls decided before authorization, by call
@@ -518,11 +520,23 @@ struct Resolution<'a> {
 }
 
 impl TurnPolicy {
-    pub(crate) fn new(
-        request: &CanonicalRequest,
-        mut observations: Observations,
-        response: &verona_provider::event::DecodedResponse,
-    ) -> Self {
+    pub(crate) fn new(prepared: &crate::prepare::PreparedInvocation, agent: &AgentLoop) -> Self {
+        let request = &prepared.request;
+        let local_search = request.preamble.tools.iter().any(
+            |tool| matches!(&tool.spec, ToolSpec::Function { name, .. } if name == BuiltinTool::WebSearch.name()),
+        );
+        Self {
+            observations: prepared.observations(&agent.session),
+            local_search,
+            presented: Box::new(Presented::of(
+                request,
+                &agent.setup.preamble,
+                prepared.input.preamble_ref,
+            )),
+        }
+    }
+
+    pub(crate) fn observe(&mut self, response: &verona_provider::event::DecodedResponse) {
         // The provider can see search results before proposing a local
         // tool in this same response.
         if response
@@ -530,15 +544,7 @@ impl TurnPolicy {
             .iter()
             .any(|block| Authority::of(block) == Authority::Untrusted(Source::ProviderTool))
         {
-            observations = Observations::Present;
-        }
-        let local_search = request.preamble.tools.iter().any(
-            |tool| matches!(&tool.spec, ToolSpec::Function { name, .. } if name == BuiltinTool::WebSearch.name()),
-        );
-        Self {
-            observations,
-            local_search,
-            presented: Presented::of(request),
+            self.observations = Observations::Present;
         }
     }
 
@@ -557,18 +563,19 @@ impl TurnPolicy {
         let checks = agent.check_arguments(&self.presented, calls, envelopes, &mut refusals);
         let mut hooked = std::collections::BTreeMap::new();
         let edited = agent
-            .before_tool_hooks(calls, invocation, cause, &mut hooked)
+            .before_tool_hooks(
+                calls,
+                invocation,
+                cause,
+                |i| checks.allows_hooks(i),
+                &mut hooked,
+            )
             .await?;
         for (index, reason) in hooked {
             refusals.entry(index).or_insert(Refusal::Other(reason));
         }
         checks.recheck(calls, &edited, &mut refusals);
-        refusals.extend(
-            agent
-                .resolve_skill_reads(calls)
-                .into_iter()
-                .map(|(index, reason)| (index, Refusal::Other(reason))),
-        );
+        agent.resolve_skill_reads(calls, &checks, &mut refusals);
         // No sibling proposed under read-only authority may run using
         // the new mode. Context transitions can reorder the final call.
         for (index, call) in calls.iter().enumerate() {

@@ -23,9 +23,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   protocol mirror and the `verona-core` conversions. The conversions name
   every variant, so the build fails until each handles the new one.
 - Parse the tool's own arguments. The scheduler calls
-  `CompiledSchema::validate_or_repair` for presented schemas it can
+  `CompiledSchema::validate_or_repair` for legacy presented schemas it can
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
+- Use `SchemaSubset::project_native` for the provider alone.
 - Bind native contracts with `SchemaCache::native` before publishing them.
   Embed a checked input with `SchemaCache::embedded_context`.
   Keep validation strict and diagnostics free of instance data

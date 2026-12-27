@@ -166,6 +166,7 @@ fn prepare(error: &PrepareError) -> (ErrorKind, String) {
     match error {
         PrepareError::ForeignPath { .. }
         | PrepareError::PreambleMismatch { .. }
+        | PrepareError::NativeLoad
         | PrepareError::Stack(_)
         | PrepareError::Fit(_)
         | PrepareError::Lower(LowerError::Protocol(_) | LowerError::Unsupported { .. }) => {

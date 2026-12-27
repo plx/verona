@@ -266,6 +266,7 @@ impl AgentLoop {
         calls: &mut Cow<'_, [ToolCallBlock]>,
         invocation_id: InvocationId,
         cause: EventRef,
+        eligible: impl Fn(usize) -> bool,
         refusals: &mut BTreeMap<usize, String>,
     ) -> Result<BTreeMap<usize, HandlerName>, LoopError> {
         let mut edited = BTreeMap::new();
@@ -275,6 +276,9 @@ impl AgentLoop {
         for i in 0..calls.len() {
             if self.steering.interrupted() {
                 break;
+            }
+            if !eligible(i) {
+                continue;
             }
             let mut event = Event::BeforeTool {
                 invocation_id,

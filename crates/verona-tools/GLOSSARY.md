@@ -66,13 +66,18 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-tools/src/validate.rs`) checks arguments against the input
   schema and fixes common model mistakes. The scheduler
   (`crates/verona-core/src/scheduler/arguments.rs`) calls it for presented
-  schemas it can compile and records a skip when compilation fails. Scope
+  legacy schemas it can compile and records a skip when compilation fails. Scope
   tools check their own proposals.
 - **Native contract**. `NativeSchema` in
   `crates/verona-tools/src/validate/native.rs` binds a checked document to a
   resource label, frozen revision and `SchemaBoundary`. The canonical form
   retains annotations and definitions. The inlined form expands reachable
   definitions. Both describe the same strict structural checks.
+- **Native projection**. `SchemaSubset::project_native` in
+  `crates/verona-tools/src/schema.rs` produces the provider's input and
+  lists its missing keywords. `RequestPreamble::with_native_input` in
+  `crates/verona-core/src/prepare/native.rs` records this projection beside
+  the original contract for the epoch.
 - **Inline limit**: `MCP_INLINE_LIMIT` (`crates/verona-tools/src/source.rs`),
   the 64 tools per MCP server declared inline. `verona-mcp` and
   `verona-core` defer the rest (`DeferredTools`,

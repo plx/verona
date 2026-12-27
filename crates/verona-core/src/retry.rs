@@ -336,7 +336,9 @@ impl AgentLoop {
                 return Ok(AttemptResult::Pressure(Box::new(plan)));
             }
             let invocation = prepared.input.invocation_id;
-            let observations = prepared.observations(&self.session);
+            // Bind the offer before dispatch. A refresh while waiting for
+            // the reply cannot supply a different native contract (#1582).
+            let mut policy = TurnPolicy::new(&prepared, self);
             let cause = previous.take().map(|(event, _)| event);
             let dispatch =
                 self.record_prepared(&prepared, &choice, cause, None, compaction.is_some())?;
@@ -352,8 +354,7 @@ impl AgentLoop {
                 .await?;
             let failure = match result {
                 Ok(response) => {
-                    let policy =
-                        TurnPolicy::new(&prepared.request, observations, &response.response);
+                    policy.observe(&response.response);
                     let received = (prepared.input, response, observed, policy);
                     return Ok(AttemptResult::Output(Box::new(received)));
                 }

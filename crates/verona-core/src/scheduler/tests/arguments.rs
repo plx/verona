@@ -1,5 +1,7 @@
 //! Tool arguments are checked against the presented schema before dispatch (#796).
 
+mod native;
+
 use std::collections::BTreeMap;
 
 use verona_catalog::family::ModelFamily;
@@ -16,6 +18,7 @@ const NOTE: &str = "Verona repaired the tool arguments before running the tool:\
 /// that needs a `text` string instead.
 #[derive(Default)]
 struct Configure {
+    name: Option<&'static str>,
     calls: Mutex<Vec<Value>>,
     schema: Option<Value>,
     variant: bool,
@@ -44,7 +47,7 @@ impl Configure {
 #[async_trait]
 impl Tool for Configure {
     fn name(&self) -> &'static str {
-        "configure"
+        self.name.unwrap_or("configure")
     }
     fn description(&self) -> &'static str {
         "Record a configuration."

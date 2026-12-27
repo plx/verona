@@ -23,7 +23,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `std::sync::Mutex` guards. Use `SessionReader::offload` in async code.
 - Check project definitions with `SchedulerConfig::discovery_gate`, also in
   `PackagePlan` (`crates/verona-core/src/prepare/packages.rs`).
-- Bind native schemas with `PreparedPackages::bind_schema`.
+- Bind schemas with `PreparedPackages::bind_schema` and freeze native
+  tool inputs with `RequestPreamble::with_native_input`.
 - Take journal times and ids from `SessionEnv`. Today
   `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).
