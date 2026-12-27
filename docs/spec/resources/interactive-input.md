@@ -17,3 +17,114 @@ Use the review example with `path` and `depth`. Add a revision parameter only in
 ## Evidence for a decision
 
 Compare one successful and one corrected submission with their headless equivalents. Include an unsupported picker, a hidden nearby file, a renamed resource, an out-of-order completion, a changed contract and cancellation before submission. Check that private candidates cannot be inferred from counts or messages. Record round trips and correction steps. Recommend the minimum client-independent operations and a fallback, or defer further work. This study commits no TUI dependency, wire change or generated form system.
+
+## Decision from the draft exercise [#1599](https://github.com/plx/verona/issues/1599)
+
+Keep typed preview and explicit submission as the common path. Offer text
+entry for every field and an exact JSON fallback. Defer a picker and generated
+forms. The common error below is already expressible with the enum and a
+field pointer. The [context study](semantic-types.md) found no evidence that
+an extra environmental lookup would have improved the observed repairs.
+
+### Two ways to submit one command
+
+This is a paper exercise using the [two-field example](commands.md#example).
+The [running experiment](../../testing/scoped-resources.md) used only `path`
+and repaired the **outcome**. The draft exercise adds `depth` and corrects
+an **input** before work begins. Descriptions below stand for interactions,
+without specifying a message format.
+
+Assume the client has already selected an eligible command and received
+its contract. Count one request and its answer as one round trip. Both
+clients opt into preview. Editing locally, reading a diagnostic and confirming
+a preview are local actions. Approval of later tools is outside these counts.
+
+| Step | Headless caller | Editable draft | Host response |
+| --- | --- | --- | --- |
+| Start | Prepare an object with two keys. | Enter `src/retry.rs`. Leave `depth` absent while editing. | No contact. A suggested `quick` has no value until selected. |
+| Valid preview | Send the object below. | Select `quick` and preview the same object. | Show the resolved command, revision, proposed scope, requested capabilities and goal “Review retries in src/retry.rs”. No scope has opened. |
+| Submit | Confirm and submit the typed object. | Confirm and submit the unchanged draft. | Recheck the caller, binding, parameters and policy. Enter once on acceptance. |
+
+```json
+{"path":"src/retry.rs","depth":"quick"}
+```
+
+Now begin with `{"path":"src/retry.rs","depth":"fast"}`. Each caller sends
+one preview. The host identifies `/depth` and asks for an allowed value.
+Both callers can read `quick` and `thorough` from the contract. Keep
+`path`, replace `fast` with `quick`, preview again and explicitly submit.
+The resulting JSON and requested authority are the same as in the valid
+case. The example assumes no automatic grants.
+
+A separate run of the
+[four-file CLI example](../../../crates/verona-commands/README.md#preview-a-package-command)
+in a temporary project confirmed the preview steps. The invalid choice
+produced `choice at #/depth` without repeating the value. Correcting it
+restored the exact JSON bytes of the valid preview. Spaces and literal
+template braces in a path survived unchanged. Editing only the command
+description changed the revision even though the goal and prompt stayed
+the same.
+
+The [engine test](../../../crates/verona-core/tests/engine_api/typed_commands.rs)
+checks the other end of this flow. It submits a preview from a different
+revision with an identical rendered prompt. The host refuses it without advancing
+the journal. Run that case from the repository root.
+
+```sh
+cargo test --locked -p verona-core --test engine_api -- \
+    commands::typed_commands::denied_work_changes_nothing_and_a_plain_expansion_records_its_input_once --exact
+```
+
+The counts below include the proposed draft and submission steps.
+
+| Path | Headless round trips | Draft round trips | Corrections | Entries |
+| --- | ---: | ---: | ---: | ---: |
+| Valid | 2 | 2 | 0 | 1 |
+| Bad enum, repaired after preview | 3 | 3 | 1 | 1 |
+| Cancel after valid preview | 1 | 1 | 0 | 0 |
+
+A local enum choice could avoid the rejected preview and save one trip.
+A script with the same schema could do that too. Host validation remains
+mandatory. Cancelling before any preview costs zero trips. Cancelling after
+preview drops the draft and pending suggestions without invoking, loading
+guidance or creating grants. Once submitted, stopping work belongs to the
+existing session controls.
+
+### Cases that change the answer
+
+- **Missing picker.** Accept a literal path, including spaces, or the full
+  JSON object. Preserve strings, numbers, absent keys and explicit nulls
+  exactly. Parse input as data once. Never run a shell or substitute a
+  suggested normalization. A failed preview leaves the text editable.
+- **Stale completion.** Suppose a future eligible file lookup requests one
+  page for `src/r` and then another for `src/re`. Display the second
+  answer only if command identity, revision, target worktree, field and
+  current draft still match. Drop the first answer even if it arrives
+  last. Those two requests add at most two completed round trips and
+  cannot change the selected value. Cancel pending work on an edit.
+- **Hidden or inaccessible file.** A future lookup would have a host-side
+  deadline and caps on entries examined, returned bytes and eligible
+  results, for example ten names from one authorized directory. Filter
+  before ordering or counting. Disclose no raw totals, hidden matches,
+  unfiltered cursors or distinction between absent and protected candidates.
+  On an incomplete search, fall back to text. Today a structurally valid
+  path can pass preview and fail at the authorized read. A picker cannot
+  make the later read succeed.
+- **Changed contract or alias.** A preview bound to one revision cannot
+  silently start another. If the review is renamed, the alias now points
+  elsewhere or `quick` disappears, invalidate the old preview, reselect
+  from visible commands and preview again. Keep unchanged fields only
+  as untrusted draft text. Require an explicit choice for changed fields
+  and a new confirmation. A stale submit has zero entries.
+- **Moving target.** In the revision example from the context study,
+  `HEAD~1` can advance between suggestion and use. Preserve the choice
+  and the eligible pinned identity separately. A missing pin requires
+  reselection. A command asking for a fresh resolution must disclose an
+  eligible change before confirmation. Neither route reads the client's
+  unrelated checkout.
+
+The useful common operations are eligible command lookup, a checked
+preview with field diagnostics and submission through the same entry
+path. Reconsider optional completion only if measured lookup failures
+justify the extra trips and disclosure review. Client choice stays with
+[#144](https://github.com/plx/verona/issues/144).
