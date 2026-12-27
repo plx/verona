@@ -278,6 +278,31 @@ async fn empty_patterns_extra_fields_and_invalid_counts_are_refused_before_readi
     assert!(fx.tool.tracker().is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_intermediate_link_can_revoke_the_same_selection() {
+    use std::os::unix::fs::symlink;
+
+    let fx = with_ignore_files();
+    let middle = fx.dir.path().join("middle");
+    symlink("middle", fx.dir.path().join("selected")).unwrap();
+    symlink("debug.log", &middle).unwrap();
+    symlink("../debug.log", fx.dir.path().join("secrets/out")).unwrap();
+    let args = json!({"path":"selected","patterns":["started"]});
+    let value = fx.select(args.clone()).await.structured.unwrap();
+    assert_eq!(value["windows"][0]["text"], "started\n");
+
+    // The caller and final file are unchanged. Only the new hop is hidden.
+    std::fs::remove_file(&middle).unwrap();
+    symlink("secrets/out", &middle).unwrap();
+    let denied = fx.tool.matches(&fx.ctx, args).await.unwrap_err();
+    assert!(matches!(denied, ToolError::PermissionDenied { .. }));
+    let text = denied.into_result().joined_text();
+    assert!(text.contains("selected"));
+    assert!(!text.contains("secrets"));
+    assert!(!text.contains("debug.log"));
+}
+
 #[tokio::test]
 async fn direct_and_indirect_exclusions_match_the_default_refusal() {
     let fx = with_ignore_files();
