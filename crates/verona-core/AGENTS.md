@@ -9,9 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Update root `AGENTS.md` with any rule change in
   `crates/verona-core/tests/workspace_layout.rs` or
   `crates/verona-core/tests/conventions/`.
-- Does not own the qualified tool name grammar (`ToolOrigin`,
-  `crates/verona-tools/src/registry.rs`): never spell `mcp__` by hand.
-  Today `crates/verona-core/src/prepare.rs` does (#767).
+- Use the qualified tool name grammar in `verona_types::tool_name`.
+  Check `ToolOrigin` in the registry for the actual origin.
 
 ## Rules
 
@@ -30,16 +29,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Use `ProviderAdapter::dialect` for live requests and `recorded_dialect`
   for past ones. Never infer behavior from adapter ids.
 - Recognize a tool by its registered instance or metadata, never by name
-  alone. Today `tool_info`, `changed_file` and
-  `AgentLoop::observe_local_file` match `BuiltinTool` names (#766).
-- Apply `redact::result` to every `ToolResult` before journaling or spilling.
-- Use only `StopReason::ends_turn` for completion.
+  alone. Get file access from `RegisteredTool::builtin_files`.
+- Pass every `ToolResult` through `redact::result` before the journal or
+  the spill store sees it.
+- Decide whether a run completed in one place: `StopReason::ends_turn`.
 - Log edit, capture, compare, hook, login and symbol-query failure kinds,
   without paths or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
-- Read frozen objects with `controls::read_object` or `read_stored_object`.
-  Return errors. Load packages from the generating invocation via
-  `FrozenPackages::for_invocation`.
+- Propagate `controls::read_object` and `read_stored_object` errors.
+  Use `FrozenPackages::for_invocation` for the generating request.
 
 ## Types
 

@@ -97,7 +97,7 @@ proptest! {
         let state = snapshot::open(runtime, &second).unwrap().state;
         prop_assert_eq!(state.limits, paused.state.limits.limited_by(ceiling));
         prop_assert_eq!(state.answers, paused.state.answers);
-        prop_assert_eq!(resumed.call().name, "lookup");
+        prop_assert_eq!(resumed.call().name.as_str(), "lookup");
     }
 }
 

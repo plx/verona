@@ -69,16 +69,16 @@ async fn complete_catalogues_expire_at_the_shortest_ttl_and_never_cross_connecti
         let fresh = source.list().await.unwrap();
         if expected_ttl == 0 || mode == "expires" {
             assert_eq!(reads(dir.path()), 4);
-            assert_eq!(fresh[0].name, "added");
+            assert_eq!(fresh[0].name.as_str(), "added");
         } else {
             assert_eq!(reads(dir.path()), 2);
             assert_eq!(fresh, listing.tools);
         }
         let second = connect(dir.path(), mode).await;
-        assert_eq!(second.list().await.unwrap()[0].name, "added");
+        assert_eq!(second.list().await.unwrap()[0].name.as_str(), "added");
         second.shutdown().await;
         source.restart().await.unwrap();
-        assert_eq!(source.list().await.unwrap()[0].name, "added");
+        assert_eq!(source.list().await.unwrap()[0].name.as_str(), "added");
         source.shutdown().await;
     }
 }
@@ -88,7 +88,7 @@ async fn notification_invalidates_fresh_pages_and_failed_refresh_preserves_the_s
     for mode in ["public", "broken"] {
         let dir = tempfile::tempdir().unwrap();
         let source = connect(dir.path(), mode).await;
-        let origin = ToolOrigin::mcp("notes");
+        let origin = ToolOrigin::mcp("notes".parse().unwrap());
         let mut registry = ToolRegistry::new();
         registry
             .attach_source(
@@ -146,7 +146,7 @@ async fn a_change_sent_before_a_result_is_pending_when_the_call_returns() {
     for mode in ["public", "legacy"] {
         let dir = tempfile::tempdir().unwrap();
         let source = connect(dir.path(), mode).await;
-        let origin = ToolOrigin::mcp("notes");
+        let origin = ToolOrigin::mcp("notes".parse().unwrap());
         let mut registry = ToolRegistry::new();
         registry
             .attach_source(
@@ -181,7 +181,7 @@ async fn large_servers_each_keep_their_own_deterministic_prefix() {
     for name in ["z", "a"] {
         registry
             .attach_source(
-                ToolOrigin::mcp(name),
+                ToolOrigin::mcp(name.parse().unwrap()),
                 SourceTrust::Untrusted,
                 connect(dir.path(), "large").await,
             )
@@ -190,7 +190,7 @@ async fn large_servers_each_keep_their_own_deterministic_prefix() {
     }
     let deferred = deferred_names(&registry);
     for name in ["z", "a"] {
-        let prefix = ToolOrigin::mcp(name).prefix();
+        let prefix = ToolOrigin::mcp(name.parse().unwrap()).prefix();
         let local: Vec<_> = registry
             .iter()
             .filter(|entry| entry.name().starts_with(&prefix))

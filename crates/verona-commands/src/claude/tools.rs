@@ -4,7 +4,7 @@
 use super::{ClaudeImportError, Sources};
 use std::collections::BTreeSet;
 use verona_permissions::claude;
-use verona_types::BuiltinTool;
+use verona_types::{BuiltinTool, ToolName, tool_name::NAMESPACE_SEPARATOR};
 
 pub(super) fn names(
     field: &'static str,
@@ -43,10 +43,10 @@ pub(super) fn names(
                     continue;
                 }
             }
-            if let Some(qualified) = name.strip_prefix("mcp__") {
+            if let Some((_, local)) = ToolName::split_mcp(name) {
                 if let Some(prefix) = name
                     .strip_suffix('*')
-                    .filter(|p| p.ends_with("__") && !p.contains('*'))
+                    .filter(|p| p.ends_with(NAMESPACE_SEPARATOR) && !p.contains('*'))
                 {
                     result.extend(
                         sources
@@ -58,10 +58,10 @@ pub(super) fn names(
                     continue;
                 }
                 if !name.contains('*') {
-                    if qualified.contains("__") {
+                    if local.is_some() {
                         result.insert(name.to_owned());
                     } else {
-                        let prefix = format!("{name}__");
+                        let prefix = format!("{name}{NAMESPACE_SEPARATOR}");
                         result.extend(
                             sources
                                 .tools

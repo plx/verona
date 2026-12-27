@@ -126,7 +126,7 @@ impl History {
     fn part(&mut self, block: &ContentBlock, role: Role) -> Result<Value, LowerError> {
         match block {
             ContentBlock::ToolCall(call) => {
-                if !valid_function(&call.name)
+                if !valid_function(call.name.as_str())
                     || call.id.as_str().trim().is_empty()
                     || !call.arguments.is_object()
                     || call.caller.is_some()
@@ -135,7 +135,7 @@ impl History {
                     return Err(unsupported("invalid Gemini function call"));
                 }
                 self.pending
-                    .insert(call.id.clone(), (self.replies.len(), call.name.clone()));
+                    .insert(call.id.clone(), (self.replies.len(), call.name.to_string()));
                 self.replies.push(Value::Null);
                 Ok(crate::gemini::function_call(call))
             }

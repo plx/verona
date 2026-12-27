@@ -70,7 +70,7 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
     ) -> Option<ScopeStep> {
         let call = &calls[index];
-        let command = scope_tools::command(&self.setup, &call.name)?;
+        let command = scope_tools::command(&self.setup, call.name.as_str())?;
         let first = first.filter(|i| *i != index && command.changes_context(&call.arguments));
         let second_change = first.map(|first| {
             if command == Command::Enter && calls[first].name == call.name {

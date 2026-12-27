@@ -297,7 +297,7 @@ impl ScopeCall<'_> {
         }) == ApprovalMode::Manual)
             .then(|| ApprovalRequest {
                 id: self.operation.scope_change_approval(),
-                tool: self.call.name.clone(),
+                tool: self.call.name.to_string(),
                 summary: self.call.arguments.to_string(),
                 reason: Reason::NotReadOnly,
                 explanation: "The session requires manual approval for scope proposals.".into(),

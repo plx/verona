@@ -747,9 +747,16 @@ async fn a_host_tool_named_like_a_built_in_one_does_not_get_its_words() {
     for name in READING.into_iter().chain(["lsp"]) {
         let timeline = Arc::new(Timeline::default());
         let registry = Arc::make_mut(&mut ws.agent.setup.tools);
-        registry.unregister(name).unwrap();
+        let meta = *registry.unregister(name).unwrap().meta();
         registry
-            .register(ToolOrigin::Builtin, Arc::new(Probe { name, timeline }))
+            .register(
+                ToolOrigin::Builtin,
+                Arc::new(Probe {
+                    meta,
+                    name,
+                    timeline,
+                }),
+            )
             .unwrap();
         assert_eq!(
             ws.message(name, ".env/x").await,

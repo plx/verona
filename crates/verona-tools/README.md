@@ -10,7 +10,7 @@ A dynamic source returns a Tokio watch receiver from `subscribe` and sends a not
 
 Use `verona_mcp::McpSource::connect(endpoint, lifecycle, timeout)` to connect an approved server. For a local process, `Endpoint::Stdio` takes a program, its argument vector, a working directory and the host's credential environment policy. For a Streamable HTTP server with anonymous access, pass the server URL to `Endpoint::Http`. The timeout covers the handshake and initial notification subscription.
 
-Choose `Lifecycle::Initialize` for a stateful 2025 server or `Lifecycle::Discover` for a stateless 2026-07-28 server. `Lifecycle::Auto` negotiates with either. Wrap the connected source in an `Arc` and pass a clone to `registry.attach_source(ToolOrigin::mcp("code"), SourceTrust::Untrusted, source.clone()).await`. Use `Trusted` only when the host can rely on the server's advertised behavior. The registry uses these hints for permissions and scheduling.
+Choose `Lifecycle::Initialize` for a stateful 2025 server or `Lifecycle::Discover` for a stateless 2026-07-28 server. `Lifecycle::Auto` negotiates with either. Wrap the connected source in an `Arc` and pass a clone to `registry.attach_source(ToolOrigin::mcp("code".parse()?), SourceTrust::Untrusted, source.clone()).await`. Use `Trusted` only when the host can rely on the server's advertised behavior. The registry uses these hints for permissions and scheduling.
 
 Keep the source handle to query `health().await`, request a fresh connection with `restart().await`, or close it with `shutdown().await`. A failed call reports its error. A later call or listing can reconnect, and catalogue change notifications continue across that restart. Cancelling a tool's operation context cancels its outstanding MCP request.
 

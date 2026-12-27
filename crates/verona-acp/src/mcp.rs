@@ -12,8 +12,8 @@ use std::{
 };
 use verona_credentials::environment::SecretEnvironment;
 use verona_mcp::{Endpoint, Lifecycle, McpSource, config::validate_command_line};
-use verona_tools::{registry::validate_namespace, source::ToolSource};
-use verona_types::EnvVarName;
+use verona_tools::source::ToolSource;
+use verona_types::{EnvVarName, ToolNamespace};
 
 #[derive(Deserialize)]
 struct Declaration {
@@ -39,11 +39,13 @@ struct Stdio {
 /// Validated ACP stdio servers for one session. Command lines and environment
 /// values stay in memory and are excluded from diagnostics.
 #[derive(Default, PartialEq, Eq)]
-pub struct McpServers(BTreeMap<String, Stdio>);
+pub struct McpServers(BTreeMap<ToolNamespace, Stdio>);
 
 impl fmt::Debug for McpServers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.names()).finish()
+        f.debug_set()
+            .entries(self.names().map(ToolNamespace::as_str))
+            .finish()
     }
 }
 
@@ -64,7 +66,11 @@ impl McpServers {
             )]
             let decl: Declaration = serde_json::from_value(value)
                 .map_err(|_| invalid("invalid MCP server declaration"))?;
-            if validate_namespace(&decl.name).is_err() || servers.contains_key(&decl.name) {
+            // Keep the invalid name out of the reply to the editor.
+            let Ok(name) = ToolNamespace::new(decl.name) else {
+                return Err(invalid("invalid or duplicate MCP server name"));
+            };
+            if servers.contains_key(&name) {
                 return Err(invalid("invalid or duplicate MCP server name"));
             }
             let args = decl.args.unwrap_or_default();
@@ -87,7 +93,7 @@ impl McpServers {
                 }
             }
             servers.insert(
-                decl.name,
+                name,
                 Stdio {
                     command: decl.command,
                     args,
@@ -99,8 +105,8 @@ impl McpServers {
     }
 
     /// Server namespaces in deterministic registration order.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+    pub fn names(&self) -> impl Iterator<Item = &ToolNamespace> {
+        self.0.keys()
     }
 
     /// Start the client's servers after the host has approved the checkout
@@ -113,8 +119,8 @@ impl McpServers {
         cwd: &Path,
         secrets: &SecretEnvironment,
         timeout: Duration,
-    ) -> std::result::Result<BTreeMap<String, Arc<dyn ToolSource>>, ErrorInfo> {
-        let mut sources: BTreeMap<String, Arc<dyn ToolSource>> = BTreeMap::new();
+    ) -> std::result::Result<BTreeMap<ToolNamespace, Arc<dyn ToolSource>>, ErrorInfo> {
+        let mut sources: BTreeMap<ToolNamespace, Arc<dyn ToolSource>> = BTreeMap::new();
         for (name, server) in &self.0 {
             let endpoint = Endpoint::Stdio {
                 program: server.command.clone(),

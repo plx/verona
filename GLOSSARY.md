@@ -234,11 +234,17 @@ kind's namespace. Command syntax and tool modes stay outside the label.
 - **Tool name**: the name a tool gives itself, `Tool::name`
   (`crates/verona-tools/src/tool.rs`). The registry accepts ASCII letters,
   digits, `_` and `-`.
-- **Qualified tool name**: the name the model calls, built by the tool's
-  origin (`ToolOrigin::qualify`, `crates/verona-tools/src/registry.rs`):
+- A **qualified tool name** is the name the model calls. `ToolName`
+  (`crates/verona-types/src/tool_name.rs`) preserves every spelling.
+  `ToolOrigin::qualify` (`crates/verona-tools/src/registry.rs`) produces
   `read` for a built-in tool, `{namespace}__{name}` for an extension and
-  `mcp__{server}__{name}` for an MCP server. At most 128 bytes
-  (`MAX_NAME_BYTES`). `validate_namespace` checks the namespace.
+  `mcp__{server}__{name}` for an MCP server. The registry accepts up to
+  128 bytes (`MAX_NAME_BYTES`). `ToolName::parts` parses the spelling.
+  The registry records the actual origin.
+- A **tool namespace** identifies an extension or MCP server.
+  `ToolNamespace` (`crates/verona-types/src/tool_name.rs`) accepts one
+  or more ASCII letters, digits, underscores or hyphens. It rejects
+  adjacent underscores and underscores at either end.
 - **Built-in tool name**: `BuiltinTool`
   (`crates/verona-types/src/builtin_tool.rs`) names every tool that Verona
   registers as a built-in. `BuiltinTool::name` supplies the exact spelling
@@ -1098,8 +1104,12 @@ by line, so every row keeps this format:
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Image and PDF inputs declared for a model | `MediaInputs` | `crates/verona-catalog/src/model.rs` |  |  |  |
 | Built-in tool | `BuiltinTool` | `crates/verona-types/src/builtin_tool.rs` |  | exact registered name, such as `read` or `apply_patch` |  |
-| Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` | #767 |
-| Qualified tool name, as the model calls it | `String` | `crates/verona-tools/src/registry.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` | #767 |
+| Tool name, as a tool gives it | `&str` | `crates/verona-tools/src/tool.rs` |  | ASCII letters, digits, `_` and `-` |  |
+| Qualified tool name, as the model calls it | `ToolName` | `crates/verona-types/src/tool_name.rs` |  | `read`, `{namespace}__{name}` or `mcp__{server}__{name}` |  |
+| Parsed tool name | `ToolNameParts` | `crates/verona-types/src/tool_name.rs` |  | a built-in, extension, MCP server tool or other spelling |  |
+| Extension namespace or MCP server name | `ToolNamespace` | `crates/verona-types/src/tool_name.rs` |  | validated on construction and deserialization |  |
+| Built-in file behavior | `FileAccess` | `crates/verona-tools/src/meta.rs` |  |  |  |
+| File policy argument | `PathArgument` | `crates/verona-tools/src/meta.rs` |  |  |  |
 | Tool definition the registry snapshots at registration | `ToolDefinition` | `crates/verona-tools/src/tool.rs` |  |  |  |
 | Tool declared in a canonical request | `ToolDefinition` | `crates/verona-provider/src/request.rs` |  |  |  |
 | Model-facing content block of a tool result | `ToolContent` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `type`, such as `text`; the protocol form is tagged by `kind` |  |

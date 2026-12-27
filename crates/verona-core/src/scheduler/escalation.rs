@@ -74,7 +74,7 @@ impl AgentLoop {
         let ([op], [outcome]) = (pending, results) else {
             return Ok(None);
         };
-        if op.call.name != BuiltinTool::Shell.name()
+        if op.call.name.as_str() != BuiltinTool::Shell.name()
             || op.call.arguments.get("egress").is_some()
             || op.denied.is_some()
             || op.retry.is_some()

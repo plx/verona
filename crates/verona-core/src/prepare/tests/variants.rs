@@ -57,7 +57,7 @@ async fn native_requests_share_one_tool_and_record_the_actual_variant() {
     let mut registry = ToolRegistry::new();
     registry
         .register(
-            ToolOrigin::extension("demo"),
+            ToolOrigin::extension("demo".parse().unwrap()),
             Arc::<Echo>::clone(&implementation),
         )
         .unwrap();

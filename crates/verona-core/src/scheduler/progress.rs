@@ -55,12 +55,12 @@ pub(super) fn listen(
 
 impl SchedulerConfig {
     pub(super) fn execution_timeout(&self, tools: &ToolRegistry, op: &Pending<'_>) -> Duration {
-        let Some(limits) = self.tool_timeouts.get(&op.call.name) else {
+        let Some(limits) = self.tool_timeouts.get(op.call.name.as_str()) else {
             return self.timeout;
         };
         // Do not interpret undeclared arguments as a request for extra time.
         let requested = tools
-            .get(&op.call.name)
+            .get(op.call.name.as_str())
             .filter(|entry| {
                 entry
                     .definition()

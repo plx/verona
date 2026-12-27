@@ -30,8 +30,9 @@ use verona_model::transition::{
     Append, ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, TransitionError, append,
     enter, finish,
 };
+use verona_tools::meta::FileAccess;
+use verona_tools::registry::{RegisteredTool, ToolRegistry};
 use verona_tools::result::ToolResult;
-use verona_types::BuiltinTool;
 
 /// The trigger kind of the transition that opens a repair scope after a
 /// check fails. Spec 8.6's trigger kinds are an open set, and this one is
@@ -42,8 +43,18 @@ pub(crate) const CHECK_FAILED: &str = "check_failed";
 /// its check passes. Like [`CHECK_FAILED`], it is a [`TriggerKind::Other`].
 pub(crate) const CHECK_PASSED: &str = "check_passed";
 
-pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
-    if call.name == BuiltinTool::ApplyPatch.name()
+pub(crate) fn changed_file(
+    tools: &ToolRegistry,
+    call: &ToolCallBlock,
+    result: &ToolResult,
+) -> bool {
+    let Some(files) = tools
+        .get(call.name.as_str())
+        .and_then(RegisteredTool::builtin_files)
+    else {
+        return false;
+    };
+    if files == FileAccess::Patch
         && let Some(files) = result
             .structured
             .as_ref()
@@ -53,15 +64,7 @@ pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
         return !files.is_empty();
     }
     !result.is_error
-        && matches!(
-            BuiltinTool::from_name(&call.name),
-            Some(
-                BuiltinTool::Write
-                    | BuiltinTool::Edit
-                    | BuiltinTool::MultiEdit
-                    | BuiltinTool::ApplyPatch
-            )
-        )
+        && files.edits_files()
         && result
             .structured
             .as_ref()

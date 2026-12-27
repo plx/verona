@@ -20,6 +20,78 @@ pub enum ConcurrencyClass {
     Write,
 }
 
+/// Top-level argument containing the paths used for file policy checks.
+/// Patch parsing supplies the synthetic `paths` array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PathArgument {
+    /// One file or directory.
+    Path,
+    /// All files touched by one patch.
+    Paths,
+}
+
+impl PathArgument {
+    /// Key in the arguments presented to the permission matcher.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Paths => "paths",
+        }
+    }
+}
+
+/// The file behavior declared by a built-in (#766). These are the supported
+/// combinations of path, read filtering, observation and mutation. The host
+/// still checks the path and permission rules for each individual call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAccess {
+    /// Read the contents of one file and start watching it for changes.
+    Read,
+    /// List or search paths below a directory, with a read filter.
+    Walk,
+    /// Modify one file, updating an existing watch.
+    Edit,
+    /// Edit several paths, reporting each committed mutation independently.
+    Patch,
+    /// Query symbols, including source and secondary locations.
+    Symbols,
+    /// Ask for diagnostics on one path, subject to a separate disclosure check.
+    Diagnostics,
+}
+
+impl FileAccess {
+    /// The path parameter of this operation.
+    #[must_use]
+    pub const fn argument(self) -> PathArgument {
+        match self {
+            Self::Patch => PathArgument::Paths,
+            Self::Read | Self::Walk | Self::Edit | Self::Symbols | Self::Diagnostics => {
+                PathArgument::Path
+            }
+        }
+    }
+
+    /// Whether the tool edits the files described by its path argument.
+    #[must_use]
+    pub const fn edits_files(self) -> bool {
+        matches!(self, Self::Edit | Self::Patch)
+    }
+
+    /// Whether normal `read` rules also apply to the named file.
+    #[must_use]
+    pub const fn reveals_contents(self) -> bool {
+        matches!(self, Self::Read | Self::Symbols)
+    }
+
+    /// Whether results from a directory walk need per-path filtering.
+    #[must_use]
+    pub const fn lists_paths(self) -> bool {
+        matches!(self, Self::Walk)
+    }
+}
+
 /// Behavior hints for a tool.
 ///
 /// The default is the conservative reading of an unannotated tool: it may
@@ -55,6 +127,9 @@ pub struct ToolMeta {
     pub open_world: bool,
     /// How calls may be scheduled relative to other calls.
     pub concurrency: ConcurrencyClass,
+    /// File behavior for a built-in. Absent in older epochs and on MCP tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<FileAccess>,
 }
 
 impl ToolMeta {
@@ -68,6 +143,7 @@ impl ToolMeta {
             idempotent: false,
             open_world: true,
             concurrency: ConcurrencyClass::Write,
+            files: None,
         }
     }
 
@@ -81,7 +157,15 @@ impl ToolMeta {
             idempotent: true,
             open_world: false,
             concurrency: ConcurrencyClass::Read,
+            files: None,
         }
+    }
+
+    /// Declares a built-in tool's file behavior.
+    #[must_use]
+    pub const fn with_files(mut self, files: FileAccess) -> Self {
+        self.files = Some(files);
+        self
     }
 
     /// Sets whether a modification may be destructive.
@@ -129,6 +213,21 @@ impl Default for ToolMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_definition_decodes_without_changing_the_bytes_of_plain_hints() {
+        use crate::tool::ToolDefinition;
+        let old = r#"{"name":"read","description":"Read","input_schema":{},"meta":{"read_only":true,"destructive":false,"idempotent":true,"open_world":false,"concurrency":"read"}}"#;
+        let mut definition: ToolDefinition = serde_json::from_str(old).unwrap();
+        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(serde_json::to_string(&definition).unwrap(), old);
+        definition.meta = definition.meta.with_files(FileAccess::Read);
+        let new = serde_json::to_vec(&definition).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<ToolDefinition>(&new).unwrap(),
+            definition
+        );
+    }
 
     #[test]
     fn default_is_conservative() {
