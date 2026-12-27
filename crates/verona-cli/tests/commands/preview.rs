@@ -248,7 +248,7 @@ fn preview_charges_one_complete_manual_per_label_even_when_the_files_are_shared(
     fs::write(&command, at_limit.replacen(":advanced", ":five", 1)).unwrap();
     let rejected = fixture.run("scope", VALUES, &[]);
     assert!(!rejected.status.success(), "{rejected:?}");
-    assert!(rejected.stdout.is_empty());
+    assert_eq!(rejected.stdout, b"");
     assert!(
         String::from_utf8(rejected.stderr)
             .unwrap()
