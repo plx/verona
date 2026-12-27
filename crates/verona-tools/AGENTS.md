@@ -27,6 +27,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
 - Bind native contracts with `SchemaCache::native` before publishing them.
+  Embed a checked input with `SchemaCache::embedded_context`.
   Keep validation strict and diagnostics free of instance data
   (`crates/verona-tools/src/validate/native.rs`).
 - What `verona-core` must know about a tool goes in `ToolMeta`, or in a

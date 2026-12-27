@@ -1,4 +1,4 @@
-//! Bound contracts for native tools, commands and renderers (#1581).
+//! Bound contracts for native tools, commands and renderers (#1581, #1584).
 //!
 //! Keep the document for inspection. Only its checked, reference-free
 //! expansion reaches the validator. A native binding never exposes repair.
@@ -120,6 +120,43 @@ impl SchemaCache {
         boundary: SchemaBoundary,
         source: &[u8],
     ) -> Result<NativeSchema, NativeSchemaError> {
+        self.bind(label, revision, boundary, source, None)
+    }
+
+    /// Bind a host rendering context with one previously checked input.
+    /// The host supplies a closed record with a null placeholder at
+    /// `properties[field]`. Each source has its ordinary byte limit. The
+    /// assembled record must fit the native expansion and nesting limits.
+    ///
+    /// # Errors
+    ///
+    /// Refuses malformed host documents, missing or occupied placeholders
+    /// and any assembled context that fails the native profile.
+    pub fn embedded_context(
+        &self,
+        label: &ResourceLabel,
+        revision: Blake3Digest,
+        source: &[u8],
+        field: &str,
+        input: &NativeSchema,
+    ) -> Result<NativeSchema, NativeSchemaError> {
+        self.bind(
+            label,
+            revision,
+            SchemaBoundary::Context,
+            source,
+            Some((field, input)),
+        )
+    }
+
+    fn bind(
+        &self,
+        label: &ResourceLabel,
+        revision: Blake3Digest,
+        boundary: SchemaBoundary,
+        source: &[u8],
+        embedded: Option<(&str, &NativeSchema)>,
+    ) -> Result<NativeSchema, NativeSchemaError> {
         let binding = Binding {
             label: Arc::new(label.clone()),
             revision,
@@ -140,9 +177,30 @@ impl SchemaCache {
         canonical.sort_all_objects();
         // The epoch keeps this form for later binding. Some numbers grow
         // during normalization, so a valid source must fit in both forms.
-        let bytes = canonical.to_string();
+        let mut bytes = canonical.to_string();
         if ByteSize::from_len(bytes.len()) > SOURCE_BYTES {
             return Err(binding.failure(SchemaIssue::limit()));
+        }
+        if let Some((field, input)) = embedded {
+            let slot = canonical
+                .get_mut("properties")
+                .and_then(|fields| fields.get_mut(field))
+                .filter(|slot| slot.is_null())
+                .ok_or_else(|| {
+                    binding.failure(SchemaIssue::at(
+                        "/properties",
+                        "context_field",
+                        "a reserved context field",
+                        "Provide a null placeholder for the bound input.",
+                    ))
+                })?;
+            // The input was budgeted before inlining. Measure the complete
+            // record before serialization and key the cache by its contents.
+            *slot = input.inlined().clone();
+            if !json::fits(&canonical, profile::MAX_EXPANDED_BYTES) {
+                return Err(binding.failure(SchemaIssue::limit()));
+            }
+            bytes = canonical.to_string();
         }
         let key = CacheKey {
             profile: PROFILE,
