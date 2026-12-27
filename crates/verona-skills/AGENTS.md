@@ -6,6 +6,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns `SKILL.md` parsing, discovery within a root's boundary, the frozen
   catalog `Snapshot`, `load_skill`, `ScopedSkill` and skill grants.
+- Register literal native manuals with `StaticManual::parse` in
+  `crates/verona-skills/src/snapshot/manual.rs`. Take each section from
+  `Package::asset` in the captured inventory. Never execute or expand text.
 - Front matter splitting is `verona_types::FrontMatter::split`'s, shared
   with `verona-commands`. Look for no `---` line or byte-order mark here.
 - Keep root planning in `crates/verona-cli/src/skills.rs` using
