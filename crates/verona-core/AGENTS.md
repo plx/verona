@@ -30,8 +30,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Use `ProviderAdapter::dialect` for live requests and `recorded_dialect`
   for past ones. Never infer behavior from adapter ids.
 - Recognize a tool by its registered instance or metadata, never by name
-  alone. Today `tool_info`, `changed_file` and
-  `AgentLoop::observe_local_file` match `BuiltinTool` names (#766).
+  alone. Get file access from `RegisteredTool::builtin_files`.
 - Pass every `ToolResult` through `redact::result` before the journal or
   the spill store sees it.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.

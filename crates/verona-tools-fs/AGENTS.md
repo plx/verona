@@ -28,8 +28,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use `WalkLimit` (`crates/verona-tools-fs/src/glob.rs`) for glob and list
   result counts and list depth. Accept positive counts that fit `usize` in
   new schemas and enforce the host ceiling when walking.
-- Add each new file tool to the `BuiltinTool` sets in `verona-core` that
-  apply to it (#766).
+- Declare each file tool's `FileAccess` in `Tool::meta` and check it in
+  `crates/verona-core/src/scheduler/tests/file_facts.rs`.
 - Model-facing text is stable: the read tool's line prefix and
   `strip_line_numbers` change together, a workspace path is
   `Roots::display`'s or as given, and a tool description states a limit

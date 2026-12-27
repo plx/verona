@@ -54,7 +54,7 @@ use tokio_util::sync::CancellationToken;
 use verona_exec::env::{EnvError, Environment, FileKind, Roots};
 use verona_syntax::structural::Query;
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::{BuiltinTool, ByteSize, LineNumber};
@@ -359,7 +359,7 @@ impl Tool for GrepTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Walk)
     }
 
     fn missing_path_text(&self, _given: &str, displayed: &str) -> Option<String> {
@@ -2030,7 +2030,10 @@ mod tests {
         let tool = GrepTool::new();
         let definition = tool.definition();
         assert_eq!(definition.name, "grep");
-        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(
+            definition.meta,
+            ToolMeta::read_only().with_files(FileAccess::Walk)
+        );
         assert_eq!(definition.input_schema["required"], json!(["pattern"]));
         assert!(definition.description.contains("default 200"));
         // Tool descriptions are frozen into session preambles, so the
