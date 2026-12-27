@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     browser::Anchor,
     client::Msg,
-    document::{Document, fold, setting},
+    document::{Document, fold, recorded_changes, setting},
     theme::{Themes, clip},
 };
 use tui_lipan::capture::CapturedFrame;
@@ -13,6 +13,7 @@ enum Part {
     Key(&'static str),
     Card,
     Event(usize),
+    Changes(usize),
     Empty,
 }
 
@@ -50,6 +51,13 @@ impl Component for Mount {
         let r = ctx.viewport();
         let session = self.data.session.as_ref().unwrap();
         let item = match self.part {
+            Part::Changes(n) => {
+                let at = seq(n);
+                let mut doc = Document::default();
+                let snapshot = &session.states[session.read(at)];
+                recorded_changes(&mut doc, session, at, Some(snapshot), p);
+                return doc.scroll((r.w, r.h), ctx.state, p, ctx.link(), true);
+            }
             Part::Key(id) => {
                 let cfg = &self.data.checkout;
                 let k = cfg.settings.iter().find(|k| k.id.text() == id).unwrap();
@@ -92,6 +100,42 @@ fn row(f: &CapturedFrame, y: u16) -> String {
         .collect::<String>()
         .trim_end()
         .to_owned()
+}
+
+#[test]
+fn comparison_shows_only_changes_in_recorded_fields() {
+    for (n, expected) in [
+        (1, &["No previous event"][..]),
+        (
+            2,
+            &[
+                "Event #1 → #2",
+                "Role       not recorded yet → main",
+                "Mode       not recorded yet → default",
+                "Layers     Added #2",
+            ],
+        ),
+        (
+            12,
+            &[
+                "Event #11 → #12",
+                "Mode       default → accept-edits",
+                "Layers     Added #12",
+            ],
+        ),
+        (14, &["Event #13 → #14", "Layers     Added #14"]),
+        (15, &["Event #14 → #15", "No recorded settings changed"]),
+    ] {
+        let frame = mount(Part::Changes(n), 54, 10, false, false).capture_frame();
+        let lines: Vec<_> = frame
+            .plain_text()
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines, expected, "event {n}");
+    }
 }
 
 #[test]

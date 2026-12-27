@@ -8,6 +8,8 @@ use crate::{
 };
 use tui_lipan::prelude::*;
 
+pub const CHANGES_ID: &str = "recorded/changes";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Help,
@@ -29,6 +31,8 @@ pub struct Dialog {
     pub count: usize,
     pub notes: bool,
     pub anchor: Anchor,
+    /// A separate scroll position while comparing. Keep the layer cursor and focus intact.
+    pub comparison: Option<Anchor>,
 }
 
 impl Dialog {
@@ -48,11 +52,20 @@ impl Dialog {
             count,
             notes: count == 0,
             anchor: Anchor::default(),
+            comparison: None,
         }
     }
 
+    fn notes_focused(&self) -> bool {
+        self.notes || self.comparison.is_some()
+    }
+
     pub fn focus(&self) -> &'static str {
-        if self.notes { "notes" } else { "choices" }
+        if self.notes_focused() {
+            "notes"
+        } else {
+            "choices"
+        }
     }
 
     pub fn target(&self, app: &Inspector, s: &State) -> Option<Row> {
@@ -62,6 +75,7 @@ impl Dialog {
                 app.data.checkout.diagnostics.get(self.cursor)?.key,
             )),
             Kind::Sections => (self.cursor < self.count).then_some(Row::Section(self.cursor)),
+            Kind::Recorded if self.comparison.is_some() => None,
             Kind::Recorded => Some(Row::Event(
                 *app.moment(s)?.recorded.as_ref()?.layers.get(self.cursor)?,
             )),
@@ -86,6 +100,7 @@ impl Dialog {
                     ("g", "Go to an exact event number"),
                     ("[  ]  h", "Previous, next or head, even if filtered"),
                     ("i", "Recorded settings at the chosen event"),
+                    ("v", "In Recorded, compare with the previous event"),
                     ("← →  o", "Choose a source, then open its origin"),
                     ("Esc", "Back, dismiss or clear a search"),
                     ("t  ?  q", "Change theme, help or quit"),
@@ -111,6 +126,13 @@ impl Dialog {
                 }
             }
             Kind::Sections => doc.prose("No sections supplied.", p.dim()),
+            Kind::Recorded if self.comparison.is_some() => crate::document::recorded_changes(
+                &mut doc,
+                app.data.session.as_ref().expect("session"),
+                s.at().expect("position"),
+                app.moment(s),
+                p,
+            ),
             Kind::Recorded => match app.moment(s) {
                 None => doc.prose("Loading recorded settings…", p.dim()),
                 Some(state) if state.error.is_some() => {
@@ -191,7 +213,7 @@ impl Dialog {
             Kind::Recorded | Kind::Diagnostics => 18,
         });
         let w = width - 2;
-        let h = height - 3;
+        let mut h = height - 3;
         let (title, hints) = match self.kind {
             Kind::Help => ("Keyboard help".to_owned(), "↑ ↓ Scroll   Esc Close"),
             Kind::Sections => ("Jump to section".to_owned(), "Enter Jump   Esc Close"),
@@ -207,26 +229,48 @@ impl Dialog {
                 )
             }
         };
-        let n = if self.kind == Kind::Sections {
-            h
-        } else {
-            (self.count.min(usize::from(h - 6))) as u16
-        };
         let mut content = VStack::new()
             .width(Length::Px(w))
             .height(Length::Px(h + 1))
             .style(p.bar());
-        if n < h || self.count == 0 {
+        if self.kind == Kind::Recorded {
+            h -= 1;
+            content = content.child(
+                Checkbox::new(self.comparison.is_some())
+                    .label("v  Changes since previous event")
+                    .padding((0, 2))
+                    .height(Length::Px(1))
+                    .style(p.bar())
+                    .label_style(p.bar())
+                    .checked_style(p.accent())
+                    .unchecked_style(p.dim())
+                    .focusable(false)
+                    .on_toggle(ctx.link().callback(|_| Msg::ToggleChanges))
+                    .automation_id(CHANGES_ID)
+                    .semantic_name("Changes since previous event"),
+            );
+        }
+        let count = if self.comparison.is_some() {
+            0
+        } else {
+            self.count
+        };
+        let n = if self.kind == Kind::Sections {
+            h
+        } else {
+            (count.min(usize::from(h - 6))) as u16
+        };
+        if n < h || count == 0 {
             let notes = self.notes(app, s, p);
             content = content.child(notes.scroll(
-                (w, if self.count == 0 { h } else { h - n }),
-                self.anchor,
+                (w, if count == 0 { h } else { h - n }),
+                self.comparison.unwrap_or(self.anchor),
                 p,
                 ctx.link(),
                 true,
             ));
         }
-        if self.count > 0 {
+        if count > 0 {
             let choices = List::new()
                 .items(self.choices(app, s, p, usize::from(w)))
                 .activate_on_click(false)
@@ -258,8 +302,12 @@ impl Dialog {
                 .semantic_name(title.clone());
             content = content.child(choices);
         }
-        let focus = if self.notes { "Details" } else { "List" };
-        let hints = if self.count == 0 {
+        let focus = if self.notes_focused() {
+            "Details"
+        } else {
+            "List"
+        };
+        let hints = if count == 0 {
             "↑ ↓ Scroll   Esc Close"
         } else {
             hints

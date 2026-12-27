@@ -3,7 +3,7 @@
 use crate::{
     browser::{Anchor, Row, label},
     client::{Inspector, Msg, State},
-    fixture::{Checkout, Recorded, Setting},
+    fixture::{Checkout, Recorded, Seq, Session, Setting, Snapshot},
     theme::{Palette, line, run},
 };
 use tui_lipan::prelude::*;
@@ -201,6 +201,69 @@ pub fn recorded_fields(doc: &mut Document, r: &Recorded, p: Palette) {
         normal,
     );
     doc.field("Mode", label(&r.mode, "not recorded yet"), p.accent());
+}
+
+/// Use the accepted reply for N. Its predecessor is a lookup in the same immutable bundle.
+pub fn recorded_changes(
+    doc: &mut Document,
+    session: &Session,
+    at: Seq,
+    current: Option<&Snapshot>,
+    p: Palette,
+) {
+    let Some(previous) = Seq::new(at.get() - 1) else {
+        doc.prose("No previous event", p.dim());
+        return;
+    };
+    doc.prose(format!("Event #{previous} → #{at}"), p.accent());
+    doc.blank();
+    let Some(current) = current else {
+        doc.prose("Loading recorded settings…", p.dim());
+        return;
+    };
+    let Some(after) = &current.recorded else {
+        doc.prose(format!("Recorded settings unavailable at #{at}"), p.warn());
+        return;
+    };
+    let Some(before) = &session.states[session.read(previous)].recorded else {
+        doc.prose(
+            format!("Recorded settings unavailable at #{previous}"),
+            p.warn(),
+        );
+        return;
+    };
+    let mut changed = false;
+    for (field, old, new) in [
+        ("Role", &before.role, &after.role),
+        ("Mode", &before.mode, &after.mode),
+        ("Override", &before.model_override, &after.model_override),
+    ] {
+        if old != new {
+            let old = label(old, "not recorded yet");
+            let new = label(new, "not recorded yet");
+            doc.field(field, format!("{old} → {new}"), Style::new().fg(p.text));
+            changed = true;
+        }
+    }
+    if before.layers != after.layers {
+        let refs = |layers: &[Seq]| {
+            layers
+                .iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let change = if let Some(added) = after.layers.strip_prefix(&before.layers[..]) {
+            format!("Added {}", refs(added))
+        } else if let Some(removed) = before.layers.strip_prefix(&after.layers[..]) {
+            format!("Removed {}", refs(removed))
+        } else {
+            format!("{} → {}", refs(&before.layers), refs(&after.layers))
+        };
+        doc.field("Layers", change, Style::new().fg(p.text));
+    } else if !changed {
+        doc.prose("No recorded settings changed", p.dim());
+    }
 }
 
 pub fn detail(

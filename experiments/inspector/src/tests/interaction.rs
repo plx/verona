@@ -792,3 +792,142 @@ fn selecting_a_visible_row_keeps_the_resized_window() {
         );
     }
 }
+
+#[test]
+fn comparison_checkbox_uses_the_theme_and_accepts_clicks() {
+    let mut ui = Ui::new(GATE);
+    ui.type_text("2");
+    ui.jump(12);
+    for _ in 0..2 {
+        ui.type_text("ti");
+        let p = ui.0.component().palette(ui.0.state());
+        for marker in ["[ ] v", "[x] v"] {
+            let text = ui.text();
+            let (y, line) = text
+                .lines()
+                .enumerate()
+                .find(|(_, line)| line.contains(marker))
+                .unwrap();
+            let x = line.chars().position(|c| c == 'v').unwrap() as u16;
+            let frame = ui.0.capture_frame();
+            let cell = frame.cell(x, y as u16);
+            assert_eq!((cell.fg, cell.bg), (p.text, p.surface));
+            ui.click(x, y as u16);
+        }
+        ui.focus("choices");
+        ui.see(&["Applied layers"]);
+        ui.esc();
+    }
+}
+
+#[test]
+fn recorded_comparison_round_trip() {
+    let mut ui = Ui::mount(inspector(GATE), 60, 18);
+    ui.type_text("2");
+    ui.jump(12);
+    ui.filter("North gate");
+    ui.enter();
+    ui.key(KeyCode::End);
+    let before = ui.0.state().page().place();
+    assert!(before.anchor.line > 0);
+    let frame = ui.text();
+    ui.type_text("i");
+    ui.see(&["v  Changes since previous event", "12/24", "Applied layers"]);
+    ui.key(KeyCode::End);
+    let layers = ui.text();
+    ui.type_text("v");
+    ui.focus("notes");
+    ui.see(&[
+        "12/24",
+        "Event #11 → #12",
+        "default → accept-edits",
+        "Added #12",
+    ]);
+    ui.type_text("o]h3");
+    ui.enter();
+    ui.key(KeyCode::Tab);
+    ui.focus("notes");
+    ui.at(12);
+    ui.resize(96, 28);
+    ui.see(&["Event #11 → #12", "default → accept-edits"]);
+    ui.resize(60, 18);
+    ui.type_text("v");
+    ui.focus("choices");
+    assert_eq!(ui.text(), layers);
+    ui.type_text("v");
+    ui.esc();
+    ui.focus("detail");
+    assert_eq!(ui.0.state().page().query, "North gate");
+    assert_eq!(ui.0.state().page().place(), before);
+    assert_eq!(ui.text(), frame);
+
+    ui.type_text("3");
+    ui.filter("config.applied");
+    ui.key(KeyCode::End);
+    let journal = ui.text();
+    ui.type_text("iv");
+    ui.see(&["Event #11 → #12", "Added #12"]);
+    ui.esc();
+    ui.focus("list");
+    ui.at(12);
+    assert_eq!(ui.selected().as_deref(), Some("event/14"));
+    assert_eq!(ui.text(), journal);
+}
+
+#[test]
+fn comparison_across_damage_and_first_event() {
+    let mut ui = Ui::new(GAP);
+    ui.type_text("2");
+    for n in [26, 25, 24, 1, 26] {
+        ui.jump(n);
+        ui.type_text("iv");
+        ui.at(n);
+        match n {
+            1 => {
+                ui.see(&["No previous event"]);
+                ui.absent(&["#0", "unavailable"]);
+            }
+            24 => {
+                ui.see(&["Event #23 → #24", "No recorded settings changed"]);
+                ui.absent(&["unavailable"]);
+            }
+            _ => {
+                ui.see(&[&format!("Recorded settings unavailable at #{n}")]);
+                ui.absent(&["No recorded settings changed", "default", "main"]);
+            }
+        }
+        ui.esc();
+    }
+}
+
+#[test]
+fn comparison_uses_adjacent_events_even_with_sparse_states() {
+    let mut fixture: serde_json::Value = serde_json::from_slice(GATE).unwrap();
+    let states = fixture["session"]["states"].as_array_mut().unwrap();
+    states[10]["error"] = "damaged".into();
+    states[12]["recorded"]["model_override"] = "small".into();
+    states[12]["recorded"]["role"] = serde_json::Value::Null;
+    states[12]["recorded"]["layers"] = serde_json::json!([2, 3]);
+    states[13]["recorded"]["layers"] = serde_json::json!([3, 2]);
+    states.remove(14);
+    let mut ui = Ui::new(&serde_json::to_vec(&fixture).unwrap());
+    ui.type_text("2");
+    ui.jump(12);
+    ui.type_text("iv");
+    ui.see(&["Event #11 → #12", "Recorded settings unavailable at #11"]);
+    ui.absent(&["Added #12", "default → accept-edits"]);
+    ui.esc();
+    ui.type_text("]iv");
+    ui.see(&[
+        "main → not recorded yet",
+        "not recorded yet → small",
+        "Removed #12",
+    ]);
+    ui.esc();
+    ui.type_text("]iv");
+    ui.see(&["small → not recorded yet", "#2 #3 → #3 #2"]);
+    ui.esc();
+    ui.type_text("]iv");
+    ui.see(&["Event #14 → #15", "No recorded settings changed"]);
+    ui.absent(&["small"]);
+}

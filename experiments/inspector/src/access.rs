@@ -8,6 +8,7 @@ use crate::{
     app,
     browser::{Row, View},
     client::{Boundary, Inspector, Msg},
+    dialog::CHANGES_ID,
     fixture::Seq,
     view::Geometry,
 };
@@ -16,7 +17,7 @@ use std::{cell::RefCell, rc::Rc};
 use tui_lipan::{
     automation::{
         AutomationError, AutomationOptions, AutomationSession, AutomationSnapshot, AutomationStep,
-        SemanticNode, SemanticRole,
+        SemanticChecked, SemanticNode, SemanticRole,
     },
     prelude::*,
 };
@@ -153,6 +154,8 @@ pub struct Node {
     pub enabled: bool,
     pub focused: bool,
     pub selected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
     pub expanded: Option<bool>,
     pub bounds: Bounds,
     pub visible_bounds: Bounds,
@@ -227,7 +230,9 @@ impl Tree {
         let mut native_actions = vec![];
         if enabled && n.in_view && !n.covered && (!layout.editing || id == "input") {
             native_actions.extend(n.actions.iter().map(|a| format!("{a:?}")));
-            if member.is_some() {
+            if id == CHANGES_ID {
+                actions.push(Action::Toggle);
+            } else if member.is_some() {
                 actions.extend([Action::Select, Action::Activate]);
             } else if id == "list" || (id == "detail" && layout.selected.is_some()) {
                 actions.push(Action::Focus);
@@ -252,6 +257,12 @@ impl Tree {
             enabled,
             focused: n.focused,
             selected: n.selected,
+            checked: match n.checked {
+                Some(SemanticChecked::True) => Some(true),
+                Some(SemanticChecked::False) => Some(false),
+                // Mixed and future states are not binary.
+                _ => None,
+            },
             expanded: member
                 .map(|_| n.selected == Some(true) && layout.expanded)
                 .or(n.expanded),
@@ -296,6 +307,7 @@ impl Sink for Vec<Tree> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum Action {
+    Toggle,
     Focus,
     Select,
     Activate,
@@ -355,6 +367,7 @@ impl Adapter {
             let current = self.observe.0.borrow();
             let layout = current.as_ref().expect("mounted view");
             let msg = match action {
+                Action::Toggle => Msg::ToggleChanges,
                 Action::Focus if id == "detail" || id == "list" => Msg::Focus(id == "detail"),
                 Action::Activate if node.parent.as_deref() == Some("nav") => {
                     let Some(view) = View::ALL.into_iter().find(|&v| tab_id(v) == id) else {

@@ -57,7 +57,6 @@ fn validate(a: &Adapter, t: &Tree) {
 fn capture(a: &Adapter, stem: &str, focus: &str, view: &str, n: usize, selected: &str) {
     let tree = a.tree();
     validate(a, &tree);
-    let snapshot = a.session.snapshot();
     assert_eq!(tree.selected.as_deref(), Some(selected));
     assert_eq!((tree.view, tree.at), (view, Some(seq(n))));
     assert_eq!((tree.viewport.width, tree.viewport.height), (96, 28));
@@ -80,16 +79,65 @@ fn capture(a: &Adapter, stem: &str, focus: &str, view: &str, n: usize, selected:
         .expect("selected in tree");
     assert_eq!(item.selected, Some(true));
     assert!(item.visible);
+    save(a, stem, &tree);
+}
+
+fn save(a: &Adapter, stem: &str, tree: &Tree) {
     if let Some(dir) = test_option("INSPECTOR_EVIDENCE") {
         let dir = PathBuf::from(dir).join("semantics");
         std::fs::create_dir_all(&dir).unwrap();
-        let evidence = serde_json::json!({"snapshot":tree,"screen":snapshot.frame.plain_text()});
+        let evidence =
+            serde_json::json!({"snapshot":tree,"screen":a.session.snapshot().frame.plain_text()});
         std::fs::write(
             dir.join(format!("{stem}.json")),
             serde_json::to_vec_pretty(&evidence).unwrap(),
         )
         .unwrap();
     }
+}
+
+#[test]
+fn comparison_toggle_belongs_to_the_committed_dialog() {
+    let mut a = Adapter::new(inspector(GATE), 96, 28).unwrap();
+    let id = "recorded/changes";
+    let check = |a: &Adapter, checked: bool, stem: &str, text: &str, focus: &str| {
+        let tree = a.tree();
+        validate(a, &tree);
+        assert_eq!(tree.at, Some(seq(12)));
+        let node = tree.nodes.iter().find(|n| n.id == id).unwrap();
+        assert_eq!(node.role, "Checkbox");
+        assert_eq!(node.name, "Changes since previous event");
+        assert_eq!(node.modal_owner.as_deref(), Some("dialog"));
+        assert_eq!(node.checked, Some(checked));
+        assert_eq!(node.actions, [Action::Toggle]);
+        assert!(tree.nodes.iter().any(|n| n.focused && n.id == focus));
+        let screen = a.session.snapshot().frame.plain_text();
+        assert!(screen.contains(text), "{screen}");
+        let y = usize::try_from(node.visible_bounds.y).unwrap();
+        let checkbox = screen.lines().nth(y).unwrap();
+        assert!(
+            checkbox.contains(if checked { "[x] v" } else { "[ ] v" }),
+            "{screen}"
+        );
+        save(a, stem, &tree);
+        tree.generation
+    };
+    a.step(Step::type_text("2g12")).unwrap();
+    a.step(Step::key(press(KeyCode::Enter))).unwrap();
+    a.step(Step::type_text("i")).unwrap();
+    let off = check(&a, false, "recorded", "Applied layers", "choices");
+    a.step(Step::type_text("v")).unwrap();
+    let on = check(&a, true, "changes", "default → accept-edits", "notes");
+    assert!(!a.request(off, id, Action::Toggle).unwrap());
+    assert!(a.request(on, id, Action::Toggle).unwrap());
+    let back = check(&a, false, "recorded-back", "Applied layers", "choices");
+    assert!(a.request(back, id, Action::Toggle).unwrap());
+    check(&a, true, "changes-by-id", "Added #12", "notes");
+    a.step(Step::key(press(KeyCode::Esc))).unwrap();
+    let closed = a.tree();
+    validate(&a, &closed);
+    assert!(closed.nodes.iter().any(|n| n.focused && n.id == "list"));
+    assert!(!a.request(closed.generation, id, Action::Toggle).unwrap());
 }
 
 #[test]

@@ -174,3 +174,34 @@ fn diagnostic_back_keeps_the_newly_delivered_history() {
     ui.see(&["R3", "Entrance B2", "3 active", "North gate"]);
     assert_eq!(ui.0.state().page().rows.len(), 3);
 }
+
+#[test]
+fn comparison_tracks_the_accepted_reply_only() {
+    let (mut ui, reader) = Reader::setup();
+    ui.type_text("2");
+    for n in [12, 15, 12] {
+        ui.jump(n);
+    }
+    reader.take();
+    ui.type_text("iv");
+    ui.focus("notes");
+    ui.see(&["Event #11 → #12", "Loading recorded settings"]);
+    ui.absent(&["accept-edits", "Added #12", "plan"]);
+    let loading = ui.text();
+    reader.deliver(&mut ui, 0);
+    assert_eq!(ui.text(), loading);
+    reader.deliver(&mut ui, 1);
+    ui.focus("notes");
+    ui.see(&["default → accept-edits", "Added #12"]);
+    let ready = ui.text();
+    reader.deliver(&mut ui, 0);
+    assert_eq!(ui.text(), ready);
+    ui.type_text("v");
+    ui.focus("choices");
+    ui.see(&["Applied layers", "accept-edits"]);
+    ui.absent(&["#14", "plan"]);
+    ui.esc();
+    ui.focus("list");
+    ui.at(12);
+    assert!(reader.take().is_empty());
+}

@@ -62,6 +62,7 @@ pub enum Msg {
     DialogCursor(usize),
     DialogActivate(usize),
     DialogScroll(Anchor),
+    ToggleChanges,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,8 +177,13 @@ impl Inspector {
         let state = self.moment(s).expect("reply for present session");
         s.browser.pages[View::Resolved as usize].reconstruct(&self.data, state);
         // An inspector opened while the response was outstanding also needs its layer list.
-        if s.dialog.as_ref().is_some_and(|d| d.kind == Kind::Recorded) {
-            s.dialog = Some(Dialog::new(Kind::Recorded, self, s));
+        if let Some(dialog) = &s.dialog
+            && dialog.kind == Kind::Recorded
+        {
+            s.dialog = Some(Dialog {
+                comparison: dialog.comparison,
+                ..Dialog::new(Kind::Recorded, self, s)
+            });
         }
         let mut announcement = format!("Event {}", reply.request.at);
         if let Some(mode) = state.recorded.as_ref().and_then(|r| r.mode.as_ref()) {
@@ -328,6 +334,10 @@ impl Inspector {
         if let Some(dialog) = &mut s.dialog {
             match key {
                 KeyCode::Esc => s.dialog = None,
+                KeyCode::Char('v') if dialog.kind == Kind::Recorded => {
+                    ctx.link().send(Msg::ToggleChanges);
+                }
+                _ if dialog.comparison.is_some() => {}
                 KeyCode::Tab | KeyCode::BackTab if dialog.kind.has_notes() && dialog.count > 0 => {
                     dialog.notes = !dialog.notes;
                 }
@@ -484,8 +494,17 @@ impl Component for Inspector {
             }
             Msg::Submit(event) => self.submit(ctx, event),
             Msg::Received(reply) => self.receive(ctx, reply),
+            Msg::ToggleChanges => {
+                if let Some(d) = &mut s.dialog
+                    && d.kind == Kind::Recorded
+                    && !Geometry::tiny(rect)
+                {
+                    d.comparison = d.comparison.is_none().then(Anchor::default);
+                }
+            }
             Msg::DialogActivate(cursor) | Msg::DialogCursor(cursor) => {
                 if let Some(d) = &mut s.dialog
+                    && d.comparison.is_none()
                     && cursor < d.count
                 {
                     if d.cursor != cursor {
@@ -500,7 +519,7 @@ impl Component for Inspector {
             }
             Msg::DialogScroll(anchor) => {
                 if let Some(d) = &mut s.dialog {
-                    d.anchor = anchor
+                    *d.comparison.as_mut().unwrap_or(&mut d.anchor) = anchor
                 }
             }
             _ if s.edit.is_some() || s.dialog.is_some() || Geometry::tiny(rect) => {
