@@ -26,8 +26,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `CompiledSchema::validate_or_repair` for legacy presented schemas it can
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
+- Use `SchemaSubset::project_native` for the provider alone.
 - Bind native contracts with `SchemaCache::native` before publishing them.
-  Use `SchemaSubset::project_native` for the provider alone.
   Keep validation strict and diagnostics free of instance data
   (`crates/verona-tools/src/validate/native.rs`).
 - What `verona-core` must know about a tool goes in `ToolMeta`, or in a
