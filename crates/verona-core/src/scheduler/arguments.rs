@@ -41,7 +41,7 @@ use crate::scope_tools;
 /// here, so it is not checked locally.
 #[derive(Debug, Default)]
 pub(super) struct Presented {
-    schemas: BTreeMap<String, Value>,
+    schemas: BTreeMap<String, Arc<Value>>,
     // Keep all native names, including deferred ones. A reply naming a tool
     // absent from the actual request must fail closed.
     native: BTreeSet<String>,
@@ -62,7 +62,7 @@ impl Presented {
                 name, input_schema, ..
             } = &tool.spec
             {
-                schemas.insert(name.clone(), input_schema.clone());
+                schemas.insert(name.clone(), Arc::new(input_schema.clone()));
             }
         }
         for load in request
@@ -70,7 +70,7 @@ impl Presented {
             .iter()
             .filter_map(|item| item.tool_load.as_ref())
         {
-            schemas.insert(load.name.clone(), load.input_schema.clone());
+            schemas.insert(load.name.clone(), Arc::new(load.input_schema.clone()));
         }
         Self {
             schemas,
@@ -83,9 +83,29 @@ impl Presented {
         }
     }
 
+    /// A script uses logical names and its own stubs. Carry the same native
+    /// evidence as its generating request, including unexposed names.
+    /// Keep provider repair and fallback dispatch out of the stub path.
+    pub(super) fn for_script(&self) -> Self {
+        let schemas = self
+            .native
+            .iter()
+            .filter_map(|name| {
+                let schema = self.schemas.get(name)?;
+                Some((name.clone(), Arc::clone(schema)))
+            })
+            .collect();
+        Self {
+            schemas,
+            native: self.native.clone(),
+            preamble: self.preamble,
+            ..Self::default()
+        }
+    }
+
     /// The input schema presented for `name`, if any.
     pub(super) fn get(&self, name: &str) -> Option<&Value> {
-        self.schemas.get(name)
+        self.schemas.get(name).map(AsRef::as_ref)
     }
 
     fn is_native(&self, agent: &AgentLoop, name: &str) -> bool {
