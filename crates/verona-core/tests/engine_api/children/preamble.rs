@@ -339,6 +339,10 @@ async fn a_child_gets_a_way_to_load_tools_only_if_one_on_its_list_is_deferred() 
 async fn a_child_without_the_skill_tool_keeps_the_hosts_other_manuals() {
     let f = Fixture::new();
     let skills = scoped_skills::install(&f, 0);
+    #[cfg(unix)]
+    let packages = Some(scoped_skills::native(&f));
+    #[cfg(not(unix))]
+    let packages = None;
     let manual = verona_model::capability::Manual {
         name: "overview".into(),
         description: "Host guide.".into(),
@@ -351,7 +355,14 @@ async fn a_child_without_the_skill_tool_keeps_the_hosts_other_manuals() {
     );
     let other = answers(1);
     let engine = builder_with_roles(&main, &other, |main| {
-        f.builder_with_catalog(main, true, &[manual], Some(&skills))
+        f.builder_with_resources(
+            main,
+            f.fixture_tools(),
+            true,
+            &[manual],
+            Some(&skills),
+            packages.as_ref(),
+        )
     })
     .with_child_tools([agent("reader", "[scope_enter, scope_finish]")])
     .build();
@@ -369,6 +380,24 @@ async fn a_child_without_the_skill_tool_keeps_the_hosts_other_manuals() {
             .find(|block| block.text.starts_with("Available capabilities:"));
         index.expect("capability index").text.clone()
     };
+    if packages.is_some() {
+        let listed = |request: &CanonicalRequest| {
+            request
+                .preamble
+                .system
+                .iter()
+                .any(|block| block.text.contains("Native window guide."))
+        };
+        assert!(listed(&main.canonical_requests()[0]));
+        assert!(!listed(&other.canonical_requests()[0]));
+        assert!(
+            other.canonical_requests()[0]
+                .preamble
+                .tools
+                .iter()
+                .all(|tool| tool.spec.name() != "load_skill")
+        );
+    }
     assert_eq!(
         listing(&main.canonical_requests()[0]),
         "Available capabilities:\nguide: Test package\noverview: Host guide."

@@ -13,7 +13,7 @@ use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
 use verona_model::cut::{CutError, ProtocolRules, protocol_group};
 use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
-use verona_model::id::{AttemptId, EntryId, InvocationId, ObjectRef, ProtocolGroupId};
+use verona_model::id::{AttemptId, EntryId, EpochId, InvocationId, ObjectRef, ProtocolGroupId};
 use verona_model::invocation::{InvocationInput, WireDialect as RecordedDialect};
 use verona_model::outcome::{Outcome, Rung};
 use verona_model::proposal::ProposalSurface;
@@ -322,7 +322,35 @@ impl Materialize for StoreMaterializer<'_> {
         action: CapabilityAction,
         reference: &ObjectRef,
     ) -> Result<Option<verona_provider::request::RequestItem>, MaterializeError> {
-        crate::capabilities::materialize(self.store, entry.id(), action, *reference).map(Some)
+        Ok(self
+            .capability_placement(entry, action, reference)?
+            .map(|(item, _)| item))
+    }
+
+    fn capability_placement(
+        &self,
+        entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<(verona_provider::request::RequestItem, ObjectRef)>, MaterializeError> {
+        crate::capabilities::placement(self.store, entry.id(), action, *reference).map(Some)
+    }
+
+    fn delivered_manuals(
+        &self,
+        epoch: EpochId,
+    ) -> Result<std::collections::BTreeSet<EntryId>, MaterializeError> {
+        let Some(state) = self.state else {
+            return Ok(std::collections::BTreeSet::new());
+        };
+        let (Some(session), Some(input)) = (
+            state.session_id,
+            crate::prepare::last_conversation_input(state, epoch),
+        ) else {
+            return Ok(std::collections::BTreeSet::new());
+        };
+        crate::capabilities::delivered_manuals(self.store, session, input)
+            .map_err(|e| MaterializeError::Host(Box::new(e)))
     }
 
     fn content(
@@ -379,6 +407,23 @@ impl<'a> ScopeCutRules<'a> {
 }
 
 impl Materialize for ScopeCutRules<'_> {
+    fn capability_placement(
+        &self,
+        entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<(verona_provider::request::RequestItem, ObjectRef)>, MaterializeError> {
+        self.materializer
+            .capability_placement(entry, action, reference)
+    }
+
+    fn delivered_manuals(
+        &self,
+        epoch: EpochId,
+    ) -> Result<std::collections::BTreeSet<EntryId>, MaterializeError> {
+        self.materializer.delivered_manuals(epoch)
+    }
+
     fn capability_item(
         &self,
         entry: &ContextEntry,

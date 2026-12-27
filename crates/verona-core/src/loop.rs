@@ -325,6 +325,9 @@ pub enum LoopError {
     /// The invocation's role could not be resolved or configured.
     #[error(transparent)]
     Role(#[from] RoleError),
+    /// An explicitly selected static reference could not be installed.
+    #[error(transparent)]
+    Manual(#[from] crate::capabilities::ManualBindingError),
     /// A session configuration could not be recorded or replayed.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -605,7 +608,7 @@ pub(crate) struct TurnInput {
 pub struct AgentLoop {
     catalogs: Arc<ToolRegistry>,
     pub(crate) hooks: crate::hooks::Hooks,
-    pub(crate) skill_catalog: Option<Arc<verona_skills::snapshot::Snapshot>>,
+    pub(crate) skill_catalog: Option<Arc<verona_skills::load::LoadSkill>>,
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
