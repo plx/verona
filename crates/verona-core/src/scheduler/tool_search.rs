@@ -46,7 +46,8 @@ impl AgentLoop {
         Ok(names)
     }
 
-    /// Resolve only *deferred* names. The target, its arguments and origin pass
+    /// Resolve direct mode names and deferred targets of `call_tool` against
+    /// the generating request. The target, its arguments and origin pass
     /// through the ordinary scheduler, including approvals, cancellation and
     /// accounting. All calls in a batch see the same pre-search context.
     ///

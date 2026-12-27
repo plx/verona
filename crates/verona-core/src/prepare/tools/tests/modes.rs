@@ -19,7 +19,7 @@ use verona_permissions::rule::{Layer, Rule, ToolSelector};
 use verona_prompt::system::SystemPrompt;
 use verona_provider::{
     adapter::{Credentials, ProviderAdapter},
-    request::{CanonicalRequest, ToolSpec},
+    request::{CanonicalRequest, ToolChoice, ToolSpec},
 };
 use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
@@ -107,11 +107,12 @@ impl Run {
     }
 
     fn with_declaration(declaration: &str) -> Self {
-        Self::with_preamble(declaration, std::convert::identity)
+        Self::configured(declaration, ToolChoice::Auto, std::convert::identity)
     }
 
-    fn with_preamble(
+    fn configured(
         declaration: &str,
+        choice: ToolChoice,
         prepare: impl FnOnce(RequestPreamble) -> RequestPreamble,
     ) -> Self {
         let mut session = new_session();
@@ -130,14 +131,15 @@ impl Run {
         let capture = frozen(declaration);
         let registry = registered(&capture, &reader);
         let preamble = prepare(bind(&capture, &registry, &session));
+        let mut model = ModelConfig::new("scripted");
+        model.tool_choice = choice;
         let setup = LoopSetup {
             adapter: Arc::<ScriptedProvider>::clone(&provider),
             credentials: Credentials::None,
             preamble,
             tools: Arc::new(registry),
             environment: None,
-            config: LoopConfig::new(ModelConfig::new("scripted"))
-                .with_max_iterations(NonZeroUsize::MIN),
+            config: LoopConfig::new(model).with_max_iterations(NonZeroUsize::MIN),
         }
         .with_scope_tools()
         .unwrap();
@@ -207,7 +209,7 @@ async fn older_modes_keep_their_spelling_and_load_bytes_only_in_the_original_for
     use verona_provider::request::ToolLoad;
 
     let mut current = None;
-    let mut run = Run::with_preamble(TOOL, |bound| {
+    let mut run = Run::configured(TOOL, ToolChoice::Auto, |bound| {
         // Before #1593 each native input stored the ModeIdentity directly.
         let mut saved = serde_json::to_value(&bound).unwrap();
         for (name, mode) in bound.modes() {
@@ -445,15 +447,20 @@ async fn inline_modes_lower_under_safe_names_and_dispatch_to_the_declared_signat
     // dotted definition, even when the host has no deferred catalog.
     let mut run = Run::with_declaration(&TOOL.replace(", exposure: deferred", ""));
     run.turn(direct("inline")).await;
-    let mut request = run.provider.canonical_requests().pop().unwrap();
-    assert_eq!(loaded(&request), Vec::<&str>::new());
+    run.turn(direct("again")).await;
+    let mut requests = run.provider.canonical_requests();
+    let [first, next] = requests.as_mut_slice() else {
+        panic!("expected the initial request and one follow-up")
+    };
+    assert_eq!(loaded(first), Vec::<&str>::new());
+    assert_eq!(loaded(next), Vec::<&str>::new());
     let openai = verona_provider_openai::client::OpenAiClient::new().unwrap();
     let anthropic = verona_provider_anthropic::client::AnthropicClient::new().unwrap();
     let adapters: [(&str, &dyn ProviderAdapter); 2] =
         [("claude-opus-5-5", &anthropic), ("gpt-5.4", &openai)];
     for (model, adapter) in adapters {
-        request.model = model.into();
-        let body: Value = serde_json::from_slice(&adapter.lower(&request).unwrap().body).unwrap();
+        first.model = model.into();
+        let body: Value = serde_json::from_slice(&adapter.lower(first).unwrap().body).unwrap();
         let names: Vec<_> = body["tools"]
             .as_array()
             .unwrap()
@@ -464,6 +471,23 @@ async fn inline_modes_lower_under_safe_names_and_dispatch_to_the_declared_signat
         assert!(names.contains(&"read_matches"));
         assert!(names.contains(&"read_ranges"));
         assert!(names.iter().all(|name| !name.contains('.')));
+
+        // The prior call stays in the provider history under its wire name.
+        next.model = model.into();
+        let body: Value = serde_json::from_slice(&adapter.lower(next).unwrap().body).unwrap();
+        let previous = if let Some(items) = body["input"].as_array() {
+            items
+                .iter()
+                .find(|item| item["type"] == "function_call" && item["call_id"] == "inline")
+        } else {
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|message| message["content"].as_array().unwrap())
+                .find(|block| block["type"] == "tool_use" && block["id"] == "inline")
+        };
+        assert_eq!(previous.unwrap()["name"], "read_matches");
     }
     let receipt = run.receipt();
     assert!(receipt.included.iter().any(|name| name == "read.matches"));
@@ -471,7 +495,40 @@ async fn inline_modes_lower_under_safe_names_and_dispatch_to_the_declared_signat
     let selected = &modes[&ToolName::from("read_matches")];
     assert_eq!(selected.qualified.as_str(), "read.matches");
     assert_eq!(selected.identity.mode.as_str(), "matches");
-    assert_eq!(*run.reader.0.lock().unwrap(), ["read.matches inline"]);
+    assert_eq!(
+        *run.reader.0.lock().unwrap(),
+        ["read.matches inline", "read.matches again"]
+    );
+}
+
+#[tokio::test]
+async fn a_forced_tool_choice_uses_the_name_in_the_inline_definition() {
+    let choice = ToolChoice::Tool {
+        name: "read.matches".into(),
+    };
+    let declaration = TOOL.replace(", exposure: deferred", "");
+    let mut run = Run::configured(&declaration, choice, std::convert::identity);
+    run.turn(direct("forced")).await;
+    let mut request = run.provider.canonical_requests().pop().unwrap();
+    let openai = verona_provider_openai::client::OpenAiClient::new().unwrap();
+    let anthropic = verona_provider_anthropic::client::AnthropicClient::new().unwrap();
+    // Use a Messages model that supports forcing a particular tool.
+    let adapters: [(&str, &dyn ProviderAdapter); 2] =
+        [("claude-opus-4-8", &anthropic), ("gpt-5.4", &openai)];
+    for (model, adapter) in adapters {
+        request.model = model.into();
+        let body: Value = serde_json::from_slice(&adapter.lower(&request).unwrap().body).unwrap();
+        let selected = &body["tool_choice"]["name"];
+        assert_eq!(selected, "read_matches");
+        assert!(
+            body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| &tool["name"] == selected)
+        );
+    }
+    assert_eq!(*run.reader.0.lock().unwrap(), ["read.matches forced"]);
 }
 
 #[tokio::test]

@@ -360,8 +360,9 @@ impl RequestPreamble {
         Some(self.editing.as_ref()?.select(model.as_str()))
     }
 
-    /// Lower only the presentations declared in this frozen epoch. A tool keeps
-    /// its registered name, source identity and position for every family.
+    /// Lower only the presentations declared in this frozen epoch. A mode
+    /// uses its recorded provider spelling. Model variants keep the same
+    /// tool name, source identity and position across families.
     fn for_model(
         &self,
         model: &ModelId,
