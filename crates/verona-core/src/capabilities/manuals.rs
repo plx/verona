@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::Serialize;
 use verona_config::resources::BindingError;
+use verona_model::capability::Manual;
 use verona_model::id::ObjectRef;
 use verona_skills::{
     skill::SkillName,
@@ -157,6 +158,16 @@ impl RequestPreamble {
         store: &dyn ObjectStore,
         name: &SkillName,
     ) -> Result<Option<Available>, ManualBindingError> {
+        Ok(self
+            .imported_guidance(store, name)?
+            .map(|(origin, _)| origin))
+    }
+
+    pub(super) fn imported_guidance(
+        &self,
+        store: &dyn ObjectStore,
+        name: &SkillName,
+    ) -> Result<Option<(Available, Manual)>, ManualBindingError> {
         let Some(reference) = self.skill_catalog_ref() else {
             return Ok(None);
         };
@@ -168,6 +179,6 @@ impl RequestPreamble {
         if manual.name != origin.name.as_str() || manual.description != origin.description {
             return Err(ManualBindingError::Inconsistent);
         }
-        Ok(Some(origin.clone()))
+        Ok(Some((origin.clone(), manual)))
     }
 }
