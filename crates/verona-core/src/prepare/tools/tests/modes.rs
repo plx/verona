@@ -440,6 +440,41 @@ async fn only_an_exact_provider_spelling_in_the_generating_request_can_dispatch(
 }
 
 #[tokio::test]
+async fn inline_modes_lower_under_safe_names_and_dispatch_to_the_declared_signature() {
+    // No exposure setting means inline. Neither adapter should receive a
+    // dotted definition, even when the host has no deferred catalog.
+    let mut run = Run::with_declaration(&TOOL.replace(", exposure: deferred", ""));
+    run.turn(direct("inline")).await;
+    let mut request = run.provider.canonical_requests().pop().unwrap();
+    assert_eq!(loaded(&request), Vec::<&str>::new());
+    let openai = verona_provider_openai::client::OpenAiClient::new().unwrap();
+    let anthropic = verona_provider_anthropic::client::AnthropicClient::new().unwrap();
+    let adapters: [(&str, &dyn ProviderAdapter); 2] =
+        [("claude-opus-5-5", &anthropic), ("gpt-5.4", &openai)];
+    for (model, adapter) in adapters {
+        request.model = model.into();
+        let body: Value = serde_json::from_slice(&adapter.lower(&request).unwrap().body).unwrap();
+        let names: Vec<_> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(names.contains(&"read"));
+        assert!(names.contains(&"read_matches"));
+        assert!(names.contains(&"read_ranges"));
+        assert!(names.iter().all(|name| !name.contains('.')));
+    }
+    let receipt = run.receipt();
+    assert!(receipt.included.iter().any(|name| name == "read.matches"));
+    let modes = receipt.modes.unwrap();
+    let selected = &modes[&ToolName::from("read_matches")];
+    assert_eq!(selected.qualified.as_str(), "read.matches");
+    assert_eq!(selected.identity.mode.as_str(), "matches");
+    assert_eq!(*run.reader.0.lock().unwrap(), ["read.matches inline"]);
+}
+
+#[tokio::test]
 async fn the_same_projected_input_reaches_native_search_and_portable_manuals() {
     let mut run = Run::start();
     run.turn(search("find", "read.matches")).await;
