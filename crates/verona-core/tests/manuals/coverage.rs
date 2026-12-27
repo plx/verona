@@ -1,13 +1,11 @@
 //! Real session transitions and provider omissions (#1586).
 
+use super::omitting::Omitting;
 use super::*;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 use verona_core::{
     r#loop::{AgentLoop, LoopConfig, LoopSetup},
-    prepare::{ModelConfig, entry_source},
+    prepare::ModelConfig,
     scope_tools::materialize::StoreMaterializer,
     session::{EventDraft, Session, SessionEnv},
 };
@@ -25,18 +23,11 @@ use verona_model::{
     rewind::{Rewind, copy_of, rewind},
     transition::{ContextTransition, LifecycleDecision},
 };
-use verona_provider::{
-    adapter::{
-        AdapterInfo, Capabilities, Change, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream, Transformation, WireDialect,
-    },
-    error::LowerError,
-    request::{CanonicalRequest, RequestSourceRef},
-};
+use verona_provider::adapter::Credentials;
 use verona_store::journal::SqliteJournal;
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
-use verona_types::{ModelId, resource::ManualSelection};
+use verona_types::resource::ManualSelection;
 
 pub(super) fn session() -> Session {
     Session::create(SessionEnv::new(
@@ -212,69 +203,19 @@ fn rewind_restart_rebuild_and_a_new_revision_recompute_coverage() {
     assert_eq!(s.state().attempts.attempts().count(), 0);
 }
 
-/// The first placement never reaches the model. Reusing just its path
-/// capability or its source pointer would hide the guidance indefinitely.
-#[derive(Debug)]
-struct Omitting {
-    inner: ScriptedProvider,
-    omit: OnceLock<RequestSourceRef>,
-}
-
-impl ProviderAdapter for Omitting {
-    fn info(&self) -> AdapterInfo {
-        self.inner.info()
-    }
-    fn capabilities(&self, model: &ModelId) -> Capabilities {
-        self.inner.capabilities(model)
-    }
-    fn dialect(&self, model: &ModelId) -> WireDialect {
-        self.inner.dialect(model)
-    }
-
-    fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        let mut sent = request.clone();
-        sent.items
-            .retain(|item| self.omit.get() != Some(&item.source));
-        let mut lowered = self.inner.lower(&sent)?;
-        if let Some(source) = self.omit.get()
-            && sent.items.len() != request.items.len()
-        {
-            lowered.transformations.push(Transformation {
-                source: source.clone(),
-                block: Some(0),
-                change: Change::Omitted {
-                    reason: "fixture skipped the earlier placement".into(),
-                },
-            });
-        }
-        Ok(lowered)
-    }
-
-    fn stream(
-        &self,
-        request: LoweredRequest,
-        credentials: Credentials,
-        cancel: tokio_util::sync::CancellationToken,
-    ) -> ProviderStream {
-        self.inner.stream(request, credentials, cancel)
-    }
-}
-
 #[tokio::test]
 async fn omitted_guidance_does_not_count_and_the_retry_has_one_complete_copy() {
     let temp = tempfile::tempdir().unwrap();
     install(temp.path());
     let s = session();
-    let provider = Arc::new(Omitting {
-        inner: ScriptedProvider::new(
-            Script::new()
-                .turn(Turn::new().text("Try again."))
-                .turn(Turn::new().text("Done.")),
-        ),
-        omit: OnceLock::new(),
-    });
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("Try again."))
+            .turn(Turn::new().text("Done.")),
+    );
+    let target = Item::text(Role::User, format!("Capability guide:\n{EXAMPLE}"));
     let setup = LoopSetup {
-        adapter: Arc::<Omitting>::clone(&provider),
+        adapter: Arc::new(Omitting::new(provider.clone(), target)),
         credentials: Credentials::None,
         preamble: preamble(&s, temp.path()),
         tools: Arc::new(ToolRegistry::new()),
@@ -288,7 +229,6 @@ async fn omitted_guidance_does_not_count_and_the_retry_has_one_complete_copy() {
         .session_mut()
         .load_manual(&whole, ActorRef::User)
         .unwrap();
-    provider.omit.set(entry_source(ids[1])).unwrap();
     agent.run().await.unwrap();
     agent.submit(&Item::text(Role::User, "Again.")).unwrap();
     let retry = agent
@@ -305,9 +245,8 @@ async fn omitted_guidance_does_not_count_and_the_retry_has_one_complete_copy() {
             .unwrap(),
         Vec::<EntryId>::new()
     );
-    provider.inner.assert_finished();
+    provider.assert_finished();
     let counts: Vec<_> = provider
-        .inner
         .requests()
         .iter()
         .map(|request| {

@@ -501,8 +501,10 @@ Use `RequestPreamble::index_manuals` with the session's object store before the 
 If the epoch pins packages, call `Session::load_manual` with a public
 label and an optional section key. `Session::load_imported_manual`
 consults a frozen Agent Skill as plain text, even if its description did
-not fit the listing. Both methods return the entries they added. An empty
-result means the request needs no new entries.
+not fit the listing. Consulting a skill leaves it available for a later
+explicit activation with `load_skill` or `scope_enter`. Only that activation
+can request a grant. Both manual methods return the entries they added.
+An empty result means the request needs no new entries.
 
 Choose region retention for guidance used in one attempt. After that attempt folds, the next request contains its result and the manual's body leaves the path. Use session anchoring for standing guidance and rederivable retention for trigger-driven rules. During rebuild planning, `plan_hoist` can place repeated loads from sibling attempts in their nearest shared region. The replacement names its sources and keeps the trigger. [Lifetimes and hoisting](spec/data-model.md#112-lifetimes-and-hoisting)
 

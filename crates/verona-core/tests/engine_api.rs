@@ -119,7 +119,7 @@ impl Fixture {
     /// Freeze native packages alongside the other session inputs (#1586).
     fn builder_with_resources(
         &self,
-        provider: ScriptedProvider,
+        provider: impl verona_provider::adapter::ProviderAdapter + 'static,
         tools: ToolRegistry,
         scope_tools: bool,
         manuals: &[verona_model::capability::Manual],
@@ -1582,6 +1582,8 @@ mod command_order;
 mod commands;
 #[path = "engine_api/cooldown.rs"]
 mod cooldown;
+#[path = "manuals/omitting.rs"]
+mod omitting;
 #[path = "engine_api/proposals.rs"]
 mod proposals;
 #[path = "engine_api/scoped_skills.rs"]
