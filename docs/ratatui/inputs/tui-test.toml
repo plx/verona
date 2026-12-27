@@ -1,0 +1,28 @@
+[recording.style]
+font_size = 16
+canvas_padding = 0
+content_padding = 8
+
+[recording.style.font]
+family = "JetBrains Mono"
+
+[recording.style.window]
+title_bar = false
+traffic_lights = false
+
+[recording.style.shadow]
+enabled = false
+
+[recording.style.border]
+width = 0
+radius = 0
+
+[profiles.dark.colors]
+foreground = "#E6EDF5"
+background = "#101721"
+cursor = "#76DECE"
+
+[profiles.light.colors]
+foreground = "#162234"
+background = "#FAFAF6"
+cursor = "#006759"

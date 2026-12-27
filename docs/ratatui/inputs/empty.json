@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "checkout": {
+    "profile": "careful",
+    "trusted": false,
+    "sections": [
+      {
+        "id": "roles",
+        "owner": "verona-roles",
+        "scope": "All"
+      },
+      {
+        "id": "providers",
+        "owner": "verona-roles",
+        "scope": "All"
+      },
+      {
+        "id": "permissions",
+        "owner": "verona-permissions",
+        "scope": "All"
+      },
+      {
+        "id": "login_environment",
+        "owner": "verona-exec",
+        "scope": "Host only"
+      },
+      {
+        "id": "ask_user",
+        "owner": "verona-tools-session",
+        "scope": "Host only"
+      },
+      {
+        "id": "checks",
+        "owner": "verona-core",
+        "scope": "Host and trusted checkout"
+      },
+      {
+        "id": "hooks",
+        "owner": "verona-hooks",
+        "scope": "Host and trusted checkout"
+      },
+      {
+        "id": "decision",
+        "owner": "verona-decision",
+        "scope": "All"
+      },
+      {
+        "id": "lsp",
+        "owner": "verona-lsp",
+        "scope": "Host and trusted checkout"
+      },
+      {
+        "id": "instructions",
+        "owner": "verona-instructions",
+        "scope": "All"
+      },
+      {
+        "id": "visibility",
+        "owner": "verona-tools-fs",
+        "scope": "All"
+      },
+      {
+        "id": "checkpoints",
+        "owner": "verona-checkpoint",
+        "scope": "All"
+      },
+      {
+        "id": "editing",
+        "owner": "verona-tools-patch",
+        "scope": "All"
+      },
+      {
+        "id": "budgets",
+        "owner": "verona-core",
+        "scope": "Host only"
+      },
+      {
+        "id": "prompt_cache",
+        "owner": "verona-provider-anthropic",
+        "scope": "All"
+      },
+      {
+        "id": "chat_completions",
+        "owner": "verona-provider-compat",
+        "scope": "Host only"
+      },
+      {
+        "id": "web_search",
+        "owner": "verona-tools-web",
+        "scope": "Host only"
+      },
+      {
+        "id": "mcp",
+        "owner": "verona-mcp",
+        "scope": "Host and trusted checkout"
+      },
+      {
+        "id": "sandbox",
+        "owner": "verona-sandbox",
+        "scope": "Host only"
+      },
+      {
+        "id": "credentials",
+        "owner": "verona-credentials",
+        "scope": "Host only"
+      }
+    ],
+    "settings": [],
+    "diagnostics": []
+  },
+  "session": null
+}

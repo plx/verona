@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "sizes": [
+    [
+      60,
+      18
+    ],
+    [
+      96,
+      28
+    ],
+    [
+      140,
+      42
+    ]
+  ],
+  "themes": [
+    "dark",
+    "light"
+  ],
+  "file": "gate.json",
+  "scenes": [
+    {
+      "id": "budget",
+      "steps": [
+        [
+          "type",
+          "/"
+        ],
+        [
+          "type",
+          "budgets.session.tokens"
+        ],
+        [
+          "key",
+          "Enter"
+        ],
+        [
+          "key",
+          "Enter"
+        ]
+      ],
+      "see": [
+        "budgets.session.tokens",
+        "50000",
+        "host only"
+      ]
+    },
+    {
+      "id": "resolved",
+      "steps": [
+        [
+          "key",
+          "Escape"
+        ],
+        [
+          "type",
+          "2"
+        ]
+      ],
+      "see": [
+        "Resolved",
+        "24/24",
+        "West gate confirmed"
+      ]
+    },
+    {
+      "id": "retry",
+      "steps": [
+        [
+          "type",
+          "g"
+        ],
+        [
+          "type",
+          "15"
+        ],
+        [
+          "key",
+          "Enter"
+        ]
+      ],
+      "see": [
+        "Resolved",
+        "15/24",
+        "Entrance B2",
+        "North gate"
+      ]
+    },
+    {
+      "id": "journal",
+      "steps": [
+        [
+          "type",
+          "3"
+        ]
+      ],
+      "see": [
+        "Journal",
+        "15/24",
+        "Retry gate check",
+        "context.transition_committed"
+      ]
+    }
+  ]
+}
