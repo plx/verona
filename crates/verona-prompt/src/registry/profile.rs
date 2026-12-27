@@ -172,8 +172,10 @@ impl ProfileError {
 /// A compiled native definition, including the source references to pin
 /// even when an input takes a branch that skips an include.
 ///
-/// V1 allows conditionals, loops, local macros, literal includes, the
-/// `defined` test, compact `json`, positional `join` and `indent`. It accepts
+/// V1.1 allows conditionals, loops, local macros, literal includes, the
+/// `defined` test, compact `json`, positional `join`, `indent`, `attr_escape` and
+/// `fenced`. These produce plain text without any guarantee of XML
+/// validity or any special treatment of embedded markup. It accepts
 /// up to 32 includes and 256 KiB of source including ids. Each render gets
 /// up to 1 MiB of JSON at 32 levels and 65,536 nodes, 100,000 units of
 /// `MiniJinja` fuel, a recursion limit of 32 and 256 KiB of UTF-8 output.
@@ -486,7 +488,9 @@ fn check_code(
             Instruction::BuildMap(_) | Instruction::BuildList(_) | Instruction::BuildTuple(_) => {
                 "dynamic collection"
             }
-            Instruction::ApplyFilter(name, ..) if !matches!(*name, "join" | "indent" | "json") => {
+            Instruction::ApplyFilter(name, ..)
+                if !matches!(*name, "join" | "indent" | "json" | "attr_escape" | "fenced") =>
+            {
                 "unsupported filter"
             }
             Instruction::PerformTest(name, ..) if *name != "defined" => "unsupported test",
