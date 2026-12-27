@@ -12,6 +12,7 @@ mod file_changes;
 mod handoff;
 mod instructions;
 mod native;
+pub mod packaged;
 mod progress;
 mod reads;
 mod redact;

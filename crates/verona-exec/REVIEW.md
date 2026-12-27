@@ -26,6 +26,12 @@ to `verona-exec`.
   `dropping_the_run_kills_the_tree`). Code in another crate that spawns a child
   process other than through this crate or `verona_process::run` is a review
   flag.
+- `StagedHelper` creates a private directory outside the workspace for
+  a captured package executable and removes it after use. `run_piped`
+  uses literal arguments and a cleared environment. Its stdin writer and
+  both readers run concurrently and never detach. Overflow on either
+  stream terminates the tree. Check the early-exit and cancellation
+  markers in `tests/piped.rs`.
 - Credential variables are removed last. `CommandSpec::to_command` scrubs
   `SecretEnvironment::default()` after the spec's own changes,
   `LocalEnvironment::run` removes the configured names after the login

@@ -51,7 +51,7 @@ proptest! {
         let canonical = root.canonicalize().unwrap();
         prop_assert_eq!(&args[1], canonical.as_os_str());
         prop_assert_eq!(&args[1], binding.root.as_os_str());
-        let expected = if mode == PermissionMode::Plan { "--verona-nono-v2-read" } else { "--verona-nono-v2-write" };
+        let expected = if mode == PermissionMode::Plan { "--verona-nono-v3-read" } else { "--verona-nono-v3-write" };
         prop_assert_eq!(&args[0], expected);
     }
 }

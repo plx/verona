@@ -1166,6 +1166,11 @@ by line, so every row keeps this format:
 | Way to read the lines of an ignore file, as the `ignore` crate or as Git | `Reading` | `crates/verona-config/src/ignore_patterns.rs` |  | in memory only |  |
 | Configuration key path | `KeyPath` | `crates/verona-config/src/layer.rs` |  | a TOML dotted key, such as `roles."my role".model` |  |
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
+| Host binding for a frozen executable | `PackagedTool` | `crates/verona-core/src/scheduler/packaged.rs` |  | in memory only |  |
+| Private executable and empty working directory | `StagedHelper` | `crates/verona-exec/src/env/package.rs` |  | in memory only |  |
+| Protocol stream limits and deadline | `PipeLimits` | `crates/verona-exec/src/process/piped.rs` |  | in memory only |  |
+| Complete, separate protocol streams and exit status | `PipeOutput` | `crates/verona-exec/src/process/piped.rs` |  | in memory only |  |
+| A protocol launch, transfer or cleanup failure | `PipeError` | `crates/verona-exec/src/process/piped.rs` |  | in memory only |  |
 | Path resolved inside the workspace roots | `ResolvedPath` | `crates/verona-exec/src/env.rs` |  | in memory only |  |
 | Physical path that an environment reports | `PhysicalPath` | `crates/verona-exec/src/env.rs` |  | in memory only |  |
 | Id of a Git object | `GitOid` | `crates/verona-checkpoint/src/oid.rs` |  | 40 or 64 lowercase hex digits |  |

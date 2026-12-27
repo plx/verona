@@ -668,6 +668,10 @@ where the agent will run.
 cargo install --locked --path crates/verona-sandbox/nono --root "$HOME/.local"
 ```
 
+Update Verona and the worker together. This version uses worker protocol
+v3 for shell calls and direct execution of packaged helpers. Startup
+refuses a worker that still speaks v2.
+
 In your personal configuration, set the absolute path to the installed
 executable. Replace the example with your actual home directory.
 

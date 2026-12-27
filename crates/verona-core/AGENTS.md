@@ -25,6 +25,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Use `PreparedPackages::bind_schema` and `RequestPreamble::with_native_input`.
 - Bind modes with `FrozenPackages::register_tool` and
   `RequestPreamble::with_native_mode`.
+- Bind executables through `PackagedTool`.
 - Take journal times and ids from `SessionEnv`. Today
   `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).

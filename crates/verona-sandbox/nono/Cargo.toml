@@ -12,10 +12,14 @@ publish = false
 resolver = "3"
 
 [workspace.dependencies]
+close_fds = "=0.3.2"
 nono = { version = "=0.83.0", default-features = false }
 
 [dependencies]
 nono.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+close_fds.workspace = true
 
 [[example]]
 name = "comparison"

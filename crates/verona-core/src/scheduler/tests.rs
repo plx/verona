@@ -12,6 +12,8 @@ mod instructions;
 mod links;
 #[cfg(unix)]
 mod native;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod packaged;
 mod progress;
 mod refusals;
 #[cfg(unix)]

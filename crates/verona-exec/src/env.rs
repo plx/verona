@@ -86,6 +86,10 @@
 //! - [`Environment::shell`] names the shell that runs command lines there.
 //!   A backend that cannot run commands keeps the default `run`, which fails
 //!   with [`EnvError::Unsupported`].
+//! - A host-staged packaged helper (#1591) is separate from workspace
+//!   commands. Only a supported sandbox can grant a launch. The helper
+//!   gets a fresh directory and its own executable from captured bytes.
+//!   No guest environment or workspace path supplies the executable.
 //!
 //! ## Errors and concurrency
 //!
@@ -113,6 +117,11 @@ use verona_types::NormalizedPath;
 use verona_types::error::ErrorChain;
 
 use crate::process::{CommandSpec, ProcessError, ProcessOutput, Shell};
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod package;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use package::StagedHelper;
 
 /// The result type of every [`Environment`] operation.
 pub type EnvResult<T> = Result<T, EnvError>;
