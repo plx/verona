@@ -145,7 +145,49 @@ impl SchemaCache {
             revision,
             SchemaBoundary::Context,
             source,
-            Some((field, input)),
+            Some((field, input.inlined().clone())),
+        )
+    }
+
+    /// Bind a presentation context for a prefix of one array property in
+    /// an already checked result. Keep the full result schema for evidence.
+    /// Only the host may shorten the array, preserving each selected item.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the same malformed contexts as [`Self::embedded_context`].
+    pub fn embedded_prefix_context(
+        &self,
+        label: &ResourceLabel,
+        revision: Blake3Digest,
+        source: &[u8],
+        field: &str,
+        input: &NativeSchema,
+        array: &str,
+    ) -> Result<NativeSchema, NativeSchemaError> {
+        let mut projected = input.inlined().clone();
+        // The original may constrain the length or exact contents of the
+        // entire array or enclosing record. A prefix preserves every other
+        // profile-v1 check, including maxItems and all item constraints.
+        if let Some(record) = projected.as_object_mut()
+            && let Some(items) = record
+                .get_mut("properties")
+                .and_then(|fields| fields.get_mut(array))
+                .and_then(Value::as_object_mut)
+            && items.contains_key("items")
+        {
+            items.remove("minItems");
+            items.remove("const");
+            items.remove("enum");
+            record.remove("const");
+            record.remove("enum");
+        }
+        self.bind(
+            label,
+            revision,
+            SchemaBoundary::Context,
+            source,
+            Some((field, projected)),
         )
     }
 
@@ -155,7 +197,7 @@ impl SchemaCache {
         revision: Blake3Digest,
         boundary: SchemaBoundary,
         source: &[u8],
-        embedded: Option<(&str, &NativeSchema)>,
+        embedded: Option<(&str, Value)>,
     ) -> Result<NativeSchema, NativeSchemaError> {
         let binding = Binding {
             label: Arc::new(label.clone()),
@@ -196,7 +238,7 @@ impl SchemaCache {
                 })?;
             // The input was budgeted before inlining. Measure the complete
             // record before serialization and key the cache by its contents.
-            *slot = input.inlined().clone();
+            *slot = input;
             if !json::fits(&canonical, profile::MAX_EXPANDED_BYTES) {
                 return Err(binding.failure(SchemaIssue::limit()));
             }

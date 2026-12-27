@@ -130,6 +130,9 @@ as a view resource, bind it to the mode's success schema with
 
 The host reserves space for its scan and selection counts. For a result
 with a `windows` array it supplies only a prefix of complete records.
+The full result must satisfy the success schema, including `minItems`.
+A separate display contract permits fewer windows and preserves each
+window's schema and the upper bound on the array.
 `presentation.shown_windows` and `presentation.omitted_windows` count
 those records independently of how much of the source the tool scanned.
 The host charges each selected record's compact JSON before rendering

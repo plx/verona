@@ -117,6 +117,18 @@ impl CheckedTemplate {
             "type":"object", "additionalProperties":false,
             "properties":fields, "required":template.profile().fields(),
         });
+        let prefix = template.profile() == RenderProfile::View
+            && input
+                .inlined()
+                .pointer("/properties/windows/items")
+                .is_some();
+        // Version the host projection separately from the full success
+        // contract. Ordinary views and commands retain their original keys.
+        let binding = if prefix {
+            "result.windows-prefix-v1"
+        } else {
+            field
+        };
         let revision = Blake3Digest::of(&serde_json::to_vec(&(
             template.profile().version(),
             template.label(),
@@ -126,16 +138,22 @@ impl CheckedTemplate {
             input.label(),
             input.revision(),
             input.inlined(),
-            field,
+            binding,
             &contract,
         ))?);
-        let context = cache.embedded_context(
-            template.label(),
-            revision,
-            &serde_json::to_vec(&contract)?,
-            field,
-            input,
-        )?;
+        let source = serde_json::to_vec(&contract)?;
+        let context = if prefix {
+            cache.embedded_prefix_context(
+                template.label(),
+                revision,
+                &source,
+                field,
+                input,
+                "windows",
+            )?
+        } else {
+            cache.embedded_context(template.label(), revision, &source, field, input)?
+        };
         Ok(Self {
             template,
             input: input.clone(),
@@ -176,13 +194,27 @@ impl CheckedTemplate {
 
     /// Present a successful result alongside the host's invocation and
     /// presentation facts. A field in `result` can never replace either.
-    /// Supply a copy or projection of retained evidence so that the host
-    /// keeps the authoritative result on either outcome.
+    /// Supply the complete success so callers cannot substitute an
+    /// unchecked prefix for the authoritative result.
     ///
     /// # Errors
     ///
     /// Refuses a command, an invalid result or a failed expansion.
     pub fn render_view(&self, result: Value, facts: ViewFacts<'_>) -> Result<String, RenderError> {
+        if self.template.profile() != RenderProfile::View {
+            return Err(RenderError::profile(&self.template));
+        }
+        self.input.validate(&result)?;
+        self.render_projection(result, facts)
+    }
+
+    // Only DisplayPlan can supply a shorter window list after retaining
+    // or reading the complete result under its original success contract.
+    pub(super) fn render_projection(
+        &self,
+        result: Value,
+        facts: ViewFacts<'_>,
+    ) -> Result<String, RenderError> {
         if self.template.profile() != RenderProfile::View {
             return Err(RenderError::profile(&self.template));
         }
@@ -350,6 +382,54 @@ mod tests {
             CheckedTemplate::bind(&cache, template(RenderProfile::View, ""), &params),
             Err(RenderError::Profile { .. })
         ));
+    }
+
+    #[test]
+    fn a_window_prefix_is_valid_only_for_presentation_and_keeps_item_constraints() {
+        let cache = SchemaCache::new();
+        let success = schema(
+            &cache,
+            SchemaBoundary::Success,
+            b"windows",
+            &json!({
+                "type":"object", "additionalProperties":false, "required":["windows"],
+                "properties":{"windows":{"$ref":"#/$defs/records"}},
+                "$defs":{"records":{
+                    "type":"array", "items":{"type":"integer", "minimum":1},
+                    "minItems":2, "maxItems":2, "enum":[[1,2]]
+                }},
+                "const":{"windows":[1,2]}
+            }),
+        );
+        let view = CheckedTemplate::bind(
+            &cache,
+            template(RenderProfile::View, "{{ result.windows | json }}"),
+            &success,
+        )
+        .unwrap();
+        let facts = ViewFacts {
+            tool: &ResourceName::new("read").unwrap(),
+            mode: &ResourceName::new("matches").unwrap(),
+            shown_windows: 1,
+            omitted_windows: Some(1),
+        };
+        let short = json!({"windows":[1]});
+        assert_eq!(
+            view.input().inlined()["properties"]["windows"]["minItems"],
+            2
+        );
+        assert!(view.input().validate(&short).is_err());
+        assert!(matches!(
+            view.render_view(short.clone(), facts),
+            Err(RenderError::Schema(_))
+        ));
+        assert_eq!(view.render_projection(short, facts).unwrap(), "[1]");
+        for invalid in [json!([0]), json!([1, 2, 3]), json!(["1"])] {
+            assert!(matches!(
+                view.render_projection(json!({"windows":invalid}), facts),
+                Err(RenderError::Schema(_))
+            ));
+        }
     }
 
     #[test]

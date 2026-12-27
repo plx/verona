@@ -20,7 +20,7 @@ const OUTPUT: &str = r##"{
     "type":"object", "additionalProperties":false,
     "properties":{
         "path":{"type":"string"}, "report":{"type":"string"}, "scan_complete":{"type":"boolean"},
-        "windows":{"type":"array","items":{"$ref":"#/$defs/window%20record"}}
+        "windows":{"type":"array","minItems":2,"items":{"$ref":"#/$defs/window%20record"}}
     },
     "$defs":{
         "window record":{
@@ -186,6 +186,9 @@ async fn host_selects_complete_windows_under_independent_byte_and_token_limits()
         let data = recorded(&agent, id);
         let text = data["content"][0]["text"].as_str().unwrap();
         let facts = presentation(&data);
+        // The evidence requires both windows. A host-selected prefix can
+        // still show one complete record under either budget.
+        assert_eq!(facts.status, ViewStatus::Rendered);
         assert_eq!(facts.max_bytes, limits.max_bytes);
         assert_eq!(facts.max_tokens, limits.max_tokens);
         assert_eq!(

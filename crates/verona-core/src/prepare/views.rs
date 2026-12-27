@@ -236,7 +236,7 @@ impl<'a> DisplayPlan<'a> {
             };
             // Keep template diagnostics and any private data they mention
             // off the model path. Execution has already finished.
-            let Ok(text) = template.render_view(value, facts) else {
+            let Ok(text) = template.render_projection(value, facts) else {
                 return Err(ViewStatus::Failed);
             };
             (text, ViewStatus::Rendered)
