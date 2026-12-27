@@ -1199,7 +1199,7 @@ impl<'a> Lowering<'a> {
         };
         ContentBlockParam::ToolUse(ToolUseParam {
             id: call.id.to_string(),
-            name: call.name.clone(),
+            name: call.name.to_string(),
             input,
             caller: call.caller.as_ref().map(wire_caller),
             toolset_name: call.toolset.clone(),
@@ -1279,7 +1279,7 @@ impl<'a> Lowering<'a> {
         }
         Some(ContentBlockParam::ServerToolUse(ServerToolUseParam {
             id: call.id.to_string(),
-            name: call.name.clone(),
+            name: call.name.to_string(),
             input: call.input.clone(),
             caller: call.caller.as_ref().map(wire_caller),
             cache_control: None,

@@ -32,8 +32,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-acp/src/events.rs` with what a new variant does there.
 - Send a resource link's path as a literal path
   (`InputPart::AttachmentPath`), never as mention syntax.
-- Take a tool call's ACP `kind` from the tool. Today `tool_kind` matches
-  tool names (#766).
+- Map every `BuiltinTool` to its ACP `kind` in `tool_kind`
+  (`crates/verona-acp/src/events.rs`). Use `other` for unknown names.
 
 ## Types
 

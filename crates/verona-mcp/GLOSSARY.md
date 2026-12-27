@@ -6,10 +6,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 
 ## Terms
 
-- **Server name**: the key of a server declaration, a `String`. It is the
-  `{server}` in `mcp__{server}__{name}`. `Servers::discover`
-  (`crates/verona-mcp/src/config.rs`) checks it with `validate_namespace`
-  before any launch. #767 adds a validated `ToolNamespace`.
+- A **server name** is the key of a declaration and the `{server}` in
+  `mcp__{server}__{name}`. `Servers::discover`
+  (`crates/verona-mcp/src/config.rs`) constructs a `ToolNamespace`
+  before any launch.
 - **Declaration and discovery**: `Servers::discover` merges declarations,
   later ones winning: the Claude state file's `mcpServers`, the project's
   `.mcp.json` (only in a trusted workspace), then `[mcp.servers.<name>]` from

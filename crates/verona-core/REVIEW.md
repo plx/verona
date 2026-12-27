@@ -154,9 +154,9 @@ conversions to the client protocol.
   [spec 4.5](../../docs/spec/data-model.md#45-provider-bound-content))
 - A tool is recognized by its registered instance or its metadata, as
   `scope_tools::command` does (the advertised name, then `Arc::ptr_eq` against
-  `TOOLS`), never by its name alone. Today `tool_info` (`src/scheduler.rs`),
-  `changed_file` (`src/checks.rs`) and `src/scheduler/file_changes.rs`
-  match `BuiltinTool` names (#766).
+  `TOOLS`), never by its name alone. File policy, observation and after-edit
+  checks use `RegisteredTool::builtin_files`. Check the registered tools
+  against the Claude rule groups in `src/scheduler/tests/file_facts.rs`.
 - The [loop](src/loop.rs) uses
   [`StopReason::ends_turn`](../verona-provider/src/event.rs) to recognize
   a natural end of turn. Check that a stop sequence and an ordinary end

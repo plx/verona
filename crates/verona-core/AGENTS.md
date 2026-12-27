@@ -9,9 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Update root `AGENTS.md` with any rule change in
   `crates/verona-core/tests/workspace_layout.rs` or
   `crates/verona-core/tests/conventions/`.
-- Does not own the qualified tool name grammar (`ToolOrigin`,
-  `crates/verona-tools/src/registry.rs`): never spell `mcp__` by hand.
-  Today `crates/verona-core/src/prepare.rs` does (#767).
+- Use the qualified tool name grammar in `verona_types::tool_name`.
+  Check `ToolOrigin` in the registry for the actual origin.
 
 ## Rules
 
@@ -22,7 +21,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Choose a request's edit tools and search only in `select_tools`.
 - Keep store calls, file locks, replay and processes off workers and outside
   `std::sync::Mutex` guards. Use `SessionReader::offload` in async code.
-- Check project definitions with `SchedulerConfig::discovery_gate`.
+- Check project definitions with `SchedulerConfig::discovery_gate`, also in
+  `PackagePlan` (`crates/verona-core/src/prepare/packages.rs`).
 - Bind schemas with `PreparedPackages::bind_schema` and freeze native
   tool inputs with `RequestPreamble::with_native_input`.
 - Take journal times and ids from `SessionEnv`. Today
@@ -31,8 +31,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Use `ProviderAdapter::dialect` for live requests and `recorded_dialect`
   for past ones. Never infer behavior from adapter ids.
 - Recognize a tool by its registered instance or metadata, never by name
-  alone. Today `tool_info`, `changed_file` and
-  `AgentLoop::observe_local_file` match `BuiltinTool` names (#766).
+  alone. Get file access from `RegisteredTool::builtin_files`.
 - Pass every `ToolResult` through `redact::result` before the journal or
   the spill store sees it.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.

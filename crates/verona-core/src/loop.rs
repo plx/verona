@@ -797,11 +797,16 @@ impl Starting {
         }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
-        let skill_catalog = crate::scheduler::install_skill_tool(&session, &mut setup)?;
+        let policy = crate::api::child_policy(&session)?;
+        let skill_catalog = crate::scheduler::install_skill_tool(
+            &session,
+            &mut setup,
+            policy.allows(BuiltinTool::LoadSkill.name()),
+        )?;
         if session.epoch().is_none() {
             verona_context::tool_search::declare(&mut setup.preamble.base, &setup.tools);
         }
-        crate::api::apply_child_profile(&session, &mut setup)?;
+        crate::api::apply_child_profile(policy, &session, &mut setup);
         verona_context::tool_search::install(
             &setup.preamble.base,
             setup.preamble.deferred_tools(),
@@ -2018,7 +2023,8 @@ mod tests {
                     .definitions()
                     .into_iter()
                     .map(|tool| {
-                        let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
+                        let source =
+                            RequestSourceRef::preamble(PreambleSource::Tool(tool.name.as_str()));
                         ToolDefinition::function(
                             source,
                             tool.name,

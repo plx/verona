@@ -72,7 +72,8 @@ use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{EnvironmentHandle, ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
-use verona_tools::registry::ToolRegistry;
+use verona_tools::meta::{FileAccess, PathArgument};
+use verona_tools::registry::{RegisteredTool, ToolRegistry};
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
 use verona_tools_fs::visibility::PathVisibility;
 use verona_types::{BuiltinTool, McpDescriptionId, PermissionMode, ToolCallId};
@@ -215,22 +216,30 @@ struct WalkPolicy {
     info: ToolInfo,
     args: Value,
     decision: Decision,
+    also_read: bool,
 }
 
 /// Whether `tool` gets the read filter, because its answer can name files that
 /// the call did not.
-fn takes_read_filter(tool: &str) -> bool {
-    matches!(
-        BuiltinTool::from_name(tool),
-        Some(
-            BuiltinTool::Read
-                | BuiltinTool::ViewImage
-                | BuiltinTool::List
-                | BuiltinTool::Glob
-                | BuiltinTool::Grep
-                | BuiltinTool::Lsp
-        )
-    )
+fn takes_read_filter(tool: Option<&RegisteredTool>) -> bool {
+    tool.and_then(RegisteredTool::builtin_files)
+        .is_some_and(|files| files.reveals_contents() || files.lists_paths())
+}
+
+/// A patch has separate, authorized targets for each touched path.
+fn single_file_diagnostics(tool: Option<&RegisteredTool>) -> bool {
+    tool.and_then(RegisteredTool::builtin_files)
+        .is_some_and(|files| {
+            files == FileAccess::Diagnostics
+                || (files.edits_files() && files.argument() == PathArgument::Path)
+        })
+}
+
+fn also_read(tool: Option<&RegisteredTool>) -> bool {
+    tool.is_some_and(|t| {
+        t.name() != BuiltinTool::Read.name()
+            && t.builtin_files().is_some_and(FileAccess::reveals_contents)
+    })
 }
 
 impl WalkPolicy {
@@ -295,8 +304,7 @@ impl ReadPathFilter for WalkPolicy {
                     || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
             };
             // The read rules hold for `view_image` too, as in `call_decision`.
-            permitted(&self.info)
-                && (self.info.name != BuiltinTool::ViewImage.name() || permitted(&read))
+            permitted(&self.info) && (!self.also_read || permitted(&read))
         })
     }
 }
@@ -571,7 +579,7 @@ impl TurnPolicy {
         // No sibling proposed under read-only authority may run using
         // the new mode. Context transitions can reorder the final call.
         for (index, call) in calls.iter().enumerate() {
-            if call.name == BuiltinTool::SubmitPlan.name()
+            if call.name.as_str() == BuiltinTool::SubmitPlan.name()
                 && (index + 1 != calls.len() || agent.first_context_change(calls).is_some())
             {
                 refusals.entry(index).or_insert_with(|| {
@@ -581,7 +589,7 @@ impl TurnPolicy {
         }
         if agent.setup.preamble.web_search.is_some() && !self.local_search {
             for (index, call) in calls.iter().enumerate() {
-                if call.name == BuiltinTool::WebSearch.name() {
+                if call.name.as_str() == BuiltinTool::WebSearch.name() {
                     refusals.insert(
                         index,
                         Refusal::other("This invocation did not offer local web search."),
@@ -737,11 +745,12 @@ impl AgentLoop {
             self.observe_local_file(op.call, &result);
             self.note_reached(op, &result);
         }
-        let edited = matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
+        let edited = matches!(end, End::Known)
+            && crate::checks::changed_file(&self.setup.tools, op.call, &result);
         let source = self.session.archive.as_ref().and_then(|archive| {
-            archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
+            archive.loaded_source(&self.setup.preamble.base, op.call.name.as_str(), &result)
         });
-        let context = if op.call.name == BuiltinTool::SubmitPlan.name()
+        let context = if op.call.name.as_str() == BuiltinTool::SubmitPlan.name()
             && matches!(end, End::Known)
             && !result.is_error
         {
@@ -749,7 +758,7 @@ impl AgentLoop {
         } else {
             ResultContext::Tool(source)
         };
-        let spill = self.visible_result(spiller, &op.call.name, result)?;
+        let spill = self.visible_result(spiller, op.call.name.as_str(), result)?;
         let cause = self.settle(op, group, &spill.result, spill.record, end, context)?;
         self.queue_diagnostics(reports)?;
         Ok((cause, edited))
@@ -777,7 +786,7 @@ impl AgentLoop {
         spiller: &Spiller,
     ) -> Result<(), SessionError> {
         if op.denied.is_none()
-            && op.call.name == BuiltinTool::ReadSpill.name()
+            && op.call.name.as_str() == BuiltinTool::ReadSpill.name()
             && spill_reader::advertised(&self.setup)
         {
             // The reader gets only a session-verified capability.
@@ -898,14 +907,14 @@ impl AgentLoop {
                     "permission mode changed before dispatch",
                 ));
             } else if op.denied.is_none()
-                && op.call.name == BuiltinTool::Shell.name()
+                && op.call.name.as_str() == BuiltinTool::Shell.name()
                 && op.call.arguments.get("egress").is_some()
                 && op.control_revision != revision
             {
                 op.denied = Some(Refusal::permission(
                     "Session controls changed before shell network dispatch.",
                 ));
-            } else if op.denied.is_none() && self.mcp_unavailable(&op.call.name) {
+            } else if op.denied.is_none() && self.mcp_unavailable(op.call.name.as_str()) {
                 op.denied = Some(Refusal::other("MCP catalogue changed before dispatch"));
             }
         }
@@ -1008,7 +1017,7 @@ impl AgentLoop {
         let shown = if action.replaces_result {
             self.whole_result(action.result)
         } else {
-            self.visible_result(spiller, &op.call.name, action.result)?
+            self.visible_result(spiller, op.call.name.as_str(), action.result)?
         };
         self.settle(
             op,
@@ -1184,9 +1193,9 @@ impl AgentLoop {
         let mut attribution = self.attribution(invocation, Some(id))?;
         source.attribute(&mut attribution);
         let env = self.shared_environment();
-        let mut info = tool_info(&self.setup.tools, &call.name, env);
+        let mut info = tool_info(&self.setup.tools, call.name.as_str(), env);
         // Reading a goal only shows the model its own scope again (#1363).
-        info.read_only |= scope_tools::command(&self.setup, &call.name)
+        info.read_only |= scope_tools::command(&self.setup, call.name.as_str())
             .is_some_and(|command| command.reads_goal(&call.arguments));
         info.mcp_description = self.mcp_description(&info.name);
         let mode = self.permission_mode()?;
@@ -1202,7 +1211,7 @@ impl AgentLoop {
             .await;
         checked.denied = self.tool_denial(
             invocation,
-            &call.name,
+            call.name.as_str(),
             refusal.cloned().or(checked.denied),
             diagnostic_paths.first(),
         )?;
@@ -1238,7 +1247,7 @@ impl AgentLoop {
         )?;
         let reached = self.reached_by(&info, checked_path.as_ref(), access.as_ref());
         let target = diagnostic_paths.first();
-        let mut context = self.tool_context(id, &call.name, target, matcher, mode, at);
+        let mut context = self.tool_context(id, call.name.as_str(), target, matcher, mode, at);
         if let Some(access) = access {
             context = context.with_environment(EnvironmentHandle::new(access));
         } else if let Some(handle) =
@@ -1246,10 +1255,10 @@ impl AgentLoop {
         {
             context = context.with_environment(handle);
         }
-        if let Some(paths) = paths
-            && takes_read_filter(&call.name)
-        {
+        let tool = self.setup.tools.get(call.name.as_str());
+        if let Some(paths) = paths.filter(|_| takes_read_filter(tool)) {
             context = WalkPolicy {
+                also_read: also_read(tool),
                 paths: Arc::clone(paths),
                 matcher: Arc::clone(matcher),
                 info,
@@ -1292,7 +1301,7 @@ impl AgentLoop {
         checked: &patch::Arguments,
     ) {
         let network_rule =
-            if self.approval_shadow.is_some() && call.name == BuiltinTool::Shell.name() {
+            if self.approval_shadow.is_some() && call.name.as_str() == BuiltinTool::Shell.name() {
                 checked.args.get("egress").map(|domain| {
                     domain
                         .as_str()
@@ -1404,7 +1413,7 @@ impl AgentLoop {
         approval: Option<&ApprovalOutcome>,
     ) -> Result<Option<EnvironmentHandle>, SessionError> {
         if allowed
-            && call.name == BuiltinTool::Shell.name()
+            && call.name.as_str() == BuiltinTool::Shell.name()
             && let Some(sandbox) = &self.scheduler.shell_sandbox
             && let Some(environment) = self.shared_environment()
         {
@@ -1422,7 +1431,8 @@ impl AgentLoop {
             )));
         }
         if allowed
-            && (self.has_plan(&call.name) || call.name == BuiltinTool::SubmitPlan.name())
+            && (self.has_plan(call.name.as_str())
+                || call.name.as_str() == BuiltinTool::SubmitPlan.name())
             && call
                 .arguments
                 .as_object()
@@ -1438,7 +1448,10 @@ impl AgentLoop {
         call: &ToolCallBlock,
         successful: bool,
     ) -> Result<Option<verona_tools_session::plan::Plan>, SessionError> {
-        if !successful || !self.has_plan(&call.name) || call.arguments.get("items").is_none() {
+        if !successful
+            || !self.has_plan(call.name.as_str())
+            || call.arguments.get("items").is_none()
+        {
             return Ok(None);
         }
         let mut plan = verona_tools_session::plan::Plan::from_update(call.arguments.clone())
@@ -1510,7 +1523,7 @@ impl AgentLoop {
                     host: self.question_host(),
                     parent: id,
                     cause,
-                    server: server.clone(),
+                    server: server.to_string(),
                     tool: name.to_owned(),
                     permissions: Arc::clone(matcher),
                     mode,
@@ -1574,20 +1587,7 @@ impl AgentLoop {
                 }));
             }
             targets
-        } else if matches!(
-            BuiltinTool::from_name(&call.name),
-            Some(
-                BuiltinTool::Write
-                    | BuiltinTool::Edit
-                    | BuiltinTool::MultiEdit
-                    | BuiltinTool::LspDiagnostics
-            )
-        ) && self
-            .setup
-            .tools
-            .get(&call.name)
-            .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
-        {
+        } else if single_file_diagnostics(self.setup.tools.get(call.name.as_str())) {
             self.diagnostic_path(&call.arguments, env, paths, matcher, mode)
                 .await
                 .into_iter()
@@ -1720,7 +1720,7 @@ impl AgentLoop {
             attribution.invocation_id,
             request_ref,
         );
-        if scope_tools::command(&self.setup, &call.name).is_some() {
+        if scope_tools::command(&self.setup, call.name.as_str()).is_some() {
             // A lifecycle call acts on the session. It may close its own
             // originating attempt in the same commit that settles the call.
             record.anchor = verona_model::operation::OperationAnchor::Session;
@@ -1845,7 +1845,7 @@ impl AgentLoop {
         source_refs: Vec<SourceRef>,
     ) -> Result<NewEntry, SessionError> {
         let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
-        if let Some(tool) = self.setup.tools.get(&op.call.name)
+        if let Some(tool) = self.setup.tools.get(op.call.name.as_str())
             && let verona_tools::registry::ToolOrigin::Mcp { server } = tool.origin()
         {
             // Label the projected result after truncation. Leave the receipt
@@ -2045,7 +2045,7 @@ fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (Tool
         // The built-in shell reports process-manager confirmation in its
         // structured result so the caller can still see captured output.
         Ok(result)
-            if op.call.name == BuiltinTool::Shell.name()
+            if op.call.name.as_str() == BuiltinTool::Shell.name()
                 && op.context.is_cancelled()
                 && result.is_error
                 && result
@@ -2075,7 +2075,7 @@ async fn observed_execute(
 ) -> (ToolResult, End, Vec<verona_lsp::diagnostics::Report>) {
     let Some(feedback) = feedback.filter(|_| {
         op.denied.is_none()
-            && op.call.name != BuiltinTool::LspDiagnostics.name()
+            && op.call.name.as_str() != BuiltinTool::LspDiagnostics.name()
             && !op.diagnostic_paths.is_empty()
     }) else {
         let (result, end) = execute(tools, op, timeout).await;
@@ -2093,10 +2093,10 @@ async fn observed_execute(
     }
     let (result, end) = execute(tools, op, timeout).await;
     let mut reports = Vec::new();
-    if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
+    if matches!(end, End::Known) && crate::checks::changed_file(tools, op.call, &result) {
         for (target, baseline) in baselines {
             let action = patch::last_action(&result, &target.named);
-            if op.call.name == BuiltinTool::ApplyPatch.name() && action.is_none() {
+            if op.call.name.as_str() == BuiltinTool::ApplyPatch.name() && action.is_none() {
                 continue;
             }
             feedback.invalidate(session, &target.path);
@@ -2130,7 +2130,7 @@ async fn observed_execute(
 async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (ToolResult, End) {
     if let Some(refusal) = &op.denied {
         return (
-            ToolResult::error(refusal.message(&op.call.name)),
+            ToolResult::error(refusal.message(op.call.name.as_str())),
             End::Known,
         );
     }
@@ -2138,7 +2138,11 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
     if timeout.is_zero() {
         return (ToolError::timeout(timeout).into_result(), End::Known);
     }
-    let running = tools.try_call(&op.call.name, &op.context, op.call.arguments.clone());
+    let running = tools.try_call(
+        op.call.name.as_str(),
+        &op.context,
+        op.call.arguments.clone(),
+    );
     tokio::pin!(running);
     let interrupted = tokio::select! {
         result = &mut running => return tool_outcome(op, result),
@@ -2186,40 +2190,29 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
 /// registries are qualified, so they cannot claim a built-in tool's shape.
 fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) -> ToolInfo {
     let mut info = ToolInfo::new(name);
-    if tools
-        .get(name)
-        .is_some_and(|registered| registered.meta().read_only)
-    {
+    let Some(tool) = tools.get(name) else {
+        return info;
+    };
+    if tool.meta().read_only {
         info = info.read_only();
     }
-    match BuiltinTool::from_name(name) {
-        Some(
-            BuiltinTool::Read
-            | BuiltinTool::ViewImage
-            | BuiltinTool::Glob
-            | BuiltinTool::List
-            | BuiltinTool::Grep
-            | BuiltinTool::Lsp
-            | BuiltinTool::LspDiagnostics,
-        ) => info.path_arg("path"),
-        Some(BuiltinTool::Write | BuiltinTool::Edit | BuiltinTool::MultiEdit) => {
-            info.path_arg("path").edits_files()
+    if let Some(files) = tool.builtin_files() {
+        info = info.path_arg(files.argument().name());
+        if files.edits_files() {
+            info = info.edits_files();
         }
-        Some(BuiltinTool::ApplyPatch) => info.path_arg("paths").edits_files(),
-        Some(BuiltinTool::Shell) => {
-            let mut info = info.path_arg("cwd").command_arg("command");
-            info.opaque_shell = !env.is_some_and(|env| {
-                let shell = env.shell();
-                let executable = Path::new(&shell.program)
-                    .file_name()
-                    .and_then(|n| n.to_str());
-                matches!(executable, Some("bash" | "sh" | "dash"))
-                    && matches!(shell.args.as_slice(), [flag] if flag == "-c")
-            });
-            info
-        }
-        _ => info,
+    } else if name == BuiltinTool::Shell.name() {
+        info = info.path_arg("cwd").command_arg("command");
+        info.opaque_shell = !env.is_some_and(|env| {
+            let shell = env.shell();
+            let executable = Path::new(&shell.program)
+                .file_name()
+                .and_then(|n| n.to_str());
+            matches!(executable, Some("bash" | "sh" | "dash"))
+                && matches!(shell.args.as_slice(), [flag] if flag == "-c")
+        });
     }
+    info
 }
 
 fn stricter(current: Decision, other: Decision) -> Decision {
@@ -2273,6 +2266,7 @@ fn with_path(args: &Value, field: &str, path: &Path) -> Value {
 // Aliases that reveal the same file bytes honor both the named tool rule
 // and the underlying read rule, at every hop of the path's resolution.
 fn call_decision(
+    tool: Option<&RegisteredTool>,
     matcher: &Matcher,
     info: &ToolInfo,
     call: &ToolCallBlock,
@@ -2285,7 +2279,7 @@ fn call_decision(
         decide_paths(matcher, info, canonical, route, given, mode)
     };
     let named = decide(info);
-    if call.name == BuiltinTool::ScopeEnter.name()
+    if call.name.as_str() == BuiltinTool::ScopeEnter.name()
         && let Some(skill) = canonical.get("skill")
     {
         let load = ToolInfo::new(BuiltinTool::LoadSkill.name()).read_only();
@@ -2294,10 +2288,7 @@ fn call_decision(
             matcher.decide(&load, &serde_json::json!({"name":skill}), mode),
         );
     }
-    if !matches!(
-        BuiltinTool::from_name(&call.name),
-        Some(BuiltinTool::ViewImage | BuiltinTool::Lsp)
-    ) {
+    if !also_read(tool) {
         return named;
     }
     stricter(

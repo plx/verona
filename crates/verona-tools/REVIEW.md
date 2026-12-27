@@ -14,10 +14,9 @@ to `verona-tools`.
   local name, never from registration order, so built-in tools stay first and
   provider prompt caches stay warm. A new or moved `ToolOrigin` variant changes
   that order for every session. ([registry docs](src/registry.rs))
-- Qualified names come only from `ToolOrigin::qualify` and `prefix`, and
-  `register` and `attach_source` run `validate_namespace`. `MAX_NAME_BYTES`
-  counts bytes. Today `ToolOrigin::mcp` and `ToolOrigin::extension` accept any
-  string, and about ten sites in other crates spell `mcp__` by hand (#767).
+- `ToolOrigin::qualify` and `prefix` use the shared grammar. Every namespace
+  is a `ToolNamespace` even after deserialization. `MAX_NAME_BYTES` counts
+  bytes of the full name.
   ([GLOSSARY.md](../../GLOSSARY.md#tool-names))
 - A failed listing or a name collision leaves the registry as it was.
   `attach_source` subscribes before it lists, `install_snapshot` checks every

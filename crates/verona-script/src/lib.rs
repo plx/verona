@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 use thiserror::Error;
+use verona_types::ToolName;
 
 /// Upper bounds on one execution, including execution continued from a snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +62,7 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Copy)]
 pub struct HostCall<'a> {
     /// The qualified tool name requested by the script.
-    pub name: &'a str,
+    pub name: &'a ToolName,
     /// Its JSON arguments, interpreted by the host's tool registry.
     pub arguments: &'a Value,
 }

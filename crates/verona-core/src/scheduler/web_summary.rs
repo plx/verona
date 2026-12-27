@@ -55,7 +55,7 @@ struct Outcome {
 
 impl AgentLoop {
     pub(super) fn prompted_fetch(&self, call: &ToolCallBlock) -> bool {
-        call.name == BuiltinTool::WebFetch.name()
+        call.name.as_str() == BuiltinTool::WebFetch.name()
             && call.arguments.get("prompt").is_some()
             && self.has_frozen_builtin(BuiltinTool::WebFetch.name())
             && self.setup.preamble.base.tools.iter().any(|tool| {

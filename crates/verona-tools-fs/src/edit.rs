@@ -41,7 +41,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::{BuiltinTool, ByteSize, LineNumber};
@@ -661,7 +661,9 @@ impl Tool for EditTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
+            .with_open_world(false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -795,7 +797,9 @@ impl Tool for MultiEditTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::conservative().with_open_world(false)
+        ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
+            .with_open_world(false)
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -2027,7 +2031,7 @@ mod tests {
         );
 
         let edit = EditTool::new(Arc::clone(&files)).definition();
-        assert_eq!(edit.name, "edit");
+        assert_eq!(edit.name.as_str(), "edit");
         assert_eq!(
             edit.input_schema["required"],
             json!(["path", "old_string", "new_string"])
@@ -2038,7 +2042,7 @@ mod tests {
         );
 
         let multi = MultiEditTool::new(files).definition();
-        assert_eq!(multi.name, "multi_edit");
+        assert_eq!(multi.name.as_str(), "multi_edit");
         assert_eq!(multi.input_schema["required"], json!(["path", "edits"]));
         assert_eq!(
             multi.input_schema["properties"]["edits"]["items"]["required"],

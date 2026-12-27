@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::BuiltinTool;
@@ -243,7 +243,7 @@ impl Tool for GlobTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Walk)
     }
 
     fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
@@ -1341,8 +1341,11 @@ pub(crate) mod tests {
     #[test]
     fn definition_is_read_only_and_schema_matches_config() {
         let definition = tool().definition();
-        assert_eq!(definition.name, "glob");
-        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(definition.name.as_str(), "glob");
+        assert_eq!(
+            definition.meta,
+            ToolMeta::read_only().with_files(FileAccess::Walk)
+        );
         assert_eq!(
             definition.input_schema["properties"]["limit"]["maximum"],
             usize::MAX

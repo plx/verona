@@ -27,10 +27,18 @@ const SOURCE: PreambleSource<'static> = PreambleSource::Builtin(BuiltinTool::Loa
 pub(crate) fn install_skill_tool(
     session: &Session,
     setup: &mut LoopSetup,
+    allowed: bool,
 ) -> Result<Option<Arc<Snapshot>>, LoopError> {
     let Some(reference) = setup.preamble.skill_catalog_ref() else {
         return Ok(None);
     };
+    // Apply the child's limit before adding the skill argument. A recorded
+    // epoch keeps its original listing and schema, even from before #1403.
+    if !allowed && session.epoch().is_none() {
+        let catalog = read_object(session, reference)?;
+        setup.preamble.omit_skills(&catalog);
+        return Ok(None);
+    }
     let recorded = setup.preamble.base.tools.iter().any(|t| {
         t.source.as_preamble() == Some(SOURCE) && t.spec.name() == BuiltinTool::LoadSkill.name()
     });
@@ -87,7 +95,7 @@ impl AgentLoop {
         let Some(skill) = call
             .arguments
             .get("skill")
-            .filter(|_| call.name == BuiltinTool::ScopeEnter.name())
+            .filter(|_| call.name.as_str() == BuiltinTool::ScopeEnter.name())
         else {
             return Ok(None);
         };
@@ -119,13 +127,13 @@ impl AgentLoop {
     pub(super) fn first_context_change(&self, calls: &[ToolCallBlock]) -> Option<usize> {
         calls.iter().position(|call| {
             self.activation(call)
-                || crate::scope_tools::command(&self.setup, &call.name)
+                || crate::scope_tools::command(&self.setup, call.name.as_str())
                     .is_some_and(|c| c.changes_context(&call.arguments))
         })
     }
 
     pub(super) fn native_skill(&self, call: &ToolCallBlock) -> bool {
-        call.name == BuiltinTool::LoadSkill.name()
+        call.name.as_str() == BuiltinTool::LoadSkill.name()
             && self.skill_catalog.is_some()
             && self.setup.tools.contains(BuiltinTool::LoadSkill.name())
     }
@@ -158,7 +166,7 @@ impl AgentLoop {
                     && self
                         .setup
                         .tools
-                        .get(&call.name)
+                        .get(call.name.as_str())
                         .is_some_and(|tool| tool.meta().concurrency == ConcurrencyClass::Read)
             })
             .count()
@@ -180,7 +188,7 @@ impl AgentLoop {
         }
         for index in 0..calls.len() {
             let call = &calls[index];
-            if call.name != BuiltinTool::Read.name() {
+            if call.name.as_str() != BuiltinTool::Read.name() {
                 continue;
             }
             let native = checks.native_input(index);
@@ -347,7 +355,7 @@ impl AgentLoop {
                     }
                 }
             }
-            let spill = self.visible_result(spiller, &op.call.name, result)?;
+            let spill = self.visible_result(spiller, op.call.name.as_str(), result)?;
             let event = self.settled_event(op, &spill.result, spill.record, end)?;
             causes.push(self.session.event_ref(event.id));
             drafts.push(event);

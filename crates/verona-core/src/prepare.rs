@@ -102,7 +102,8 @@ use verona_tools::{
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
 use verona_types::{
-    BaselineTokens, BindingNamespace, BuiltinTool, McpDescriptionId, MediaType, ModelId, ToolCallId,
+    BaselineTokens, BindingNamespace, BuiltinTool, McpDescriptionId, MediaType, ModelId,
+    ToolCallId, ToolName,
 };
 
 use crate::api::ApiError;
@@ -286,7 +287,7 @@ impl RequestPreamble {
         let editing = [BuiltinTool::Edit.name(), BuiltinTool::ApplyPatch.name()]
             .iter()
             .all(|name| {
-                definitions.iter().any(|tool| tool.name == *name)
+                definitions.iter().any(|tool| tool.name.as_str() == *name)
                     && tools
                         .get(name)
                         .is_some_and(|t| t.origin() == &ToolOrigin::Builtin)
@@ -297,12 +298,12 @@ impl RequestPreamble {
             .into_iter()
             .map(|tool| {
                 if let Some(id) = tool.mcp_description_id {
-                    mcp_descriptions.insert(tool.name.clone(), id);
+                    mcp_descriptions.insert(tool.name.to_string(), id);
                 }
                 if !tool.variants.is_empty() {
-                    variants.insert(tool.name.clone(), tool.variants);
+                    variants.insert(tool.name.to_string(), tool.variants);
                 }
-                let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
+                let source = RequestSourceRef::preamble(PreambleSource::Tool(tool.name.as_str()));
                 ToolDefinition::function(source, tool.name, tool.description, tool.input_schema)
             })
             .collect();
@@ -447,7 +448,7 @@ impl RequestPreamble {
             self.deferred_tools
                 .definitions()
                 .iter()
-                .map(|tool| tool.name.clone()),
+                .map(|tool| tool.name.to_string()),
         );
         (_, self.deferred_tools) = DeferredTools::select(tools, |tool| names.contains(tool.name()));
     }
@@ -1176,7 +1177,9 @@ fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> Baselin
             .iter()
             .map(|summary| text(summary))
             .fold(text(&block.text), BaselineTokens::saturating_add),
-        ContentBlock::ToolCall(call) => text(&call.name).saturating_add(json(&call.arguments)),
+        ContentBlock::ToolCall(call) => {
+            text(call.name.as_str()).saturating_add(json(&call.arguments))
+        }
         ContentBlock::ToolResult(result) => result
             .content
             .iter()
@@ -1184,7 +1187,9 @@ fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> Baselin
             .sum(),
         ContentBlock::Image(_) => MEDIA_TOKENS,
         ContentBlock::Document(document) => document_tokens(document, estimator),
-        ContentBlock::ServerToolCall(call) => text(&call.name).saturating_add(json(&call.input)),
+        ContentBlock::ServerToolCall(call) => {
+            text(call.name.as_str()).saturating_add(json(&call.input))
+        }
         ContentBlock::ServerToolResult(result) => json(&result.content),
         ContentBlock::Opaque(block) => json(&block.raw),
     }
@@ -1665,7 +1670,7 @@ pub(crate) fn selected_observations(
             } if inspect => {
                 use crate::capabilities::Document;
                 match crate::controls::read_object::<Document>(session, *capability_ref) {
-                    Ok(Document::Tool(tool)) => tool.name.starts_with("mcp__"),
+                    Ok(Document::Tool(tool)) => ToolName::split_mcp(tool.name.as_str()).is_some(),
                     Ok(Document::Manual(_)) => false,
                     // absent-ok: a tool that cannot be read counts as one that
                     // observes, which is the cautious answer.
@@ -1716,7 +1721,7 @@ impl PreparedInvocation {
                     .iter()
                     .filter_map(|item| Some(item.tool_load.as_ref()?.name.as_str())),
             )
-            .any(|name| name.starts_with("mcp__"))
+            .any(|name| ToolName::split_mcp(name).is_some())
         {
             return Observations::Present;
         }

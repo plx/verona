@@ -15,7 +15,7 @@ use crate::{capabilities::Document, controls::read_object};
 impl AgentLoop {
     pub(super) fn activation(&self, call: &ToolCallBlock) -> bool {
         self.native_skill(call)
-            || (call.name == BuiltinTool::ToolSearch.name()
+            || (call.name.as_str() == BuiltinTool::ToolSearch.name()
                 && tool_search::installed(
                     &self.setup.preamble.base,
                     BuiltinTool::ToolSearch.name(),
@@ -62,7 +62,8 @@ impl AgentLoop {
         let mut envelopes = BTreeMap::new();
         let mut active = None;
         for index in 0..calls.len() {
-            if (dispatch || presented.dispatch) && calls[index].name == BuiltinTool::CallTool.name()
+            if (dispatch || presented.dispatch)
+                && calls[index].name.as_str() == BuiltinTool::CallTool.name()
             {
                 if let Err(refusal) =
                     self.check_envelope(presented, dispatch, index, calls, &mut envelopes)
@@ -91,10 +92,10 @@ impl AgentLoop {
                     continue;
                 }
                 let call = &mut calls.to_mut()[index];
-                call.name = target.name;
+                call.name = target.name.into();
                 call.arguments = Value::Object(target.arguments);
             }
-            let name = &calls[index].name;
+            let name = calls[index].name.as_str();
             let Some(definition) = catalog.get(name) else {
                 continue;
             };
@@ -134,11 +135,11 @@ impl AgentLoop {
             .flatten()
         {
             if let Some(tool) = value.as_str().and_then(|name| catalog.get(name))
-                && loaded.insert(tool.name.clone())
+                && loaded.insert(tool.name.to_string())
             {
                 loads.push(self.session.put_json(&ToolLoad {
                     call_id: call.id.clone(),
-                    name: tool.name.clone(),
+                    name: tool.name.to_string(),
                     description: tool.description.clone(),
                     input_schema: tool.input_schema.clone(),
                 })?);

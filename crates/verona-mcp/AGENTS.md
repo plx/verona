@@ -21,7 +21,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Rules
 
 - Start a server only from a host-approved declaration: `.mcp.json` only in
-  a trusted workspace, and `validate_namespace` before any launch.
+  a trusted workspace, and `ToolNamespace::new` before any launch.
 - An error names the file and the server, never a value: `env` can hold
   secrets. A transport error may add a URL's scheme, host and port. Send
   every HTTP request through `Client`
@@ -47,8 +47,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Convert each page's lifetime to `Millis` on receipt. Keep its expiry
   as a monotonic `Instant` and the snapshot's `ttlMs` as a JSON integer.
-- `mcp_description_id` is a `McpDescriptionId`. Server names are `String`
-  until #767, and `env` keys are `EnvVarName`s.
+- Keep enabled server names as `ToolNamespace`, `mcp_description_id` as
+  `McpDescriptionId` and `env` keys as `EnvVarName`.
 
 ## Tests
 

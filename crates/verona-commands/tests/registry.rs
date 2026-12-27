@@ -115,6 +115,46 @@ fn prompt(name: &str) -> Prompt {
     serde_json::from_value(serde_json::json!({"name":name, "description":"A server prompt.", "arguments":[{"name":"subject","required":true},{"name":"tone"}]})).expect("MCP prompt descriptor")
 }
 
+#[test]
+fn mcp_namespaces_use_tool_rules_while_prompts_keep_command_spelling() {
+    let mut registry = Registry::new();
+    let initial = registry.list().count();
+    for server in ["my.server", "équipe", "_leading", "trailing_", "a__b"] {
+        assert!(
+            registry
+                .register_mcp(
+                    server,
+                    vec![prompt("summarize")],
+                    Arc::new(Server::default()),
+                )
+                .is_err(),
+            "{server}"
+        );
+    }
+    assert_eq!(registry.list().count(), initial);
+    registry
+        .register_mcp(
+            "my-server_1",
+            vec![prompt("_résumé.v1_")],
+            Arc::new(Server::default()),
+        )
+        .unwrap();
+    assert!(
+        registry
+            .list()
+            .any(|entry| entry.name.as_str() == "mcp__my-server_1___résumé.v1_")
+    );
+    assert!(
+        registry
+            .register_mcp(
+                "my-server_1",
+                vec![prompt("bad__prompt")],
+                Arc::new(Server::default()),
+            )
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn mcp_prompts_list_invoke_refresh_and_preserve_multimodal_order() {
     let server = Arc::new(Server::default());

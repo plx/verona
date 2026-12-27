@@ -81,7 +81,7 @@ async fn mount(source: &Arc<McpSource>) -> ToolRegistry {
     timeout(
         LIMIT,
         registry.attach_source(
-            ToolOrigin::mcp("old"),
+            ToolOrigin::mcp("old".parse().unwrap()),
             SourceTrust::Untrusted,
             Arc::<McpSource>::clone(source),
         ),

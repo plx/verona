@@ -70,7 +70,7 @@ impl LoopSetup {
             let name = tool.name();
             if self.preamble.tool_names().any(|n| n == name) {
                 return Err(RegistryError::Duplicate {
-                    name: name.to_owned(),
+                    name: name.into(),
                     existing: ToolOrigin::Builtin,
                     new: ToolOrigin::Builtin,
                 }
@@ -128,7 +128,7 @@ enum Yield {
 impl AgentLoop {
     pub(super) fn is_script(&self, op: &Pending<'_>) -> bool {
         op.denied.is_none()
-            && op.call.name == BuiltinTool::RunScript.name()
+            && op.call.name.as_str() == BuiltinTool::RunScript.name()
             && self.has_frozen_builtin(BuiltinTool::RunScript.name())
             && matches!(selection(&self.setup.preamble), Ok(Some(_)))
     }
@@ -224,10 +224,11 @@ impl AgentLoop {
             .resolve(self, &mut resolved, invocation, parent.at)
             .await?;
         for (index, call) in resolved.iter().enumerate() {
-            let reason = if calls[index].name != call.name || !self.setup.script_target(&call.name)
+            let reason = if calls[index].name != call.name
+                || !self.setup.script_target(call.name.as_str())
             {
                 Some("this tool is unavailable inside a script".to_owned())
-            } else if call.name == BuiltinTool::WebFetch.name()
+            } else if call.name.as_str() == BuiltinTool::WebFetch.name()
                 && call.arguments.get("prompt").is_some()
             {
                 Some("Use a direct tool call to ask the summarizer about a web page.".to_owned())
@@ -302,7 +303,7 @@ impl AgentLoop {
         if matches!(end, End::Known) {
             self.observe_local_file(op.call, &result);
             self.note_reached(op, &result);
-            effects.edited |= crate::checks::changed_file(op.call, &result);
+            effects.edited |= crate::checks::changed_file(&self.setup.tools, op.call, &result);
         }
         // A data-heavy script gets the whole redacted result, even when
         // the journal uses a spill handle. No provider tool result is due.
@@ -317,7 +318,7 @@ impl AgentLoop {
                     .unwrap_or_else(|| Value::String(result.joined_text())),
             )
         };
-        let spill = self.spill_redacted(spiller, &op.call.name, result)?;
+        let spill = self.spill_redacted(spiller, op.call.name.as_str(), result)?;
         self.settle(
             op,
             None,

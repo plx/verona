@@ -73,7 +73,7 @@ use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_syntax::shell::{self, CommandLine, SimpleCommand};
-use verona_types::{McpDescriptionId, NormalizedPath, escape::Escaped};
+use verona_types::{McpDescriptionId, NormalizedPath, ToolName, escape::Escaped};
 
 use crate::provenance::Observations;
 use crate::rule::{
@@ -860,7 +860,7 @@ fn compile_rule(
     if rule.mcp_description_id.is_some()
         && (rule.effect != Effect::Allow
             || !rule.args.is_empty()
-            || !matches!(&rule.tool, ToolSelector::Name(name) if name.starts_with("mcp__")))
+            || !matches!(&rule.tool, ToolSelector::Name(name) if ToolName::split_mcp(name).is_some()))
     {
         return Err(MatcherError::InvalidMcpDescription { layer, index });
     }
