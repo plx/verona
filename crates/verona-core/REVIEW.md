@@ -55,6 +55,8 @@ conversions to the client protocol.
   projection (`src/prepare/native.rs`). Direct calls and deferred dispatch
   both check the full contract before hooks and again on edits. The
   scheduler never repairs native arguments or accepts a stale binding.
+  For native modes compare the package index and exact mode identity even
+  if an updated implementation accepts the same arguments.
 - The scheduler journals each call's permission decision before the tool
   runs, gives only allowed calls `operation.started`, and commits results
   in the model's call order, even when a batch of reads finishes out of

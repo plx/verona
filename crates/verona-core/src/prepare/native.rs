@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_provider::request::ToolSpec;
 use verona_tools::schema::{FilteredSchema, NativeProjectionError, SchemaSubset};
+use verona_tools::tool::{ModeIdentity, NativeMode};
 use verona_tools::validate::{NativeSchema, NativeSchemaError, SchemaBoundary, SchemaCache};
 use verona_types::Blake3Digest;
 use verona_types::resource::ResourceLabel;
@@ -26,6 +27,8 @@ pub enum NativeInputError {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct NativeInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<ModeIdentity>,
     label: ResourceLabel,
     revision: Blake3Digest,
     subset: String,
@@ -59,6 +62,7 @@ impl RequestPreamble {
         self.native_inputs.insert(
             name.to_owned(),
             NativeInput {
+                mode: None,
                 label: input.label().clone(),
                 revision: input.revision(),
                 subset: subset.name().to_owned(),
@@ -66,6 +70,32 @@ impl RequestPreamble {
             },
         );
         Ok(self)
+    }
+
+    /// Bind the captured implementation as well as the selected input.
+    /// Pin the package inventory before calling this method.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unpinned or incompatible declaration.
+    pub fn with_native_mode(
+        self,
+        mode: &NativeMode,
+        subset: &SchemaSubset,
+    ) -> Result<Self, NativeInputError> {
+        let name = mode.qualified().as_str();
+        if self.package_index_ref() != Some(mode.package_index_ref())
+            || (mode.deferred() && self.deferred_tools.get(name).is_none())
+        {
+            return Err(NativeInputError::Definition);
+        }
+        let mut bound = self.with_native_input(name, mode.input(), subset)?;
+        bound
+            .native_inputs
+            .get_mut(name)
+            .ok_or(NativeInputError::Definition)?
+            .mode = Some(mode.identity().clone());
+        Ok(bound)
     }
 
     /// The provider input and losses. Presence in this host inventory
@@ -102,12 +132,23 @@ impl RequestPreamble {
         &self,
         name: &str,
         live: &Value,
+        mode: Option<&NativeMode>,
         cache: &SchemaCache,
     ) -> Result<NativeSchema, NativeInputError> {
         let bound = self
             .native_inputs
             .get(name)
             .ok_or(NativeInputError::Definition)?;
+        if bound.mode.as_ref() != mode.map(NativeMode::identity)
+            || mode.is_some_and(|mode| {
+                self.package_index_ref() != Some(mode.package_index_ref())
+                    || mode.qualified().as_str() != name
+                    || mode.input().label() != &bound.label
+                    || mode.input().revision() != bound.revision
+            })
+        {
+            return Err(NativeInputError::Definition);
+        }
         let canonical = self
             .registered_input(name)
             .filter(|document| *document == live)

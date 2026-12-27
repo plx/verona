@@ -87,7 +87,12 @@ pub trait ToolSource: Send + Sync {
 #[async_trait]
 impl ToolSource for ToolRegistry {
     async fn list(&self) -> Result<Vec<ToolDefinition>, ToolError> {
-        Ok(self.definitions())
+        // Re-exporting would lose the pinned implementation and mode.
+        Ok(self
+            .iter()
+            .filter(|entry| entry.native_mode().is_none())
+            .map(|entry| entry.definition().clone())
+            .collect())
     }
 
     async fn call(
@@ -96,6 +101,14 @@ impl ToolSource for ToolRegistry {
         ctx: &ToolContext,
         args: Value,
     ) -> Result<ToolResult, ToolError> {
+        if self
+            .get(name)
+            .is_some_and(|entry| entry.native_mode().is_some())
+        {
+            return Err(ToolError::failed(
+                "a native mode requires its own registered binding",
+            ));
+        }
         self.try_call(name, ctx, args).await
     }
 }

@@ -98,7 +98,7 @@ use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
 use verona_tools::{
     registry::{RegisteredTool, ToolOrigin, ToolRegistry},
-    tool::ToolVariant,
+    tool::{NativeMode, ToolVariant},
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
 use verona_types::{
@@ -117,6 +117,7 @@ mod pdf;
 pub mod render;
 pub mod schemas;
 pub(crate) mod sequence;
+pub mod tools;
 pub(crate) use counts::RequestCounter;
 pub use sequence::MaterializedItem;
 
@@ -276,12 +277,15 @@ impl RequestPreamble {
             })
             .collect();
         let mut variants = BTreeMap::new();
-        let (definitions, deferred_tools) = if let Some(defer) = defer {
+        let required = |tool: &RegisteredTool| tool.native_mode().is_some_and(NativeMode::deferred);
+        let (definitions, deferred_tools) = if defer.is_some() || tools.iter().any(required) {
             system.push(SystemBlock::new(
                 DeferredTools::INDEX_SOURCE,
                 DeferredTools::INDEX,
             ));
-            DeferredTools::select(tools, defer)
+            DeferredTools::select(tools, |tool| {
+                required(tool) || defer.is_some_and(|choose| choose(tool))
+            })
         } else {
             (tools.definitions(), DeferredTools::default())
         };

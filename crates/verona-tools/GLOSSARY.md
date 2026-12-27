@@ -39,6 +39,11 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-tools/src/meta.rs`). It determines the `PathArgument`,
   changes to files, and whether a result needs the read filter.
   `RegisteredTool::builtin_files` checks the registration origin.
+- A **native mode** binds one signature to the tool's captured
+  implementation. `NativeMode` in `crates/verona-tools/src/tool/native.rs`
+  carries the checked argument and success schemas, optional references
+  and exposure policy. `ModeIdentity` records the resource label, mode
+  and package revision. Only the default mode uses the bare local name.
 - **Variant**: `ToolVariant`, a description and input schema for one
   [model family](../../GLOSSARY.md#model-id-and-model-family).
 - **Result and error**: a `ToolResult` (`crates/verona-tools/src/result.rs`)

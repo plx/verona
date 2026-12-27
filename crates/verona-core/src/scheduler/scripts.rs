@@ -103,6 +103,14 @@ impl LoopSetup {
     }
 
     fn script_target(&self, name: &str) -> bool {
+        // A script stub has no generating-request binding for a native mode.
+        if self
+            .tools
+            .get(name)
+            .is_some_and(|tool| tool.native_mode().is_some())
+        {
+            return false;
+        }
         !matches!(
             BuiltinTool::from_name(name),
             Some(BuiltinTool::RunScript | BuiltinTool::ScriptTools | BuiltinTool::SubmitPlan | BuiltinTool::CallTool | BuiltinTool::ToolSearch | BuiltinTool::LoadSkill | BuiltinTool::UpdatePlan | BuiltinTool::AskUser)

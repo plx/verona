@@ -49,6 +49,56 @@ stdout only. A failed exit overrides a response. Validate a success
 before using it and treat all returned content as untrusted. Even if the
 helper reports an error or sends nothing, it may already have made changes.
 
+## Static native tools
+
+A host can register several signatures for one implementation. The following
+declaration gives `reader` a default call and a separately loadable
+`reader.matches` call. The package lists `args.json` and `matches.json` as
+assets and exports a result schema named `windows`.
+
+```yaml
+name: reader
+description: Read a file. Use reader.matches to find literal matches.
+input_schemas:
+  default: args.json
+  matches: matches.json
+output_schemas:
+  default: {type: string}
+  windows: ":windows"
+modes:
+  default: {input: default, output: default}
+  matches: {input: matches, output: windows, exposure: deferred}
+```
+
+1. Capture the package and select an implementation in
+   [`FrozenPackages`](../verona-core/src/prepare/packages/snapshot.rs).
+   The host chooses a scope alias and origin. An extension named `notes`
+   would expose `notes__reader` and `notes__reader.matches`. An extension
+   always receives conservative permissions and scheduling hints.
+2. Call [`FrozenPackages::register_tool`](../verona-core/src/prepare/tools.rs)
+   with a `ToolBinding`, a schema cache, the registry and one host
+   implementation of `NativeTool`. Registration resolves all inputs,
+   successes, optional manuals and views before publishing the family.
+   The default must select both default schemas. Named modes can share
+   contracts. An error leaves the registry unchanged.
+3. Assemble the preamble, pin the same package inventory with
+   `pin_packages` and call `with_native_mode` for each bound signature.
+   Deferred modes require a separate load. A host can defer additional
+   signatures. Registration grants no permission to run a call.
+4. Read the chosen mode from the immutable `NativeMode` passed to
+   `NativeTool::call`. Two simultaneous calls can use the same input
+   with different modes. Each has its own checked contract.
+
+Use `FamilyDefault::Register` for a new family. To add a named mode to
+an existing built-in, `FamilyDefault::KeepBuiltin` preserves the original
+call, description and result handling. Its input must match the default
+schema exactly. Every added mode inherits the existing file policy.
+
+Only the static binder generates dotted mode names. An ordinary
+`ToolSource` cannot declare them or re-export the binding. A script
+stub cannot select a native mode. Use `RegisteredTool::native_mode` to
+inspect the binding independently of provider spelling or model variant.
+
 ## Connecting an MCP server
 
 Use `verona_mcp::McpSource::connect(endpoint, lifecycle, timeout)` to connect an approved server. For a local process, `Endpoint::Stdio` takes a program, its argument vector, a working directory and the host's credential environment policy. For a Streamable HTTP server with anonymous access, pass the server URL to `Endpoint::Http`. The timeout covers the handshake and initial notification subscription.

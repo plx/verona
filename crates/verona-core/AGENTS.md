@@ -9,8 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Update root `AGENTS.md` with any rule change in
   `crates/verona-core/tests/workspace_layout.rs` or
   `crates/verona-core/tests/conventions/`.
-- Use the qualified tool name grammar in `verona_types::tool_name`.
-  Check `ToolOrigin` in the registry for the actual origin.
+- Use `verona_types::tool_name` for spelling and the registered `ToolOrigin`
+  for origin.
 
 ## Rules
 
@@ -21,18 +21,18 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Choose a request's edit tools and search only in `select_tools`.
 - Keep store calls, file locks, replay and processes off workers and outside
   `std::sync::Mutex` guards. Use `SessionReader::offload` in async code.
-- Check project definitions with `SchedulerConfig::discovery_gate`, also in
-  `PackagePlan` (`crates/verona-core/src/prepare/packages.rs`).
-- Bind schemas with `PreparedPackages::bind_schema` and freeze native
-  tool inputs with `RequestPreamble::with_native_input`.
+- Gate projects and `PackagePlan` with `SchedulerConfig::discovery_gate`.
+- Use `PreparedPackages::bind_schema` and `RequestPreamble::with_native_input`.
+- Bind modes with `FrozenPackages::register_tool` and
+  `RequestPreamble::with_native_mode`.
 - Take journal times and ids from `SessionEnv`. Today
   `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).
 - Use `ProviderAdapter::dialect` for live requests and `recorded_dialect`
   for past ones. Never infer behavior from adapter ids.
 - Bind views and commands with `CheckedTemplate`.
-- Recognize a tool by its registered instance or metadata, never by name
-  alone. Get file access from `RegisteredTool::builtin_files`.
+- Identify tools by registration or metadata, never just names.
+  Use `RegisteredTool::builtin_files` for file access.
 - Pass every `ToolResult` through `redact::result` before the journal or
   the spill store sees it.
 - Decide whether a run completed in one place: `StopReason::ends_turn`.
