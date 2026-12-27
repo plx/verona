@@ -15,6 +15,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Never lose spilled output: store it whole before the model sees head and
   tail. The model reads it back with `verona_types::SpillHandle`.
+- Keep native JSON evidence whole in `Spiller::retain_evidence`. Verify its
+  identity, length and schema before historical presentation. Never issue
+  a text spill handle for a native object.
 - Use `fit_to_budget` and `fit_suffix` from `verona_tokens::estimator`
   for token limits. Keep byte limits, line breaks, marker accounting and
   page progress in `Spiller` (`crates/verona-context/src/spill.rs`).

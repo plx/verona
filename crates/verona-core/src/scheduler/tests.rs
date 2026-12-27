@@ -10,6 +10,8 @@ mod hidden;
 mod instructions;
 #[cfg(unix)]
 mod links;
+#[cfg(unix)]
+mod native;
 mod progress;
 mod refusals;
 #[cfg(unix)]
@@ -182,6 +184,30 @@ fn two_turns(turn: Turn, last: &str) -> Script {
             .expect(RequestMatcher::tool_result(last))
             .text("done"),
     )
+}
+
+fn unknown_recorded(agent: &AgentLoop, id: OperationId) -> Value {
+    use verona_model::apply::AnyEvent;
+    let events = agent
+        .session
+        .env()
+        .journal
+        .read_events(&agent.session.id(), Seq::ZERO)
+        .unwrap();
+    let reference = events
+        .into_iter()
+        .find_map(|row| {
+            if let AnyEvent::Known(event) = AnyEvent::from_raw(row).unwrap()
+                && let Payload::OperationOutcomeUnknown(reason) = event.data
+                && reason.operation_id == id
+            {
+                return reason.reason_ref;
+            }
+            None
+        })
+        .unwrap();
+    let object = agent.session.store().get(reference.as_digest()).unwrap();
+    serde_json::from_slice(&object.bytes).unwrap()
 }
 
 fn recorded(agent: &AgentLoop, id: OperationId) -> Value {
@@ -1069,6 +1095,11 @@ async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer(
             .unwrap()
             .state,
         OperationState::Unknown
+    );
+    assert!(
+        unknown_recorded(&agent, outcome.operations[0])["is_error"]
+            .as_bool()
+            .unwrap()
     );
     let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
         .unwrap()

@@ -52,6 +52,11 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   and reads an error's `Display` text. An error can keep the failure behind
   it, an `ErrorCause`, as its `source()`. That is for the host, and the
   model never sees it.
+- A **native receipt** is the `NativeResult` in
+  `crates/verona-tools/src/result/native.rs`. It binds a checked success
+  or a reason for missing evidence to an operation and its chosen mode.
+  Execution status, certainty about effects, scan completeness and
+  evidence retention each answer a separate question.
 - **Tool content and client rendering**: `ToolResult.content` holds
   `ToolContent`, this crate's own text, image and document blocks, not
   `verona-content` blocks. `ClientRendering` goes to the client only.

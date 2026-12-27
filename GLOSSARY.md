@@ -1116,6 +1116,13 @@ by line, so every row keeps this format:
 | Static native tool family | `ToolFamily` | `crates/verona-tools/src/tool/native.rs` |  | one frozen tool and its declared signatures |  |
 | Bound native mode | `NativeMode` | `crates/verona-tools/src/tool/native.rs` |  | in memory only |  |
 | Native tool mode identity | `ModeIdentity` | `crates/verona-tools/src/tool/native.rs` |  | tool label, mode and package revision |  |
+| Native operation result | `NativeResult` | `crates/verona-tools/src/result/native.rs` |  | optional `native` on a tool result |  |
+| Native success contract identity | `SuccessContract` | `crates/verona-tools/src/result/native.rs` |  | label, revision and schema digest |  |
+| Checked result retention | `CheckedEvidence` | `crates/verona-tools/src/result/native.rs` |  | tagged by `retention` |  |
+| Native execution status | `ExecutionStatus` | `crates/verona-tools/src/result/native.rs` |  | snake case |  |
+| Certainty about effects | `EffectCertainty` | `crates/verona-tools/src/result/native.rs` |  | snake case |  |
+| Coverage of the source | `SourceCompleteness` | `crates/verona-tools/src/result/native.rs` |  | snake case |  |
+| Native evidence limits | `EvidenceLimits` | `crates/verona-context/src/spill/evidence.rs` |  | in memory only |  |
 | Bound native structural contract | `NativeSchema` | `crates/verona-tools/src/validate/native.rs` |  | in memory only |  |
 | One packaged tool request and reply | `Exchange` | `crates/verona-tools/src/exchange.rs` |  | `json-stdio/v1`, a single document per direction |  |
 | Native value being checked | `SchemaBoundary` | `crates/verona-tools/src/validate/native.rs` |  | arguments, parameters, context, success or outcome |  |

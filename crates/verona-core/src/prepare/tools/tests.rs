@@ -111,7 +111,10 @@ pub(crate) fn frozen(declaration: &str) -> FrozenPackages {
         .unwrap()
 }
 
-fn views(frozen: &FrozenPackages, input: &str) -> BTreeMap<ResourceLabel, CheckedTemplate> {
+pub(crate) fn views(
+    frozen: &FrozenPackages,
+    input: &str,
+) -> BTreeMap<ResourceLabel, CheckedTemplate> {
     let label: ResourceLabel = "@builtin//read:plain".parse().unwrap();
     let revision = frozen.revision(&label.package).unwrap();
     let cache = SchemaCache::new();
@@ -182,7 +185,7 @@ fn register(
     )
 }
 
-const RECORDS: &str = "@builtin//read:records";
+pub(crate) const RECORDS: &str = "@builtin//read:records";
 
 #[tokio::test]
 async fn concurrent_calls_use_their_named_modes_even_when_both_accept_the_input() {

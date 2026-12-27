@@ -34,9 +34,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   method of `Tool` if it depends on the call (`missing_path_text`).
   Declare file behavior with `ToolMeta::with_files` and read it through
   `RegisteredTool::builtin_files` (`crates/verona-tools/src/registry.rs`).
-- Register complete native families with `ToolRegistry::register_family`.
-  Keep qualified names, model variants and `NativeMode` separate. Apply
-  conservative hints to extensions and inherit preserved built-ins' file policy.
+- Use `ToolRegistry::register_family` for static modes. Keep `NativeMode`
+  distinct from model variants. Extensions get conservative hints.
+  Preserve a built-in's file policy for every added mode.
+- Check success in `ToolResult::after_call`. Only the scheduler writes
+  `NativeResult`.
 - Remove a source with `detach_source`, which keeps the host's own
   registrations.
 

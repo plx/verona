@@ -51,6 +51,9 @@
 //! assert!(spiller.spill_text("shell", "short").unwrap().is_none());
 //! ```
 
+mod evidence;
+pub use evidence::{EvidenceError, EvidenceLimits};
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -752,6 +755,8 @@ fn to_usize(value: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
+    mod evidence;
+
     use std::fmt::Write as _;
 
     use serde_json::json;

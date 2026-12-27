@@ -11,6 +11,7 @@ mod escalation;
 mod file_changes;
 mod handoff;
 mod instructions;
+mod native;
 mod progress;
 mod reads;
 mod redact;
@@ -42,7 +43,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_content::block::{ToolCallBlock, ToolResultBlock};
 use verona_content::item::Item;
-use verona_context::spill::{SpillError, SpillPolicy, SpilledResult, Spiller, TruncationRecord};
+use verona_context::spill::{
+    EvidenceLimits, SpillError, SpillPolicy, SpilledResult, Spiller, TruncationRecord,
+};
 use verona_exec::env::{ResolvedPath, Roots};
 use verona_exec::shell_tool::SharedEnvironment;
 use verona_lsp::symbols::AuthorizedFile;
@@ -134,6 +137,8 @@ pub struct SchedulerConfig {
     pub tool_timeouts: std::collections::BTreeMap<String, verona_tools::context::ToolTimeouts>,
     /// Output limits, including per-tool overrides.
     pub spill: SpillPolicy,
+    /// Retention of complete native values, independent of presentation.
+    pub evidence: EvidenceLimits,
     /// Named checkpoints the scope cut policy may offer when they belong to the live epoch.
     pub scope_checkpoints: Vec<verona_model::revision::ContextCheckpoint>,
 }
@@ -157,6 +162,7 @@ impl Default for SchedulerConfig {
             timeout: verona_exec::shell_tool::DEFAULT_MAX_TIMEOUT,
             tool_timeouts: std::collections::BTreeMap::new(),
             spill: SpillPolicy::default(),
+            evidence: EvidenceLimits::default(),
             scope_checkpoints: Vec::new(),
         }
     }
@@ -758,7 +764,20 @@ impl AgentLoop {
         } else {
             ResultContext::Tool(source)
         };
-        let spill = self.visible_result(spiller, op.call.name.as_str(), result)?;
+        let name = op.call.name.as_str();
+        let mode = self
+            .setup
+            .tools
+            .get(name)
+            .and_then(|tool| tool.native_mode())
+            .filter(|mode| {
+                self.setup.preamble.package_index_ref() == Some(mode.package_index_ref())
+            });
+        let spill = if let Some(mode) = mode {
+            native::settle(&self.scheduler, spiller, op, mode, end, result)
+        } else {
+            self.visible_result(spiller, name, result)?
+        };
         let cause = self.settle(op, group, &spill.result, spill.record, end, context)?;
         self.queue_diagnostics(reports)?;
         Ok((cause, edited))
@@ -2135,8 +2154,19 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
         );
     }
     let token = op.context.cancellation();
+    let native = tools
+        .get(op.call.name.as_str())
+        .is_some_and(|tool| tool.native_mode().is_some());
     if timeout.is_zero() {
-        return (ToolError::timeout(timeout).into_result(), End::Known);
+        let result = ToolError::timeout(timeout).into_result();
+        return if native {
+            native::not_started(result, End::Known)
+        } else {
+            (result, End::Known)
+        };
+    }
+    if native && token.is_cancelled() {
+        return native::not_started(ToolError::Cancelled.into_result(), End::Cancelled);
     }
     let running = tools.try_call(
         op.call.name.as_str(),
@@ -2145,7 +2175,7 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
     );
     tokio::pin!(running);
     let interrupted = tokio::select! {
-        result = &mut running => return tool_outcome(op, result),
+        result = &mut running => return if native { native::outcome(result) } else { tool_outcome(op, result) },
         () = token.cancelled() => true,
         () = tokio::time::sleep(timeout) => false,
     };
@@ -2157,6 +2187,11 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
         running,
     )
     .await;
+    // A native supervisor can positively report completion even after the
+    // deadline. Preserve that report and any uncertainty about effects.
+    if native && let Ok(result) = cleanup {
+        return native::outcome(result);
+    }
     if interrupted {
         return cleanup.map_or_else(
             |_| {

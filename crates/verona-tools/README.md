@@ -99,6 +99,26 @@ Only the static binder generates dotted mode names. An ordinary
 stub cannot select a native mode. Use `RegisteredTool::native_mode` to
 inspect the binding independently of provider spelling or model variant.
 
+## Returning a native result
+
+Return a successful value with `ToolResult::new(vec![]).with_structured(value)`.
+The registry checks it against the chosen output schema. A returned string
+keeps its decoded newlines. Rendered text cannot satisfy a missing or
+invalid output. For example, the string `"42"` fails an integer schema.
+
+Use `with_execution` to report what the implementation observed about status
+and effects. A failure after launch can leave external changes. Use
+`with_source` for the captured source version and scan completeness,
+independent of the size of the result. A tool cannot issue its own receipt.
+
+The host keeps the checked value with the operation. By default, encoded
+JSON up to 32 KiB stays inline. Larger values up to 1 MiB go to the project
+object store. The host can set both limits in `SchedulerConfig::evidence`.
+A retention limit, a credential match or an unavailable store leaves the
+status intact and records why no complete value is available. Model text
+has its own byte and token limits. Neither a short display nor missing
+evidence grants permission to run the operation again.
+
 ## Connecting an MCP server
 
 Use `verona_mcp::McpSource::connect(endpoint, lifecycle, timeout)` to connect an approved server. For a local process, `Endpoint::Stdio` takes a program, its argument vector, a working directory and the host's credential environment policy. For a Streamable HTTP server with anonymous access, pass the server URL to `Endpoint::Http`. The timeout covers the handshake and initial notification subscription.
