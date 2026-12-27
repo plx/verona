@@ -15,7 +15,7 @@ use crate::schema::child_pointer;
 
 const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 const MAX_SCHEMAS: usize = 4096;
-const MAX_EXPANDED_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_EXPANDED_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 
 type Result<T> = std::result::Result<T, SchemaIssue>;

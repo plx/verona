@@ -1618,6 +1618,9 @@ Optional `x-verona` metadata reports semantic checks as unavailable.
 `"x-verona": {"required": true}` refuses registration.
 
 Use at most 256 KiB for both the original schema and its canonical JSON.
+When the host embeds a checked schema in a rendering context, this limit
+applies separately to each source. The full context contract has the same
+expansion limits as the original schema.
 Values can use 1 MiB of compact JSON. Both schemas and values can nest
 up to 64 levels deep. The compiler budgets 4096 schema visits,
 32 levels and 1 MiB across expansions, including unused definitions and
