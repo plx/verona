@@ -424,6 +424,7 @@ fn an_unchanged_input_does_not_authorize_a_replacement_implementation() {
 
 #[tokio::test]
 async fn static_modes_keep_mcp_order_and_cannot_be_reexported_as_legacy_tools() {
+    use verona_script::stubs::ToolStubs;
     use verona_tools::source::ToolSource;
     use verona_tools_fs::{read::ReadTool, state::FileStateTracker};
 
@@ -436,6 +437,7 @@ async fn static_modes_keep_mcp_order_and_cannot_be_reexported_as_legacy_tools() 
         )
         .unwrap();
     let old = registry.definitions();
+    let original_stubs = ToolStubs::from_registry(&registry).unwrap();
     let frozen = frozen(TOOL);
     let extension = ToolOrigin::extension("ext".parse().unwrap());
     register(&frozen, &mut registry, extension, RECORDS).unwrap();
@@ -457,6 +459,10 @@ async fn static_modes_keep_mcp_order_and_cannot_be_reexported_as_legacy_tools() 
     assert_eq!(mcp.definition(), &old[0]);
     assert!(mcp.native_mode().is_none());
     assert_eq!(ToolSource::list(&registry).await.unwrap(), old);
+    let stubs = ToolStubs::from_registry(&registry).unwrap();
+    assert_eq!(stubs.fingerprint(), original_stubs.fingerprint());
+    assert_eq!(stubs.declarations(), original_stubs.declarations());
+    assert_eq!(stubs.origins().collect::<Vec<_>>(), [&server]);
     let context = ToolContext::new(test_operation_id(1));
     assert!(
         tokio::time::timeout(

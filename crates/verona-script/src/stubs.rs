@@ -133,7 +133,8 @@ pub struct StubError {
 
 impl ToolStubs {
     /// Snapshot the default definitions of the host-selected tools.
-    /// Families and access decisions are the host's responsibility.
+    /// A native mode needs its own result handling. Leave it out of both
+    /// the Python declarations and the fingerprint. The host decides access.
     ///
     /// # Errors
     /// Returns the offending tool name and schema error for malformed
@@ -142,7 +143,7 @@ impl ToolStubs {
         let mut tree = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut functions = BTreeMap::new();
         let mut binding = blake3::Hasher::new();
-        for registered in registry.iter() {
+        for registered in registry.iter_without_modes() {
             let definition = registered.definition();
             let function = identifier(&definition.name);
             let error = |source| StubError {
