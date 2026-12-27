@@ -23,6 +23,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Code may have added are warnings. Reject an unrecognized field that could
   be a misspelled limit (`misspelled_limit`). Put each field that the
   importer refuses or applies as a limit in the list for `unsupported`.
+- Parse a named-parameter command only with `command::typed::TypedCommand`
+  in `crates/verona-commands/src/command/typed.rs`. The host supplies the
+  caller and requested placement separately. A hint never enables this path.
 - Requested tools stay requests; an agent's `tools` only narrows what the
   host offers (omitted is all, `[]` is none).
 - Precedence is fixed: a built-in beats a file, the first file wins, and

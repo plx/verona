@@ -202,7 +202,7 @@ impl<P: EndpointPolicy + Send + Sync + 'static> TypedValueParser for EndpointPar
 
 /// The error for a value that breaks `rule`. It names the flag and the rule,
 /// not the value.
-fn rejected(cmd: &clap::Command, arg: Option<&clap::Arg>, rule: &str) -> clap::Error {
+pub(crate) fn rejected(cmd: &clap::Command, arg: Option<&clap::Arg>, rule: &str) -> clap::Error {
     let message = match arg {
         Some(arg) => format!("invalid value for '{arg}': {rule}"),
         None => format!("invalid value: {rule}"),

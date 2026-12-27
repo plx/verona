@@ -195,3 +195,6 @@ fn a_command_file_cannot_control_the_terminal_that_lists_or_invokes_it() {
     let invoked: Value = serde_json::from_str(&printed(stdout)).unwrap();
     assert_eq!(invoked["goal"], goal);
 }
+
+#[path = "commands/preview.rs"]
+mod preview;

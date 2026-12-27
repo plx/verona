@@ -109,6 +109,7 @@ use verona_types::{
 use crate::api::ApiError;
 use crate::scope_tools::{SCOPE_GUIDANCE_SOURCE, scope_guidance};
 
+pub mod commands;
 mod counts;
 mod native;
 pub use native::NativeInputError;

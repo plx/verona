@@ -214,6 +214,39 @@ impl ProfileTemplate {
         root: TemplateSource<'_>,
         dependencies: &[TemplateSource<'_>],
     ) -> Result<Self, ProfileError> {
+        Self::compile(
+            profile,
+            label,
+            revision,
+            root,
+            dependencies,
+            profile == RenderProfile::Command,
+        )
+    }
+
+    /// Register a text field explicitly selected from the static header of
+    /// a command (#1595). A Markdown rule at the start of a goal is text,
+    /// even if it would delimit front matter in a file.
+    ///
+    /// # Errors
+    ///
+    /// Applies the same syntax restrictions and budgets as the command body.
+    pub fn command_field(
+        label: ResourceLabel,
+        revision: Blake3Digest,
+        field: TemplateSource<'_>,
+    ) -> Result<Self, ProfileError> {
+        Self::compile(RenderProfile::Command, label, revision, field, &[], false)
+    }
+
+    fn compile(
+        profile: RenderProfile,
+        label: ResourceLabel,
+        revision: Blake3Digest,
+        root: TemplateSource<'_>,
+        dependencies: &[TemplateSource<'_>],
+        split_header: bool,
+    ) -> Result<Self, ProfileError> {
         let binding = Binding {
             profile,
             label,
@@ -242,7 +275,7 @@ impl ProfileTemplate {
         for (id, source) in &sources {
             let mut body = source.text;
             let mut offset = 0;
-            if id == root.id && profile == RenderProfile::Command {
+            if id == root.id && split_header {
                 // The splitter reports only an unclosed header. Keep this
                 // diagnostic on the same source-safe path as syntax errors.
                 let file = FrontMatter::split(body)

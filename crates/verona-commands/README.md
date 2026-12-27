@@ -43,6 +43,100 @@ A profile defaults to the `child` role. Set `model: {provider: acme, model: fast
 
 Tool names are exact. Omitting `tools` permits tools the host offers, while `tools: []` selects an empty tool set. The allow-list can narrow the tools the host already permits. The prompt of the child describes only the tools on the list. On a [small local model](../../docs/roles.md#local-server-profiles), the child in the example starts with `read` and loads `grep` when it needs it. Verona adds `tool_search` and `call_tool` for that, so you don't have to list them. `discover::discover_agents` searches the project directories that the host passes, in that order, and lists each valid profile, its path and origin, and reports individual rejected files. An error's message can quote the file. `Cause::without_values` gives the reason without the value of any field.
 
+## Preview a package command
+
+A host can opt into named parameters for a public command resource. The CLI
+does this only for `verona commands preview`. For a complete example, put
+these four files together in `.verona/packages/review/`.
+
+Declare the public command and two private contracts in `package.yaml`.
+
+```yaml
+version: 1
+resources:
+  command: {kind: command, source: COMMAND.md, public: true}
+  inputs: {kind: schema, source: inputs.json}
+  findings: {kind: schema, source: findings.json}
+```
+
+The static header of `COMMAND.md` declares the accepted caller and placement.
+Only the body and optional goal use the command template profile.
+
+```markdown
+---
+description: Review a source file for retry behavior.
+parameters: ":inputs"
+caller: user
+placement: scope
+goal: "Review retries in {{ params.path }}"
+result_contract: ":findings"
+---
+Inspect {{ params.path }} at {{ params.depth }} depth.
+Cite the lines supporting each finding.
+```
+
+Require both named inputs in `inputs.json`. A string naming a path grants
+no right to open the file.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "path": {"type": "string", "minLength": 1},
+    "depth": {"type": "string", "enum": ["quick", "thorough"]}
+  },
+  "required": ["path", "depth"],
+  "additionalProperties": false
+}
+```
+
+Define the expected structured outcome in `findings.json`.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "summary": {"type": "string"},
+    "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}}
+  },
+  "required": ["summary", "lines"],
+  "additionalProperties": false
+}
+```
+
+Run the offline check at the project root.
+
+```sh
+verona commands preview @workspace//review:command --packages .verona/packages \
+  --placement scope --params '{"path":"src/retry.rs","depth":"quick"}' --json
+```
+
+The goal becomes “Review retries in src/retry.rs”. A command with no
+separate goal uses the prompt as its goal. The file body and explicit
+goal each use the [command template profile](../../docs/configuration.md#native-command-and-view-templates).
+Write both inline. This command format declares no includes.
+The template id is `commands/workspace/review/command.md` in this example.
+The digest covers the complete file, including the header.
+
+A scope requires a `result_contract`. It can request a `role`, `tool_grants`
+and `manuals`. Each requested tool is a logical name such as `read`.
+A command can request up to 512 manuals or sections in total, including
+repeated requests. Each selection is a label or a record such as
+`{manual: ":advanced", section: selection}`. A cross-package reference
+must also be a declared dependency. Preview and entry allow up to 32 MiB
+of manual bodies together. Each distinct label counts once, including
+all its sections, even if several labels share a file. Preview displays
+requests without loading manuals or granting tools. For a plain expansion use
+`placement: prompt` and omit all of these fields, including `goal`.
+
+A host resolves aliases in its frozen package bindings, then calls
+`verona_core::prepare::commands::BoundCommand::bind` on the absolute
+label. Supply the authenticated caller, requested placement and JSON
+record to `preview`. The first version accepts only a direct user and
+rejects unknown placements. The returned immutable preview retains the
+original input separately from the rendered prompt and goal. Its revision
+covers the complete file, declared dependencies and rendering contracts.
+
 ## List and invoke commands
 
 The command registry is available from `verona commands list`. Use `--json` to list source paths, descriptions, argument hints and shadowed definitions. Run `verona commands invoke /help` for the built-in listing or `verona commands invoke /review main` to print a local command’s expansion. With `--json`, invocation also returns the template identity, requested grants, loads and result contract. These operations work offline.

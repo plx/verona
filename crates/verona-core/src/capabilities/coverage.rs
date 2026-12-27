@@ -25,6 +25,7 @@ use verona_model::{
 use verona_provider::adapter::{Change, SourceMap, Transformation};
 use verona_skills::scope::ManualReferences;
 use verona_skills::skill::SkillName;
+use verona_skills::snapshot::ManualFragment;
 use verona_store::objects::ObjectStore;
 use verona_types::resource::{ManualSelection, ResourceLabel};
 use verona_types::{ByteSize, resource::ResourceName};
@@ -122,13 +123,44 @@ fn check_eligible(session: &Session) -> Result<(), ManualBindingError> {
     Ok(())
 }
 
+/// Apply the same admission limit before caching previews and recording
+/// manual requirements. Distinct labels may reuse the same large assets.
+/// Each caller charges one complete manual per distinct label (#1595).
+pub(crate) struct ManualBudget {
+    remaining: ByteSize,
+}
+
+impl ManualBudget {
+    pub(crate) const fn new() -> Self {
+        Self {
+            remaining: PackageInventory::MAX_CAPTURE_BYTES,
+        }
+    }
+
+    pub(crate) fn charge(
+        &mut self,
+        fragments: &[ManualFragment],
+    ) -> Result<(), ManualBindingError> {
+        for fragment in fragments {
+            let size = ByteSize::from_len(fragment.manual().body.len());
+            self.remaining = ByteSize::new(
+                self.remaining
+                    .get()
+                    .checked_sub(size.get())
+                    .ok_or(ManualBindingError::Limit)?,
+            );
+        }
+        Ok(())
+    }
+}
+
 /// One registration pass for a fixed requester. Reusing an asset in many
 /// manuals must not turn a bounded inventory into unbounded object writes.
 pub(crate) struct ManualRecords<'a> {
     session: &'a Session,
     packages: &'a FrozenPackages,
     owner: Option<&'a ResourceLabel>,
-    remaining: ByteSize,
+    budget: ManualBudget,
     records: BTreeMap<ResourceLabel, (Arc<ManualReferences>, String)>,
 }
 
@@ -142,7 +174,7 @@ impl<'a> ManualRecords<'a> {
             session,
             packages,
             owner,
-            remaining: PackageInventory::MAX_CAPTURE_BYTES,
+            budget: ManualBudget::new(),
             records: BTreeMap::new(),
         }
     }
@@ -159,15 +191,7 @@ impl<'a> ManualRecords<'a> {
                     None => self.packages.manual(label)?,
                 };
                 let fragments = manual.select(None)?;
-                for fragment in fragments {
-                    let size = ByteSize::from_len(fragment.manual().body.len());
-                    self.remaining = ByteSize::new(
-                        self.remaining
-                            .get()
-                            .checked_sub(size.get())
-                            .ok_or(ManualBindingError::Limit)?,
-                    );
-                }
+                self.budget.charge(fragments)?;
                 let references = store_fragments(self.session.store(), &manual, None)?;
                 let records = ManualReferences::new(&manual, references)?;
                 let mut summary = fragments[0].manual().description.clone();
