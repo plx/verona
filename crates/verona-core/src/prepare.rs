@@ -179,6 +179,10 @@ pub struct RequestPreamble {
     // projection reaches a provider, after selecting an active tool (#1582).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     native_inputs: BTreeMap<String, native::NativeInput>,
+    // Refuse incomplete host assembly before a canonical schema reaches
+    // a provider. Complete epochs and all older epochs omit this field.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unbound_modes: BTreeSet<String>,
     /// Named immutable manuals advertised at this epoch's start.
     #[serde(
         default,
@@ -229,6 +233,7 @@ impl From<Preamble> for RequestPreamble {
             base,
             variants: BTreeMap::new(),
             native_inputs: BTreeMap::new(),
+            unbound_modes: BTreeSet::new(),
             capability_index: verona_model::capability::Index::default(),
             editing: None,
             web_search: None,
@@ -278,6 +283,11 @@ impl RequestPreamble {
             })
             .collect();
         let mut variants = BTreeMap::new();
+        let unbound_modes = tools
+            .iter()
+            .filter(|tool| tool.native_mode().is_some())
+            .map(|tool| tool.name().to_owned())
+            .collect();
         let required = |tool: &RegisteredTool| tool.native_mode().is_some_and(NativeMode::deferred);
         let (definitions, deferred_tools) = if defer.is_some() || tools.iter().any(required) {
             system.push(SystemBlock::new(
@@ -317,6 +327,7 @@ impl RequestPreamble {
             base: Preamble { system, tools },
             variants,
             native_inputs: BTreeMap::new(),
+            unbound_modes,
             capability_index: verona_model::capability::Index::default(),
             editing,
             web_search: None,
@@ -368,6 +379,7 @@ impl RequestPreamble {
                 && let Some(projected) = self.native_projection(name)
             {
                 input_schema.clone_from(&projected.schema);
+                self.project_name(name);
                 continue;
             }
             if let ToolSpec::Function {
@@ -385,6 +397,7 @@ impl RequestPreamble {
                 selected.insert(name.clone(), variant.map(|(key, _)| key.clone()));
             }
         }
+        self.mode_cues(&mut preamble);
         (preamble, selected)
     }
 
@@ -407,6 +420,7 @@ impl RequestPreamble {
         self.base.tools.retain(|tool| allows(tool.spec.name()));
         self.variants.retain(|name, _| allows(name));
         self.native_inputs.retain(|name, _| allows(name));
+        self.unbound_modes.retain(|name| allows(name));
         self.mcp_descriptions.retain(|name, _| allows(name));
         self.deferred_tools.retain(allows);
         if ![BuiltinTool::Edit.name(), BuiltinTool::ApplyPatch.name()]
@@ -1281,6 +1295,9 @@ pub enum PrepareError {
         /// The given preamble's reference.
         actual: ObjectRef,
     },
+    /// A native mode is unbound or two callables share one provider name.
+    #[error("native mode bindings are incomplete or ambiguous")]
+    ModeBinding,
     /// Projecting this load would replace a different recorded definition.
     #[error("the native tool load does not match the epoch")]
     NativeLoad,
@@ -1476,6 +1493,9 @@ pub(crate) fn select_with_positions(
             epoch: epoch_id,
         });
     }
+    if !input.preamble.unbound_modes.is_empty() || !input.preamble.distinct_modes() {
+        return Err(PrepareError::ModeBinding);
+    }
     let stack = input.path.stack()?;
 
     let mut request = CanonicalRequest::new(input.config.model.clone());
@@ -1483,6 +1503,9 @@ pub(crate) fn select_with_positions(
     let (preamble, mut tool_variants) = input.preamble.for_model(&input.config.model, edit_style);
     request.preamble = preamble;
     input.config.apply_to(&mut request);
+    if let ToolChoice::Tool { name } = &mut request.tool_choice {
+        input.preamble.project_name(name);
+    }
 
     let mut item_entries = Vec::new();
     let mut included = Included::default();
@@ -1494,31 +1517,43 @@ pub(crate) fn select_with_positions(
         .map_err(|(entry, error)| PrepareError::Materialize { entry, error })?;
     for (entry, items) in entries.into_iter().zip(items) {
         for mut item in items {
-            if let Some(load) = &mut item.request.tool_load
-                && let Some(projected) = input.preamble.native_projection(&load.name)
-            {
-                // Both adapters with tool-use blocks and those that rely
-                // on the fallback manual must see the same projection.
-                if !input.preamble.matches_load(load) {
+            if let Some(load) = &mut item.request.tool_load {
+                let [SourceRef::Object { object }] = item.sources.as_slice() else {
                     return Err(PrepareError::NativeLoad);
+                };
+                // A rebuild can carry an old load into another inventory.
+                // Keep it in history, but omit its definition until a search
+                // loads the binding for this epoch, even for a bare name.
+                if !input
+                    .preamble
+                    .bound_load(load, *object)
+                    .map_err(PrepareError::Encode)?
+                {
+                    continue;
                 }
-                load.input_schema.clone_from(&projected.schema);
-                item.request.item = load.manual();
-            }
-            if let Some(load) = &mut item.request.tool_load
-                && let Some(tool) = input.preamble.deferred_tools.get(&load.name)
-                && !tool.variants.is_empty()
-            {
-                let selected = ToolVariant::select(&tool.variants, input.config.model.as_str());
-                if let Some((_, variant)) = selected {
-                    load.description.clone_from(&variant.description);
-                    load.input_schema.clone_from(&variant.input_schema);
+                if let Some(projected) = input.preamble.native_projection(&load.name) {
+                    if !input.preamble.matches_load(load) {
+                        return Err(PrepareError::NativeLoad);
+                    }
+                    // A tool-use block and its fallback manual must present
+                    // the same projected input and the same spelling.
+                    load.input_schema.clone_from(&projected.schema);
+                    input.preamble.project_name(&mut load.name);
                     item.request.item = load.manual();
+                } else if let Some(tool) = input.preamble.deferred_tools.get(&load.name)
+                    && !tool.variants.is_empty()
+                {
+                    let selected = ToolVariant::select(&tool.variants, input.config.model.as_str());
+                    if let Some((_, variant)) = selected {
+                        load.description.clone_from(&variant.description);
+                        load.input_schema.clone_from(&variant.input_schema);
+                        item.request.item = load.manual();
+                    }
+                    tool_variants.insert(
+                        load.name.clone(),
+                        selected.map(|(family, _)| family.clone()),
+                    );
                 }
-                tool_variants.insert(
-                    load.name.clone(),
-                    selected.map(|(family, _)| family.clone()),
-                );
             }
             included.push(SourceRef::Entry {
                 entry: EntryRef {

@@ -32,6 +32,13 @@ to `verona-context`.
   this rule. `DeferredTools` is stored in the epoch object with each
   definition's `ToolMeta`, so its JSON stays readable.
   ([spec 4.3](../../docs/spec/data-model.md#43-epochs-and-the-preamble))
+- Check native mode collisions against the entire qualified inventory.
+  An exposed mode in `ToolReceipt::modes` names the exact provider
+  spelling, qualified source, export, mode and revision in the generating
+  request. Omitted and partial definitions confer no authority. Test a
+  same-batch guess and a retained call pair after a fold (#1593).
+  A mode load without a revision tag belongs only to a legacy epoch.
+  Preserve its original spelling and system prefix on resume.
 - Search and dispatch tools neither contact a source nor run a target:
   `tool_search` selects from the frozen inventory, and only the scheduler
   commits a load and authorizes a `call_tool` target with that target's

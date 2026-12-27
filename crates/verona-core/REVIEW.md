@@ -51,6 +51,10 @@ conversions to the client protocol.
   one `RequestKind`. Neither goes by the role or the model.
   ([#1395](https://github.com/plx/verona/issues/1395),
   [#1424](https://github.com/plx/verona/issues/1424))
+- Use the exact mode spelling in the generating request. Verify that a
+  retained call pair cannot restore a definition, a fallback is checked
+  against the target's permissions and an omitted input cannot dispatch
+  (`src/prepare/tools/tests/modes.rs`, #1593).
 - A native input is bound to the original epoch, active tool and provider
   projection (`src/prepare/native.rs`). Direct calls and deferred dispatch
   both check the full contract before hooks and again on edits. The

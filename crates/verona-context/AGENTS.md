@@ -27,6 +27,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   the PR.
 - A resumed epoch binds only tools its frozen preamble advertised
   (`installed`). `DeferredTools` JSON in the epoch object stays readable.
+- Freeze a provider spelling only for a registered mode. In
+  `crates/verona-context/src/tool_catalog.rs`, use `FrozenMode::spelling`
+  and `complete_sources` for the invocation. Never infer the inverse from
+  punctuation or a retained call.
 - Search and dispatch never contact a source or run a target; archive tools
   stay bound to one project and session.
 - `Spiller` and the archive tools block on the object store and SQLite:

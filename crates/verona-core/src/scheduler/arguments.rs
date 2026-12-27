@@ -23,9 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::Serialize;
+use verona_context::tool_catalog::complete_sources;
 use verona_hooks::HandlerName;
 use verona_model::id::ObjectRef;
-use verona_provider::request::{CanonicalRequest, ToolSpec};
+use verona_provider::adapter::{SourceMap, Transformation};
+use verona_provider::request::{CanonicalRequest, RequestSourceRef, ToolSpec};
 use verona_tools::validate::{ArgumentErrors, Checked, CompiledSchema, NativeSchema, RepairKind};
 use verona_types::BuiltinTool;
 
@@ -48,6 +50,9 @@ pub(super) struct Presented {
     // A refresh can remove fallback dispatch while a reply is in flight.
     pub(super) dispatch: bool,
     preamble: Option<ObjectRef>,
+    // The generating epoch owns the reverse map. Only a mapped definition
+    // also present in schemas can be invoked by this response.
+    modes: BTreeMap<String, String>,
 }
 
 impl Presented {
@@ -55,32 +60,66 @@ impl Presented {
         request: &CanonicalRequest,
         epoch: &RequestPreamble,
         preamble: ObjectRef,
+        sources: &SourceMap,
+        changes: &[Transformation],
     ) -> Self {
+        let modes: BTreeMap<_, _> = epoch
+            .modes()
+            .map(|(name, mode)| (mode.spelling(name).to_owned(), name.to_owned()))
+            .collect();
+        let complete = (!modes.is_empty()).then(|| complete_sources(sources, changes));
         let mut schemas = BTreeMap::new();
+        let mut offer = |source: &RequestSourceRef, name: &str, schema: &Value| {
+            let mode = modes.get(name);
+            if (mode.is_some() || name == BuiltinTool::CallTool.name())
+                && complete
+                    .as_ref()
+                    .is_some_and(|mapped| !mapped.contains(source))
+            {
+                return;
+            }
+            let logical = mode.map_or(name, String::as_str);
+            schemas.insert(logical.to_owned(), Arc::new(schema.clone()));
+        };
         for tool in &request.preamble.tools {
             if let ToolSpec::Function {
                 name, input_schema, ..
             } = &tool.spec
             {
-                schemas.insert(name.clone(), Arc::new(input_schema.clone()));
+                offer(&tool.source, name, input_schema);
             }
         }
-        for load in request
-            .items
-            .iter()
-            .filter_map(|item| item.tool_load.as_ref())
-        {
-            schemas.insert(load.name.clone(), Arc::new(load.input_schema.clone()));
+        for item in &request.items {
+            if let Some(load) = &item.tool_load {
+                offer(&item.source, &load.name, &load.input_schema);
+            }
         }
         Self {
             schemas,
-            native: epoch.native_names().cloned().collect(),
+            native: epoch.native_names().chain(modes.keys()).cloned().collect(),
             dispatch: verona_context::tool_search::installed(
                 &epoch.base,
                 BuiltinTool::CallTool.name(),
             ),
             preamble: Some(preamble),
+            modes,
         }
+    }
+
+    /// Never infer a target by replacing punctuation on an incoming name.
+    /// The same rule applies to native calls and fallback envelopes.
+    pub(super) fn resolve_mode<'a>(&'a self, name: &'a str) -> Result<&'a str, Refusal> {
+        if let Some(logical) = self.modes.get(name) {
+            if self.schemas.contains_key(logical) {
+                return Ok(logical);
+            }
+        } else if !self.native.contains(name) || !self.modes.values().any(|logical| logical == name)
+        {
+            return Ok(name);
+        }
+        Err(Refusal::other(
+            "the mode was not advertised under that name",
+        ))
     }
 
     /// A script uses logical names and its own stubs. Carry the same native
@@ -342,7 +381,9 @@ impl AgentLoop {
                     .get("name")
                     .and_then(Value::as_str)
                     .is_some_and(|target| {
-                        self.setup.preamble.deferred_tools().get(target).is_some()
+                        presented.resolve_mode(target).is_ok_and(|logical| {
+                            self.setup.preamble.deferred_tools().get(logical).is_some()
+                        })
                     })
                 && presented.get(name).is_some_and(|schema| {
                     self.argument_schemas

@@ -346,6 +346,8 @@ async fn retiring_dispatch_cannot_route_a_stale_native_envelope_to_hooks() {
         &request,
         &agent.setup.preamble,
         agent.session.epoch().unwrap().preamble_ref,
+        &verona_provider::adapter::SourceMap::new(),
+        &[],
     );
     // A script must not gain access to an unexposed deferred contract.
     let script = presented.for_script();
@@ -392,7 +394,13 @@ async fn a_late_reply_cannot_select_a_new_revision_even_if_the_projection_is_ide
         }
     }
     let preamble = agent.session.epoch().unwrap().preamble_ref;
-    let presented = Presented::of(&request, &agent.setup.preamble, preamble);
+    let presented = Presented::of(
+        &request,
+        &agent.setup.preamble,
+        preamble,
+        &verona_provider::adapter::SourceMap::new(),
+        &[],
+    );
     let mut saved = serde_json::to_value(&agent.setup.preamble).unwrap();
     saved["native_inputs"]["configure"]["revision"] = json!(Blake3Digest::of(b"second"));
     agent.setup.preamble = serde_json::from_value(saved).unwrap();
