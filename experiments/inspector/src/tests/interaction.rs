@@ -748,3 +748,47 @@ fn split_width_after_single_pane_transition() {
         "20/24",
     ]);
 }
+
+#[test]
+fn clear_search_falls_back_in_the_unfiltered_order() {
+    let mut ui = Ui::new(GATE);
+    ui.type_text("2");
+    ui.jump(11);
+    ui.key(KeyCode::End);
+    assert_eq!(ui.selected().as_deref(), Some("card/read"));
+    ui.filter("North gate");
+    ui.type_text("[");
+    ui.see(&["10/24", "No matches"]);
+    ui.esc();
+    ui.see(&["Reading note", "Check both entrances"]);
+    assert_eq!(ui.selected().as_deref(), Some("card/plan"));
+    ui.enter();
+    ui.type_text("o");
+    assert_eq!(ui.selected().as_deref(), Some("event/7"));
+}
+
+#[test]
+fn selecting_a_visible_row_keeps_the_resized_window() {
+    let mut ui = Ui::mount(inspector(GATE), 140, 42);
+    ui.type_text("3");
+    ui.key(KeyCode::Home);
+    ui.key(KeyCode::End);
+    ui.resize(60, 18);
+    let first = ui
+        .text()
+        .lines()
+        .position(|s| s.contains("Updated the note"))
+        .unwrap();
+    for (line, event) in [(first, 19), (first + 5, 21), (first + 10, 24)] {
+        ui.click(12, line as u16);
+        ui.at(24);
+        assert_eq!(ui.selected(), Some(format!("event/{event}")));
+        assert!(
+            ui.text()
+                .lines()
+                .nth(first)
+                .unwrap()
+                .contains("Updated the note")
+        );
+    }
+}

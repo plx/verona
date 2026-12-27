@@ -135,7 +135,8 @@ pub struct Page {
     pub detail: bool,
     pub anchor: Anchor,
     pub query: String,
-    pub restore: Option<Place>,
+    // The first search saves the unfiltered order (shared rows) as well as the cursor.
+    restore: Option<Box<Page>>,
     pub reference: usize,
 }
 
@@ -180,7 +181,18 @@ impl Page {
     }
     pub fn filter(&mut self, data: &Bundle, view: View, state: Option<&Snapshot>, query: String) {
         if self.query.is_empty() && !query.is_empty() {
-            self.restore = Some(self.place());
+            self.restore = Some(Box::new(std::mem::take(self)));
+        } else if query.is_empty()
+            && let Some(original) = self.restore.take()
+        {
+            *self = *original;
+            self.detail = false;
+            if view == View::Resolved
+                && let Some(state) = state
+            {
+                self.reconstruct(data, state);
+            }
+            return;
         }
         self.rows = rows(data, view, state, &query).into();
         self.query = query;
@@ -188,16 +200,6 @@ impl Page {
         self.cursor = 0;
         self.detail = false;
         self.reset_detail();
-        if self.query.is_empty()
-            && let Some(place) = self.restore.take()
-        {
-            self.cursor = place.item.and_then(|row| self.position(row)).unwrap_or(0);
-            self.top = place.top.and_then(|row| self.position(row)).unwrap_or(0);
-            if self.selected() == place.item {
-                self.anchor = place.anchor;
-                self.reference = place.reference;
-            }
-        }
     }
     pub fn links(&self, data: &Bundle, state: Option<&Snapshot>) -> Vec<Row> {
         let Some(session) = data.session.as_ref() else {
@@ -253,7 +255,6 @@ impl Page {
     }
 }
 
-#[derive(Clone)]
 pub struct Browser {
     pub view: View,
     pub pages: [Page; 3],

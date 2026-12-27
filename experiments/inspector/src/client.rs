@@ -77,9 +77,20 @@ pub struct Edit {
 }
 
 struct Return {
-    browser: Browser,
+    from: View,
+    destination: Page,
     dialog: Option<Dialog>,
     entered_detail: bool,
+}
+
+impl Return {
+    fn restore(self, browser: &mut Browser) -> Option<Dialog> {
+        // Only undo the page changed by this link. A history reply may have
+        // populated another page while the user was inspecting the target.
+        *browser.page_mut() = self.destination;
+        browser.view = self.from;
+        self.dialog
+    }
 }
 
 pub struct State {
@@ -218,7 +229,8 @@ impl Inspector {
         let dialog = s.dialog.take().filter(|d| d.kind == Kind::Recorded);
         if !matches!(row, Row::Section(_)) {
             s.links.push(Return {
-                browser: s.browser.clone(),
+                from: s.view(),
+                destination: s.browser.pages[view as usize].clone(),
                 dialog,
                 entered_detail: detail,
             });
@@ -236,8 +248,7 @@ impl Inspector {
         if s.page().detail && !s.links.last().is_some_and(|link| link.entered_detail) {
             s.browser.page_mut().detail = false;
         } else if let Some(link) = s.links.pop() {
-            s.browser = link.browser;
-            s.dialog = link.dialog;
+            s.dialog = link.restore(&mut s.browser);
             self.boundary.effect(Effect::Navigate(s.view()));
         } else if !s.page().query.is_empty() {
             self.filter(s, String::new());
@@ -246,7 +257,7 @@ impl Inspector {
     fn visit(&self, s: &mut State, view: View) {
         if view != s.view() {
             while let Some(link) = s.links.pop() {
-                s.browser = link.browser;
+                link.restore(&mut s.browser);
             }
             self.navigate(s, view);
         }
@@ -515,8 +526,11 @@ impl Component for Inspector {
             Msg::Select(row) | Msg::Activate(row) => {
                 if let Some(index) = s.page().position(row) {
                     let n = Geometry::new(rect, s.view()).capacity();
-                    s.browser.page_mut().select(index, n);
-                    s.browser.page_mut().detail = false;
+                    let page = s.browser.page_mut();
+                    // Start from the window painted for the old cursor at this size.
+                    page.top = page.start(n);
+                    page.select(index, n);
+                    page.detail = false;
                     if matches!(msg, Msg::Activate(_)) {
                         self.activate(ctx)
                     }

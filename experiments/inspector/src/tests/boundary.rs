@@ -152,3 +152,25 @@ fn returning_to_same_position_still_requires_latest_generation() {
     ui.see(&["11/24", "North gate", "default"]);
     ui.absent(&["plan"]);
 }
+
+#[test]
+fn diagnostic_back_keeps_the_newly_delivered_history() {
+    let (mut ui, reader) = Reader::setup();
+    ui.type_text("2");
+    ui.jump(15);
+    ui.type_text("1");
+    ui.filter("audit.east");
+    let checkout = ui.0.state().page().place();
+    ui.type_text("d");
+    ui.enter();
+    assert_eq!(ui.selected().as_deref(), Some("key/typo"));
+    reader.deliver(&mut ui, 0);
+    ui.esc();
+    ui.focus("list");
+    assert_eq!(ui.0.state().page().place(), checkout);
+    assert_eq!(ui.0.state().page().query, "audit.east");
+    ui.type_text("2");
+    ui.at(15);
+    ui.see(&["R3", "Entrance B2", "3 active", "North gate"]);
+    assert_eq!(ui.0.state().page().rows.len(), 3);
+}
