@@ -29,6 +29,7 @@ pub(super) enum Kind {
     ToolResult,
     Preamble,
     SkillCatalog,
+    PackageIndex,
 }
 
 #[derive(Default)]
@@ -267,13 +268,41 @@ impl Edges {
         }
     }
 
+    // Only the index selected by an epoch can name package inputs (#1580).
+    // Neither revision digests nor object-shaped strings inside files are edges.
+    fn package_inputs(&mut self, value: Value) -> Result<(), BundleError> {
+        use verona_config::packages::{PackageFile, PackageInventory};
+        #[derive(serde::Deserialize)]
+        struct Inputs {
+            files: std::collections::BTreeMap<PackageFile, ObjectRef>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Index {
+            version: u8,
+            packages: Vec<Inputs>,
+        }
+        let index: Index = serde_json::from_value(value)?;
+        if index.version != PackageInventory::SNAPSHOT_VERSION {
+            return Err(BundleError::Invalid(
+                "unsupported package index version".into(),
+            ));
+        }
+        for package in index.packages {
+            self.plain(package.files.into_values());
+        }
+        Ok(())
+    }
+
     pub(super) fn nested(&mut self, kind: Kind, object: &Object) -> Result<(), BundleError> {
         if kind == Kind::Plain {
             return Ok(());
         }
         // The store also permits non-JSON message and configuration objects.
-        let Ok(value) = serde_json::from_slice::<Value>(&object.bytes) else {
-            return Ok(());
+        let value = match serde_json::from_slice::<Value>(&object.bytes) {
+            Ok(value) => value,
+            Err(error) if kind == Kind::PackageIndex => return Err(error.into()),
+            // absent-ok: non-JSON messages and settings have no nested references.
+            Err(_) => return Ok(()),
         };
         let (child, child_kind) = match kind {
             Kind::Preamble => {
@@ -283,8 +312,12 @@ impl Edges {
                     >(index.clone())?;
                     self.plain(entries.values().map(|entry| entry.reference));
                 }
+                if let Some(index) = value.get("package_index_ref").filter(|v| !v.is_null()) {
+                    self.add(serde_json::from_value(index.clone())?, Kind::PackageIndex);
+                }
                 (value.get("skill_catalog_ref"), Kind::SkillCatalog)
             }
+            Kind::PackageIndex => return self.package_inputs(value),
             Kind::SkillCatalog => {
                 // The catalog records shadowed and over-budget sources alongside listed ones.
                 #[derive(serde::Deserialize)]

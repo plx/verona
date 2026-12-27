@@ -1565,6 +1565,27 @@ name a file inside another package. Native capture currently requires Unix
 and regular files with a single hard link. A failed scan or invalid alias
 leaves the previous registration intact.
 
+### Pin packages for an epoch
+
+Registration resolves dependencies before publishing a change. The graph
+accepts up to 4096 declarations and references combined, with at most 32
+levels. A missing target, a wrong kind, a private target outside its package
+or a cycle leaves the previous registration available.
+
+An embedding host calls `PreparedPackages::freeze` with the selected
+implementations, then `RequestPreamble::pin_packages` before opening the
+epoch. A tool with no implementation can be inspected. An executable must
+be a declared private asset. Its fixed arguments are public package data,
+limited to 64 arguments of at most 4096 bytes each. Keep credentials out
+of the package.
+
+The object store keeps each input and the host's decisions. The package
+revision covers its files, selected implementation, platform, runtime and
+dependency revisions. Moving the installation preserves that revision.
+Use `FrozenPackages::for_invocation` for a response to an earlier request.
+A missing object causes an error even if a newer package is available.
+The stored registration grants no authority to run it.
+
 ## Other harness layouts
 
 New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.

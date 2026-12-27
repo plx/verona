@@ -45,6 +45,11 @@ Shared terms and the Types table are in the
   `ObjectRef` before using it, so replay reads it and never recomputes it:
   a prepared request (`PreparedInvocation`), its `FrozenModelConfig`
   (`crates/verona-core/src/prepare.rs`), a check's command.
+- **Frozen packages**. `FrozenPackages`
+  (`crates/verona-core/src/prepare/packages/snapshot.rs`) binds an epoch
+  to package bytes, resolved dependencies, implementations and host aliases.
+  Each package revision covers its inputs and external dependency revisions.
+  The generating invocation identifies the preamble that holds the index.
 - **Request kind**: `RequestKind` (`crates/verona-core/src/prepare.rs`), what
   a recorded request was made for: the conversation, the summary of a fetched
   page or the handoff of a compaction. Its first source tells, not its role.

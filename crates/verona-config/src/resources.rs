@@ -188,6 +188,12 @@ impl ResourceBindings {
         self.aliases.get(alias).ok_or(BindingError::UnknownAlias)
     }
 
+    /// Names the host reserves even if the corresponding tool is unavailable.
+    #[must_use]
+    pub fn protected(&self) -> &BTreeSet<ResourceAlias> {
+        &self.registry.protected
+    }
+
     /// The selected bindings in deterministic order for capture.
     pub fn aliases(&self) -> impl Iterator<Item = (&ResourceAlias, &ResourceLabel)> {
         self.aliases.iter()

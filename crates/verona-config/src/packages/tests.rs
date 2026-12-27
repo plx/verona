@@ -2,6 +2,7 @@
 
 #![cfg(unix)]
 use super::*;
+use crate::canonical::CanonicalPath;
 use std::path::{Path, PathBuf};
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
@@ -355,4 +356,64 @@ fn native_declaration_decoding_is_bounded_and_never_expands_yaml() {
         decode_manifest::<Fields>(b"name: reader").unwrap()["name"],
         "reader"
     );
+}
+
+#[test]
+fn restoration_requires_the_exact_source_and_candidate_selection() {
+    let (root, dir) = fixture();
+    fs::write(dir.join("MANUAL.md"), "literal").unwrap();
+    let inventory = immediate(root.path()).unwrap();
+    let id = label("manual").package;
+    let package = &inventory.packages[&id];
+    let capture = || CapturedPackage {
+        id: id.clone(),
+        directory: package.directory.clone(),
+        files: package.files.clone(),
+    };
+    let roots = |selection| {
+        let mut roots = inventory.roots.clone();
+        roots.get_mut(&id.root).unwrap().candidates = selection;
+        roots
+    };
+    let named = |paths| roots(Candidates::Named(paths));
+    drop(root); // Restoration cannot rely on checking a live directory.
+    PackageInventory::restore(inventory.roots.clone(), [capture()]).unwrap();
+    PackageInventory::restore(named(vec![id.path.clone()]), [capture()]).unwrap();
+
+    let mut wrong = capture();
+    wrong.directory = AbsolutePath::try_from(dir.with_file_name("other")).unwrap();
+    assert!(matches!(
+        PackageInventory::restore(inventory.roots.clone(), [wrong]),
+        Err(PackageError::Provenance)
+    ));
+
+    let mut nested = capture();
+    nested.id.path = "other/reader".parse().unwrap();
+    nested.directory = AbsolutePath::try_from(dir.with_file_name("other").join("reader")).unwrap();
+    assert!(matches!(
+        PackageInventory::restore(inventory.roots.clone(), [nested]),
+        Err(PackageError::Provenance)
+    ));
+
+    for paths in [
+        Vec::new(),
+        vec!["other".parse().unwrap()],
+        vec![id.path.clone(), id.path.clone()],
+        vec!["other".parse().unwrap(), id.path.clone()],
+    ] {
+        assert!(matches!(
+            PackageInventory::restore(named(paths), [capture()]),
+            Err(PackageError::Provenance)
+        ));
+    }
+    assert!(matches!(
+        PackageInventory::restore(named(vec![id.path.clone()]), []),
+        Err(PackageError::Provenance)
+    ));
+    let mut empty = roots(Candidates::Immediate);
+    empty.get_mut(&id.root).unwrap().origin = PackageOrigin::Project;
+    assert!(matches!(
+        PackageInventory::restore(empty, []),
+        Err(PackageError::Workspace)
+    ));
 }

@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use verona_types::{
     AbsolutePath, ByteSize, ConfigRoot,
     resource::{
@@ -22,7 +22,6 @@ use verona_types::{
 
 use crate::{
     boundary::{DiscoveryGate, PathBoundary},
-    canonical::CanonicalPath,
     resources::{BindingError, Export, ResourceAlias, ResourceBindings},
 };
 
@@ -51,6 +50,9 @@ pub enum PackageError {
     /// An operating system error, including a refused discovery check.
     #[error("cannot access native package")]
     Io(#[from] io::Error),
+    /// A source failed to supply an absolute provenance path.
+    #[error(transparent)]
+    Directory(#[from] verona_types::NotAbsolute),
     /// A logical package or resource name is malformed.
     #[error(transparent)]
     Label(#[from] LabelError),
@@ -69,6 +71,9 @@ pub enum PackageError {
     /// A file or link leaves the chosen directory.
     #[error("a native resource leaves its package or source root")]
     Outside,
+    /// A stored package does not match the recorded source decision.
+    #[error("inconsistent native package provenance")]
+    Provenance,
     /// The path passed through too many symlinks.
     #[error(transparent)]
     Links(#[from] verona_types::links::TooManyLinks),
@@ -119,7 +124,8 @@ fn check_file(value: &str) -> Result<(), PackageError> {
 }
 
 /// Which directories a host makes eligible. Never search recursively.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Candidates {
     /// Inspect immediate, non-hidden subdirectories only.
     Immediate,
@@ -128,12 +134,44 @@ pub enum Candidates {
 }
 
 /// Source provenance decided by the host before any manifest is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PackageOrigin {
     /// Installation or other host-approved root.
     Host,
     /// Enabled checkout content subject to project discovery policy.
     Project,
+}
+
+/// The source decision at discovery time (#1580). A saved decision is
+/// evidence, never permission to reopen a directory or launch a program.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageProvenance {
+    /// Absolute host boundary when discovery ran.
+    pub boundary: AbsolutePath,
+    /// Policy used to admit files under this boundary.
+    pub origin: PackageOrigin,
+    /// The candidate selection, with explicit paths in logical order.
+    pub candidates: Candidates,
+}
+
+/// A package retrieved from immutable objects for reconstruction.
+pub struct CapturedPackage {
+    /// The previously selected label prefix.
+    pub id: ResourcePackage,
+    /// Where the host found the package, for provenance only.
+    pub directory: AbsolutePath,
+    /// Inputs, including the manifest if there was one.
+    pub files: BTreeMap<PackageFile, Arc<[u8]>>,
+}
+
+impl fmt::Debug for CapturedPackage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CapturedPackage")
+            .field("files", &self.files.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A source under a host-chosen boundary. A checkout never names its root
@@ -251,7 +289,7 @@ struct Manifest {
 /// identity. Access to an export does not expose the other files to a model.
 #[derive(Clone)]
 pub struct Package {
-    directory: CanonicalPath,
+    directory: AbsolutePath,
     origin: PackageOrigin,
     resources: BTreeMap<ResourceName, Declaration>,
     assets: BTreeSet<PackageFile>,
@@ -271,7 +309,7 @@ impl fmt::Debug for Package {
 impl Package {
     /// Original location, for provenance only. Never reopen it for a call.
     #[must_use]
-    pub const fn directory(&self) -> &CanonicalPath {
+    pub const fn directory(&self) -> &AbsolutePath {
         &self.directory
     }
 
@@ -313,22 +351,37 @@ impl Package {
 /// A complete, validated selection of packages under registered roots.
 #[derive(Clone, Debug)]
 pub struct PackageInventory {
-    roots: BTreeSet<ResourceRoot>,
+    roots: BTreeMap<ResourceRoot, PackageProvenance>,
     packages: BTreeMap<ResourcePackage, Package>,
 }
 
 impl PackageInventory {
+    /// Inventory layout used by the core writer and bundle traversal.
+    pub const SNAPSHOT_VERSION: u8 = 1;
+
+    /// Maximum total size of file captures in one inventory.
+    pub const MAX_CAPTURE_BYTES: ByteSize = MAX_BYTES;
+
     /// Scan each named root once. All limits apply across the entire scan.
     ///
     /// # Errors
     ///
     /// A failed directory, manifest, source or budget check aborts the scan.
     pub fn discover(sources: &[PackageSource<'_>]) -> Result<Self, PackageError> {
-        let mut roots = BTreeSet::new();
+        let mut roots = BTreeMap::new();
         let mut packages = BTreeMap::new();
         let mut budget = Budget::default();
         for source in sources {
-            if !roots.insert(source.name.clone()) {
+            let mut selection = source.candidates.clone();
+            if let Candidates::Named(paths) = &mut selection {
+                paths.sort_unstable();
+            }
+            let decision = PackageProvenance {
+                boundary: AbsolutePath::try_from(source.boundary.path().as_path().to_owned())?,
+                origin: source.origin(),
+                candidates: selection,
+            };
+            if roots.insert(source.name.clone(), decision).is_some() {
                 return Err(BindingError::DuplicateRoot.into());
             }
             for path in candidates(source, &mut budget)? {
@@ -345,6 +398,81 @@ impl PackageInventory {
             }
         }
         Ok(Self { roots, packages })
+    }
+
+    /// Rebuild from immutable bytes. Use the same manifest and convention
+    /// rules as discovery, without consulting the recorded source paths.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent provenance, missing or extra files, duplicate
+    /// packages, malformed declarations or a snapshot over the discovery limits.
+    pub fn restore(
+        roots: BTreeMap<ResourceRoot, PackageProvenance>,
+        captured: impl IntoIterator<Item = CapturedPackage>,
+    ) -> Result<Self, PackageError> {
+        let mut packages = BTreeMap::new();
+        let mut budget = Budget::default();
+        for (name, source) in &roots {
+            if (name.as_str() == WORKSPACE) != (source.origin == PackageOrigin::Project) {
+                return Err(PackageError::Workspace);
+            }
+        }
+        for CapturedPackage {
+            id,
+            directory,
+            mut files,
+        } in captured
+        {
+            let source = roots.get(&id.root).ok_or(BindingError::UnknownRoot)?;
+            // Discovery admits real directories only. Check that exact
+            // spelling offline, without opening a path from the snapshot.
+            if directory.as_path().as_os_str()
+                != source.boundary.as_path().join(id.path.as_str()).as_os_str()
+                || matches!(source.candidates, Candidates::Immediate)
+                    && id.path.as_str().contains('/')
+            {
+                return Err(PackageError::Provenance);
+            }
+            if packages.len() >= MAX_ENTRIES || id.path.as_str().split('/').count() > MAX_DEPTH {
+                return Err(PackageError::Limit);
+            }
+            let package = collect(&id.path, directory, source.origin, |name, limit| {
+                let Some(bytes) = files.remove(name) else {
+                    return Ok(None);
+                };
+                let size = ByteSize::from_len(bytes.len()).get();
+                if size > budget.remaining(limit)? {
+                    return Err(PackageError::Limit);
+                }
+                budget.charge(size);
+                Ok(Some(bytes))
+            })?
+            .ok_or(PackageError::Missing)?;
+            if !files.is_empty() || packages.insert(id, package).is_some() {
+                return Err(PackageError::Duplicate);
+            }
+        }
+        // Every named candidate is required at discovery. Comparing in
+        // canonical order also rejects duplicates and unsorted selections.
+        for (name, source) in &roots {
+            if let Candidates::Named(expected) = &source.candidates
+                && packages
+                    .keys()
+                    .filter(|id| &id.root == name)
+                    .map(|id| &id.path)
+                    .ne(expected)
+            {
+                return Err(PackageError::Provenance);
+            }
+        }
+        Ok(Self { roots, packages })
+    }
+
+    /// Original source decisions, including roots that had no packages.
+    #[must_use]
+    pub const fn roots(&self) -> &BTreeMap<ResourceRoot, PackageProvenance> {
+        &self.roots
     }
 
     /// Register this inventory's exports and reserve built-in aliases.
@@ -367,7 +495,7 @@ impl PackageInventory {
                 )
             })
         });
-        ResourceBindings::new(self.roots.iter().cloned(), exports, protected)
+        ResourceBindings::new(self.roots.keys().cloned(), exports, protected)
     }
 
     /// The selected packages in deterministic order.
@@ -388,6 +516,20 @@ struct Budget {
     entries: usize,
     files: usize,
     bytes: u64,
+}
+
+impl Budget {
+    fn remaining(&self, limit: ByteSize) -> Result<u64, PackageError> {
+        if self.files >= MAX_FILES {
+            return Err(PackageError::Limit);
+        }
+        Ok(limit.get().min(MAX_BYTES.get() - self.bytes))
+    }
+
+    fn charge(&mut self, size: u64) {
+        self.files += 1;
+        self.bytes += size;
+    }
 }
 
 fn candidates(
@@ -436,15 +578,29 @@ fn scan(
     }
     let candidate = source.boundary.path().as_path().join(path.as_str());
     let boundary = capture::directory(&source.boundary, &candidate, source.gate)?;
+    let directory = AbsolutePath::try_from(boundary.path().as_path().to_owned())?;
+    let package = collect(path, directory, source.origin(), |name, limit| {
+        capture::read(&boundary, name, source.gate, budget, limit)
+    })?;
+    if package.is_none() && matches!(source.candidates, Candidates::Named(_)) {
+        return Err(PackageError::Missing);
+    }
+    Ok(package)
+}
+
+fn collect(
+    path: &PackagePath,
+    directory: AbsolutePath,
+    origin: PackageOrigin,
+    mut read: impl FnMut(&PackageFile, ByteSize) -> Result<Option<Arc<[u8]>>, PackageError>,
+) -> Result<Option<Package>, PackageError> {
     let mut package = Package {
-        directory: boundary.path().clone(),
-        origin: source.origin(),
+        directory,
+        origin,
         resources: BTreeMap::new(),
         assets: BTreeSet::new(),
         files: BTreeMap::new(),
     };
-    let mut read =
-        |name: &PackageFile, limit| capture::read(&boundary, name, source.gate, budget, limit);
     let manifest = PackageFile::new(MANIFEST)?;
     if let Some(bytes) = read(&manifest, MANIFEST_LIMIT)? {
         let declaration = parse_manifest(&bytes)?;
@@ -485,7 +641,7 @@ fn scan(
                 );
             }
         }
-        if package.resources.is_empty() && matches!(source.candidates, Candidates::Immediate) {
+        if package.resources.is_empty() {
             return Ok(None);
         }
     }

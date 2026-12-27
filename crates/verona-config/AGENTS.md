@@ -1,6 +1,6 @@
 # Agent notes: verona-config
 
-The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
@@ -12,7 +12,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   once.
 - Check definitions with `PathBoundary` and `DiscoveryGate`
   (`crates/verona-config/src/boundary.rs`).
-- Capture native inputs in `PackageInventory` (`crates/verona-config/src/packages.rs`).
+- Use `PackageInventory` for capture and offline restoration
+  (`crates/verona-config/src/packages.rs`).
   Bind exports with `ResourceBindings` (`crates/verona-config/src/resources.rs`).
 - `verona-store` owns the names inside a project directory
   (`crates/verona-store/src/layout.rs`); name none of them here.

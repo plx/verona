@@ -9,9 +9,7 @@ use std::{
 
 use verona_types::{ByteSize, links::LinkWalk};
 
-use super::{
-    Budget, DiscoveryGate, MANIFEST, MAX_BYTES, MAX_DEPTH, MAX_FILES, PackageError, PackageFile,
-};
+use super::{Budget, DiscoveryGate, MANIFEST, MAX_DEPTH, PackageError, PackageFile};
 use crate::{
     boundary::{Located, PathBoundary},
     canonical::CanonicalPath,
@@ -104,8 +102,8 @@ pub(super) fn read(
     if !before.is_file() {
         return Err(PackageError::FileType);
     }
-    let cap = limit.get().min(MAX_BYTES.get() - budget.bytes);
-    if budget.files >= MAX_FILES || before.len() > cap {
+    let cap = budget.remaining(limit)?;
+    if before.len() > cap {
         return Err(PackageError::Limit);
     }
     if let Some(check) = gate {
@@ -123,8 +121,7 @@ pub(super) fn read(
     }
     unchanged(&before, &file.metadata()?)?;
     unchanged(&before, &fs::symlink_metadata(target)?)?;
-    budget.files += 1;
-    budget.bytes += size;
+    budget.charge(size);
     Ok(Some(contents.into()))
 }
 
