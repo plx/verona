@@ -15,7 +15,7 @@ use verona_catalog::family::ModelFamily;
 use crate::{
     context::ToolContext,
     meta::ToolMeta,
-    registry::{RegistryError, ToolOrigin, ToolRegistry, validate_namespace},
+    registry::{RegistryError, ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
     tool::{Tool, ToolDefinition, ToolVariant},
 };
@@ -184,9 +184,7 @@ impl ToolRegistry {
         if self.sources.contains_key(&origin) {
             return Err(SourceError::Attached(origin));
         }
-        if let Some(namespace) = origin.namespace() {
-            validate_namespace(namespace)?;
-        } else if trust == SourceTrust::Untrusted {
+        if origin == ToolOrigin::Builtin && trust == SourceTrust::Untrusted {
             return Err(SourceError::NamespaceRequired);
         }
         let mut mounted = Mounted {
@@ -295,7 +293,7 @@ impl Tool for SourceTool {
         self.definition.clone()
     }
     fn name(&self) -> &str {
-        &self.definition.name
+        self.definition.name.as_str()
     }
     fn description(&self) -> &str {
         &self.definition.description

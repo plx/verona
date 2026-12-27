@@ -120,7 +120,7 @@ impl AgentLoop {
     // Dispatch stays bound to the epoch. A refreshed observation can revoke
     // use of an old load, but can never grant a newly discovered name.
     pub(crate) fn still_offered(&self, tool: &ToolDefinition) -> bool {
-        self.catalogs.get(&tool.name).is_some_and(|entry| {
+        self.catalogs.get(tool.name.as_str()).is_some_and(|entry| {
             let current = entry.definition();
             if matches!(entry.origin(), ToolOrigin::Mcp { .. })
                 && current.mcp_description_id.is_some()

@@ -168,7 +168,7 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
     let stored = serde_json::to_vec(&Item::assistant(response.blocks)).unwrap();
     let reply: Item = serde_json::from_slice(&stored).unwrap();
     let call = reply.tool_calls().next().unwrap();
-    assert_eq!(call.name, "read");
+    assert_eq!(call.name.as_str(), "read");
     assert_eq!(call.arguments, json!({"path":"README.md"}));
     let result = ToolResultBlock::new(
         call.id.clone(),

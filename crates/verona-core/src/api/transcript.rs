@@ -231,7 +231,7 @@ pub(super) fn project(
                 operation: op.id,
                 invocation,
                 call: call.id,
-                tool: call.name,
+                tool: call.name.into(),
                 arguments: call.arguments,
             }
         }

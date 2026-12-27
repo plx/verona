@@ -257,7 +257,12 @@ fn verify(store: &ProjectStore, id: SessionId, records: &[SnapshotRecorded]) {
     let previous: Snapshot = object(store, records[0].snapshot_ref);
     let latest: Snapshot = object(store, records[1].snapshot_ref);
     assert_eq!(previous.offered.len(), 73);
-    assert!(previous.offered.iter().any(|tool| tool.name == "filtered"));
+    assert!(
+        previous
+            .offered
+            .iter()
+            .any(|tool| tool.name.as_str() == "filtered")
+    );
     assert_eq!(previous.enabled.len(), 72);
     assert!(!previous.enabled.contains("filtered"));
     assert!(!previous.enabled.contains("added"));

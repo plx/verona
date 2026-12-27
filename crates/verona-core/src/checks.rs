@@ -49,7 +49,7 @@ pub(crate) fn changed_file(
     result: &ToolResult,
 ) -> bool {
     let Some(files) = tools
-        .get(&call.name)
+        .get(call.name.as_str())
         .and_then(RegisteredTool::builtin_files)
     else {
         return false;

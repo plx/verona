@@ -2023,7 +2023,8 @@ mod tests {
                     .definitions()
                     .into_iter()
                     .map(|tool| {
-                        let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
+                        let source =
+                            RequestSourceRef::preamble(PreambleSource::Tool(tool.name.as_str()));
                         ToolDefinition::function(
                             source,
                             tool.name,

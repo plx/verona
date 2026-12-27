@@ -120,7 +120,7 @@ fn only_client_tool_search_yields_an_executable_call() {
                 panic!("missing search")
             };
             assert_eq!(search.id.as_str(), "lookup");
-            assert_eq!(search.name, "tool_search");
+            assert_eq!(search.name.as_str(), "tool_search");
             assert_eq!(search.arguments, json!({"query":"calendar"}));
         } else {
             assert!(matches!(response.blocks[0], ContentBlock::Opaque(_)));

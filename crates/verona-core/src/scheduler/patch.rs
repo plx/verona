@@ -380,11 +380,11 @@ impl AgentLoop {
         env: Option<&SharedEnvironment>,
         mode: PermissionMode,
     ) -> (Arguments, Vec<NamedPath>) {
-        if call.name == BuiltinTool::ApplyPatch.name()
+        if call.name.as_str() == BuiltinTool::ApplyPatch.name()
             && self
                 .setup
                 .tools
-                .get(&call.name)
+                .get(call.name.as_str())
                 .is_some_and(|tool| tool.origin() == &verona_tools::registry::ToolOrigin::Builtin)
         {
             return evaluate(info, call, matcher, paths, env, mode);
@@ -396,7 +396,7 @@ impl AgentLoop {
             None => (None, None),
             Some(Ok(path)) => (path, None),
             Some(Err(denied)) => {
-                let tool = self.setup.tools.get(&call.name);
+                let tool = self.setup.tools.get(call.name.as_str());
                 let model = tool
                     .and_then(|tool| nothing_there(tool, info, call, matcher, paths, env, mode));
                 let denied = match model {
@@ -408,7 +408,7 @@ impl AgentLoop {
         };
         let route = path.as_ref().map_or(&[][..], CheckedPath::route);
         let decision = super::call_decision(
-            self.setup.tools.get(&call.name),
+            self.setup.tools.get(call.name.as_str()),
             matcher,
             info,
             call,

@@ -20,7 +20,7 @@
 //! let endpoint = Endpoint::Http("http://127.0.0.1:8080/mcp".parse()?);
 //! let source = Arc::new(McpSource::connect(endpoint, Lifecycle::Auto, Duration::from_secs(30)).await?);
 //! let mut registry = ToolRegistry::new();
-//! registry.attach_source(ToolOrigin::mcp("local"), SourceTrust::Untrusted, source.clone()).await?;
+//! registry.attach_source(ToolOrigin::mcp("local".parse()?), SourceTrust::Untrusted, source.clone()).await?;
 //! // The host can now dispatch the registry's qualified names.
 //! source.shutdown().await;
 //! # Ok(())

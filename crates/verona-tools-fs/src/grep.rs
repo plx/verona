@@ -2029,7 +2029,7 @@ mod tests {
     fn definition_describes_a_read_only_tool() {
         let tool = GrepTool::new();
         let definition = tool.definition();
-        assert_eq!(definition.name, "grep");
+        assert_eq!(definition.name.as_str(), "grep");
         assert_eq!(
             definition.meta,
             ToolMeta::read_only().with_files(FileAccess::Walk)

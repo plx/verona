@@ -197,12 +197,12 @@ fn an_extension_cannot_claim_the_hosts_edit_policy() {
     let edit = Arc::new(verona_tools_fs::edit::EditTool::new(tracker));
     let mut tools = ToolRegistry::new();
     let name = tools
-        .register(ToolOrigin::extension("external"), edit)
+        .register(ToolOrigin::extension("external".parse().unwrap()), edit)
         .unwrap();
-    let info = tool_info(&tools, &name, None);
+    let info = tool_info(&tools, name.as_str(), None);
     assert!(!info.edits_files && info.path_args.is_empty());
-    assert!(file_changes::watch(tools.get(&name)).is_none());
-    assert!(!single_file_diagnostics(tools.get(&name)));
+    assert!(file_changes::watch(tools.get(name.as_str())).is_none());
+    assert!(!single_file_diagnostics(tools.get(name.as_str())));
     let call = ToolCallBlock::new("test", name, json!({}));
     assert!(!crate::checks::changed_file(
         &tools,
