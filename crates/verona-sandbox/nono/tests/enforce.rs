@@ -128,7 +128,7 @@ fn a_staged_helper_has_an_empty_directory_and_no_workspace_or_shell_grant() {
     )
     .unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o500)).unwrap();
-    fs::write(&secret, "private").unwrap();
+    fs::write(&secret, "private\n").unwrap();
     let directory = fs::metadata(&cwd).unwrap();
     let executable = fs::metadata(&program).unwrap();
     let literal = "$(printf wrong); \"quoted\"\nsecond line";
@@ -163,13 +163,27 @@ fn a_staged_helper_has_an_empty_directory_and_no_workspace_or_shell_grant() {
     assert!(fs::read_dir(&cwd).unwrap().next().is_none());
     // The launcher need not be a Rust process. A descriptor without
     // close-on-exec must not give the helper access to another file.
-    let inherited = Command::new("/bin/sh")
-        .current_dir(&cwd)
-        .env_clear()
-        .arg("-c")
-        .arg(r#"exec 9<"$1"; shift; exec "$@""#)
-        .arg("launcher")
+    // The fixture fails if it can read the line through descriptor 9.
+    let launcher = || {
+        let mut command = Command::new("/bin/sh");
+        command
+            .current_dir(&cwd)
+            .env_clear()
+            .arg("-c")
+            .arg(r#"exec 9<"$1"; shift; exec "$@""#)
+            .arg("launcher")
+            .arg(&secret);
+        command
+    };
+    let control = launcher()
+        .arg(&program)
+        .arg("isolated")
         .arg(&secret)
+        .arg(literal)
+        .output()
+        .unwrap();
+    assert_eq!(control.status.code(), Some(19), "{control:?}");
+    let inherited = launcher()
         .arg(env!("CARGO_BIN_EXE_verona-nono"))
         .arg("--verona-nono-v3-package")
         .arg(&cwd)
@@ -183,5 +197,6 @@ fn a_staged_helper_has_an_empty_directory_and_no_workspace_or_shell_grant() {
         .arg(literal)
         .output()
         .unwrap();
-    assert_eq!(inherited.status.code(), Some(125), "{inherited:?}");
+    assert!(inherited.status.success(), "{inherited:?}");
+    assert_eq!(inherited.stdout, result.stdout);
 }

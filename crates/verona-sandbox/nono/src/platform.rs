@@ -58,6 +58,12 @@ fn apply(caps: &CapabilitySet) -> Result<()> {
 
 pub(super) fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [option, rest @ ..] = args.as_slice()
+        && option == "--verona-nono-v3-package"
+    {
+        isolate_stdio(&args)?;
+        return package(system()?, rest);
+    }
     let caps = system()?;
     if let [option] = args.as_slice()
         && option == "--verona-nono-v3-probe"
@@ -65,11 +71,6 @@ pub(super) fn run() -> Result<()> {
         apply(&caps)?;
         println!("verona-nono-v3");
         return Ok(());
-    }
-    if let [option, rest @ ..] = args.as_slice()
-        && option == "--verona-nono-v3-package"
-    {
-        return package(caps, rest);
     }
     let [option, root, device, inode, extra @ .., line] = args.as_slice() else {
         return Err("invalid shell invocation".into());
@@ -139,6 +140,42 @@ pub(super) fn run() -> Result<()> {
     Err(command.exec().into())
 }
 
+// An open descriptor can carry its earlier permission across the sandbox
+// boundary. Some launchers pass extra descriptors to every child. Set
+// close-on-exec and replace this worker once, before creating any grants.
+// Recheck the actual descriptor table because setting the flags is
+// best-effort. A caller forging argv[0] can only cause a refusal.
+fn isolate_stdio(args: &[std::ffi::OsString]) -> Result<()> {
+    const RECHECK: &str = "verona-nono-stdio";
+    let mut count = 0;
+    for entry in fs::read_dir("/dev/fd")? {
+        let name = entry?.file_name();
+        if !matches!(name.to_str(), Some("0" | "1" | "2")) {
+            count += 1;
+        }
+    }
+    // The directory iterator itself owns one descriptor.
+    if count == 1 {
+        return Ok(());
+    }
+    if env::args_os().next().as_deref() == Some(OsStr::new(RECHECK)) {
+        return Err("unexpected inherited descriptor".into());
+    }
+    close_fds::set_fds_cloexec(3, &[]);
+    // Use the running image directly on Linux. On macOS the worker is
+    // installed by the host in a trusted location outside the checkout.
+    #[cfg(target_os = "linux")]
+    let worker = Path::new("/proc/self/exe");
+    #[cfg(target_os = "macos")]
+    let worker = env::current_exe()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "replace this single-threaded worker in the same supervised process to verify descriptor cleanup before confinement"
+    )]
+    let mut command = Command::new(worker);
+    Err(command.arg0(RECHECK).args(args).env_clear().exec().into())
+}
+
 // A package takes no workspace grant, retry or proxy. Only the private
 // executable and an empty working directory supplement the system runtime.
 fn package(caps: CapabilitySet, args: &[std::ffi::OsString]) -> Result<()> {
@@ -156,16 +193,6 @@ fn package(caps: CapabilitySet, args: &[std::ffi::OsString]) -> Result<()> {
     };
     let cwd = Path::new(cwd);
     let program = Path::new(program);
-    // An open descriptor would carry its earlier permission across the
-    // sandbox boundary. This single-threaded worker has exactly three
-    // pipes plus the directory handle opened by read_dir itself.
-    let descriptors = fs::read_dir("/dev/fd")?;
-    for (index, descriptor) in descriptors.enumerate() {
-        descriptor?;
-        if index >= 4 {
-            return Err("unexpected inherited descriptor".into());
-        }
-    }
     let verify = || -> Result<()> {
         verify_directory(cwd, device, inode)?;
         let file = fs::symlink_metadata(program)?;

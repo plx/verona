@@ -23,7 +23,9 @@ to `verona-sandbox`.
   the probe. Exit code 125 means setup failed; `likely_denial` never reads it
   as a denial.
 - The separate `--verona-nono-v3-package` invocation checks the private
-  directory and staged executable before and after confinement. It
+  directory and staged executable before and after confinement. Verify
+  that `isolate_stdio` drops inherited descriptors before execution
+  with the open-file control in `nono/tests/enforce.rs`. The worker
   grants neither workspace access nor a proxy or write retry. Keep
   `src/package.rs` and `nono/src/platform.rs` in sync and exercise both
   profiles through `bash crates/verona-sandbox/tests/check.sh`.

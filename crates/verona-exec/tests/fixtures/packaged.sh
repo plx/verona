@@ -10,6 +10,7 @@ case "$1" in
         ;;
     isolated)
         test -z "${HOME+x}${USER+x}${VERONA_LOG_PRIVATE+x}${OPENAI_API_KEY+x}"
+        if (IFS= read -r inherited <&9); then exit 19; fi
         if /bin/cat "$2"; then exit 20; fi
         if (printf 'changed' > forbidden); then exit 21; fi
         printf '%s\n%s' "$PWD" "$3"

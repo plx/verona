@@ -27,6 +27,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Plan mode gets the read profile and no egress, bypass never widens the
   writable root, and a proxy and a retry grant never combine.
 - Give `Sandbox::run_packaged` no workspace, egress or retry grant.
+  Drop inherited descriptors other than the three streams.
   Check both the file and working directory before and after confinement.
 - Change the worker arguments (`--verona-nono-v3-*`) in `Sandbox::bind`,
   `approved_retry`, the proxy's `open` and

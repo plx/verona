@@ -1601,7 +1601,8 @@ the helper can run. Each call stages the captured bytes outside the workspace
 and starts a process with a fresh empty working directory. The worker
 grants read access to the executable, that directory and the system
 runtime. It grants no workspace, network, credential or write access.
-The worker executes the program directly with its fixed argument vector
+The worker discards inherited file descriptors beyond stdin, stdout and
+stderr. It executes the program directly with its fixed argument vector
 and clears the environment. Only stdin carries the model's arguments.
 
 Each process handles one [JSON exchange](../crates/verona-tools/README.md#one-call-to-a-packaged-helper).
