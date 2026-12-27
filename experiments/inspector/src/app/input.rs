@@ -258,8 +258,13 @@ impl App {
                 let Some(index) = self.page().rows.iter().position(|&v| v == item) else {
                     return false;
                 };
-                self.page_mut().select(index);
-                self.page_mut().focus = Focus::List;
+                // Drawing reveals a copy to preserve the anchor across resizes.
+                // Commit that window before changing the selection within it.
+                let capacity = self.geometry.capacity;
+                let page = self.page_mut();
+                page.cursor.reveal(capacity, page.rows.len());
+                page.select(index);
+                page.focus = Focus::List;
                 if action == Action::Activate {
                     self.activate(host);
                 }

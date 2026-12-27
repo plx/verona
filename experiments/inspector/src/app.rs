@@ -302,6 +302,11 @@ impl App {
         ));
         self.resolved = Some(reply.snapshot);
         self.request = None;
+        // Opening while loading had no layers to focus. Use the same default
+        // as opening after delivery, only if the dialog is still open.
+        if self.modal.as_ref().is_some_and(|m| m.kind == Dialog::Recorded) {
+            self.show(Dialog::Recorded);
+        }
     }
 
     fn filter(&mut self, query: String) {

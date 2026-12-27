@@ -474,6 +474,24 @@ fn h6_gap_unknown_schema_and_empty_checkout() {
 }
 
 #[test]
+fn pending_recorded_dialog_follows_the_latest_layer_on_delivery() {
+    let mut r = Rig::new("gate");
+    r.host.hold = true;
+    r.type_text("2");
+    r.go(15);
+    r.type_text("i");
+    r.sees(&["Reading history"]);
+    assert_eq!(r.focus(), "text/Recorded");
+    r.app.deliver(r.host.pending.pop().unwrap());
+    r.draw();
+    assert_eq!(r.focus(), "layer/14");
+    r.type_text("o");
+    assert_eq!(r.focus(), "event/14");
+    r.sees(&["Browsing #14", "Pinned #15"]);
+    assert_eq!(r.app.n, 15);
+}
+
+#[test]
 fn u2_late_read_cannot_replace_current_panels() {
     let mut r = Rig::new("gate");
     r.host.hold = true;
@@ -611,6 +629,22 @@ fn overlay_owns_arrows_and_pointer() {
     assert_eq!(r.screen(), prior);
     r.sees(&["▸ All events"]);
     assert_eq!(r.focus(), "event/15");
+}
+
+#[test]
+fn resized_journal_keeps_clicked_row_in_place() {
+    let mut r = Rig::new("gate");
+    r.resize(140, 42);
+    r.type_text("3");
+    r.key(Home);
+    r.key(End);
+    r.resize(60, 18);
+    let hit = r.node("event/19").visible_bounds;
+    r.click(hit.x, hit.y + 1);
+    assert_eq!(r.focus(), "event/19");
+    assert_eq!(r.app.n, 24);
+    assert_eq!(r.node("event/19").visible_bounds, hit);
+    assert!(lines(r.buffer())[hit.y as usize].contains("Updated the note"));
 }
 
 #[test]
