@@ -1,6 +1,6 @@
 # Agent notes: verona-tools
 
-The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
@@ -19,25 +19,24 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `ToolResult`, `ToolDefinition` and `ToolMeta` are stored, and
   `ToolOrigin` is hashed into script stub fingerprints: a new field is
   `#[serde(default, skip_serializing_if = ..)]`.
-- A new `ToolContent` or `ClientRendering` variant also updates the
-  protocol mirror and the `verona-core` conversions. The conversions name
-  every variant, so the build fails until each handles the new one.
+- Mirror new `ToolContent` and `ClientRendering` variants in the protocol.
+  Match every variant explicitly in `verona-core` conversions.
 - Parse the tool's own arguments. The scheduler calls
   `CompiledSchema::validate_or_repair` for legacy presented schemas it can
   compile (`crates/verona-core/src/scheduler/arguments.rs`). Scope
   tools check their own proposals.
-- Use `SchemaSubset::project_native` for the provider alone.
-- Bind native contracts with `SchemaCache::native` before publishing them.
-  Embed a checked input with `SchemaCache::embedded_context`.
-  Keep validation strict and diagnostics free of instance data
-  (`crates/verona-tools/src/validate/native.rs`).
-- Send a packaged tool one `Exchange::request`. Pass only a complete
-  stdout stream and the observed exit to `Exchange::finish`. Treat
-  both returned values and domain errors as untrusted.
+- Bind with `SchemaCache::native` before publication. Embed checked inputs
+  with `SchemaCache::embedded_context`. Use `SchemaSubset::project_native`
+  only for providers. Validate strictly. Keep instance data out of diagnostics.
+- Send one `Exchange::request`. Give `Exchange::finish` the observed exit
+  and complete stdout. Treat all replies as untrusted.
 - What `verona-core` must know about a tool goes in `ToolMeta`, or in a
   method of `Tool` if it depends on the call (`missing_path_text`).
   Declare file behavior with `ToolMeta::with_files` and read it through
   `RegisteredTool::builtin_files` (`crates/verona-tools/src/registry.rs`).
+- Register complete native families with `ToolRegistry::register_family`.
+  Keep qualified names, model variants and `NativeMode` separate. Apply
+  conservative hints to extensions and inherit preserved built-ins' file policy.
 - Remove a source with `detach_source`, which keeps the host's own
   registrations.
 

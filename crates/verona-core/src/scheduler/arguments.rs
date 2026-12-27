@@ -109,7 +109,13 @@ impl Presented {
     }
 
     fn is_native(&self, agent: &AgentLoop, name: &str) -> bool {
-        self.native.contains(name) || agent.setup.preamble.native_projection(name).is_some()
+        self.native.contains(name)
+            || agent.setup.preamble.native_projection(name).is_some()
+            || agent
+                .setup
+                .tools
+                .get(name)
+                .is_some_and(|tool| tool.native_mode().is_some())
     }
 
     fn native_envelope(&self, agent: &AgentLoop, envelope: &Value) -> bool {
@@ -148,6 +154,7 @@ impl Presented {
             .native_contract(
                 name,
                 &live.definition().input_schema,
+                live.native_mode(),
                 &agent.argument_schemas,
             )
             .map_err(|error| Refusal::Other(error.to_string()))?;

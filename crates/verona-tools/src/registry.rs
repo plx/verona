@@ -34,7 +34,9 @@ use crate::context::ToolContext;
 use crate::meta::{FileAccess, ToolMeta};
 use crate::result::{ToolError, ToolResult};
 use crate::source::{Mounted, SourceTrust};
-use crate::tool::{Tool, ToolDefinition};
+use crate::tool::{
+    FamilyDefault, FamilyError, ModeTool, NativeMode, NativeTool, Tool, ToolDefinition, ToolFamily,
+};
 
 /// The longest qualified name the registry accepts. It is the Anthropic
 /// Messages API limit; adapters for providers with a lower limit shorten
@@ -107,6 +109,9 @@ impl fmt::Display for ToolOrigin {
 /// Why the registry refused a tool.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RegistryError {
+    /// The family has no valid, unambiguous static binding.
+    #[error(transparent)]
+    Family(#[from] FamilyError),
     /// Another tool already has this qualified name.
     #[error("tool `{name}` from {new} collides with the tool of the same name from {existing}")]
     Duplicate {
@@ -134,6 +139,7 @@ pub struct RegisteredTool {
     pub(crate) source_trust: Option<SourceTrust>,
     local_name: String,
     definition: ToolDefinition,
+    native: Option<Arc<NativeMode>>,
     tool: Arc<dyn Tool>,
 }
 
@@ -160,6 +166,9 @@ impl RegisteredTool {
     /// implementations are supplied directly by the host.
     #[must_use]
     pub const fn trust(&self) -> SourceTrust {
+        if self.native.is_some() && !matches!(self.origin, ToolOrigin::Builtin) {
+            return SourceTrust::Untrusted;
+        }
         match self.source_trust {
             Some(trust) => trust,
             None => SourceTrust::Trusted,
@@ -199,6 +208,12 @@ impl RegisteredTool {
             definition.to_mut().meta.files = None;
         }
         definition
+    }
+
+    /// A checked static signature for native calls, independent of provider names.
+    #[must_use]
+    pub fn native_mode(&self) -> Option<&NativeMode> {
+        self.native.as_deref()
     }
 
     /// The tool itself.
@@ -261,8 +276,22 @@ impl ToolRegistry {
         tool: Arc<dyn Tool>,
         source_trust: Option<SourceTrust>,
     ) -> Result<ToolName, RegistryError> {
+        self.insert_entry(origin, tool, source_trust, None)
+    }
+
+    fn insert_entry(
+        &mut self,
+        origin: ToolOrigin,
+        tool: Arc<dyn Tool>,
+        source_trust: Option<SourceTrust>,
+        native: Option<Arc<NativeMode>>,
+    ) -> Result<ToolName, RegistryError> {
         let local_name = tool.name().to_owned();
-        validate_local_name(&local_name)?;
+        // Only the static binder can generate a logical dotted signature.
+        // External listings and ordinary tools keep the local name grammar.
+        if native.is_none() {
+            validate_local_name(&local_name)?;
+        }
         let name = origin.qualify(&local_name);
         if name.as_str().len() > MAX_NAME_BYTES {
             return Err(RegistryError::InvalidName {
@@ -289,6 +318,7 @@ impl ToolRegistry {
                 source_trust,
                 local_name,
                 definition,
+                native,
                 tool,
             },
         );
@@ -311,23 +341,104 @@ impl ToolRegistry {
         });
     }
 
+    /// Publish every signature together. Only a trusted, independently
+    /// registered built-in can supply the policy of a preserved default.
+    /// Names are generated from declared parts, never split from source text.
+    ///
+    /// # Errors
+    ///
+    /// A failed family check or any collision leaves the registry unchanged.
+    pub fn register_family(
+        &mut self,
+        origin: ToolOrigin,
+        family: ToolFamily,
+        default: FamilyDefault,
+        implementation: Arc<dyn NativeTool>,
+    ) -> Result<Vec<ToolName>, RegistryError> {
+        // A second declaration cannot add disjoint signatures to the same
+        // family under a different implementation or revision.
+        if self.iter().any(|tool| {
+            tool.origin() == &origin
+                && tool
+                    .native_mode()
+                    .is_some_and(|mode| mode.alias() == &family.alias)
+        }) {
+            return Err(FamilyError::Duplicate.into());
+        }
+        let modes = family.bind(&origin)?;
+        let (meta, preserved) = match (&origin, default) {
+            (ToolOrigin::Builtin, FamilyDefault::KeepBuiltin) => {
+                let bare = modes
+                    .iter()
+                    .find(|mode| mode.is_default())
+                    .ok_or(FamilyError::Default)?;
+                let existing = self
+                    .get(bare.qualified().as_str())
+                    .filter(|entry| {
+                        entry.origin() == &ToolOrigin::Builtin
+                            && entry.source_trust.is_none()
+                            && entry.native_mode().is_none()
+                            && &entry.definition().input_schema == bare.input().canonical()
+                    })
+                    .ok_or(FamilyError::Existing)?;
+                (*existing.meta(), Some(Arc::clone(existing.tool())))
+            }
+            (ToolOrigin::Builtin, FamilyDefault::Register) => (implementation.meta(), None),
+            (ToolOrigin::Extension { .. }, FamilyDefault::Register) => {
+                (ToolMeta::conservative(), None)
+            }
+            (ToolOrigin::Extension { .. }, FamilyDefault::KeepBuiltin)
+            | (ToolOrigin::Mcp { .. }, _) => {
+                return Err(FamilyError::Origin.into());
+            }
+        };
+        let mut staged = Self::new();
+        let mut added = Vec::new();
+        let bindings = std::iter::repeat_n((origin, implementation, preserved), modes.len());
+        for (mode, (origin, implementation, preserved)) in modes.into_iter().zip(bindings) {
+            if default == FamilyDefault::KeepBuiltin && mode.is_default() {
+                continue;
+            }
+            let mode = Arc::new(mode);
+            let tool = ModeTool {
+                mode: Arc::clone(&mode),
+                implementation,
+                meta,
+                preserved,
+            };
+            added.push(staged.insert_entry(origin, Arc::new(tool), None, Some(mode))?);
+        }
+        self.publish(staged, None)?;
+        Ok(added)
+    }
+
     pub(crate) fn install_snapshot(
         &mut self,
         origin: &ToolOrigin,
+        staged: Self,
+    ) -> Result<(), RegistryError> {
+        self.publish(staged, Some(origin))
+    }
+
+    fn publish(
+        &mut self,
         mut staged: Self,
+        replace: Option<&ToolOrigin>,
     ) -> Result<(), RegistryError> {
         for candidate in staged.iter() {
             if let Some(existing) = self.get(candidate.name())
-                && (existing.origin() != origin || existing.source_trust.is_none())
+                && (Some(existing.origin()) != replace || existing.source_trust.is_none())
             {
                 return Err(RegistryError::Duplicate {
                     name: candidate.definition().name.clone(),
                     existing: existing.origin().clone(),
-                    new: origin.clone(),
+                    new: candidate.origin().clone(),
                 });
             }
         }
-        self.clear_source_tools(origin);
+        if let Some(origin) = replace {
+            self.clear_source_tools(origin);
+        }
         self.tools.append(&mut staged.tools);
         self.by_name.extend(staged.by_name);
         Ok(())
@@ -360,6 +471,12 @@ impl ToolRegistry {
     /// The tools, in the registry's deterministic order.
     pub fn iter(&self) -> impl Iterator<Item = &RegisteredTool> {
         self.tools.values()
+    }
+
+    /// Entries that a tool source or script stub can represent without
+    /// the captured mode and its result contract. Preserve registry order.
+    pub fn iter_without_modes(&self) -> impl Iterator<Item = &RegisteredTool> {
+        self.iter().filter(|entry| entry.native_mode().is_none())
     }
 
     /// The qualified names, in order.

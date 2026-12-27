@@ -241,13 +241,33 @@ impl FrozenPackages {
         self.prepared.graph.links.get(owner)
     }
 
+    // Use the store's content addressing to bind a registration before any
+    // object writes. Both paths serialize precisely the same ordered index.
+    pub(crate) fn index_ref(&self) -> Result<ObjectRef, FreezeError> {
+        Ok(ObjectRef::of(
+            &self.index_bytes(|bytes| Ok(ObjectRef::of(bytes)))?,
+        ))
+    }
+
     fn store(&self, store: &dyn ObjectStore) -> Result<ObjectRef, FreezeError> {
+        let bytes = self.index_bytes(|bytes| {
+            Ok(store
+                .put(&MediaType::OCTET_STREAM, bytes)?
+                .meta
+                .object_ref())
+        })?;
+        Ok(store.put(&MediaType::JSON, &bytes)?.meta.object_ref())
+    }
+
+    fn index_bytes(
+        &self,
+        reference: impl Fn(&[u8]) -> Result<ObjectRef, ObjectError>,
+    ) -> Result<Vec<u8>, FreezeError> {
         let mut packages = Vec::new();
         for (id, package) in self.prepared.inventory.packages() {
             let mut files = BTreeMap::new();
             for (name, bytes) in package.files() {
-                let object = store.put(&MediaType::OCTET_STREAM, bytes)?;
-                files.insert(name.clone(), object.meta.object_ref());
+                files.insert(name.clone(), reference(bytes)?);
             }
             packages.push(Record {
                 id: id.clone(),
@@ -270,8 +290,7 @@ impl FrozenPackages {
             dependencies: self.prepared.graph.links.clone(),
             implementations: self.implementations.clone(),
         };
-        let object = store.put(&MediaType::JSON, &serde_json::to_vec(&index)?)?;
-        Ok(object.meta.object_ref())
+        Ok(serde_json::to_vec(&index)?)
     }
 
     /// Recover the exact catalog of the invocation that generated a call.

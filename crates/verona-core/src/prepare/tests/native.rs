@@ -110,7 +110,7 @@ fn replay_keeps_the_original_provider_bytes_and_the_host_keeps_the_loss() {
     let saved: RequestPreamble =
         serde_json::from_slice(&load_object(&fixture.store, &old_ref)).unwrap();
     let checked = saved
-        .native_contract("reader", original.canonical(), &SchemaCache::new())
+        .native_contract("reader", original.canonical(), None, &SchemaCache::new())
         .unwrap();
     assert!(checked.validate(&json!({"before":0})).is_ok());
     assert!(changed.validate(&json!({"before":0})).is_err());

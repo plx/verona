@@ -775,3 +775,46 @@ async fn another_letter_case_of_a_protected_file_reads_as_nothing_there() {
     let answer = ws.answer("read", ".ENV/x", &rules, mode).await;
     assert_eq!(answer, ".ENV/x does not exist.");
 }
+
+/// An attached named mode uses the preserved reader's path filter, refusal
+/// words and the read policy even when the named mode has its own allow.
+#[tokio::test]
+async fn a_named_mode_keeps_the_readers_protected_file_policy() {
+    use crate::prepare::tools::tests::{TOOL, frozen, install_read_modes};
+
+    let mut ws = Workspace::new();
+    put(&ws, &ws.root.join(".env"), "file");
+    symlink(".env", ws.root.join("link")).unwrap();
+    let registry = Arc::make_mut(&mut ws.agent.setup.tools);
+    let input = &registry.get("read").unwrap().definition().input_schema;
+    let capture = frozen(&TOOL.replace("args.json", &input.to_string()));
+    install_read_modes(registry, &capture).unwrap();
+    let mut rules = RuleSet::new().with(
+        Layer::User,
+        Rule::deny(ToolSelector::name("read")).with_arg(ArgPattern::workspace_path("plain.txt")),
+    );
+    rules.push(
+        Layer::Session,
+        Rule::allow(ToolSelector::name("read.matches")),
+    );
+    for mode in [PermissionMode::Default, PermissionMode::Bypass] {
+        for path in [".env/x", "link/x", "plain.txt/x"] {
+            let args = json!({"path":path});
+            let bare = ws
+                .refusal_with("read", args.clone(), &rules, mode)
+                .await
+                .unwrap();
+            let named = ws
+                .refusal_with("read.matches", args, &rules, mode)
+                .await
+                .unwrap();
+            assert_eq!(named, bare);
+            assert_eq!(named.0, format!("{path} does not exist."));
+        }
+        let denied = ws
+            .refusal_with("read.matches", json!({"path":"plain.txt"}), &rules, mode)
+            .await
+            .unwrap();
+        assert!(denied.0.contains("deny: matches"));
+    }
+}

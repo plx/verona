@@ -23,6 +23,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   suffix in `version`, so older bytes are refused, not misread.
 - Keep snapshot key material in `monty::SnapshotKey`. Runtime clones
   share the same allocation. Only the snapshot hasher reads the key.
+- Use `ToolRegistry::iter_without_modes` for script stubs. Native modes
+  need their own result handling.
 - `ToolStubs::from_registry` hashes origin, local name, definition and
   declaration, and epochs freeze the result. A PR that changes any of them
   or the output of `render::declaration` says so.

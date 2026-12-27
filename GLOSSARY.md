@@ -240,7 +240,9 @@ kind's namespace. Command syntax and tool modes stay outside the label.
   `read` for a built-in tool, `{namespace}__{name}` for an extension and
   `mcp__{server}__{name}` for an MCP server. The registry accepts up to
   128 bytes (`MAX_NAME_BYTES`). `ToolName::parts` parses the spelling.
-  The registry records the actual origin.
+  The registry records the actual origin. For a static native mode the
+  binder generates a name such as `read.matches`. Use the registered
+  `NativeMode` to identify it. External tool names never parse as modes.
 - A **tool namespace** identifies an extension or MCP server.
   `ToolNamespace` (`crates/verona-types/src/tool_name.rs`) accepts one
   or more ASCII letters, digits, underscores or hyphens. It rejects
@@ -1111,6 +1113,9 @@ by line, so every row keeps this format:
 | Built-in file behavior | `FileAccess` | `crates/verona-tools/src/meta.rs` |  |  |  |
 | File policy argument | `PathArgument` | `crates/verona-tools/src/meta.rs` |  |  |  |
 | Tool definition the registry snapshots at registration | `ToolDefinition` | `crates/verona-tools/src/tool.rs` |  |  |  |
+| Static native tool family | `ToolFamily` | `crates/verona-tools/src/tool/native.rs` |  | one frozen tool and its declared signatures |  |
+| Bound native mode | `NativeMode` | `crates/verona-tools/src/tool/native.rs` |  | in memory only |  |
+| Native tool mode identity | `ModeIdentity` | `crates/verona-tools/src/tool/native.rs` |  | tool label, mode and package revision |  |
 | Bound native structural contract | `NativeSchema` | `crates/verona-tools/src/validate/native.rs` |  | in memory only |  |
 | One packaged tool request and reply | `Exchange` | `crates/verona-tools/src/exchange.rs` |  | `json-stdio/v1`, a single document per direction |  |
 | Native value being checked | `SchemaBoundary` | `crates/verona-tools/src/validate/native.rs` |  | arguments, parameters, context, success or outcome |  |

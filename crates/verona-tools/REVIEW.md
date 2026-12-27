@@ -18,6 +18,10 @@ to `verona-tools`.
   is a `ToolNamespace` even after deserialization. `MAX_NAME_BYTES` counts
   bytes of the full name.
   ([GLOSSARY.md](../../GLOSSARY.md#tool-names))
+- A static family publishes together. Check the default schema pair,
+  sharing across named modes, captured implementation, view compatibility
+  and conservative extension metadata. Every preserved built-in retains
+  its original implementation and file policy.
 - A failed listing or a name collision leaves the registry as it was.
   `attach_source` subscribes before it lists, `install_snapshot` checks every
   name before it replaces anything, a failed refresh keeps the last good
