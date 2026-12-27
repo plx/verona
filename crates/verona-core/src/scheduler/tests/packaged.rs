@@ -160,6 +160,24 @@ fn scheduled(packages: &FrozenPackages, tool: Arc<dyn NativeTool>, script: Scrip
 
 struct Rewrite;
 
+fn payloads(agent: &AgentLoop) -> impl Iterator<Item = Payload> {
+    use verona_model::apply::AnyEvent;
+
+    agent
+        .session
+        .env()
+        .journal
+        .read_events(&agent.session.id(), Seq::ZERO)
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            let AnyEvent::Known(event) = AnyEvent::from_raw(row).unwrap() else {
+                panic!("unexpected unknown event")
+            };
+            event.data
+        })
+}
+
 #[async_trait]
 impl Handler for Rewrite {
     async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
@@ -260,16 +278,15 @@ async fn only_the_authorized_rewrite_reaches_the_frozen_helper() {
     let denied = recorded(&agent, *refused);
     assert_eq!(denied["native"]["status"], "rejected");
     assert_eq!(denied["native"]["effects"], "not_started");
-    let rows = agent
-        .session
-        .env()
-        .journal
-        .read_events(&agent.session.id(), Seq::ZERO)
-        .unwrap();
-    assert!(rows.iter().all(|row| {
-        row.kind.as_str() != "operation.started"
-            || row.attribution.as_ref().unwrap().operation_id != Some(*refused)
-    }));
+    let started = payloads(&agent)
+        .filter_map(|data| match data {
+            Payload::OperationStarted(op) if calls.contains(&op.operation_id) => {
+                Some(op.operation_id)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(started, [*approved]);
     let result = recorded(&agent, *approved);
     assert_eq!(result["native"]["status"], "success");
     assert!(!result.to_string().contains("private diagnostics"));
@@ -372,22 +389,13 @@ async fn interruption_after_a_write_records_one_uncertain_terminal_result() {
     let result = unknown_recorded(&agent, *id);
     assert_eq!(result["native"]["status"], "interrupted");
     assert_eq!(result["native"]["effects"], "unknown");
-    let rows = agent
-        .session
-        .env()
-        .journal
-        .read_events(&agent.session.id(), Seq::ZERO)
-        .unwrap();
-    let terminal = rows
-        .iter()
-        .filter(|row| {
-            matches!(
-                row.kind.as_str(),
-                "operation.completed"
-                    | "operation.cancelled"
-                    | "operation.failed"
-                    | "operation.outcome_unknown"
-            ) && row.attribution.as_ref().unwrap().operation_id == Some(*id)
+    let terminal = payloads(&agent)
+        .filter(|data| match data {
+            Payload::OperationCompleted(settled)
+            | Payload::OperationFailed(settled)
+            | Payload::OperationCancelled(settled) => settled.operation_id == *id,
+            Payload::OperationOutcomeUnknown(unknown) => unknown.operation_id == *id,
+            _ => false,
         })
         .count();
     assert_eq!(terminal, 1);
