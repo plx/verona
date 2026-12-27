@@ -862,6 +862,31 @@ pub trait Materialize {
             .capability(entry, action, reference)?
             .map(|item| RequestItem::new(entry_source(entry.id()), item)))
     }
+
+    /// The displayed item and the identity of its text. Plain consultation
+    /// can share text with a skill without sharing its activation.
+    ///
+    /// # Errors
+    /// When the capability cannot be read.
+    fn capability_placement(
+        &self,
+        entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<(RequestItem, ObjectRef)>, MaterializeError> {
+        Ok(self
+            .capability_item(entry, action, reference)?
+            .map(|item| (item, *reference)))
+    }
+
+    /// Complete placements in the last conversation request. Without a
+    /// delivery record a new command must prefer its own placement.
+    ///
+    /// # Errors
+    /// When a recorded request cannot be read.
+    fn delivered_manuals(&self, _epoch: EpochId) -> Result<BTreeSet<EntryId>, MaterializeError> {
+        Ok(BTreeSet::new())
+    }
 }
 
 /// Reads a content object stored as the JSON of an [`Item`].
@@ -1677,7 +1702,7 @@ pub(crate) fn selected_observations(
                 use crate::capabilities::Document;
                 match crate::controls::read_object::<Document>(session, *capability_ref) {
                     Ok(Document::Tool(tool)) => ToolName::split_mcp(tool.name.as_str()).is_some(),
-                    Ok(Document::Manual(_)) => false,
+                    Ok(Document::Manual(_) | Document::Consultation(_)) => false,
                     // absent-ok: a tool that cannot be read counts as one that
                     // observes, which is the cautious answer.
                     Err(_) => true,

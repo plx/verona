@@ -245,8 +245,11 @@ fn a_skill_is_the_original_single_object_even_when_omitted_for_space() {
     assert_eq!(state.grants.active().count(), 0);
     assert_eq!(state.attempts.attempts().count(), 0);
     let active = verona_model::capability::active(state.context.head().unwrap());
-    assert_eq!(active.into_iter().collect::<Vec<_>>(), [origin.manual_ref]);
+    assert!(!active.contains(&origin.manual_ref));
+    assert_eq!(active.len(), 1);
+    check_content(session.store(), *active.first().unwrap(), manifest);
     assert!(!marker.exists());
 }
 
 mod coverage;
+mod omitting;
