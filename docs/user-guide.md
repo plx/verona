@@ -508,17 +508,59 @@ In a new session with a deferred catalogue, the model can call `tool_search` wit
 
 Wait for the search result before using a match. Supported Claude models receive an [inline tool definition](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages) at a legal system turn. OpenAI Responses uses [client-executed tool search](https://developers.openai.com/api/docs/guides/tools-tool-search) on GPT-5.4 and later GPT models. When a native definition cannot be placed, Verona supplies a manual. Follow it with `call_tool`, for example `{"name":"mcp__notes__archive","arguments":{"id":"meeting-7"}}`.
 
-Before reading the target, Verona checks the `call_tool` envelope, the arguments that name the target and hold its arguments, against the `call_tool` schema. It repairs the envelope the same way as any other call’s arguments. For example, `arguments` sent as a string that holds a JSON object is parsed. Each envelope repair in `argument_repairs` carries `"envelope": "call_tool"` beside its `pointer` and `kind`, and its `pointer` points into the envelope, such as `/arguments`. Envelope repairs come first, ahead of any repairs to the target’s arguments, which have no `envelope` field. The model reads a note for each set of repairs ahead of the target’s output. An envelope that still fails, or that names a tool this epoch does not defer, reads `call_tool was not run: <reason>`, and the operation records `call_tool` as its name. Once the envelope passes, the operation records the target’s name and arguments, and the target’s arguments are checked against the definition the search loaded. Any later refusal names the target, such as `mcp__notes__archive was not run: the tool is deferred and has not been loaded`.
+For a packaged mode, search for its logical name, for example
+`{"query":"read.matches"}`. Use the exact spelling in the returned
+definition on the next request. The provider may see `read_matches`.
+A fallback call in that case is
+`{"name":"read_matches","arguments":{"path":"notes.md","patterns":["TODO"]}}`.
+The original name remains `read.matches` in the registry, authorization
+rules and operation history. A call in the same batch as the search
+cannot use the new definition. Loading a manual grants no access.
+
+Before reading the target, Verona checks the `call_tool` envelope, the arguments that name the target and hold its arguments, against the `call_tool` schema. A native mode requires an exact envelope and valid input. For legacy tools, Verona repairs the envelope the same way as the target’s arguments. For example, `arguments` sent as a string that holds a JSON object is parsed. Each envelope repair in `argument_repairs` carries `"envelope": "call_tool"` beside its `pointer` and `kind`, and its `pointer` points into the envelope, such as `/arguments`. Envelope repairs come first, ahead of any repairs to the target’s arguments, which have no `envelope` field. The model reads a note for each set of repairs ahead of the target’s output. An envelope that still fails, or that names a tool this epoch does not defer, reads `call_tool was not run: <reason>`, and the operation records `call_tool` as its name. Once the envelope passes, the operation records the target’s name and arguments, and the target’s arguments are checked against the definition the search loaded. Any later refusal names the target, such as `mcp__notes__archive was not run: the tool is deferred and has not been loaded`.
 
 Both routes use the target’s ordinary permission checks. A load belongs to the current region. It survives a restart on that path and expires when the region leaves context. If the live implementation’s recorded definition has changed, open a new session to use it. Sessions created before tool search keep their original tools.
 
 ### Defer tool definitions in an embedding
 
-Use `RequestPreamble::assemble_with_deferred(&prompt, &registry, |tool| matches!(tool.origin(), ToolOrigin::Mcp { .. }))` to keep MCP schemas out of the epoch’s preamble. The predicate receives each registered tool, so you can also select individual qualified names. Ordinary `RequestPreamble::assemble` still declares the entire registry.
+Use `RequestPreamble::assemble_with_deferred(&prompt, &registry, |tool| matches!(tool.origin(), ToolOrigin::Mcp { .. }))` to keep MCP schemas out of the epoch’s preamble. The predicate receives each registered tool, so you can also select individual qualified names. Both assembly methods defer any mode whose declaration requires it.
 
-With deferral enabled, one fixed index line covers the group. Adding a deferred tool leaves the other definitions and the provider's cached prefix unchanged. The stored epoch retains the complete deferred definitions and model variants through `deferred_tools()`. When starting the agent loop, leave the names `tool_search` and `call_tool` free for the host. The loop installs both functions before freezing the epoch, including when the deferred catalogue is empty. The tool list of a child limits the searchable inventory. If a tool on the list is deferred, the child gets both functions, also when the list leaves them out. A child does not get a function that its profile's deny-list names. If `NewSession::loads_deferred_tools` is false, build a preamble that defers nothing.
+For native modes, pin the packages and call `RequestPreamble::with_native_mode`
+for each registered mode before starting the epoch. Verona refuses incomplete
+bindings and name collisions. A mode name over 64 bytes uses its BLAKE3
+digest in lowercase hex. Otherwise a dot in a mode name becomes an
+underscore for the provider. Verona records the mapping when binding the
+mode. The scheduler resolves calls through this record and checks the
+request's source map before consulting the live registry.
+
+One fixed index line covers ordinary deferred tools. Eligible native
+modes add up to 1,024 bytes of search hints. Each hint gives the full
+logical name and includes the description if it fits. Changing the hints
+can change the provider's cached prefix. A mode whose name did not fit
+remains searchable by its logical name. The epoch keeps complete deferred
+definitions and model variants in `deferred_tools()`.
+
+Leave `tool_search` and `call_tool` free for the host. When you use
+`assemble_with_deferred`, the loop installs both functions even if your
+predicate selects no tools. With `assemble`, a mode declared as deferred
+also installs the pair. A child can search only the tools its profile
+allows. A child with a deferred tool gets the pair even when the tool
+list omits them. The profile's deny-list still applies. If
+`NewSession::loads_deferred_tools` is false, build a preamble that
+defers nothing.
+
+Older epochs keep their original provider names, search text and load
+format on resume. A new epoch records the package revision on each
+mode load. If a rebuild changes the revision or replaces a mode with an
+ordinary tool of the same name, search again to load the new definition.
 
 For a recorded invocation, `verona_context::tool_catalog::ToolReceipt::read(store, record)` lists the available names, epoch declarations, and definitions mapped to the prepared request. The prepared list includes mapped loads in the sequence, whether delivered as native definitions or manuals. The sent list stays unknown until the provider acknowledges or answers the request. A missing source map also leaves it unknown. [Invocation inputs and delivery evidence](spec/data-model.md#131-working-context-is-not-a-complete-api-request)
+
+For a mode, look up the provider spelling in `ToolReceipt::modes` to get
+the qualified name, package label, mode and revision. This records complete
+definitions in the prepared request. Check `sent` for delivery. A folded
+trace can retain a call and its result without exposing that mode to new
+calls. An inherited load remains available until its own region closes.
 
 For MCP, follow the `snapshot.recorded` events for `mcp:<server>` to inspect changes independently of the frozen request. Read each `snapshot_ref` as a `verona_mcp::catalog::Snapshot` to see the definitions offered before filters, Verona’s resource adapters, the enabled local names and cache hints. Use `ToolOrigin::mcp(server).qualify(name)` to compare a local name with the invocation receipt. Session exports retain these snapshots for offline inspection.
 

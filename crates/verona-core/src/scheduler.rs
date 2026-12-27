@@ -547,6 +547,8 @@ impl TurnPolicy {
                 request,
                 &agent.setup.preamble,
                 prepared.input.preamble_ref,
+                &prepared.lowered.source_map,
+                &prepared.lowered.transformations,
             )),
         }
     }

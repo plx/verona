@@ -22,7 +22,7 @@ use verona_model::{
     invocation::InvocationInput,
     refs::{ActorRef, SourceRef},
 };
-use verona_provider::adapter::{Change, SourceMap, Transformation};
+use verona_provider::adapter::{SourceMap, Transformation};
 use verona_skills::scope::ManualReferences;
 use verona_skills::skill::SkillName;
 use verona_skills::snapshot::ManualFragment;
@@ -80,24 +80,18 @@ pub(crate) fn delivered_manuals(
     let mut delivered = BTreeSet::new();
     if let Some(reference) = input.source_map_ref {
         let map: SourceMap = read_stored_object(store, reference)?;
+        let changes: Vec<Transformation> = match input.reported_transformations_ref {
+            Some(reference) => read_stored_object(store, reference)?,
+            None => Vec::new(),
+        };
+        let complete = verona_context::tool_catalog::complete_sources(&map, &changes);
         for mapping in map.mappings() {
-            if let Some(entry) = entry_of(&mapping.source)
+            if complete.contains(&mapping.source)
+                && let Some(entry) = entry_of(&mapping.source)
                 && mapping.source == entry_source(entry)
                 && mapping.loaded_tool.is_none()
             {
                 delivered.insert(entry);
-            }
-        }
-    }
-    if let Some(reference) = input.reported_transformations_ref {
-        let changes: Vec<Transformation> = read_stored_object(store, reference)?;
-        for change in changes {
-            if matches!(
-                change.change,
-                Change::Truncated { .. } | Change::Omitted { .. } | Change::OmittedBound
-            ) && let Some(id) = entry_of(&change.source)
-            {
-                delivered.remove(&id);
             }
         }
     }

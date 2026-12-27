@@ -37,9 +37,11 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-context/src/tool_catalog.rs`) splits an epoch's tools.
   Deferred definitions stay in the epoch object, outside the preamble.
   `ToolReceipt` lists the names `available`, `included` and `prepared` for
-  one invocation.
+  one invocation. A `FrozenMode` associates its provider spelling with
+  its identity in the epoch. Each `ExposedMode` in `ToolReceipt::modes`
+  resolves that spelling for the particular request.
 - **Tool search and dispatch**: `tool_search` loads up to three deferred
-  tools into the current region, and `call_tool` (`DISPATCH`) calls a
+  tools into the current region, and `call_tool` (`BuiltinTool::CallTool`) calls a
   loaded tool for providers without an inline tool mechanism
   (`crates/verona-context/src/tool_search.rs`). Each is bound only when its
   built-in source is in the frozen preamble (`installed`).

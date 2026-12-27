@@ -33,6 +33,11 @@ impl AgentLoop {
             for reference in capability::active(path) {
                 if let Document::Tool(load) = read_object(&self.session, reference)?
                     && self.setup.preamble.matches_load(&load)
+                    && self
+                        .setup
+                        .preamble
+                        .bound_load(&load, reference)
+                        .map_err(crate::session::SessionError::Encode)?
                 {
                     names.insert(load.name);
                 }
@@ -41,7 +46,8 @@ impl AgentLoop {
         Ok(names)
     }
 
-    /// Resolve only *deferred* names. The target, its arguments and origin pass
+    /// Resolve direct mode names and deferred targets of `call_tool` against
+    /// the generating request. The target, its arguments and origin pass
     /// through the ordinary scheduler, including approvals, cancellation and
     /// accounting. All calls in a batch see the same pre-search context.
     ///
@@ -84,7 +90,14 @@ impl AgentLoop {
                     );
                     continue;
                 };
-                if catalog.get(&target.name).is_none() {
+                let name = match presented.resolve_mode(&target.name) {
+                    Ok(name) => name,
+                    Err(reason) => {
+                        refusals.insert(index, reason);
+                        continue;
+                    }
+                };
+                if catalog.get(name).is_none() {
                     refusals.insert(
                         index,
                         Refusal::other("call_tool requires a deferred tool in this epoch"),
@@ -92,8 +105,21 @@ impl AgentLoop {
                     continue;
                 }
                 let call = &mut calls.to_mut()[index];
-                call.name = target.name.into();
+                call.name = name.into();
                 call.arguments = Value::Object(target.arguments);
+            } else {
+                let wire = calls[index].name.as_str();
+                match presented.resolve_mode(wire) {
+                    Ok(name) if name != wire => {
+                        let logical = name.into();
+                        calls.to_mut()[index].name = logical;
+                    }
+                    Ok(_) => {}
+                    Err(reason) => {
+                        refusals.insert(index, reason);
+                        continue;
+                    }
+                }
             }
             let name = calls[index].name.as_str();
             let Some(definition) = catalog.get(name) else {
@@ -137,12 +163,16 @@ impl AgentLoop {
             if let Some(tool) = value.as_str().and_then(|name| catalog.get(name))
                 && loaded.insert(tool.name.to_string())
             {
-                loads.push(self.session.put_json(&ToolLoad {
+                let load = ToolLoad {
                     call_id: call.id.clone(),
                     name: tool.name.to_string(),
                     description: tool.description.clone(),
                     input_schema: tool.input_schema.clone(),
-                })?);
+                };
+                loads.push(
+                    self.session
+                        .put_json(&self.setup.preamble.recorded_load(&load))?,
+                );
             }
         }
         Ok(loads)

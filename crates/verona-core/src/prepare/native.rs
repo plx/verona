@@ -1,13 +1,17 @@
 //! Freeze a native tool argument contract with its provider projection (#1582).
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_provider::request::ToolSpec;
+use verona_context::tool_catalog::FrozenMode;
+use verona_model::id::ObjectRef;
+use verona_provider::request::{Preamble, ToolLoad, ToolSpec};
 use verona_tools::schema::{FilteredSchema, NativeProjectionError, SchemaSubset};
 use verona_tools::tool::{ModeIdentity, NativeMode};
 use verona_tools::validate::{NativeSchema, NativeSchemaError, SchemaBoundary, SchemaCache};
-use verona_types::Blake3Digest;
 use verona_types::resource::ResourceLabel;
+use verona_types::{Blake3Digest, BuiltinTool};
 
 use super::RequestPreamble;
 
@@ -17,6 +21,9 @@ pub enum NativeInputError {
     /// The name, variant selection or registered input is incompatible.
     #[error("the native input needs one matching registered definition without variants")]
     Definition,
+    /// More than one callable could answer to a provider spelling.
+    #[error("ambiguous provider name for a native mode")]
+    Collision,
     /// The selected provider cannot express the structure.
     #[error(transparent)]
     Projection(#[from] NativeProjectionError),
@@ -28,7 +35,7 @@ pub enum NativeInputError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct NativeInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    mode: Option<ModeIdentity>,
+    mode: Option<FrozenMode>,
     label: ResourceLabel,
     revision: Blake3Digest,
     subset: String,
@@ -84,7 +91,8 @@ impl RequestPreamble {
         subset: &SchemaSubset,
     ) -> Result<Self, NativeInputError> {
         let name = mode.qualified().as_str();
-        if self.package_index_ref() != Some(mode.package_index_ref())
+        if !self.unbound_modes.contains(name)
+            || self.package_index_ref() != Some(mode.package_index_ref())
             || (mode.deferred() && self.deferred_tools.get(name).is_none())
         {
             return Err(NativeInputError::Definition);
@@ -94,8 +102,92 @@ impl RequestPreamble {
             .native_inputs
             .get_mut(name)
             .ok_or(NativeInputError::Definition)?
-            .mode = Some(mode.identity().clone());
+            .mode = Some(FrozenMode::bind(mode));
+        bound.unbound_modes.remove(name);
+        if !bound.distinct_modes() {
+            return Err(NativeInputError::Collision);
+        }
         Ok(bound)
+    }
+
+    /// Mode bindings are kept outside the provider's schema and description.
+    pub(crate) fn modes(&self) -> impl Iterator<Item = (&str, &FrozenMode)> {
+        self.native_inputs
+            .iter()
+            .filter_map(|(name, input)| Some((name.as_str(), input.mode.as_ref()?)))
+    }
+
+    pub(super) fn mode_cues(&self, preamble: &mut Preamble) {
+        let modes = self.deferred_tools.definitions().iter().filter_map(|tool| {
+            let name = tool.name.as_str();
+            // Keep the original system prefix when continuing an older epoch.
+            self.mode(name)?.load_identity()?;
+            Some((name, tool.description.as_str()))
+        });
+        verona_context::tool_search::mode_cues(preamble, modes);
+    }
+
+    fn mode(&self, name: &str) -> Option<&FrozenMode> {
+        self.native_inputs.get(name)?.mode.as_ref()
+    }
+
+    pub(super) fn project_name(&self, name: &mut String) {
+        if let Some(mode) = self.mode(name) {
+            let spelling = mode.spelling(name);
+            if spelling != name {
+                *name = spelling.to_owned();
+            }
+        }
+    }
+
+    // Check the full inventory, including deferred and host-added tools.
+    // A collision with an unloaded name would make dispatch depend on order.
+    pub(super) fn distinct_modes(&self) -> bool {
+        if self.native_inputs.is_empty() {
+            return true;
+        }
+        let mut names: BTreeSet<_> = self
+            .tool_names()
+            .chain(
+                self.deferred_tools
+                    .definitions()
+                    .iter()
+                    .map(|tool| tool.name.as_str()),
+            )
+            .collect();
+        self.modes().all(|(name, mode)| {
+            let spelling = mode.spelling(name);
+            spelling == name
+                || (BuiltinTool::from_name(spelling).is_none() && names.insert(spelling))
+        })
+    }
+
+    /// Tag new mode loads with the selected revision. Ordinary tools and
+    /// pre-existing epochs keep their original bytes. Never put the host
+    /// identity in the provider-visible definition.
+    pub(crate) fn recorded_load<'a>(&'a self, load: &'a ToolLoad) -> impl Serialize + 'a {
+        #[derive(Serialize)]
+        struct Recorded<'a> {
+            #[serde(flatten)]
+            load: &'a ToolLoad,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            mode: Option<&'a ModeIdentity>,
+        }
+        Recorded {
+            load,
+            mode: self.mode(&load.name).and_then(FrozenMode::load_identity),
+        }
+    }
+
+    pub(crate) fn bound_load(
+        &self,
+        load: &ToolLoad,
+        reference: ObjectRef,
+    ) -> Result<bool, serde_json::Error> {
+        // An ordinary replacement must reject a tagged mode load, just
+        // as a mode must reject an untagged load of the same definition.
+        let bytes = serde_json::to_vec(&self.recorded_load(load))?;
+        Ok(ObjectRef::of(&bytes) == reference)
     }
 
     /// The provider input and losses. Presence in this host inventory
@@ -139,7 +231,7 @@ impl RequestPreamble {
             .native_inputs
             .get(name)
             .ok_or(NativeInputError::Definition)?;
-        if bound.mode.as_ref() != mode.map(NativeMode::identity)
+        if bound.mode.as_ref().map(FrozenMode::identity) != mode.map(NativeMode::identity)
             || mode.is_some_and(|mode| {
                 self.package_index_ref() != Some(mode.package_index_ref())
                     || mode.qualified().as_str() != name

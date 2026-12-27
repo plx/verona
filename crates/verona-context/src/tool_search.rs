@@ -67,6 +67,39 @@ pub fn declare(preamble: &mut Preamble, tools: &ToolRegistry) {
     }
 }
 
+/// Append complete discovery cues for eligible, bound modes (#1593).
+/// The host selects the inventory after applying child restrictions.
+/// Keep a complete query when its description would exceed the budget.
+pub fn mode_cues<'a>(preamble: &mut Preamble, modes: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    const CUE_BYTES: usize = 1024;
+    if !installed(preamble, BuiltinTool::ToolSearch.name()) {
+        return;
+    }
+    let Some(index) = preamble
+        .system
+        .iter_mut()
+        .find(|block| block.source.as_preamble() == Some(DeferredTools::INDEX_SOURCE))
+    else {
+        return;
+    };
+    let mut remaining = CUE_BYTES;
+    for (name, description) in modes {
+        let cue = format!("\nSearch for {name}");
+        let Some(space) = remaining.checked_sub(cue.len()) else {
+            continue;
+        };
+        index.text.push_str(&cue);
+        remaining = space;
+        // Prefer a usable exact query over dropping a mode because its
+        // description is long. Never cut a description mid-sentence.
+        if !description.is_empty() && description.len() + 2 <= remaining {
+            index.text.push_str(": ");
+            index.text.push_str(description);
+            remaining -= description.len() + 2;
+        }
+    }
+}
+
 fn bindings(catalog: DeferredTools) -> [(PreambleSource<'static>, Arc<dyn Tool>); 2] {
     [
         (ToolLoad::SEARCH_SOURCE, Arc::new(Search(catalog))),

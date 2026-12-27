@@ -9,8 +9,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Update root `AGENTS.md` with any rule change in
   `crates/verona-core/tests/workspace_layout.rs` or
   `crates/verona-core/tests/conventions/`.
-- Use `verona_types::tool_name` for spelling and the registered `ToolOrigin`
-  for origin.
+- Use `verona_types::tool_name` and registered `ToolOrigin`.
+  Resolve modes via `Presented::resolve_mode`.
 
 ## Rules
 

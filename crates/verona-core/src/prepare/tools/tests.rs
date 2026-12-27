@@ -2,6 +2,10 @@
 
 #![cfg(unix)]
 
+mod modes;
+
+pub(crate) use modes::bind;
+
 use std::fs;
 use std::time::Duration;
 

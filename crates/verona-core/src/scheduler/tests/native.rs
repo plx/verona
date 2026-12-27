@@ -13,7 +13,6 @@ use verona_store::{
 use verona_tools::result::{
     CheckedEvidence, EffectCertainty, ExecutionStatus, NativeResult, SourceCompleteness,
 };
-use verona_tools::schema::SchemaSubset;
 use verona_tools::tool::{FamilyDefault, NativeMode, NativeTool};
 use verona_tools::validate::SchemaCache;
 use verona_types::MediaType;
@@ -22,7 +21,7 @@ use super::*;
 use crate::prepare::packages::FrozenPackages;
 use crate::prepare::tools::{
     ToolBinding,
-    tests::{RECORDS, TOOL, frozen, views},
+    tests::{RECORDS, TOOL, bind, frozen, views},
 };
 
 struct Report {
@@ -100,18 +99,14 @@ fn configured(
     let session = project.map_or(memory, |project| {
         Session::create(SessionEnv::for_project(project)).unwrap()
     });
+    let request = verona_context::tool_catalog::FrozenMode::bind(
+        registry.get(name).unwrap().native_mode().unwrap(),
+    );
     let provider = ScriptedProvider::new(two_turns(
-        Turn::new().tool_call("a", name, json!({"path":"file"})),
+        Turn::new().tool_call("a", request.spelling(name), json!({"path":"file"})),
         "a",
     ));
-    let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry);
-    preamble.pin_packages(session.store(), frozen).unwrap();
-    setup.preamble = preamble
-        .with_native_mode(
-            registry.get(name).unwrap().native_mode().unwrap(),
-            &SchemaSubset::full("fixture"),
-        )
-        .unwrap();
+    setup.preamble = bind(frozen, &registry, &session);
     setup.adapter = Arc::new(provider.clone());
     setup.tools = Arc::new(registry);
     let mut agent = AgentLoop::start(session, setup).unwrap();
@@ -184,6 +179,80 @@ async fn one_string_reaches_the_model_without_host_metadata_or_duplicate_json() 
         assert!(!sent.contains(absent));
     }
     assert_eq!(report.launches.load(Ordering::SeqCst), 1);
+}
+
+/// Even a mapped definition can have lost its body. The direct call
+/// and the fallback must use the adapter's actual delivery record (#1593).
+#[tokio::test]
+async fn dispatch_requires_a_complete_mode_and_its_own_fallback_envelope() {
+    use std::borrow::Cow;
+    use verona_provider::adapter::{Change, Transformation};
+
+    let (mut agent, _, provider) = fixture(success(json!("file")), false, None);
+    run(&mut agent).await;
+    provider.push(Turn::new().tool_call("find", "tool_search", json!({"query":"read.matches"})));
+    provider.push(Turn::new().text("Done."));
+    agent
+        .submit(&Item::text(Role::User, "Find matching windows."))
+        .unwrap();
+    agent.run().await.unwrap();
+    provider.assert_finished();
+
+    let request = provider.canonical_requests().pop().unwrap();
+    let map = provider.requests().pop().unwrap().source_map;
+    let load = request
+        .items
+        .iter()
+        .find(|i| i.tool_load.is_some())
+        .unwrap();
+    let fallback = request
+        .preamble
+        .tools
+        .iter()
+        .find(|t| t.spec.name() == "call_tool")
+        .unwrap();
+    let refused = |changes: &[Transformation]| {
+        let presented = Presented::of(
+            &request,
+            &agent.setup.preamble,
+            agent.session.epoch().unwrap().preamble_ref,
+            &map,
+            changes,
+        );
+        let args = json!({"path":"file"});
+        let mut calls = Cow::Owned(vec![
+            ToolCallBlock::new("direct", "read_matches", args.clone()),
+            ToolCallBlock::new(
+                "manual",
+                "call_tool",
+                json!({"name":"read_matches","arguments":args}),
+            ),
+        ]);
+        let mut refusals = BTreeMap::new();
+        agent
+            .resolve_dispatch(&presented, &mut calls, &mut refusals)
+            .unwrap();
+        refusals.into_keys().collect::<Vec<_>>()
+    };
+    assert_eq!(refused(&[]), Vec::<usize>::new());
+    for change in [
+        Change::Omitted {
+            reason: "adapter limit".into(),
+        },
+        Change::Truncated {
+            original_bytes: 30,
+            kept_bytes: 10,
+            reason: "adapter limit".into(),
+        },
+    ] {
+        let loss = |source| Transformation {
+            source,
+            block: None,
+            change: change.clone(),
+        };
+        assert_eq!(refused(&[loss(load.source.clone())]), [0, 1]);
+        assert_eq!(refused(&[loss(fallback.source.clone())]), [1]);
+    }
 }
 
 #[tokio::test]
