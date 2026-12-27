@@ -1,0 +1,22 @@
+{
+  "dark": {
+    "background": "#101721",
+    "surface": "#1B2734",
+    "text": "#E6EDF5",
+    "muted": "#A0B2C6",
+    "accent": "#76DECE",
+    "selection": "#234964",
+    "warning": "#FFCA71",
+    "error": "#FF9C99"
+  },
+  "light": {
+    "background": "#FAFAF6",
+    "surface": "#EBEFF2",
+    "text": "#162234",
+    "muted": "#455B70",
+    "accent": "#006759",
+    "selection": "#CDE4F7",
+    "warning": "#804700",
+    "error": "#A52337"
+  }
+}

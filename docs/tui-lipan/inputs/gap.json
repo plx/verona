@@ -1,0 +1,1166 @@
+{
+  "format": 1,
+  "checkout": {
+    "profile": "careful",
+    "trusted": false,
+    "sections": [
+      {
+        "id": "roles",
+        "owner": "verona-roles",
+        "scope": "All"
+      },
+      {
+        "id": "providers",
+        "owner": "verona-roles",
+        "scope": "All"
+      },
+      {
+        "id": "permissions",
+        "owner": "verona-permissions",
+        "scope": "All"
+      },
+      {
+        "id": "login_environment",
+        "owner": "verona-exec",
+        "scope": "Host only"
+      },
+      {
+        "id": "ask_user",
+        "owner": "verona-tools-session",
+        "scope": "Host only"
+      },
+      {
+        "id": "checks",
+        "owner": "verona-core",
+        "scope": "Host and trusted checkout"
+      },
+      {
+        "id": "hooks",
+        "owner": "verona-hooks",
+        "scope": "Host and trusted checkout"
+      },
+      {
+        "id": "decision",
+        "owner": "verona-decision",
+        "scope": "All"
+      },
+      {
+        "id": "lsp",
+        "owner": "verona-lsp",
+        "scope": "Host and trusted checkout"
+      },
+      {
+        "id": "instructions",
+        "owner": "verona-instructions",
+        "scope": "All"
+      },
+      {
+        "id": "visibility",
+        "owner": "verona-tools-fs",
+        "scope": "All"
+      },
+      {
+        "id": "checkpoints",
+        "owner": "verona-checkpoint",
+        "scope": "All"
+      },
+      {
+        "id": "editing",
+        "owner": "verona-tools-patch",
+        "scope": "All"
+      },
+      {
+        "id": "budgets",
+        "owner": "verona-core",
+        "scope": "Host only"
+      },
+      {
+        "id": "prompt_cache",
+        "owner": "verona-provider-anthropic",
+        "scope": "All"
+      },
+      {
+        "id": "chat_completions",
+        "owner": "verona-provider-compat",
+        "scope": "Host only"
+      },
+      {
+        "id": "web_search",
+        "owner": "verona-tools-web",
+        "scope": "Host only"
+      },
+      {
+        "id": "mcp",
+        "owner": "verona-mcp",
+        "scope": "Host and trusted checkout"
+      },
+      {
+        "id": "sandbox",
+        "owner": "verona-sandbox",
+        "scope": "Host only"
+      },
+      {
+        "id": "credentials",
+        "owner": "verona-credentials",
+        "scope": "Host only"
+      }
+    ],
+    "settings": [
+      {
+        "id": "effort",
+        "key": "providers.anthropic.roles.main.effort",
+        "type": "string",
+        "merged": "high",
+        "source": "personal · personal.toml:4 · profile careful",
+        "overridden": [
+          "user · user.toml:6",
+          "project · config.toml:12"
+        ],
+        "use": "active",
+        "applied": "high",
+        "applied_source": "personal · personal.toml:4 · profile careful"
+      },
+      {
+        "id": "reviewer",
+        "key": "providers.anthropic.roles.\"audit.east\".effort",
+        "type": "string",
+        "merged": "medium",
+        "source": "user · user.toml:10",
+        "overridden": [],
+        "use": "active",
+        "applied": "medium",
+        "applied_source": "user · user.toml:10"
+      },
+      {
+        "id": "mode",
+        "key": "permissions.default_mode",
+        "type": "string",
+        "merged": "plan",
+        "source": "flags",
+        "overridden": [
+          "user · user.toml:1",
+          "project · config.toml:4",
+          "personal · personal.toml:5",
+          "local · local.toml:2",
+          "env · VERONA_PERMISSIONS__DEFAULT_MODE"
+        ],
+        "use": "active",
+        "applied": "plan",
+        "applied_source": "flags"
+      },
+      {
+        "id": "timeout",
+        "key": "permissions.approval_timeout_ms",
+        "type": "integer",
+        "merged": "300000",
+        "source": "env · VERONA_PERMISSIONS__APPROVAL_TIMEOUT_MS",
+        "overridden": [
+          "user · user.toml:2"
+        ],
+        "use": "active",
+        "applied": "300000",
+        "applied_source": "env · VERONA_PERMISSIONS__APPROVAL_TIMEOUT_MS"
+      },
+      {
+        "id": "typo",
+        "key": "permissions.denny",
+        "type": "array",
+        "merged": "[\"review\"]",
+        "source": "project · config.toml:5",
+        "overridden": [],
+        "use": "unknown key",
+        "applied": null,
+        "applied_source": null
+      },
+      {
+        "id": "login",
+        "key": "ask_user.timeout_ms",
+        "type": "integer",
+        "merged": "30000",
+        "source": "user · user.toml:14",
+        "overridden": [],
+        "use": "active",
+        "applied": "30000",
+        "applied_source": "user · user.toml:14"
+      },
+      {
+        "id": "budget",
+        "key": "budgets.session.tokens",
+        "type": "integer",
+        "merged": "5",
+        "source": "project · config.toml:7",
+        "overridden": [
+          "user · user.toml:18"
+        ],
+        "use": "host only",
+        "applied": "50000",
+        "applied_source": "user · user.toml:18"
+      },
+      {
+        "id": "count",
+        "key": "budgets.session.iterations",
+        "type": "integer",
+        "merged": "40",
+        "source": "user · user.toml:19",
+        "overridden": [],
+        "use": "active",
+        "applied": "40",
+        "applied_source": "user · user.toml:19"
+      },
+      {
+        "id": "restricted",
+        "key": "sandbox.enabled",
+        "type": "boolean",
+        "merged": "false",
+        "source": "project · config.toml:10",
+        "overridden": [
+          "user · user.toml:22"
+        ],
+        "use": "host only",
+        "applied": "true",
+        "applied_source": "user · user.toml:22"
+      },
+      {
+        "id": "check",
+        "key": "checks.after_edit",
+        "type": "string",
+        "merged": "cargo test --quiet",
+        "source": "project · config.toml:16",
+        "overridden": [],
+        "use": "untrusted checkout",
+        "applied": null,
+        "applied_source": null
+      },
+      {
+        "id": "diagnostics",
+        "key": "lsp.diagnostics.mode",
+        "type": "string",
+        "merged": "on_request",
+        "source": "user · user.toml:26",
+        "overridden": [],
+        "use": "active",
+        "applied": "on_request",
+        "applied_source": "user · user.toml:26"
+      },
+      {
+        "id": "tools",
+        "key": "lsp.tools",
+        "type": "boolean",
+        "merged": "true",
+        "source": "local · local.toml:5",
+        "overridden": [
+          "user · user.toml:27"
+        ],
+        "use": "host only",
+        "applied": "false",
+        "applied_source": "user · user.toml:27"
+      },
+      {
+        "id": "hidden",
+        "key": "visibility.ignore_files",
+        "type": "array",
+        "merged": "[\".veronaignore\", \".observer-ignore\"]",
+        "source": "user · user.toml:31",
+        "overridden": [],
+        "use": "active",
+        "applied": "[\".veronaignore\", \".observer-ignore\"]",
+        "applied_source": "user · user.toml:31"
+      },
+      {
+        "id": "backup",
+        "key": "checkpoints.ignore_files",
+        "type": "array",
+        "merged": "[\".checkpointignore\"]",
+        "source": "personal · personal.toml:8",
+        "overridden": [],
+        "use": "active",
+        "applied": "[\".checkpointignore\"]",
+        "applied_source": "personal · personal.toml:8"
+      },
+      {
+        "id": "ttl",
+        "key": "prompt_cache.anthropic_ttl",
+        "type": "string",
+        "merged": "1h",
+        "source": "user · user.toml:34",
+        "overridden": [],
+        "use": "active",
+        "applied": "1h",
+        "applied_source": "user · user.toml:34"
+      },
+      {
+        "id": "search",
+        "key": "web_search.hosted",
+        "type": "boolean",
+        "merged": "false",
+        "source": "user · user.toml:38",
+        "overridden": [],
+        "use": "active",
+        "applied": "false",
+        "applied_source": "user · user.toml:38"
+      },
+      {
+        "id": "credential",
+        "key": "credentials.openai.env",
+        "type": "array",
+        "merged": null,
+        "source": "user · user.toml:40",
+        "overridden": [],
+        "use": "redacted",
+        "applied": null,
+        "applied_source": "user · user.toml:40",
+        "private": "VT_PRIVATE_CREDENTIAL_74"
+      },
+      {
+        "id": "opaque",
+        "key": "lab.\"release.notes\".heading",
+        "type": "string",
+        "merged": "Gate Café · 東門 · é · 🚲 \u001b[35mReview‮",
+        "source": "local · local.toml:9",
+        "overridden": [],
+        "use": "unknown section",
+        "applied": null,
+        "applied_source": null
+      },
+      {
+        "id": "label",
+        "key": "lab.subtitle",
+        "type": "string",
+        "merged": "A field with an intentionally long description to test wrapping, scrolling and resize without losing the active row. The meeting point is by the entrance at the end of the ramp. End of description.",
+        "source": "local · local.toml:10",
+        "overridden": [],
+        "use": "unknown section",
+        "applied": null,
+        "applied_source": null
+      }
+    ],
+    "diagnostics": [
+      {
+        "id": "D1",
+        "target": "typo",
+        "message": "Unknown key. Check the spelling of deny."
+      },
+      {
+        "id": "D2",
+        "target": "budget",
+        "message": "The project supplied a host-only budget."
+      },
+      {
+        "id": "D3",
+        "target": "restricted",
+        "message": "The checkout cannot turn off the host sandbox."
+      },
+      {
+        "id": "D4",
+        "target": "opaque",
+        "message": "Custom section. No Verona consumer is known."
+      }
+    ]
+  },
+  "session": {
+    "id": "gap",
+    "title": "Incomplete archive",
+    "head": 26,
+    "journal": [
+      {
+        "seq": 1,
+        "kind": "session.created",
+        "version": 1,
+        "at": "09:00:01Z",
+        "summary": "Meeting note review",
+        "client": null
+      },
+      {
+        "seq": 2,
+        "kind": "config.applied",
+        "version": 1,
+        "at": "09:00:02Z",
+        "summary": "Global defaults loaded",
+        "client": null,
+        "detail": "Global · object G1"
+      },
+      {
+        "seq": 3,
+        "kind": "config.applied",
+        "version": 1,
+        "at": "09:00:03Z",
+        "summary": "Project preferences loaded",
+        "client": null,
+        "detail": "Project · object P1"
+      },
+      {
+        "seq": 4,
+        "kind": "message.received",
+        "version": 1,
+        "at": "09:00:04Z",
+        "summary": "Review the meeting note",
+        "client": "message_received"
+      },
+      {
+        "seq": 5,
+        "kind": "invocation.prepared",
+        "version": 1,
+        "at": "09:00:05Z",
+        "summary": "Prepare a review of the note",
+        "client": null,
+        "detail": "I1 · revision R1"
+      },
+      {
+        "seq": 6,
+        "kind": "invocation.dispatched",
+        "version": 1,
+        "at": "09:00:06Z",
+        "summary": "Send the first request",
+        "client": null
+      },
+      {
+        "seq": 7,
+        "kind": "invocation.completed",
+        "version": 1,
+        "at": "09:00:07Z",
+        "summary": "Check both entrances",
+        "client": "invocation_finished"
+      },
+      {
+        "seq": 8,
+        "kind": "context.transition_committed",
+        "version": 1,
+        "at": "09:00:08Z",
+        "summary": "Open review and entrance scopes",
+        "client": null,
+        "detail": "R1 → R2. Open Review A1 and Entrance B1 in one transition."
+      },
+      {
+        "seq": 9,
+        "kind": "operation.requested",
+        "version": 1,
+        "at": "09:00:09Z",
+        "summary": "Read the meeting note",
+        "client": null,
+        "detail": "Operation O1"
+      },
+      {
+        "seq": 10,
+        "kind": "operation.started",
+        "version": 1,
+        "at": "09:00:10Z",
+        "summary": "Reading note",
+        "client": "tool_call_started"
+      },
+      {
+        "seq": 11,
+        "kind": "operation.completed",
+        "version": 1,
+        "at": "09:00:11Z",
+        "summary": "North gate in the note",
+        "client": "tool_call_finished",
+        "detail": "O1 · The note says north gate.",
+        "private": "VT_PRIVATE_EVENT_39"
+      },
+      {
+        "seq": 12,
+        "kind": "config.applied",
+        "version": 1,
+        "at": "09:00:12Z",
+        "summary": "Refresh ambient settings",
+        "client": null,
+        "detail": "Global · object G2 · accept-edits"
+      },
+      {
+        "seq": 13,
+        "kind": "control.changed",
+        "version": 1,
+        "at": "09:00:13Z",
+        "summary": "Explicit plan mode",
+        "client": "control_changed",
+        "detail": "Set by the user"
+      },
+      {
+        "seq": 14,
+        "kind": "config.applied",
+        "version": 1,
+        "at": "09:00:14Z",
+        "summary": "Refresh defaults again",
+        "client": null,
+        "detail": "Global · object G3. The explicit mode survives."
+      },
+      {
+        "seq": 15,
+        "kind": "context.transition_committed",
+        "version": 1,
+        "at": "09:00:15Z",
+        "summary": "Retry gate check",
+        "client": null,
+        "detail": "R2 → R3. Close Entrance B1 and open Entrance B2 atomically. Review A1 stays open."
+      },
+      {
+        "seq": 16,
+        "kind": "control.changed",
+        "version": 1,
+        "at": "09:00:16Z",
+        "summary": "Restore default mode",
+        "client": "control_changed"
+      },
+      {
+        "seq": 17,
+        "kind": "operation.requested",
+        "version": 1,
+        "at": "09:00:17Z",
+        "summary": "Correct the meeting note",
+        "client": null,
+        "detail": "Operation O2"
+      },
+      {
+        "seq": 18,
+        "kind": "operation.started",
+        "version": 1,
+        "at": "09:00:18Z",
+        "summary": "Editing note",
+        "client": "tool_call_started"
+      },
+      {
+        "seq": 19,
+        "kind": "operation.completed",
+        "version": 1,
+        "at": "09:00:19Z",
+        "summary": "Updated the note",
+        "client": "tool_call_finished"
+      },
+      {
+        "seq": 20,
+        "kind": "context.transition_committed",
+        "version": 1,
+        "at": "09:00:20Z",
+        "summary": "Fold the review into a summary",
+        "client": null,
+        "detail": "R3 → R4. Close both attempts and replace intermediate working entries with the summary."
+      },
+      {
+        "seq": 21,
+        "kind": "invocation.prepared",
+        "version": 1,
+        "at": "09:00:21Z",
+        "summary": "Check the revised note",
+        "client": null
+      },
+      {
+        "seq": 22,
+        "kind": "invocation.dispatched",
+        "version": 1,
+        "at": "09:00:22Z",
+        "summary": "Send verification request",
+        "client": null
+      },
+      {
+        "seq": 23,
+        "kind": "invocation.completed",
+        "version": 1,
+        "at": "09:00:23Z",
+        "summary": "West gate confirmed",
+        "client": "invocation_finished"
+      },
+      {
+        "seq": 24,
+        "kind": "session.renamed",
+        "version": 1,
+        "at": "09:00:24Z",
+        "summary": "West entrance review",
+        "client": null,
+        "detail": "Rename only. The active context is unchanged."
+      },
+      {
+        "seq": 25,
+        "kind": "artifact.recorded",
+        "version": 99,
+        "at": "09:00:25Z",
+        "summary": "Unsupported version",
+        "client": null,
+        "private": "VT_PRIVATE_UNKNOWN_52"
+      },
+      {
+        "seq": 26,
+        "kind": "note.recorded",
+        "version": 1,
+        "at": "09:00:26Z",
+        "summary": "After unreadable record",
+        "client": null
+      }
+    ],
+    "cards": [
+      {
+        "id": "request",
+        "role": "user",
+        "title": "Review the meeting note",
+        "body": "Check which gate the meeting note names. If the north entrance is closed, update the note and verify the change.",
+        "sources": [
+          4
+        ]
+      },
+      {
+        "id": "plan",
+        "role": "assistant",
+        "title": "Check both entrances",
+        "body": "I will compare the meeting note with the closure notice before proposing a change.",
+        "sources": [
+          7
+        ]
+      },
+      {
+        "id": "running",
+        "role": "tool",
+        "title": "Reading note",
+        "body": "O1 · In progress. No result has been recorded.",
+        "sources": [
+          9,
+          10
+        ]
+      },
+      {
+        "id": "read",
+        "role": "tool",
+        "title": "North gate",
+        "body": "O1 · Completed. The note says north gate.\n\nMonday — Entrance notice\nThe north gate will be closed. Use the west entrance instead.\n\nCafé • 東門 • é • 🚲\nThe final line belongs to the same tool result.",
+        "sources": [
+          9,
+          10,
+          11
+        ]
+      },
+      {
+        "id": "pending",
+        "role": "tool",
+        "title": "Editing note",
+        "body": "O2 · Waiting for the result.",
+        "sources": [
+          17,
+          18
+        ]
+      },
+      {
+        "id": "edit",
+        "role": "tool",
+        "title": "Updated the note",
+        "body": "O2 · Completed.\n- Meet at the north gate.\n+ Meet at the west gate.",
+        "sources": [
+          17,
+          18,
+          19
+        ]
+      },
+      {
+        "id": "summary",
+        "role": "summary",
+        "title": "Entrance review complete",
+        "body": "The previous attempts and edit result were condensed. The revised note directs visitors to the west entrance.",
+        "sources": [
+          20
+        ]
+      },
+      {
+        "id": "final",
+        "role": "assistant",
+        "title": "West gate confirmed",
+        "body": "The meeting note now directs visitors to the west gate. The prior entrance is closed. The correction is complete.",
+        "sources": [
+          23
+        ]
+      }
+    ],
+    "states": [
+      {
+        "from": 1,
+        "revision": null,
+        "items": [],
+        "scope": [],
+        "recorded": {
+          "role": null,
+          "mode": null,
+          "model_override": null,
+          "layers": []
+        }
+      },
+      {
+        "from": 2,
+        "revision": null,
+        "items": [],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2
+          ]
+        }
+      },
+      {
+        "from": 3,
+        "revision": null,
+        "items": [],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 4,
+        "revision": "R1",
+        "items": [
+          "request"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 5,
+        "revision": "R1",
+        "items": [
+          "request"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 6,
+        "revision": "R1",
+        "items": [
+          "request"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 7,
+        "revision": "R1",
+        "items": [
+          "request",
+          "plan"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 8,
+        "revision": "R2",
+        "items": [
+          "request",
+          "plan"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B1"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 9,
+        "revision": "R2",
+        "items": [
+          "request",
+          "plan"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B1"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 10,
+        "revision": "R2",
+        "items": [
+          "request",
+          "plan",
+          "running"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B1"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 11,
+        "revision": "R2",
+        "items": [
+          "request",
+          "plan",
+          "read"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B1"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3
+          ]
+        }
+      },
+      {
+        "from": 12,
+        "revision": "R2",
+        "items": [
+          "request",
+          "plan",
+          "read"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B1"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "accept-edits",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12
+          ]
+        }
+      },
+      {
+        "from": 13,
+        "revision": "R2",
+        "items": [
+          "request",
+          "plan",
+          "read"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B1"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "plan",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12
+          ]
+        }
+      },
+      {
+        "from": 14,
+        "revision": "R2",
+        "items": [
+          "request",
+          "plan",
+          "read"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B1"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "plan",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 15,
+        "revision": "R3",
+        "items": [
+          "request",
+          "plan",
+          "read"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B2"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "plan",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 16,
+        "revision": "R3",
+        "items": [
+          "request",
+          "plan",
+          "read"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B2"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 17,
+        "revision": "R3",
+        "items": [
+          "request",
+          "plan",
+          "read"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B2"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 18,
+        "revision": "R3",
+        "items": [
+          "request",
+          "plan",
+          "read",
+          "pending"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B2"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 19,
+        "revision": "R3",
+        "items": [
+          "request",
+          "plan",
+          "read",
+          "edit"
+        ],
+        "scope": [
+          "Review A1",
+          "Entrance B2"
+        ],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 20,
+        "revision": "R4",
+        "items": [
+          "request",
+          "summary"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 21,
+        "revision": "R4",
+        "items": [
+          "request",
+          "summary"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 22,
+        "revision": "R4",
+        "items": [
+          "request",
+          "summary"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 23,
+        "revision": "R4",
+        "items": [
+          "request",
+          "summary",
+          "final"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 24,
+        "revision": "R4",
+        "items": [
+          "request",
+          "summary",
+          "final"
+        ],
+        "scope": [],
+        "recorded": {
+          "role": "main",
+          "mode": "default",
+          "model_override": null,
+          "layers": [
+            2,
+            3,
+            12,
+            14
+          ]
+        }
+      },
+      {
+        "from": 25,
+        "error": "State unavailable from #25"
+      }
+    ]
+  }
+}
