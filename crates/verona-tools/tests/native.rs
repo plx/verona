@@ -41,11 +41,12 @@ fn bind(
 }
 
 #[test]
-fn tool_arguments_and_command_contexts_use_the_same_corpus() {
+fn all_five_native_boundaries_use_the_same_corpus() {
     let cases: Corpus = serde_json::from_str(CORPUS).unwrap();
     let cache = SchemaCache::new();
-    let tool = bind(&cache, Arguments, &cases.schema).unwrap();
-    let command = bind(&cache, Parameters, &cases.schema).unwrap();
+    let boundaries = [Arguments, Parameters, Context, Success, Outcome];
+    let shared = boundaries.map(|boundary| bind(&cache, boundary, &cases.schema).unwrap());
+    let [tool, command, ..] = &shared;
     assert_eq!(cache.len(), 1);
     assert_eq!(tool.canonical(), &cases.schema);
     assert!(command.inlined().get("$defs").is_none());
@@ -66,15 +67,21 @@ fn tool_arguments_and_command_contexts_use_the_same_corpus() {
     for (values, expected) in [(&cases.valid, true), (&cases.invalid, false)] {
         for value in values {
             let before = value.clone();
-            assert_eq!(tool.validate(value).is_ok(), expected);
-            assert_eq!(command.validate(value).is_ok(), expected);
+            for contract in &shared {
+                assert_eq!(
+                    contract.validate(value).is_ok(),
+                    expected,
+                    "{}",
+                    contract.boundary()
+                );
+            }
             assert_eq!(context.validate(&json!({"params":value})).is_ok(), expected);
             assert_eq!(value, &before);
         }
     }
     for document in cases.invalid_schemas {
-        for boundary in [Arguments, Parameters] {
-            assert!(bind(&cache, boundary, &document).is_err());
+        for boundary in boundaries {
+            assert!(bind(&cache, boundary, &document).is_err(), "{boundary}");
         }
     }
     assert_eq!(cache.len(), 2);
