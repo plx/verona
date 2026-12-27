@@ -190,10 +190,9 @@ fn canonical_pointer(canonical: &Value, expanded: &str) -> String {
         while let Some(target) = canonical
             .pointer(&pointer)
             .and_then(|node| node.get("$ref"))
-            .and_then(Value::as_str)
-            .and_then(|r| r.strip_prefix('#'))
+            .and_then(super::profile::local_pointer)
         {
-            pointer = target.to_owned();
+            pointer = target.into_owned();
         }
         pointer.push('/');
         pointer.push_str(token);

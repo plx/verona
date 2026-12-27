@@ -81,6 +81,31 @@ fn tool_arguments_and_command_contexts_use_the_same_corpus() {
 }
 
 #[test]
+fn fragment_decoding_precedes_json_pointer_lookup_and_diagnostics() {
+    let cache = SchemaCache::new();
+    let mut source = json!({
+        "$ref":"#/$defs/%63ount",
+        "$defs":{
+            "count":{"type":"integer","minimum":0},
+            "%63ount":{"type":"string"},
+            "%FF":{"type":"string"},
+            "%zz":{"type":"string"}
+        }
+    });
+    let schema = bind(&cache, Success, &source).unwrap();
+    schema.validate(&json!(0)).unwrap();
+    let error = schema.validate(&json!(-1)).unwrap_err();
+    assert_eq!(error.issues[0].schema_pointer, "/$defs/count/minimum");
+    source["$ref"] = json!("#/$defs/%2563ount");
+    let literal = bind(&cache, Success, &source).unwrap();
+    literal.validate(&json!("text")).unwrap();
+    for invalid in ["#/$defs/%FF", "#/$defs/%zz"] {
+        source["$ref"] = json!(invalid);
+        assert!(bind(&cache, Success, &source).is_err());
+    }
+}
+
+#[test]
 fn definitions_are_local_schema_positions_and_are_always_checked() {
     let cache = SchemaCache::new();
     let root = json!({

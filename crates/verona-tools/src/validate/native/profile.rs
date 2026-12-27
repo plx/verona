@@ -4,6 +4,7 @@
 //! references, including unused definitions, and budget the entire expansion
 //! before making even the first copy of a referenced schema.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
@@ -90,6 +91,16 @@ fn reference_error(pointer: &str) -> SchemaIssue {
         "a local definition",
         "Use an acyclic #/$defs/ pointer to a schema in this document.",
     )
+}
+
+// A local reference is a URI fragment (RFC 6901 §6). Decode it once,
+// before matching escaped JSON Pointer tokens against the schema index.
+pub(super) fn local_pointer(reference: &Value) -> Option<Cow<'_, str>> {
+    let fragment = reference.as_str()?.strip_prefix('#')?;
+    let encoded = jsonschema::uri::EncodedString::new(fragment)?;
+    // Invalid UTF-8 is an invalid reference. Keep its bytes out of diagnostics.
+    let pointer = encoded.decode().to_string().ok()?;
+    pointer.starts_with("/$defs/").then_some(pointer)
 }
 
 fn single_type(node: &Value) -> Option<&str> {
@@ -227,11 +238,8 @@ impl<'a> Index<'a> {
     }
 
     fn target(&self, pointer: &str, reference: &Value) -> Result<(&str, &'a Value)> {
-        let target = reference
-            .as_str()
-            .and_then(|r| r.strip_prefix('#'))
-            .filter(|p| p.starts_with("/$defs/"))
-            .and_then(|p| self.positions.get_key_value(p))
+        let target = local_pointer(reference)
+            .and_then(|p| self.positions.get_key_value(p.as_ref()))
             .ok_or_else(|| reference_error(pointer))?;
         Ok((target.0, *target.1))
     }
