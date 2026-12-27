@@ -88,6 +88,65 @@ fn all_five_native_boundaries_use_the_same_corpus() {
 }
 
 #[test]
+fn only_prechecked_context_fields_can_use_the_expanded_budget() {
+    let cache = SchemaCache::new();
+    let mut source = json!({
+        "type":"object","additionalProperties":false,
+        "$defs":{"text":{"type":"string","description":"x".repeat(100_000)}},
+        "properties":{}
+    });
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] {
+        source["properties"][name] = json!({"$ref":"#/$defs/text"});
+    }
+    let input = bind(&cache, Parameters, &source).unwrap();
+    let embed = |host: &Value| {
+        cache.embedded_context(
+            &fixture_label(),
+            Blake3Digest::of(b"context"),
+            host.to_string().as_bytes(),
+            "params",
+            &input,
+        )
+    };
+    let mut host = json!({
+        "type":"object","additionalProperties":false,
+        "properties":{"params":null},"required":["params"]
+    });
+    let assembled = embed(&host).unwrap();
+    assert_eq!(assembled.boundary(), Context);
+    // Even a cache hit must enforce the source limit on direct documents.
+    let direct = cache
+        .native(
+            assembled.label(),
+            assembled.revision(),
+            Context,
+            assembled.canonical().to_string().as_bytes(),
+        )
+        .unwrap_err();
+    assert_eq!(direct.issues[0].code, "limit");
+
+    host["properties"]["params"] = json!({"type":"integer"});
+    assert_eq!(embed(&host).unwrap_err().issues[0].code, "context_field");
+    host["properties"]["params"] = Value::Null;
+    // Both sources fit separately, but together exceed 1 MiB expanded.
+    host["description"] = json!("y".repeat(200_000));
+    assert_eq!(embed(&host).unwrap_err().issues[0].code, "limit");
+    // The host still has a 256 KiB source limit, even with a small input.
+    host["description"] = json!("y".repeat(300_000));
+    let small = bind(&cache, Success, &json!({"type":"integer"})).unwrap();
+    let error = cache
+        .embedded_context(
+            &fixture_label(),
+            Blake3Digest::of(b"context"),
+            host.to_string().as_bytes(),
+            "params",
+            &small,
+        )
+        .unwrap_err();
+    assert_eq!(error.issues[0].code, "limit");
+}
+
+#[test]
 fn fragment_decoding_precedes_json_pointer_lookup_and_diagnostics() {
     let cache = SchemaCache::new();
     let mut source = json!({
