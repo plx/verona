@@ -30,6 +30,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   command ids from `SystemIdGen` (no issue yet).
 - Use `ProviderAdapter::dialect` for live requests and `recorded_dialect`
   for past ones. Never infer behavior from adapter ids.
+- Bind views and commands with `CheckedTemplate`.
 - Recognize a tool by its registered instance or metadata, never by name
   alone. Get file access from `RegisteredTool::builtin_files`.
 - Pass every `ToolResult` through `redact::result` before the journal or

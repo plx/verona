@@ -114,6 +114,7 @@ mod native;
 pub use native::NativeInputError;
 pub mod packages;
 mod pdf;
+pub mod render;
 pub mod schemas;
 pub(crate) mod sequence;
 pub(crate) use counts::RequestCounter;
