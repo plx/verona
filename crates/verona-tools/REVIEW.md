@@ -52,3 +52,8 @@ to `verona-tools`.
   `tests/native.rs` across boundaries. Check that literal values and
   unexpected keys cannot reach diagnostics, including through error sources,
   and that reference expansion is bounded before copying.
+- A packaged helper returns a single, bounded, correlated document on
+  stdout and exits successfully. Keep stderr out of the protocol. In
+  `tests/exchange.rs` check that rejected input precedes launch and that
+  diagnostics and `Debug` never include either payload. A domain failure
+  and an interrupted or malformed response leave external effects unknown.

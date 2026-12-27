@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod context;
+pub mod exchange;
 pub mod meta;
 pub mod registry;
 pub mod result;
