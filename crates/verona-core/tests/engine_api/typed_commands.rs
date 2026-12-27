@@ -354,17 +354,59 @@ async fn compaction_and_retry_restore_requirements_but_only_the_first_attempt_ha
     assert_eq!(opened_with(&reviewer), [[1, 1]; 3]);
 }
 
-#[tokio::test]
-async fn nested_commands_record_both_requirements_but_show_inherited_guidance_once() {
-    use verona_model::entry::{CapabilityAction, EntryBody};
-
-    let fixture = Fixture::new();
-    let frozen = capture(&fixture, SOURCE);
-    let parent = preview(&frozen, "command");
+fn nested_previews(frozen: &FrozenPackages) -> [CommandPreview; 2] {
+    let parent = preview(frozen, "command");
     let nested = parent
         .command()
         .preview(User, Scope, json!({"path":"second.rs","depth":"quick"}))
         .unwrap();
+    [parent, nested]
+}
+
+async fn enter_both(
+    handle: &SessionHandle,
+    commands: [CommandPreview; 2],
+) -> [verona_provider::request::RequestSourceRef; 2] {
+    use verona_model::entry::{CapabilityAction, EntryBody};
+
+    for command in commands {
+        handle
+            .invoke_typed_command(User, Scope, command, grants(&["scope_finish"]))
+            .await
+            .unwrap();
+        handle.wait_idle().await.unwrap();
+    }
+
+    // Both openings must retain the same immutable requirement for retries
+    // and compaction, even when the parent already delivered its text.
+    let state = replayed(handle).await;
+    assert_eq!(state.context.stack().unwrap().attempt_ids().len(), 2);
+    let requirements: Vec<_> = state
+        .context
+        .head()
+        .unwrap()
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry.body {
+            EntryBody::Capability {
+                action: CapabilityAction::Add,
+                capability_ref,
+            } => Some((entry.id(), capability_ref)),
+            _ => None,
+        })
+        .collect();
+    let [(first, parent_manual), (second, nested_manual)] = requirements.as_slice() else {
+        panic!("expected one recorded requirement per opening");
+    };
+    assert_ne!(first, second);
+    assert_eq!(parent_manual, nested_manual);
+    [*first, *second].map(verona_core::prepare::entry_source)
+}
+
+#[tokio::test]
+async fn nested_commands_record_both_requirements_but_show_inherited_guidance_once() {
+    let fixture = Fixture::new();
+    let frozen = capture(&fixture, SOURCE);
     let outer = ScriptedProvider::new(Script::new().turn(Turn::new().text("Done.")));
     let reviewer = ScriptedProvider::new(
         Script::new()
@@ -390,37 +432,10 @@ async fn nested_commands_record_both_requirements_but_show_inherited_guidance_on
         Some(&frozen),
     );
     let handle = engine.open(start()).await.unwrap();
-    for command in [parent, nested] {
-        handle
-            .invoke_typed_command(User, Scope, command, grants(&["scope_finish"]))
-            .await
-            .unwrap();
-        handle.wait_idle().await.unwrap();
-    }
-
-    // Both openings must retain the same immutable requirement for retries
-    // and compaction, even when the parent already delivered its text.
-    let state = replayed(&handle).await;
-    assert_eq!(state.context.stack().unwrap().attempt_ids().len(), 2);
-    let requirements: Vec<_> = state
-        .context
-        .head()
-        .unwrap()
-        .entries()
-        .into_iter()
-        .filter_map(|entry| match entry.body {
-            EntryBody::Capability {
-                action: CapabilityAction::Add,
-                capability_ref,
-            } => Some((entry.id(), capability_ref)),
-            _ => None,
-        })
-        .collect();
-    let [(first, parent_manual), (second, nested_manual)] = requirements.as_slice() else {
-        panic!("expected one recorded requirement per opening");
-    };
-    assert_ne!(first, second);
-    assert_eq!(parent_manual, nested_manual);
+    let [parent, nested] = enter_both(&handle, nested_previews(&frozen)).await;
+    let sent = reviewer.canonical_requests();
+    assert!(sent[1].items.iter().any(|item| item.source == parent));
+    assert!(!sent[1].items.iter().any(|item| item.source == nested));
     assert_eq!(opened_with(&reviewer), [[1, 1], [1, 2]]);
 
     // Returning from the child must leave the parent's copy available.
@@ -433,6 +448,49 @@ async fn nested_commands_record_both_requirements_but_show_inherited_guidance_on
     let done = replayed(&handle).await;
     assert!(done.context.stack().unwrap().is_empty());
     assert_eq!(done.grants.active().count(), 0);
+}
+
+#[tokio::test]
+async fn a_nested_command_delivers_the_manual_omitted_by_its_parent() {
+    use verona_model::entry::CapabilityAction;
+
+    let fixture = Fixture::new();
+    let frozen = capture(&fixture, &SOURCE.replace("role: reviewer\n", ""));
+    let commands = nested_previews(&frozen);
+    let bound = commands[0].command();
+    let request = &bound.manuals()[0];
+    let guide = frozen
+        .manual_dependency(bound.definition().label(), &request.label)
+        .unwrap();
+    let selected = guide.select(request.section.as_ref()).unwrap();
+    let manual =
+        verona_core::capabilities::manual_item(selected[0].manual(), CapabilityAction::Add);
+
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("Check a second file."))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text(MANUAL))
+                    .text("Ready to finish."),
+            ),
+    );
+    let engine = fixture
+        .builder_with_resources(
+            crate::omitting::Omitting::new(provider.clone(), manual),
+            fixture.fixture_tools(),
+            true,
+            &[],
+            None,
+            Some(&frozen),
+        )
+        .build();
+    let handle = engine.open(start()).await.unwrap();
+    let [_, nested] = enter_both(&handle, commands).await;
+    provider.assert_finished();
+    assert_eq!(opened_with(&provider), [[0, 1], [1, 2]]);
+    let sent = provider.canonical_requests();
+    assert!(sent[1].items.iter().any(|item| item.source == nested));
 }
 
 #[tokio::test]
