@@ -89,8 +89,7 @@ impl ToolSource for ToolRegistry {
     async fn list(&self) -> Result<Vec<ToolDefinition>, ToolError> {
         // Re-exporting would lose the pinned implementation and mode.
         Ok(self
-            .iter()
-            .filter(|entry| entry.native_mode().is_none())
+            .iter_without_modes()
             .map(|entry| entry.definition().clone())
             .collect())
     }

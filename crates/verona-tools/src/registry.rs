@@ -473,6 +473,12 @@ impl ToolRegistry {
         self.tools.values()
     }
 
+    /// Entries that a tool source or script stub can represent without
+    /// the captured mode and its result contract. Preserve registry order.
+    pub fn iter_without_modes(&self) -> impl Iterator<Item = &RegisteredTool> {
+        self.iter().filter(|entry| entry.native_mode().is_none())
+    }
+
     /// The qualified names, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.iter().map(RegisteredTool::name)
