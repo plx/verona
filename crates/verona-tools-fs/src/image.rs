@@ -11,7 +11,7 @@ use tokio::sync::Semaphore;
 use verona_exec::env::{EnvError, Environment, ResolvedPath};
 use verona_tools::{
     context::ToolContext,
-    meta::ToolMeta,
+    meta::{FileAccess, ToolMeta},
     result::{ClientRendering, ToolContent, ToolError, ToolResult},
     tool::Tool,
 };
@@ -270,12 +270,12 @@ impl Tool for ViewImageTool {
         Some(output_schema())
     }
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Read)
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
-        let args: Args = serde_json::from_value(args)
+        let Args { path } = serde_json::from_value(args)
             .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
-        self.read.view_image(ctx, &args.path).await
+        self.read.view_image(ctx, &path).await
     }
     fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
         Some(crate::read::missing(given))

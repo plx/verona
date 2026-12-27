@@ -30,8 +30,8 @@ crate's words. The engine side is in the
   [tool call id](../../GLOSSARY.md#tool-call-ids).
 - **Tool kind**: ACP's `kind` of a tool call. `tool_kind`
   (`crates/verona-acp/src/events.rs`) maps built-in tool names to `read`,
-  `edit`, `search`, `execute` or `fetch`, and anything else to `other`; #766
-  lets tools declare it instead.
+  `edit`, `search`, `execute`, `fetch` or `other`. It assigns `other` to
+  unknown names. This mapping affects only the client display.
 - **Permission request**: `session/request_permission`, sent for each
   pending approval with two options, allow once and deny; an error or
   malformed reply denies. Structured questions are not asked; the

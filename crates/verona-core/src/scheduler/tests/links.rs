@@ -158,6 +158,7 @@ async fn a_walk_leaves_out_a_link_that_passes_through_a_denied_path() {
         let walk = |rules: &[Rule]| {
             let matcher = Arc::new(chains.matcher(rules));
             WalkPolicy {
+                also_read: tool == "lsp",
                 paths: Arc::clone(&chains.paths),
                 decision: matcher.decide(&info, &args, PermissionMode::Default),
                 matcher,

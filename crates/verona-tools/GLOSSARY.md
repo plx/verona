@@ -31,8 +31,10 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-tools/src/meta.rs`), the four MCP annotation hints plus a
   `ConcurrencyClass`: `Read` calls may run together, a `Write` call runs
   alone. The default assumes the worst: destructive, open world, alone.
-  Whether a tool edits files or takes a path is still matched by name in
-  `verona-core`; #766 moves it into `ToolMeta`.
+- **File access**. A built-in declares its `FileAccess` in `ToolMeta::files`
+  (`crates/verona-tools/src/meta.rs`). It determines the `PathArgument`,
+  changes to files, and whether a result needs the read filter.
+  `RegisteredTool::builtin_files` checks the registration origin.
 - **Variant**: `ToolVariant`, a description and input schema for one
   [model family](../../GLOSSARY.md#model-id-and-model-family).
 - **Result and error**: a `ToolResult` (`crates/verona-tools/src/result.rs`)
