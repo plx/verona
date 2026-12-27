@@ -107,7 +107,7 @@ pub(crate) fn visible_manuals(session: &Session) -> Result<BTreeSet<ObjectRef>, 
 }
 
 fn check_eligible(session: &Session) -> Result<(), ManualBindingError> {
-    if !crate::api::child_policy(session)?.allows(verona_skills::load::NAME) {
+    if !crate::api::child_policy(session)?.allows(verona_types::BuiltinTool::LoadSkill.name()) {
         return Err(ManualBindingError::Unavailable);
     }
     Ok(())
