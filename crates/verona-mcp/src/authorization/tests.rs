@@ -199,7 +199,7 @@ async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rej
     )
     .await
     .unwrap();
-    assert_eq!(first.list().await.unwrap()[0].name, "probe");
+    assert_eq!(first.list().await.unwrap()[0].name.as_str(), "probe");
     first.shutdown().await;
     let second = McpSource::connect(
         host.endpoint(browser(Arc::clone(&prompts))),

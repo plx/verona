@@ -593,7 +593,7 @@ fn lower_item(
                 serde_json::to_value(sdk::Item::FunctionCall(sdk::FunctionToolCall {
                     arguments,
                     call_id: call.id.to_string(),
-                    name: call.name.clone(),
+                    name: call.name.to_string(),
                     namespace: call.toolset.clone(),
                     ..Default::default()
                 }))?

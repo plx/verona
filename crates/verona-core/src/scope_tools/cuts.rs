@@ -209,7 +209,9 @@ impl ScopeCall<'_> {
                     continue;
                 };
                 let request: serde_json::Value = read_object(s, record.request_ref)?;
-                if request["name"] != self.call.name || request["arguments"].get("cut").is_some() {
+                if request["name"] != self.call.name.as_str()
+                    || request["arguments"].get("cut").is_some()
+                {
                     continue;
                 }
                 let value: serde_json::Value = read_object(s, reference)?;

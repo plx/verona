@@ -80,7 +80,7 @@ impl Snapshot {
             self.offered.sort_by(|a, b| a.name.cmp(&b.name));
         }
         self.offered
-            .retain(|tool| self.enabled.contains(&tool.name));
+            .retain(|tool| self.enabled.contains(tool.name.as_str()));
         Ok(SourceListing {
             tools: self.offered,
             snapshot: Some(snapshot),
@@ -246,8 +246,8 @@ async fn fetch(peer: &Peer<RoleClient>) -> Result<(Snapshot, Instant), ToolError
     };
     let enabled = tools
         .keys()
-        .chain(resource_tools.iter().map(|tool| &tool.name))
         .cloned()
+        .chain(resource_tools.iter().map(|tool| tool.name.to_string()))
         .collect();
     let hints = hints.unwrap_or_else(|| Hints::page(Instant::now(), None, None));
     Ok((
@@ -284,7 +284,7 @@ fn check_descriptions(schema: &Value) -> Result<(), ToolError> {
 fn definition(tool: Tool) -> Result<ToolDefinition, ToolError> {
     let original = tool.description.unwrap_or_default();
     let mut definition = ToolDefinition::new(
-        tool.name,
+        tool.name.into_owned(),
         description(&original),
         Value::Object((*tool.input_schema).clone()),
     );

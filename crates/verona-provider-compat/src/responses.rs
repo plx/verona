@@ -216,7 +216,7 @@ impl ProviderAdapter for OpenResponsesClient {
                         {
                             return Err(unsupported("function namespace or call identifier"));
                         }
-                        check_name(&call.name)?;
+                        check_name(call.name.as_str())?;
                     }
                     ContentBlock::ToolResult(result) => {
                         for part in &result.content {

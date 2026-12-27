@@ -4,7 +4,10 @@
 //! exception yields diagnostics instead of an incomplete permission policy.
 
 use std::fmt;
-use verona_types::BuiltinTool;
+use verona_types::{
+    BuiltinTool, ToolName,
+    tool_name::{MCP_PREFIX, NAMESPACE_SEPARATOR},
+};
 
 use crate::rule::{ArgPattern, Effect, PathAnchor, PathPattern, Rule, ToolSelector};
 
@@ -177,7 +180,7 @@ fn translate(
     {
         return Err("invalid tool name");
     }
-    if name.starts_with("mcp__") || name == "*" {
+    if ToolName::split_mcp(name).is_some() || name == "*" {
         if spec.is_some() {
             return Err("parameterized tool-name globs and MCP settings rules are unsupported");
         }
@@ -285,17 +288,20 @@ fn native_name(input: &str) -> Option<BuiltinTool> {
 }
 
 fn mcp_selector(effect: Effect, name: &str) -> Result<ToolSelector, Unsupported> {
-    if matches!(name, "*" | "mcp__*") && effect != Effect::Allow {
+    if (name == "*" || name.strip_prefix(MCP_PREFIX) == Some("*")) && effect != Effect::Allow {
         return Ok(ToolSelector::glob(name));
     }
-    let qualified = name
-        .strip_prefix("mcp__")
-        .ok_or("an allow glob must name one MCP server")?;
-    let (server, tool) = qualified.split_once("__").unwrap_or((qualified, "*"));
-    if server.is_empty() || server.contains('*') || tool.is_empty() || tool.contains("__") {
+    let (server, tool) =
+        ToolName::split_mcp(name).ok_or("an allow glob must name one MCP server")?;
+    let tool = tool.unwrap_or("*");
+    if server.is_empty()
+        || server.contains('*')
+        || tool.is_empty()
+        || tool.contains(NAMESPACE_SEPARATOR)
+    {
         return Err("expected a literal MCP server and a tool name or wildcard");
     }
-    let full = format!("mcp__{server}__{tool}");
+    let full = format!("{MCP_PREFIX}{server}{NAMESPACE_SEPARATOR}{tool}");
     Ok(if tool.contains('*') {
         ToolSelector::glob(full)
     } else {

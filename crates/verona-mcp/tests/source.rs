@@ -49,17 +49,23 @@ async fn metadata_uses_remote_hints_only_for_host_trusted_sources() {
         (SourceTrust::Untrusted, ToolMeta::conservative()),
     ] {
         let mut registry = ToolRegistry::new();
-        let origin = ToolOrigin::mcp("fixture");
+        let origin = ToolOrigin::mcp("fixture".parse().unwrap());
         registry
             .attach_source(origin.clone(), trust, Arc::<McpSource>::clone(&source))
             .await
             .unwrap();
         assert_eq!(
-            *registry.get(&origin.qualify("echo")).unwrap().meta(),
+            *registry
+                .get(origin.qualify("echo").as_str())
+                .unwrap()
+                .meta(),
             expected
         );
         assert_eq!(
-            *registry.get(&origin.qualify("crash")).unwrap().meta(),
+            *registry
+                .get(origin.qualify("crash").as_str())
+                .unwrap()
+                .meta(),
             ToolMeta::conservative()
         );
     }
@@ -164,7 +170,7 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
             .await
             .unwrap(),
     );
-    let origin = ToolOrigin::mcp("fixture");
+    let origin = ToolOrigin::mcp("fixture".parse().unwrap());
     let mut registry = ToolRegistry::new();
     registry
         .attach_source(
@@ -176,7 +182,7 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
         .unwrap();
     let echo = registry
         .try_call(
-            &origin.qualify("echo"),
+            origin.qualify("echo").as_str(),
             &ToolContext::new(test_operation_id(1)),
             json!({"value":5}),
         )
@@ -185,7 +191,7 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
     assert_eq!(echo.structured, Some(json!({"value":5})));
     assert_eq!(echo.joined_text(), "from fixture");
     assert_eq!(echo.mcp_tool.as_deref(), Some("echo"));
-    assert!(registry.contains(&origin.qualify("crash")));
+    assert!(registry.contains(origin.qualify("crash").as_str()));
     let mut changes = source.subscribe().unwrap();
     source
         .call("change", &ToolContext::new(test_operation_id(1)), json!({}))
@@ -419,7 +425,7 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
 
     let error = attach("rejected", LIMIT).await;
     assert!(
-        matches!(&error, ServersError::Start { name, .. } if name == "docs"),
+        matches!(&error, ServersError::Start { name, .. } if name.as_str() == "docs"),
         "{error:?}"
     );
     assert_eq!(error.to_string(), "starting MCP server docs");
@@ -428,7 +434,7 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
 
     let error = attach("unlisted", LIMIT).await;
     assert!(
-        matches!(&error, ServersError::Catalogue { name, .. } if name == "docs"),
+        matches!(&error, ServersError::Catalogue { name, .. } if name.as_str() == "docs"),
         "{error:?}"
     );
     assert_eq!(error.to_string(), "starting MCP server docs");
@@ -437,7 +443,7 @@ async fn a_failed_attachment_names_the_server_and_keeps_its_cause() {
 
     let error = attach("silent", DEADLINE).await;
     assert!(
-        matches!(&error, ServersError::TimedOut { name, .. } if name == "docs"),
+        matches!(&error, ServersError::TimedOut { name, .. } if name.as_str() == "docs"),
         "{error:?}"
     );
     assert_eq!(
@@ -463,7 +469,7 @@ async fn stateless_http_lists_then_calls_with_the_negotiated_request_metadata() 
     let source = McpSource::connect(Endpoint::Http(url), Lifecycle::Auto, LIMIT)
         .await
         .unwrap();
-    assert_eq!(source.list().await.unwrap()[0].name, "probe");
+    assert_eq!(source.list().await.unwrap()[0].name.as_str(), "probe");
     let output = source
         .call("probe", &ToolContext::new(test_operation_id(1)), json!({}))
         .await
@@ -504,6 +510,6 @@ async fn streamable_http_requests_send_the_verona_user_agent() {
     let source = McpSource::connect(Endpoint::Http(url), Lifecycle::Discover, LIMIT)
         .await
         .unwrap();
-    assert_eq!(source.list().await.unwrap()[0].name, "probe");
+    assert_eq!(source.list().await.unwrap()[0].name.as_str(), "probe");
     source.shutdown().await;
 }

@@ -30,6 +30,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A tool call and its result hold a `ToolCallId`; a server tool call, its
   result and a `ToolCaller` hold a `ServerToolCallId` (both from
   `verona-types`). Never convert one into the other.
+- Keep tool and server tool names as `verona_types::ToolName`, preserving
+  the spelling even when the local registry has no matching tool.
 - Use `verona_types::BindingNamespace` for every `provider` field.
 - Keep `ReasoningBlock.item_id` as a `ReasoningItemId` under the recorded
   key `provider_id`. Use `ProviderFileId` for media and citation file ids.

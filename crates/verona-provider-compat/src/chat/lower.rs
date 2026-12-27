@@ -147,7 +147,7 @@ impl Messages {
                     if call.caller.is_some()
                         || call.toolset.is_some()
                         || call.id.as_str().trim().is_empty()
-                        || call.name.trim().is_empty()
+                        || call.name.as_str().trim().is_empty()
                     {
                         return Err(unsupported("invalid or provider-specific function call"));
                     }

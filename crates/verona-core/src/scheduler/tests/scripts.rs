@@ -220,6 +220,42 @@ async fn child_refusal_does_not_inherit_parent_permission_or_create_an_extra_res
 }
 
 #[tokio::test]
+async fn invalid_script_namespaces_fail_on_browse_but_remain_in_history() {
+    for (server, message) in [
+        ("my.server", "a namespace may contain only ASCII letters"),
+        ("missing", "unknown script tool or origin"),
+    ] {
+        let args = json!({"kind":"names","origin":{"kind":"mcp","server":server}});
+        let script = Script::new()
+            .turn(Turn::new().tool_call("browse", "script_tools", args.clone()))
+            .turn(Turn::new().text("done"));
+        let (mut agent, provider) = scripted(script, MemoryRuntime, vec![]);
+        let outcome = agent.run().await.unwrap();
+        let [browse] = outcome.operations[..] else {
+            panic!("expected one script_tools operation");
+        };
+        let result = recorded(&agent, browse);
+        assert_eq!(result["is_error"], true);
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(message),
+            "{result}"
+        );
+        let requests = provider.canonical_requests();
+        let call = requests[1]
+            .items
+            .iter()
+            .flat_map(|item| item.item.tool_calls())
+            .next()
+            .unwrap();
+        assert_eq!(call.arguments, args);
+        provider.assert_finished();
+    }
+}
+
+#[tokio::test]
 async fn declarations_exclude_control_tools_and_an_untyped_backend_cannot_call_them() {
     for name in ["run_script", "scope_enter", "scope_finish", "missing"] {
         let trace = Arc::new(Timeline::default());
@@ -542,7 +578,7 @@ async fn child_hooks_cannot_turn_a_read_into_a_provider_invocation() {
     impl Handler for Prompt {
         async fn run(&self, request: &Request) -> Result<Outcome, HandlerError> {
             if let Event::BeforeTool { call, .. } = &request.event
-                && call.name == "web_fetch"
+                && call.name.as_str() == "web_fetch"
             {
                 return Ok(Outcome::ModifyInput {
                     input: serde_json::Map::from_iter([
@@ -561,6 +597,7 @@ async fn child_hooks_cannot_turn_a_read_into_a_provider_invocation() {
         MemoryRuntime,
         vec![Arc::new(Probe {
             name: "web_fetch",
+            meta: ToolMeta::read_only(),
             timeline: Arc::clone(&trace),
         })],
     );

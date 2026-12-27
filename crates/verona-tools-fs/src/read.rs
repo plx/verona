@@ -42,7 +42,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::links::Hop;
@@ -312,7 +312,7 @@ impl Tool for ReadTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Read)
     }
 
     fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
@@ -2018,8 +2018,11 @@ mod tests {
     fn definition_is_read_only_and_described() {
         let tool = ReadTool::new(Arc::new(FileStateTracker::new()));
         let definition = tool.definition();
-        assert_eq!(definition.name, "read");
-        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(definition.name.as_str(), "read");
+        assert_eq!(
+            definition.meta,
+            ToolMeta::read_only().with_files(FileAccess::Read)
+        );
         assert!(definition.description.contains("2000 lines"));
         assert!(definition.description.contains("100 KiB"));
         assert!(definition.description.ends_with(

@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 use verona_types::{BuiltinTool, ByteSize};
@@ -174,6 +174,7 @@ impl Tool for WriteTool {
 
     fn meta(&self) -> ToolMeta {
         ToolMeta::conservative()
+            .with_files(FileAccess::Edit)
             .with_open_world(false)
             .with_idempotent(true)
     }
@@ -1136,7 +1137,7 @@ mod tests {
     fn definition_describes_the_tool() {
         let tool = WriteTool::new(Arc::new(FileStateTracker::new()));
         let definition = tool.definition();
-        assert_eq!(definition.name, "write");
+        assert_eq!(definition.name.as_str(), "write");
         assert_eq!(
             definition.input_schema["required"],
             json!(["path", "content"])

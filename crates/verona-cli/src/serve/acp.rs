@@ -40,7 +40,7 @@ impl Host {
         anyhow::ensure!(
             !servers
                 .names()
-                .any(|name| configured.is_some_and(|entries| entries.get(name).is_some())),
+                .any(|name| configured.is_some_and(|entries| entries.get(name.as_str()).is_some())),
             "client MCP server conflicts with Verona configuration"
         );
         let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();

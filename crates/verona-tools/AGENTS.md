@@ -7,9 +7,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns the `Tool` trait, `ToolRegistry`, `ToolOrigin`, `ToolMeta`,
   `ToolResult`, `ToolContext`, `ToolSource` and schema checks. It knows no
   concrete tool; per-call values arrive type-erased in `EnvironmentHandle`.
-- Qualified names come only from `ToolOrigin::qualify` and `prefix`. Today
-  `ToolOrigin::mcp` and `extension` accept any string, and other crates
-  spell `mcp__` by hand (#767).
+- Build qualified tool names with `ToolOrigin::qualify` and `prefix`.
+  Use the grammar in `verona_types::tool_name`.
 
 ## Rules
 
@@ -31,17 +30,17 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Keep validation strict and diagnostics free of instance data
   (`crates/verona-tools/src/validate/native.rs`).
 - What `verona-core` must know about a tool goes in `ToolMeta`, or in a
-  method of `Tool` if it depends on the call (`missing_path_text`). Today
-  `tool_info` (`crates/verona-core/src/scheduler.rs`) matches tool names
-  to find file edits and path arguments (#766).
+  method of `Tool` if it depends on the call (`missing_path_text`).
+  Declare file behavior with `ToolMeta::with_files` and read it through
+  `RegisteredTool::builtin_files` (`crates/verona-tools/src/registry.rs`).
 - Remove a source with `detach_source`, which keeps the host's own
   registrations.
 
 ## Types
 
 - `ToolDefinition` here is not `verona_provider::request::ToolDefinition`.
-  Use `verona_types::BuiltinTool` for built-ins. Qualified names are
-  `String` until #767.
+  Use `BuiltinTool` for built-ins, `ToolName` for qualified names and
+  `ToolNamespace` for extension and server names.
   The operation id is `verona_model`'s `OperationId`, and
   `mcp_description_id` is a `McpDescriptionId`.
 

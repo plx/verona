@@ -476,7 +476,7 @@ impl Turn {
         name: impl Into<String>,
         arguments: Value,
     ) -> Self {
-        self.block(ToolCallBlock::new(id, name, arguments))
+        self.block(ToolCallBlock::new(id, name.into(), arguments))
     }
 
     /// A tool call whose argument text is sent exactly as given, in chunks,

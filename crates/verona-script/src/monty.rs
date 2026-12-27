@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use snapshot::SnapshotKey;
 use verona_process::RunError;
+use verona_types::ToolName;
 
 use crate::{
     HostCall, HostReply, Limits, Resource, Runtime, RuntimeError, Snapshot, Step, Suspension,
@@ -161,7 +162,7 @@ impl Runtime for MontyRuntime {
 #[derive(Serialize, Deserialize)]
 struct Call {
     id: u32,
-    name: String,
+    name: ToolName,
     arguments: Value,
 }
 
