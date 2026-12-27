@@ -10,7 +10,9 @@ mod preamble;
 mod stop_tests;
 mod wire;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
-pub(crate) use children::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
+pub(crate) use children::{
+    apply_child_profile, child_permission_ceiling, child_policy, recorded_child_ceiling,
+};
 pub use preamble::NewSession;
 
 use super::{SessionReader, approvals::Approvals};
