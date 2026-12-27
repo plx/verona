@@ -368,7 +368,7 @@ fn push_token(pointer: &mut String, token: &str) {
 }
 
 /// `pointer` extended by one token.
-fn child_pointer(pointer: &str, token: &str) -> String {
+pub(crate) fn child_pointer(pointer: &str, token: &str) -> String {
     let mut child = pointer.to_owned();
     push_token(&mut child, token);
     child

@@ -1586,6 +1586,45 @@ Use `FrozenPackages::for_invocation` for a response to an earlier request.
 A missing object causes an error even if a newer package is available.
 The stored registration grants no authority to run it.
 
+### Native schema registration
+
+An embedding host can [bind a schema](../crates/verona-core/src/prepare/schemas.rs)
+to a captured tool or command. Use an inline JSON document, a file
+listed in its package's `assets`, or a resource of kind `schema`
+such as `:input` above.
+An export from another package must be public and listed in the referring
+resource's `dependencies`. A failed binding leaves the operation unavailable.
+
+Profile v1 uses JSON Schema Draft 2020-12. Declare a `type` or a type plus
+`null`. Write closed records with `additionalProperties: false`, declare
+every required property and give arrays one `items` schema. Arguments,
+command parameters and rendering contexts require an object. Successes
+and outcomes may also be strings or other declared values. For example,
+this argument accepts an empty object or a nonnegative integer in `before`.
+
+```json
+{
+  "type": "object",
+  "properties": { "before": { "type": "integer", "minimum": 0 } },
+  "additionalProperties": false
+}
+```
+
+Use `enum`, `const`, numeric bounds, length and item counts. Use local
+`#/$defs/…` references only. References can carry annotations. Verona checks
+`examples` and `default` during registration. It never fills in a default,
+repairs a value or strips an unexpected key. `format` is descriptive.
+Optional `x-verona` metadata reports semantic checks as unavailable.
+`"x-verona": {"required": true}` refuses registration.
+
+Use at most 256 KiB for both the original schema and its canonical JSON.
+Values can use 1 MiB of compact JSON. Both schemas and values can nest
+up to 64 levels deep. The compiler budgets 4096 schema visits,
+32 levels and 1 MiB across expansions, including unused definitions and
+separate checks of annotated subschemas. Schema pointers are at most 1024
+bytes. A failure reports up to eight problems and marks any omissions.
+Existing MCP schemas and argument repair keep their current behavior.
+
 ## Other harness layouts
 
 New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.

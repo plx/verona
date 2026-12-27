@@ -62,6 +62,11 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-core/src/scheduler/arguments.rs`) calls it for presented
   schemas it can compile and records a skip when compilation fails. Scope
   tools check their own proposals.
+- **Native contract**. `NativeSchema` in
+  `crates/verona-tools/src/validate/native.rs` binds a checked document to a
+  resource label, frozen revision and `SchemaBoundary`. The canonical form
+  retains annotations and definitions. The inlined form expands reachable
+  definitions. Both describe the same strict structural checks.
 - **Inline limit**: `MCP_INLINE_LIMIT` (`crates/verona-tools/src/source.rs`),
   the 64 tools per MCP server declared inline. `verona-mcp` and
   `verona-core` defer the rest (`DeferredTools`,
