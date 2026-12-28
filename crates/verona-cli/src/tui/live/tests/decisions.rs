@@ -420,10 +420,7 @@ async fn a_late_answer_cannot_change_or_discard_a_package_draft() {
     use crate::tui::preview::{Control as Draft, tests::open_editor};
 
     for (writing, interrupt) in [(false, false), (true, false), (false, true), (true, true)] {
-        let script = Script::new()
-            .turn(ask("expires", true))
-            .turn(Turn::new().text("Done."));
-        let mut host = Host::open(script).await;
+        let mut host = Host::open(pending_question(Script::new(), interrupt)).await;
         host.client.resize(60, 18);
         host.prompt();
         host.client.key(KeyCode::Tab);
@@ -467,7 +464,7 @@ async fn a_late_answer_cannot_change_or_discard_a_package_draft() {
         assert!(host.screen().contains("src/retry.rs▏"));
         assert!(!host.screen().contains("after expiry"));
         if interrupt {
-            assert!(supplied(&host.finish(1).await).is_empty());
+            assert_eq!(supplied(&host.finish(1).await), Vec::<&Value>::new());
         } else {
             let rows = host.finish(2).await;
             assert_eq!(supplied(&rows)[0]["source"], "timeout_default");
