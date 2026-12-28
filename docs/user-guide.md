@@ -94,6 +94,8 @@ session and makes no change to project trust. Press `?` or `F1` for help,
 Pasting text outside an editor runs nothing. Use `verona sessions -C DIR`
 to list recordings from the command line.
 
+The [terminal guide](tui.md) covers navigation, filtering and themes.
+
 ## List and invoke slash commands
 
 Run `verona commands list` to see available slash commands with their names, argument hints and sources. Add `--json` to inspect the path and origin for each active definition and any definitions it shadows. The built-in `/help` command lists the same registry. Project files take precedence over personal files, and native Verona definitions take precedence over Claude definitions in the same scope.

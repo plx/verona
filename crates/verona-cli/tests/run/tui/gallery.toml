@@ -1,0 +1,29 @@
+# Match the Inspector trial's render setup with the CLI palettes (#1635).
+[recording.style]
+font_size = 16
+canvas_padding = 0
+content_padding = 8
+
+[recording.style.font]
+family = "JetBrains Mono"
+
+[recording.style.window]
+title_bar = false
+traffic_lights = false
+
+[recording.style.shadow]
+enabled = false
+
+[recording.style.border]
+width = 0
+radius = 0
+
+[profiles.dark.colors]
+foreground = "#EAF0F7"
+background = "#101721"
+cursor = "#7AE0CF"
+
+[profiles.light.colors]
+foreground = "#192837"
+background = "#FAFBFA"
+cursor = "#006457"
