@@ -39,7 +39,9 @@ pub(super) enum Control {
 #[derive(Clone, Copy, Debug)]
 enum View {
     Page(Seq),
-    Head,
+    // A refresh can supersede a page in flight. Keep the jump target
+    // until the head check has answered and the page can be requested.
+    Head { seen: Seq, page: Option<Seq> },
 }
 
 struct Page {
@@ -113,21 +115,15 @@ pub(super) struct Reply {
     result: Result<Read, ApiError>,
 }
 
-#[derive(Clone, Copy)]
-enum JournalNotice {
-    Checking(Seq),
-    NearbyUnavailable,
-    InvalidJump,
-    ReadFailed,
-}
-
 pub(super) struct Journal {
     browser: Browser,
     prior: Option<Box<Browser>>,
     reads: Reads<View>,
     range: Option<(Seq, Seq)>,
-    loading: Option<Seq>,
-    notice: Option<JournalNotice>,
+    // The running slot holds only a serial and travels between Journals.
+    // Keep each Journal's own request separate from transient notices.
+    loading: Option<View>,
+    notice: Option<&'static str>,
     jump: Option<String>,
     back: Panel,
     pub(super) visiting_origin: bool,
@@ -177,13 +173,21 @@ impl Journal {
         }
     }
 
+    fn pending_page(&self) -> Option<Seq> {
+        match self.loading? {
+            View::Page(seq) => Some(seq),
+            View::Head { page, .. } => page,
+        }
+    }
+
     /// A temporary filter may hide the event the user will return to.
     /// Keep the refreshed page around it even when there are no matches.
     fn anchor(&self) -> Option<Seq> {
-        self.loading.or_else(|| match self.browser.filter_anchor() {
-            Some(Item::Event(seq)) => Some(*seq),
-            _ => self.selected(),
-        })
+        self.pending_page()
+            .or_else(|| match self.browser.filter_anchor() {
+                Some(Item::Event(seq)) => Some(*seq),
+                _ => self.selected(),
+            })
     }
 
     fn request(&mut self, position: &Position, seq: Seq) {
@@ -193,19 +197,20 @@ impl Journal {
         let mut loading = Browser::new(Vec::new(), "Reading events…");
         loading.inherit_filter(&self.browser);
         let previous = std::mem::replace(&mut self.browser, loading);
-        if self.loading != Some(seq) {
+        if self.pending_page() != Some(seq) {
             self.prior = refresh.then(|| Box::new(previous));
         }
         self.range = None;
         self.notice = None;
-        self.loading = Some(seq);
-        self.reads.request(position, View::Page(seq));
+        let view = View::Page(seq);
+        self.loading = Some(view);
+        self.reads.request(position, view);
     }
 
     fn show(&mut self, page: Page, seq: Seq) {
         self.loading = None;
         self.range = Some((page.first, page.last));
-        self.notice = page.partial.then_some(JournalNotice::NearbyUnavailable);
+        self.notice = page.partial.then_some("Nearby events unavailable");
         if let Some(mut prior) = self.prior.take() {
             prior.inherit_filter(&self.browser);
             self.browser = *prior;
@@ -286,16 +291,13 @@ impl Journal {
             Id::Window,
             Node::new(Id::Journal(Control::Position), Role::Status, &text, status),
         );
-        let message = if let Some(notice) = self.notice {
-            let message = match notice {
-                JournalNotice::Checking(_) => "Checking for new events…",
-                JournalNotice::NearbyUnavailable => "Nearby events unavailable",
-                JournalNotice::InvalidJump => "Enter an event number from 1 through H",
-                JournalNotice::ReadFailed => "Read failed · jump to an earlier event or refresh",
-            };
+        let message = if let Some(message) = self.notice {
             format!("  {message}")
-        } else if let Some(seq) = self.loading {
-            format!("  Reading event {seq}…")
+        } else if let Some(view) = self.loading {
+            match view {
+                View::Page(seq) => format!("  Reading event {seq}…"),
+                View::Head { .. } => "  Checking for new events…".into(),
+            }
         } else {
             let highlight = self
                 .selected()
@@ -484,15 +486,15 @@ impl App {
         }
         // A refresh can be waiting for H with a complete page still on
         // screen. Resume it only if the layer visit didn't already advance H.
-        if let Some(JournalNotice::Checking(head)) = self.journal.notice
+        if let Some(View::Head { seen, .. }) = self.journal.loading
             && let Some(position) = self.history.position()
         {
-            if head == position.head {
+            if seen == position.head {
                 self.refresh_journal();
             } else {
                 self.request_page(self.journal.anchor().unwrap_or(position.applied));
             }
-        } else if let Some(at) = self.journal.loading {
+        } else if let Some(View::Page(at)) = self.journal.loading {
             self.request_page(at);
         }
         saved
@@ -525,8 +527,12 @@ impl App {
 
     fn refresh_journal(&mut self) {
         if let Some(position) = self.history.position() {
-            self.journal.reads.request(position, View::Head);
-            self.journal.notice = Some(JournalNotice::Checking(position.head));
+            let view = View::Head {
+                seen: position.head,
+                page: self.journal.pending_page(),
+            };
+            self.journal.loading = Some(view);
+            self.journal.reads.request(position, view);
             self.start_journal_read();
         }
     }
@@ -535,7 +541,7 @@ impl App {
         if let Some((ticket, reader)) = self.journal.reads.next(&self.history) {
             self.jobs.spawn_blocking(move || {
                 let result = match ticket.view {
-                    View::Head => reader.head().map(Read::Head),
+                    View::Head { .. } => reader.head().map(Read::Head),
                     View::Page(at) => Page::read(&reader, at, ticket.position.head).map(Read::Page),
                 };
                 Ok(Completion::Journal(Box::new(Reply { ticket, result })))
@@ -548,8 +554,9 @@ impl App {
         if self.journal.reads.finish(&self.history, &ticket) {
             match (ticket.view, result) {
                 (View::Page(seq), Ok(Read::Page(page))) => self.journal.show(page, seq),
-                (View::Head, Ok(Read::Head(head))) if head >= ticket.position.head => {
-                    if head > ticket.position.head {
+                (View::Head { seen, page }, Ok(Read::Head(head))) if head >= seen => {
+                    self.journal.loading = page.map(View::Page);
+                    if head > seen {
                         self.observe_head(ticket.position.session, head);
                     } else {
                         self.request_page(self.journal.anchor().unwrap_or(ticket.position.applied));
@@ -564,7 +571,7 @@ impl App {
                         .browser
                         .replace(Vec::new(), "Events unavailable");
                     self.journal.range = None;
-                    self.journal.notice = Some(JournalNotice::ReadFailed);
+                    self.journal.notice = Some("Read failed · jump to an earlier event or refresh");
                 }
             }
         }
@@ -616,7 +623,7 @@ impl App {
         };
         let at = self
             .journal
-            .loading
+            .pending_page()
             .or_else(|| self.journal.selected())
             .unwrap_or(position.applied);
         let target = match action {
@@ -638,6 +645,7 @@ impl App {
         let Some(position) = self.history.position() else {
             return;
         };
+        let generation = position.generation;
         match control {
             Control::Jump => self.journal.jump = Some(String::new()),
             Control::Cancel => self.journal.jump = None,
@@ -649,7 +657,7 @@ impl App {
                     self.journal.browser.clear_filter();
                     self.highlight(seq);
                 } else {
-                    self.journal.notice = Some(JournalNotice::InvalidJump);
+                    self.journal.notice = Some("Enter an event number from 1 through H");
                 }
             }
             Control::Apply => {
@@ -679,6 +687,16 @@ impl App {
                 }
             }
             Control::Input | Control::Position | Control::Highlight => {}
+        }
+        // A new pin retires the head ticket even when its row is on the
+        // current page and there is no replacement page read.
+        if matches!(self.journal.loading, Some(View::Head { .. }))
+            && self
+                .history
+                .position()
+                .is_some_and(|p| p.generation != generation)
+        {
+            self.journal.loading = None;
         }
     }
 
