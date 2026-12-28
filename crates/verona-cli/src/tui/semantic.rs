@@ -12,6 +12,7 @@ use super::{Panel, controls::safe};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Item {
     Guide(&'static str),
+    Package(verona_types::resource::ResourceLabel),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,6 +29,7 @@ pub(super) enum Id {
     Detail,
     Dialog,
     Close,
+    Draft(super::preview::Control),
     Status,
 }
 

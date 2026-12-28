@@ -1,5 +1,8 @@
 //! Terminal lifetime and shared PTY journeys (#1633).
 
+#[path = "preview.rs"]
+mod preview;
+
 use std::{path::Path, process::Command};
 
 use serde_json::{Value, json};

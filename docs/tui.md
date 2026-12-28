@@ -31,6 +31,50 @@ A paste goes into the active editor as text. Pasting a newline never acts
 like pressing Enter. A smaller window hides the controls until it reaches
 60 columns and 18 rows again. The selection survives resizing.
 
+## Preview a package command
+
+Start with the [two-field review example](../crates/verona-commands/README.md#preview-a-package-command).
+Enable its package directory explicitly, relative to the project configuration
+root. Press `p` for **Preview**.
+
+```sh
+verona tui -C DIR --packages .verona/packages
+```
+
+Verona checks [project read permissions and visibility](configuration.md#native-package-discovery)
+before listing available public commands. The `review` row names
+`@workspace//review:command`. Other public command exports use their full
+labels. Ordinary slash commands stay in `verona commands list`. Without
+`--packages`, Preview searches no directories.
+
+Select **review** and read its revision, placement, requested tools, role
+and manual count. Press Enter to edit. Enter `src/retry.rs` for `path`,
+press Tab and enter `fast` for `depth`. Press Enter to check the draft.
+The message `choice at #/depth` points to the field to repair. Press
+Ctrl+U, enter `quick` and press Enter again. The checked goal reads
+“Review retries in src/retry.rs”. The command expands once, so braces in
+a path stay literal.
+
+| Key | In the draft |
+| --- | --- |
+| Tab or Shift-Tab | Move between fields. Typing supplies a string |
+| Ctrl+U, Ctrl+O, Ctrl+N | Clear to empty text, omit the field or set JSON null. Suggestions supply no value |
+| F2 | Switch between individual fields and the exact JSON object. Use JSON for numbers, arrays and other typed values |
+| F3 | Change the requested placement. It must match the declaration |
+| Enter | Recheck the package and preview the current draft |
+| Esc | Return from the checked preview to editing, or discard the draft |
+
+With F2, press Ctrl+U and paste `{"path":"src/retry.rs","depth":"quick"}`.
+Even a multiline paste waits for Enter. The same 1 MiB limit and unique-key
+rule apply to [headless preview](../crates/verona-commands/README.md#preview-a-package-command).
+Use the arrow keys to scroll a checked preview. The inspector shortens long
+lines and shows up to 128 lines each of the goal and prompt. Use headless
+preview for full output.
+
+If the revision changes, discard the draft and press `p` to reload before
+selecting again. Drafts and previews stay local. They open no session,
+activate no manuals, grant no permissions and run no tools.
+
 ## Check a layout
 
 The tests use the same input and draw functions as the terminal. They

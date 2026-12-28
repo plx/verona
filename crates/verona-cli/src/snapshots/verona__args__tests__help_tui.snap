@@ -10,6 +10,9 @@ Options:
   -C, --cwd <DIR>
           Inspect this working directory (defaults to the current one)
 
+      --packages <DIR>
+          Enable offline command previews from this directory under the project configuration root
+
   -h, --help
           Print help (see a summary with '-h')
 

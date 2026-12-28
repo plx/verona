@@ -1,0 +1,292 @@
+//! Frame, draft and stale reply tests on the inspector bindings (#1642).
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use verona_commands::command::typed::CommandPlacement;
+use verona_types::Blake3Digest;
+
+use super::{
+    super::{Row, tests::Client},
+    *,
+};
+use crate::commands::{PARAMETER_LIMIT, parse_parameters};
+
+fn project(path: &str) -> AbsolutePath {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(path)
+        .try_into()
+        .unwrap()
+}
+
+fn editor() -> Client {
+    let mut client = Client::new(60, 18);
+    client.key(KeyCode::Char('p'));
+    assert!(client.app.jobs.is_empty());
+    assert!(client.line(17).contains("--packages"));
+    let cwd = project("example");
+    let root = ".verona/packages".parse::<PackageFile>().unwrap();
+    client.app.project = Some(cwd.clone());
+    let preview = &mut client.app.preview;
+    preview.root = Some(root.clone());
+    let label = "@workspace//review:command"
+        .parse::<ResourceLabel>()
+        .unwrap();
+    let contract = Contract {
+        selection: Selection {
+            label: label.clone(),
+            revision: Blake3Digest::from_bytes([1; 32]),
+            placement: CommandPlacement::Scope,
+        },
+        fields: host::fields(&json!({
+            "required":["path","depth"],
+            "properties":{
+                "path":{"type":"string"},
+                "depth":{"type":"string","enum":["quick","thorough"],"default":"quick"}
+            }
+        })),
+    };
+    let reply = Reply {
+        ticket: Ticket {
+            root,
+            project: cwd,
+            serial: preview.serial,
+            selection: None,
+        },
+        outcome: Outcome::List(Catalog {
+            rows: vec![Row::new(
+                Item::Package(label.clone()),
+                "review",
+                ["description"],
+            )],
+            contracts: BTreeMap::from([(label, contract)]),
+        }),
+    };
+    client.app.complete(Completion::Preview(Box::new(reply)));
+    client.draw();
+    client.click(5, 17);
+    assert_eq!(client.focus(), &Id::Draft(Control::Input));
+    client
+}
+
+fn document(client: &Client) -> String {
+    client.app.preview.draft.as_ref().unwrap().document()
+}
+
+fn control(client: &mut Client, key: char) {
+    client.event(&Event::Key(KeyEvent::new(
+        KeyCode::Char(key),
+        KeyModifiers::CONTROL,
+    )));
+}
+
+fn paste(client: &mut Client, text: &str) {
+    client.event(&Event::Paste(text.into()));
+}
+
+/// Stop immediately before dispatch. No unit test consults the user's home.
+fn pending(client: &mut Client) -> Reply {
+    client.app.preview.running = true;
+    client.key(KeyCode::Enter);
+    let Work { ticket, .. } = client.app.preview.queued.take().unwrap();
+    Reply {
+        ticket,
+        outcome: Outcome::Checked(vec![host::Section {
+            title: "Prompt",
+            lines: vec!["review result".into()],
+        }]),
+    }
+}
+
+#[test]
+fn omission_null_and_an_empty_string_differ_and_json_keeps_other_types() {
+    let mut client = editor();
+    client.key(KeyCode::Tab);
+    assert!(client.line(5).contains("quick"));
+    assert!(client.line(6).contains("Suggested"));
+    assert_eq!(document(&client), "{}");
+    control(&mut client, 'n');
+    assert_eq!(document(&client), r#"{"depth":null}"#);
+    control(&mut client, 'u');
+    assert_eq!(document(&client), r#"{"depth":""}"#);
+    control(&mut client, 'o');
+    assert_eq!(document(&client), "{}");
+    client.key(KeyCode::F(2));
+    control(&mut client, 'u');
+    let invalid = r#"{"a":"secret-marker","\u0061":2}"#;
+    paste(&mut client, invalid);
+    client.key(KeyCode::F(2));
+    // A failure must not print the rejected document.
+    let unchanged = document(&client) == invalid;
+    assert!(unchanged);
+    let status = &client.tree().node(&Id::Status).unwrap().name;
+    assert!(status.contains("unique keys"));
+    assert!(!format!("{:?}", client.tree()).contains("secret-marker"));
+    control(&mut client, 'u');
+    let mixed = r#"{"path":3,"depth":null,"other":[false,7.25]}"#;
+    paste(&mut client, mixed);
+    client.key(KeyCode::F(2));
+    let value = serde_json::from_str::<Value>(&document(&client)).unwrap();
+    assert_eq!(value, serde_json::from_str::<Value>(mixed).unwrap());
+    paste(&mut client, "quick");
+    assert_eq!(
+        serde_json::from_str::<Value>(&document(&client)).unwrap()["path"],
+        3
+    );
+}
+
+#[test]
+fn switching_to_json_can_expand_newlines_but_never_traps_the_editor() {
+    let mut client = editor();
+    let limit = PARAMETER_LIMIT.to_usize().unwrap();
+    paste(&mut client, &"\n".repeat(limit / 2));
+    client.key(KeyCode::F(2));
+    let expanded = document(&client).len();
+    assert!(expanded > limit);
+    client.key(KeyCode::Backspace);
+    assert_eq!(document(&client).len(), expanded - 1);
+    assert!(client.app.jobs.is_empty());
+}
+
+#[test]
+fn pasted_text_cannot_activate_a_control_or_leak_into_inspection() {
+    let mut client = editor();
+    let old = client
+        .tree()
+        .request(Id::Draft(Control::Check), Action::Activate);
+    paste(&mut client, "Ω\nq\rSECRET\u{1b}[2J\u{202e}");
+    assert!(client.app.jobs.is_empty());
+    assert!(client.line(7).contains(r"\u001B"));
+    assert!(!format!("{:?}", client.tree()).contains("SECRET"));
+    client.resize(32, 12);
+    client.resize(100, 30);
+    assert_eq!(client.app.act(&old), None);
+    assert!(client.app.jobs.is_empty());
+    client.key(KeyCode::Home);
+    client.key(KeyCode::Delete);
+    client.key(KeyCode::Char('β'));
+    client.key(KeyCode::Left);
+    client.key(KeyCode::Char('a'));
+    client.key(KeyCode::End);
+    client.key(KeyCode::Backspace);
+    let value = serde_json::from_str::<Value>(&document(&client)).unwrap();
+    assert_eq!(value["path"], "aβ\nq\rSECRET\u{1b}[2J");
+    client.key(KeyCode::Esc);
+    assert!(!client.app.preview.modal());
+    client.key(KeyCode::Enter);
+    assert_eq!(document(&client), "{}");
+}
+
+#[test]
+fn check_targets_a_field_without_discarding_the_other_value_and_review_is_read_only() {
+    let mut client = editor();
+    paste(&mut client, "src/retry.rs");
+    client.key(KeyCode::Tab);
+    paste(&mut client, "fast");
+    client.key(KeyCode::Tab);
+    let mut reply = pending(&mut client);
+    reply.outcome = Outcome::Invalid {
+        reason: "choice at #/depth".into(),
+        pointer: "/depth".into(),
+    };
+    client.app.complete(Completion::Preview(Box::new(reply)));
+    client.draw();
+    assert!(client.line(3).contains("depth"));
+    control(&mut client, 'u');
+    paste(&mut client, "quick");
+    let before = document(&client);
+    assert!(before.contains("src/retry.rs"));
+    let reply = pending(&mut client);
+    client.app.complete(Completion::Preview(Box::new(reply)));
+    client.draw();
+    assert_eq!(client.focus(), &Id::Draft(Control::Review));
+    paste(&mut client, "\nq");
+    client.key(KeyCode::Esc);
+    assert_eq!(document(&client), before);
+    client.click(46, 16);
+    assert!(!client.app.preview.modal());
+}
+
+#[test]
+fn a_reply_is_scoped_to_command_revision_project_source_placement_and_edit() {
+    for change in 0..8 {
+        let mut client = editor();
+        let mut reply = pending(&mut client);
+        let selection = reply.ticket.selection.as_mut().unwrap();
+        match change {
+            0 => selection.label = "@workspace//other:command".parse().unwrap(),
+            1 => selection.revision = Blake3Digest::from_bytes([2; 32]),
+            2 => reply.ticket.project = project("other"),
+            3 => reply.ticket.root = "other".parse().unwrap(),
+            4 => selection.placement = CommandPlacement::Prompt,
+            5 => {
+                client.key(KeyCode::Char('x'));
+                client.key(KeyCode::Backspace);
+            }
+            6 => {
+                client.key(KeyCode::F(3));
+                client.key(KeyCode::F(3));
+            }
+            _ => {
+                client.key(KeyCode::Esc);
+                client.key(KeyCode::Enter);
+            }
+        }
+        client.app.complete(Completion::Preview(Box::new(reply)));
+        client.draw();
+        assert_eq!(client.focus(), &Id::Draft(Control::Input));
+    }
+}
+
+#[test]
+fn review_scrolls_in_both_themes_and_never_exposes_covered_controls() {
+    let mut client = editor();
+    for _ in 0..2 {
+        for (width, height) in [(60, 18), (96, 28), (140, 42)] {
+            client.resize(width, height);
+            client.action(Id::Draft(Control::Next), Action::Activate);
+            let field_row = client.tree().node(&Id::Dialog).unwrap().bounds.y + 3;
+            assert!(client.line(field_row).contains("depth"));
+            client.key(KeyCode::BackTab);
+            assert!(client.line(field_row).contains("path"));
+            let mut reply = pending(&mut client);
+            reply.outcome = Outcome::Checked(vec![host::Section {
+                title: "Prompt",
+                lines: (0..100).map(|i| format!("Line {i:02}")).collect(),
+            }]);
+            client.app.complete(Completion::Preview(Box::new(reply)));
+            client.draw();
+            let body = client
+                .tree()
+                .node(&Id::Draft(Control::Review))
+                .unwrap()
+                .bounds;
+            assert!(client.line(body.y).contains("Prompt"));
+            assert!(client.line(body.y + 1).contains("Line 00"));
+            assert!(client.tree().node(&Id::Quit).is_none());
+            client.key(KeyCode::End);
+            assert!(client.line(body.bottom() - 1).contains("Line 99"));
+            client.key(KeyCode::Esc);
+            assert_eq!(client.focus(), &Id::Draft(Control::Input));
+        }
+        client.key(KeyCode::Esc);
+        client.key(KeyCode::Char('t'));
+        client.key(KeyCode::Enter);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(20))]
+    #[test]
+    fn switching_editors_preserves_arbitrary_literal_text(text in ".{0,96}") {
+        let mut client = editor();
+        control(&mut client, 'u');
+        paste(&mut client, &text);
+        client.key(KeyCode::F(2));
+        let params = parse_parameters(document(&client).as_bytes()).unwrap();
+        prop_assert_eq!(params["path"].as_str(), Some(text.as_str()));
+        client.key(KeyCode::F(2));
+        prop_assert_eq!(parse_parameters(document(&client).as_bytes()).unwrap(), params);
+        prop_assert!(client.app.jobs.is_empty());
+    }
+}

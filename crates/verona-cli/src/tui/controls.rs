@@ -291,6 +291,7 @@ impl Browser {
             | Id::Quit
             | Id::Dialog
             | Id::Close
+            | Id::Draft(_)
             | Id::Status
             | Id::Project => {}
         }
@@ -441,7 +442,7 @@ impl Browser {
     }
 }
 
-fn moved(index: usize, action: Action, page: usize, len: usize) -> usize {
+pub(super) fn moved(index: usize, action: Action, page: usize, len: usize) -> usize {
     let last = len.saturating_sub(1);
     match action {
         Action::Home => 0,
@@ -456,7 +457,7 @@ fn moved(index: usize, action: Action, page: usize, len: usize) -> usize {
 
 /// Wrap words when possible, long words at grapheme boundaries. Keep
 /// byte offsets in the source line so a resize preserves the bookmark.
-fn wrap(text: &str, width: u16) -> Vec<(usize, &str)> {
+pub(super) fn wrap(text: &str, width: u16) -> Vec<(usize, &str)> {
     let mut fragments = Vec::new();
     let mut start = 0;
     loop {

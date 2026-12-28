@@ -444,6 +444,9 @@ pub(crate) struct TuiArgs {
     /// Inspect this working directory (defaults to the current one).
     #[arg(short = 'C', long = "cwd", value_name = "DIR")]
     pub(crate) cwd: Option<PathBuf>,
+    /// Enable offline command previews from this directory under the project configuration root.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) packages: Option<verona_config::packages::PackageFile>,
 }
 
 /// Arguments for `verona doctor`.
