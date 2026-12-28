@@ -331,5 +331,6 @@ close the dialog and try an earlier event with `[`.
 Select a layer and press `o` or Enter to highlight its event in Journal.
 Opening the event leaves N unchanged. If you are following the head, new
 events advance N while the layer's event stays highlighted. Press Esc to
-return to settings, then Esc to close the dialog. The recorded values and
-changes keep separate filters, selections and scroll positions.
+return to settings, then Esc to close the dialog. If you opened the layer
+during a Journal refresh, the refresh resumes when you return. The recorded
+values and changes keep separate filters, selections and scroll positions.

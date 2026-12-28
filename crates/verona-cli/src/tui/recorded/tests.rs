@@ -476,6 +476,61 @@ async fn an_append_behind_settings_keeps_the_highlight_on_its_screen_row() {
 }
 
 #[tokio::test]
+async fn a_layer_visit_resumes_a_delayed_journal_refresh_unless_superseded() {
+    let reader = blocking(|| Ok(settings())).await.unwrap();
+    for (advanced, repin) in [(false, false), (true, false), (false, true)] {
+        let mut client = journal(reader.clone(), Seq::new(6), 60, 18);
+        client.settle().await;
+        client.key(KeyCode::Up);
+        client.key(KeyCode::Tab);
+        client.key(KeyCode::Char('r'));
+        let late = client.app.jobs.join_next().await.unwrap().unwrap().unwrap();
+        assert!(client.line(4).contains("Checking for new events"));
+        client.key(KeyCode::Char('b'));
+        client.settle().await;
+        client.key(KeyCode::End);
+        client.key(KeyCode::Char('o'));
+        if advanced {
+            client.app.observe_head(reader.id(), Seq::new(7));
+        }
+        // The cancelled read saw H=8. It cannot advance the temporary
+        // Journal or replace the highlight of the selected layer.
+        client.app.complete(late);
+        client.draw();
+        client.settle().await;
+        assert_eq!(client.focus(), &Id::Row(Item::Event(Seq::new(6))));
+        let head = if advanced { 7 } else { 6 };
+        assert_eq!(client.app.history.position().unwrap().head, Seq::new(head));
+
+        client.key(KeyCode::Esc);
+        client.key(KeyCode::Esc);
+        if repin {
+            // A deliberate pin change supersedes even a restarted check.
+            client.key(KeyCode::Tab);
+            client.key(KeyCode::Up);
+            client.key(KeyCode::Char('a'));
+        }
+        client.settle().await;
+        if repin {
+            assert_eq!(client.focus(), &Id::Row(Item::Event(Seq::new(4))));
+            assert!(client.line(3).contains("N 4   H 6"));
+        } else {
+            // An append observed during the visit already answered the
+            // refresh. Otherwise the new head read should discover event 8.
+            let head = if advanced { 7 } else { 8 };
+            assert_eq!(client.focus(), &Id::Detail);
+            assert!(client.line(3).contains(&format!("N 6   H {head}")));
+            assert!(
+                client
+                    .line(4)
+                    .contains(&format!("Highlight 5   Page 1–{head}"))
+            );
+        }
+        assert!(!text(&client).contains("Checking for new events"));
+    }
+}
+
+#[tokio::test]
 async fn origin_and_both_return_anchors_survive_late_page_replies() {
     let (reader, head) = role_changes().await;
     for delayed in [true, false] {

@@ -113,13 +113,21 @@ pub(super) struct Reply {
     result: Result<Read, ApiError>,
 }
 
+#[derive(Clone, Copy)]
+enum JournalNotice {
+    Checking(Seq),
+    NearbyUnavailable,
+    InvalidJump,
+    ReadFailed,
+}
+
 pub(super) struct Journal {
     browser: Browser,
     prior: Option<Box<Browser>>,
     reads: Reads<View>,
     range: Option<(Seq, Seq)>,
     loading: Option<Seq>,
-    notice: Option<&'static str>,
+    notice: Option<JournalNotice>,
     jump: Option<String>,
     back: Panel,
     visiting_origin: bool,
@@ -197,7 +205,7 @@ impl Journal {
     fn show(&mut self, page: Page, seq: Seq) {
         self.loading = None;
         self.range = Some((page.first, page.last));
-        self.notice = page.partial.then_some("Nearby events unavailable");
+        self.notice = page.partial.then_some(JournalNotice::NearbyUnavailable);
         if let Some(mut prior) = self.prior.take() {
             prior.inherit_filter(&self.browser);
             self.browser = *prior;
@@ -278,7 +286,13 @@ impl Journal {
             Id::Window,
             Node::new(Id::Journal(Control::Position), Role::Status, &text, status),
         );
-        let message = if let Some(message) = self.notice {
+        let message = if let Some(notice) = self.notice {
+            let message = match notice {
+                JournalNotice::Checking(_) => "Checking for new events…",
+                JournalNotice::NearbyUnavailable => "Nearby events unavailable",
+                JournalNotice::InvalidJump => "Enter an event number from 1 through H",
+                JournalNotice::ReadFailed => "Read failed · jump to an earlier event or refresh",
+            };
             format!("  {message}")
         } else if let Some(seq) = self.loading {
             format!("  Reading event {seq}…")
@@ -465,7 +479,20 @@ impl App {
         self.journal.reads.cancel();
         std::mem::swap(&mut self.journal.reads, &mut next.reads);
         let saved = std::mem::replace(&mut self.journal, next);
-        if let Some(at) = self.journal.loading {
+        if self.panel != Panel::Journal {
+            return saved;
+        }
+        // A refresh can be waiting for H with a complete page still on
+        // screen. Resume it only if the layer visit didn't already advance H.
+        if let Some(JournalNotice::Checking(head)) = self.journal.notice
+            && let Some(position) = self.history.position()
+        {
+            if head == position.head {
+                self.refresh_journal();
+            } else {
+                self.request_page(self.journal.anchor().unwrap_or(position.applied));
+            }
+        } else if let Some(at) = self.journal.loading {
             self.request_page(at);
         }
         saved
@@ -492,6 +519,14 @@ impl App {
             && position.contains(at)
         {
             self.journal.request(position, at);
+            self.start_journal_read();
+        }
+    }
+
+    fn refresh_journal(&mut self) {
+        if let Some(position) = self.history.position() {
+            self.journal.reads.request(position, View::Head);
+            self.journal.notice = Some(JournalNotice::Checking(position.head));
             self.start_journal_read();
         }
     }
@@ -529,7 +564,7 @@ impl App {
                         .browser
                         .replace(Vec::new(), "Events unavailable");
                     self.journal.range = None;
-                    self.journal.notice = Some("Read failed · jump to an earlier event or refresh");
+                    self.journal.notice = Some(JournalNotice::ReadFailed);
                 }
             }
         }
@@ -614,7 +649,7 @@ impl App {
                     self.journal.browser.clear_filter();
                     self.highlight(seq);
                 } else {
-                    self.journal.notice = Some("Enter an event number from 1 through H");
+                    self.journal.notice = Some(JournalNotice::InvalidJump);
                 }
             }
             Control::Apply => {
@@ -654,13 +689,7 @@ impl App {
             Id::List => self.move_journal(request.action),
             Id::Back if self.journal.back == Panel::Resolved => self.open_resolved(),
             Id::Back => self.panel = self.journal.back,
-            Id::Refresh => {
-                if let Some(position) = self.history.position() {
-                    self.journal.reads.request(position, View::Head);
-                    self.journal.notice = Some("Checking for new events…");
-                    self.start_journal_read();
-                }
-            }
+            Id::Refresh => self.refresh_journal(),
             _ => return false,
         }
         true
