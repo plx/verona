@@ -1,19 +1,8 @@
 //! A failed check for each setting that no session can start with (#1465).
 
 use super::Report;
-use crate::settings::{
-    RulePlace,
-    offline::{Failure, SETTINGS, Setting, Views},
-};
-use verona_config::{
-    layer::{KeyPath, Source},
-    load::ConfigError,
-    schema::PERMISSIONS,
-};
-use verona_core::decisions::ConsultationError;
-use verona_lsp::registry::RegistryError;
-use verona_roles::config::RolesConfigError;
-use verona_skills::grants::SkillGrantsError;
+use crate::settings::offline::{Failure, SETTINGS, Setting, Views, at_fault};
+use verona_config::layer::{KeyPath, Source};
 
 /// Reads each setting in the list. Every invalid one gets a check, so one
 /// problem does not hide the next.
@@ -73,36 +62,4 @@ pub(super) fn name(key: &KeyPath, at: Option<&Source>) -> String {
         Some(at) => format!("Invalid value for {key} at {at}."),
         None => format!("Invalid value for {key}."),
     }
-}
-
-/// The setting that `error` is about and where it is set, without a `-c`
-/// argument's text. `None` if the error does not say so.
-fn at_fault(error: &anyhow::Error) -> Option<(KeyPath, Option<Source>)> {
-    let (key, at) = if let Some(place) = error.downcast_ref::<RulePlace>() {
-        (place.key.clone(), Some(place.at.clone()))
-    } else if let Some(error) = error.downcast_ref::<RolesConfigError>() {
-        (error.key()?, error.location().cloned())
-    } else if let Some(SkillGrantsError::Rules { at, .. }) = error.downcast_ref() {
-        (PERMISSIONS.key(["skill_grants"]), at.clone())
-    } else if let ConfigError::Invalid { key, at, .. } = loader_error(error)? {
-        (key.clone(), at.clone())
-    } else {
-        return None;
-    };
-    Some((key, at.map(Source::without_override_value)))
-}
-
-/// The loader's error in `error`. The error of a library that shows it as its
-/// own does not have it as a source, so each of these types is named here.
-fn loader_error(error: &anyhow::Error) -> Option<&ConfigError> {
-    if let Some(SkillGrantsError::Config(error)) = error.downcast_ref() {
-        return Some(error);
-    }
-    if let Some(RegistryError::Config(error)) = error.downcast_ref() {
-        return Some(error);
-    }
-    if let Some(ConsultationError::Settings(error)) = error.downcast_ref() {
-        return Some(error);
-    }
-    error.downcast_ref()
 }

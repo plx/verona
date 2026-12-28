@@ -5,6 +5,7 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use verona_config::layer::KeyPath;
 use verona_model::id::{EntryId, InvocationId, Seq, SessionId};
 
 use super::{Panel, controls::safe};
@@ -18,6 +19,9 @@ pub(super) enum Item {
     Entry(EntryId),
     Invocation(InvocationId),
     Recorded(super::recorded::Entry),
+    Setting(KeyPath),
+    Diagnostic(Option<KeyPath>),
+    CheckoutError,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,6 +49,10 @@ pub(super) enum Id {
     Dialog,
     Close,
     Status,
+    Diagnostics,
+    CheckoutInfo,
+    CheckoutBack,
+    OpenSetting(KeyPath),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

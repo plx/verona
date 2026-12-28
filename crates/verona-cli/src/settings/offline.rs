@@ -6,6 +6,7 @@
 //! `verona run` with a valid and an invalid value of each section.
 
 use super::{
+    RulePlace,
     catalog::{self, LoadError},
     hooks, instruction_settings, mcp_servers, permission_home,
     providers::chat::Clients,
@@ -14,8 +15,8 @@ use super::{
 use anyhow::Result;
 use verona_config::{
     ignore_files,
-    layer::KeyPath,
-    load::Config,
+    layer::{KeyPath, Source},
+    load::{Config, ConfigError},
     paths::StorageLayout,
     schema::{
         ASK_USER, BUDGETS, CHAT_COMPLETIONS, CHECKPOINTS, CHECKS, CREDENTIALS, DECISION, EDITING,
@@ -23,9 +24,15 @@ use verona_config::{
         ROLES, SANDBOX, SectionSpec, VISIBILITY, WEB_SEARCH,
     },
 };
-use verona_core::{checks, controls, decisions};
+use verona_core::{
+    checks, controls,
+    decisions::{self, ConsultationError},
+};
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
 use verona_instructions::config_root;
+use verona_lsp::registry::RegistryError;
+use verona_roles::config::RolesConfigError;
+use verona_skills::grants::SkillGrantsError;
 use verona_tools_patch::selection::EditPolicy;
 use verona_types::AbsolutePath;
 
@@ -37,6 +44,38 @@ pub(crate) struct Views<'a> {
     pub(crate) host: &'a Config,
     pub(crate) layout: &'a StorageLayout,
     pub(crate) cwd: &'a AbsolutePath,
+}
+
+/// The setting that `error` is about and where it is set, without a `-c`
+/// argument's text. `None` if the error does not say so.
+pub(crate) fn at_fault(error: &anyhow::Error) -> Option<(KeyPath, Option<Source>)> {
+    let (key, at) = if let Some(place) = error.downcast_ref::<RulePlace>() {
+        (place.key.clone(), Some(place.at.clone()))
+    } else if let Some(error) = error.downcast_ref::<RolesConfigError>() {
+        (error.key()?, error.location().cloned())
+    } else if let Some(SkillGrantsError::Rules { at, .. }) = error.downcast_ref() {
+        (PERMISSIONS.key(["skill_grants"]), at.clone())
+    } else if let ConfigError::Invalid { key, at, .. } = loader_error(error)? {
+        (key.clone(), at.clone())
+    } else {
+        return None;
+    };
+    Some((key, at.map(Source::without_override_value)))
+}
+
+/// The loader's error in `error`. The error of a library that shows it as its
+/// own does not have it as a source, so each of these types is named here.
+fn loader_error(error: &anyhow::Error) -> Option<&ConfigError> {
+    if let Some(SkillGrantsError::Config(error)) = error.downcast_ref() {
+        return Some(error);
+    }
+    if let Some(RegistryError::Config(error)) = error.downcast_ref() {
+        return Some(error);
+    }
+    if let Some(ConsultationError::Settings(error)) = error.downcast_ref() {
+        return Some(error);
+    }
+    error.downcast_ref()
 }
 
 /// The failed check of `verona doctor` for a setting that no session can start

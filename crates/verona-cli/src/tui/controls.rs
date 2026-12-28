@@ -342,6 +342,11 @@ impl Browser {
         self.reveal();
     }
 
+    /// A link may lead to a row hidden by this browser's current filter.
+    pub(super) fn row(&self, item: &Item) -> Option<&Row> {
+        self.rows.iter().find(|row| &row.id == item)
+    }
+
     pub(super) fn focus(&self) -> Focus {
         self.cursor.focus
     }
@@ -493,6 +498,10 @@ impl Browser {
                 self.viewport.scroll(&mut self.cursor.detail, action);
             }
             Id::Window
+            | Id::Diagnostics
+            | Id::CheckoutInfo
+            | Id::CheckoutBack
+            | Id::OpenSetting(_)
             | Id::Tab(_)
             | Id::Theme
             | Id::Help

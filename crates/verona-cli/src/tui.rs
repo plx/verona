@@ -7,6 +7,7 @@
 //! Keep panel tests beside their module using `tests::Client`. The external
 //! terminal harness lives in tests/run/tui.
 
+mod checkout;
 mod composer;
 mod controls;
 mod decisions;
@@ -53,10 +54,17 @@ enum Panel {
     Journal,
     Resolved,
     Guide,
+    Checkout,
 }
 
 impl Panel {
-    const ALL: &[Self] = &[Self::Sessions, Self::Journal, Self::Resolved, Self::Guide];
+    const ALL: &[Self] = &[
+        Self::Sessions,
+        Self::Journal,
+        Self::Resolved,
+        Self::Guide,
+        Self::Checkout,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -64,6 +72,7 @@ impl Panel {
             Self::Journal => "Journal",
             Self::Resolved => "Resolved",
             Self::Guide => "Guide",
+            Self::Checkout => "Checkout",
         }
     }
 }
@@ -76,6 +85,7 @@ enum Completion {
     Live(Option<Box<live::Delivery>>),
     Invocation(Box<invocation::Reply>),
     Recorded(Box<recorded::Reply>),
+    Checkout(AbsolutePath, Box<checkout::Checkout>),
 }
 
 async fn drive(
@@ -116,6 +126,7 @@ struct App {
     live: Option<live::Live>,
     recorded: recorded::Recorded,
     guide: Browser,
+    checkout: checkout::Checkout,
     help: bool,
     light: bool,
     paste: bool,
@@ -137,6 +148,7 @@ impl App {
             live: None,
             recorded: recorded::Recorded::default(),
             guide: guide(),
+            checkout: checkout::Checkout::new(),
             help: false,
             light: false,
             paste: false,
@@ -151,6 +163,7 @@ impl App {
             Completion::Project(cwd) => {
                 self.sessions.refresh(&cwd, &mut self.jobs);
                 self.project = Some(cwd);
+                self.open_checkout();
             }
             Completion::Sessions(reply) => {
                 if self.sessions.complete(*reply) {
@@ -168,6 +181,19 @@ impl App {
             }
             Completion::Invocation(reply) => self.complete_invocation(*reply),
             Completion::Recorded(reply) => self.complete_recorded(*reply),
+            Completion::Checkout(cwd, checkout) => {
+                if self.project.as_ref() == Some(&cwd) {
+                    self.checkout.complete(*checkout);
+                }
+            }
+        }
+    }
+
+    fn open_checkout(&mut self) {
+        if self.panel == Panel::Checkout
+            && let Some(cwd) = &self.project
+        {
+            self.checkout.open(cwd, &mut self.jobs);
         }
     }
 
@@ -180,6 +206,7 @@ impl App {
             Panel::Journal => self.journal.browser(),
             Panel::Resolved => self.resolved.browser(),
             Panel::Guide => &self.guide,
+            Panel::Checkout => self.checkout.browser(),
         }
     }
 
@@ -192,6 +219,7 @@ impl App {
             Panel::Journal => self.journal.browser_mut(),
             Panel::Resolved => self.resolved.browser_mut(),
             Panel::Guide => &mut self.guide,
+            Panel::Checkout => self.checkout.browser_mut(),
         }
     }
 
@@ -335,6 +363,13 @@ impl App {
             KeyCode::Char('e') => (Id::Tab(Panel::Resolved), Action::Activate),
             KeyCode::Char('l') => (Id::Live(composer::Control::Open), Action::Activate),
             KeyCode::Char('r') => (Id::Refresh, Action::Activate),
+            KeyCode::Char('c') => (Id::Tab(Panel::Checkout), Action::Activate),
+            KeyCode::Char('d') if self.panel == Panel::Checkout => {
+                (Id::Diagnostics, Action::Activate)
+            }
+            KeyCode::Esc if self.panel == Panel::Checkout && self.checkout.can_go_back() => {
+                (Id::CheckoutBack, Action::Activate)
+            }
             KeyCode::Char('t') => (Id::Theme, Action::Activate),
             KeyCode::Char('/') => (Id::Filter, Action::Focus),
             KeyCode::Esc if browser.filtered() => (Id::Filter, Action::Activate),
@@ -419,7 +454,6 @@ impl App {
                 }
             }
             Id::Tab(Panel::Resolved) => self.open_resolved(),
-            Id::Tab(panel) => self.panel = *panel,
             Id::Open | Id::Back | Id::Refresh => {
                 if let Some(cwd) = &self.project {
                     self.sessions.act(&request.id, cwd, &mut self.jobs);
@@ -427,6 +461,16 @@ impl App {
                         self.sync_session();
                     }
                 }
+            }
+            Id::Tab(panel) => {
+                self.panel = *panel;
+                self.open_checkout();
+            }
+            Id::Diagnostics => self.checkout.diagnostics(),
+            Id::CheckoutBack => self.checkout.back(),
+            Id::OpenSetting(key) => self.checkout.follow(key),
+            Id::Row(Item::Diagnostic(Some(key))) if request.action == Action::Activate => {
+                self.checkout.follow(key);
             }
             Id::Filter if request.action == Action::Activate => self.browser_mut().clear_filter(),
             Id::List | Id::Detail | Id::Filter | Id::Row(_) => {
@@ -436,6 +480,7 @@ impl App {
             | Id::Window
             | Id::Status
             | Id::Project
+            | Id::CheckoutInfo
             | Id::Journal(_)
             | Id::Recorded(_)
             | Id::Invocation(_)
@@ -560,7 +605,42 @@ impl App {
         } else {
             body
         };
+        self.draw_panel(ui, body);
+        let message = if self.panel == Panel::Sessions && self.browser().focus() != Focus::Filter {
+            self.sessions.footer(ui, status, self.paste);
+            None
+        } else if self.panel == Panel::Journal && self.browser().focus() != Focus::Filter {
+            self.journal.footer(ui, status, self.history.following());
+            None
+        } else if self.panel == Panel::Resolved && self.browser().focus() != Focus::Filter {
+            self.resolved.footer(ui, status);
+            None
+        } else if self.paste {
+            Some("  Paste ignored outside an editor")
+        } else if self.browser().focus() == Focus::Filter {
+            Some("  Enter Apply   Esc Cancel")
+        } else if self.panel == Panel::Checkout && self.checkout.link_button(ui, status) {
+            None
+        } else {
+            Some("  ↑↓ Move   Tab Focus   / Filter   Enter Details")
+        };
+        if let Some(message) = message {
+            ui.text(status, message, ui.palette.bar);
+            ui.tree.add(
+                Id::Window,
+                Node::new(Id::Status, Role::Status, message, status),
+            );
+        }
+        if self.help {
+            help(ui, overlay);
+        } else if self.journal.editing() {
+            self.journal.dialog(ui, body);
+        }
+    }
+
+    fn draw_panel(&mut self, ui: &mut Ui<'_, '_>, body: Rect) {
         let title = match self.panel {
+            Panel::Checkout => return self.checkout.draw(ui, body),
             Panel::Sessions => self.sessions.title(),
             Panel::Resolved if self.resolved.requests.visible() => "Invocations",
             Panel::Journal | Panel::Resolved | Panel::Guide => self.panel.label(),
@@ -580,34 +660,6 @@ impl App {
                     node.position = Some((index, total));
                 }
             }
-        }
-        let message = if self.panel == Panel::Sessions && self.browser().focus() != Focus::Filter {
-            self.sessions.footer(ui, status, self.paste);
-            None
-        } else if self.panel == Panel::Journal && self.browser().focus() != Focus::Filter {
-            self.journal.footer(ui, status, self.history.following());
-            None
-        } else if self.panel == Panel::Resolved && self.browser().focus() != Focus::Filter {
-            self.resolved.footer(ui, status);
-            None
-        } else if self.paste {
-            Some("  Paste ignored outside an editor")
-        } else if self.browser().focus() == Focus::Filter {
-            Some("  Enter Apply   Esc Cancel")
-        } else {
-            Some("  ↑↓ Move   Tab Focus   / Filter   Enter Details")
-        };
-        if let Some(message) = message {
-            ui.text(status, message, ui.palette.bar);
-            ui.tree.add(
-                Id::Window,
-                Node::new(Id::Status, Role::Status, message, status),
-            );
-        }
-        if self.help {
-            help(ui, overlay);
-        } else if self.journal.editing() {
-            self.journal.dialog(ui, body);
         }
     }
 
@@ -679,7 +731,7 @@ impl App {
 }
 
 fn help(ui: &mut Ui<'_, '_>, body: Rect) {
-    let area = body.centered(Constraint::Length(50), Constraint::Length(12));
+    let area = body.centered(Constraint::Length(50), Constraint::Length(13));
     ui.frame.render_widget(Clear, area);
     let border = Block::bordered()
         .title(" Keyboard help ")
@@ -697,6 +749,7 @@ fn help(ui: &mut Ui<'_, '_>, body: Rect) {
         "  Enter        Apply filter or read details",
         "  Esc          Cancel or clear filter",
         "  s Sessions   j Journal   e Resolved   g Guide",
+        "  c Checkout   t Switch theme",
         "  q            Quit from the main screen",
     ] {
         if let Some(line) = rows.next() {

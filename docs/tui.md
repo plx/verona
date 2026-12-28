@@ -341,3 +341,43 @@ events advance N while the layer's event stays highlighted. Press Esc to
 return to settings, then Esc to close the dialog. If you opened the layer
 during a Journal refresh, the refresh resumes when you return. The recorded
 values and changes keep separate filters, selections and scroll positions.
+
+## Explain current checkout settings
+
+Press `c` for **Checkout**, even in a project with no sessions. The first
+visit reads the [configuration layers](configuration.md), selected profile
+and trust decision for this checkout. Live session overrides from `-c`
+do not change this view. Reopen the inspector to pick up changes to the
+configuration files. For settings recorded in a session,
+press `b` in Journal or Resolved, or run `verona inspect settings`.
+
+You can start filtering while Checkout loads. Type `/budgets.session.tokens`
+and press Enter. If the user file sets 50000 and the project sets 5,
+**Merged** shows 5 from the project. **Applied** shows 50000 from the user
+file. Only the host can set a budget, even in a trusted checkout. Earlier
+sources appear in order from lowest precedence to highest. File locations
+use line and column numbers. If the project replaces the whole
+`budgets.session` table with a number, **Merged** says **masked by project**
+and **Applied** still shows the host limit.
+
+The browser shows the owner and authority of each registered section,
+including empty ones. It lists arrays as a single key and keeps quoted
+segments such as `roles."audit.east".model` together. Diagnostics indicate
+when the list reaches 4096 rows or a key exceeds 1024 bytes.
+Within `[decision]`, the host alone sets `points`, `shadow`, `local`,
+`subq` and `jev`. Project files can supply `rules`.
+
+Three settings show values when their types match. In addition to the
+token budget, `lsp.tools` always comes from the host, while
+`lsp.diagnostics.limit` can come from a trusted checkout. Other merged
+values stay redacted. **Applied** is **unknown** for other keys or when
+the owning reader fails. A project cannot supply `lsp.tools` or
+`instructions.external_imports` by putting a table at that key. A malformed
+value can still fail validation.
+
+Press `d` or click **Diagnostics**. Select a warning or failed check and
+click **Open setting** or press Enter, even if the settings filter hides
+that key. Esc or **Back to settings** restores the same list, filter and
+selection. The checks run offline and leave trust unchanged. If the
+configuration fails to load, the other tabs remain available. Run
+`verona config validate` separately for more detail.

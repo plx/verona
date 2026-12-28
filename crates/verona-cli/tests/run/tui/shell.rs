@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use super::{Fixture, hostile};
 
+#[path = "checkout.rs"]
+mod checkout;
 #[path = "invocation.rs"]
 mod invocation;
 #[path = "journal.rs"]
