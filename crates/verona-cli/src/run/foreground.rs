@@ -1,0 +1,231 @@
+//! One foreground writer for the terminal client (#1634).
+//!
+//! The host gives [`Foreground::open`] its own engine and drives one
+//! [`Foreground::turn`] future to completion on the CLI runtime. Keep polling
+//! it while handling input. The callback receives the receipt first, then
+//! live previews, durable rows and *replacement* decision lists. It should
+//! only update host state. Escape and bound display text before rendering.
+//!
+//! Answers and interrupts belong beside the watches in the select below.
+//! Submit them on the same handle with fresh ids, never behind another
+//! prompt. Keep the future alive even when cancelling during acceptance.
+//! On exit, including after a read error, await [`Foreground::close`]. It
+//! suspends the entire owned engine, so never share it with another host.
+
+use anyhow::{Context, Result, bail, ensure};
+use futures::StreamExt;
+use tokio::sync::watch;
+use verona_core::{
+    api::{ApiError, Engine, SessionHandle, SessionReader},
+    r#loop::LoopStop,
+};
+use verona_model::id::Seq;
+use verona_permissions::approval::ApprovalRequest;
+use verona_protocol::{
+    command::{ClientCommand, ClientCommandId, InputPart},
+    event::{
+        ClientEvent, Cursor, Durable, DurableEvent, EndReason, Ephemeral, EphemeralEvent,
+        ErrorInfo, ErrorKind, InvocationOutcome,
+    },
+    wire::PendingQuestion,
+};
+
+use super::{Opening, RunInput};
+
+pub(crate) struct Foreground {
+    engine: Engine,
+    handle: SessionHandle,
+    approvals: watch::Receiver<Vec<ApprovalRequest>>,
+    questions: watch::Receiver<Vec<PendingQuestion>>,
+    cursor: Cursor,
+    // A dropped submit future can still take effect. Do not accept more
+    // input after an abandoned turn or a failed read.
+    pending: Option<ClientCommandId>,
+}
+
+pub(crate) enum Update {
+    Accepted(ClientCommandId),
+    Preview(EphemeralEvent),
+    Committed(Box<DurableEvent>),
+    Approvals(Vec<ApprovalRequest>),
+    Questions(Vec<PendingQuestion>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Settlement {
+    /// Last processed durable client event. Some journal rows have no event.
+    pub(crate) cursor: Cursor,
+    /// Refresh the Inspector through this position even after a failed turn.
+    pub(crate) head: Seq,
+    pub(crate) outcome: Outcome,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Rejected(ErrorKind),
+    /// An old receipt without new work. The writer's last outcome might
+    /// belong to a different prompt.
+    Repeated,
+    Stopped(LoopStop),
+    Failed(ErrorKind),
+}
+
+impl Foreground {
+    pub(crate) async fn open(engine: Engine, opening: Opening) -> Result<Self> {
+        let (handle, after) = super::open(&engine, opening).await?;
+        Ok(Self {
+            engine,
+            cursor: Cursor::after(handle.id(), after),
+            approvals: handle.approvals(),
+            // Keeping this receiver alive enables interactive questions.
+            questions: handle.questions(),
+            handle,
+            pending: None,
+        })
+    }
+
+    /// Journal access for the Inspector without cloning the writer.
+    pub(crate) fn reader(&self) -> SessionReader {
+        self.handle.reader()
+    }
+
+    /// The caller chooses one stable id per deliberate send. Never resubmit
+    /// on an error. Store and subscription errors stay with the host.
+    pub(crate) async fn turn(
+        &mut self,
+        id: ClientCommandId,
+        text: String,
+        mut emit: impl FnMut(Update) + Send,
+    ) -> Result<Settlement> {
+        ensure!(self.pending.is_none(), "foreground turn has not settled");
+        let reader = self.reader();
+        // A fresh subscription discards any previews left in the old feed
+        // after idle won the race. Attach before the writer can emit a delta.
+        let mut feed = reader.subscribe(self.cursor.last()).await?;
+        let input = RunInput::Message(vec![InputPart::text(text)]);
+        let command = ClientCommand::new(id.clone(), input.into_command(self.handle.id()));
+        self.pending = Some(id.clone());
+
+        let mut received = false;
+        let mut publish = |update: Update| {
+            if let Update::Committed(row) = &update
+                && row.command.as_ref() == Some(&id)
+                && matches!(row.event, Durable::MessageReceived { .. })
+            {
+                received = true;
+            }
+            emit(update);
+        };
+
+        let outcome = if let Err(rejected) = self.handle.submit(command).await {
+            // Command and provider errors can echo arbitrary input. Only
+            // the typed category crosses this boundary, also on replay.
+            Outcome::Rejected(rejected.error.kind)
+        } else {
+            publish(Update::Accepted(id.clone()));
+            self.decisions(&mut publish);
+            let idle = self.handle.wait_idle_for_client();
+            tokio::pin!(idle);
+            let result = loop {
+                tokio::select! {
+                    result = &mut idle => break result,
+                    item = feed.next() => {
+                        let event = item.context("foreground subscription closed")??;
+                        deliver(&mut self.cursor, event, &mut publish)?;
+                    }
+                    changed = self.approvals.changed() => {
+                        changed?;
+                        publish(Update::Approvals(snapshot(&mut self.approvals)));
+                    }
+                    changed = self.questions.changed() => {
+                        changed?;
+                        publish(Update::Questions(snapshot(&mut self.questions)));
+                    }
+                }
+            };
+            match result {
+                Ok(Some(run)) => Outcome::Stopped(run.stop),
+                Ok(None) => Outcome::Repeated,
+                Err(error) => Outcome::Failed(error.kind),
+            }
+        };
+
+        // Idle can arrive before the subscription's final batch. Take a
+        // single frontier and fill just the unseen suffix up to it.
+        let after = self.cursor.last();
+        let (head, tail) = reader
+            .offload(move |reader| {
+                let head = reader.head()?;
+                Ok::<_, ApiError>((head, reader.transcript(after, head)?))
+            })
+            .await?;
+        for event in tail {
+            deliver(&mut self.cursor, event, &mut publish)?;
+        }
+        // Do not leave a stale prompt if idle beat its withdrawal.
+        self.decisions(&mut publish);
+        self.pending = None;
+        Ok(Settlement {
+            cursor: self.cursor,
+            head,
+            outcome: if received || matches!(outcome, Outcome::Rejected(_)) {
+                outcome
+            } else {
+                Outcome::Repeated
+            },
+        })
+    }
+
+    fn decisions(&mut self, publish: &mut impl FnMut(Update)) {
+        publish(Update::Approvals(snapshot(&mut self.approvals)));
+        publish(Update::Questions(snapshot(&mut self.questions)));
+    }
+
+    pub(crate) async fn close(self) -> Result<(), ErrorInfo> {
+        self.engine.suspend().await
+    }
+}
+
+// Release the watch lock before calling host code.
+fn snapshot<T: Clone>(receiver: &mut watch::Receiver<Vec<T>>) -> Vec<T> {
+    receiver.borrow_and_update().clone()
+}
+
+fn deliver(
+    cursor: &mut Cursor,
+    event: ClientEvent,
+    publish: &mut impl FnMut(Update),
+) -> Result<()> {
+    if !cursor.observe(&event) {
+        return Ok(());
+    }
+    match event {
+        ClientEvent::Durable(mut row) => {
+            if let Durable::InvocationFinished {
+                outcome: InvocationOutcome::Failed { error },
+                ..
+            }
+            | Durable::SessionEnded {
+                reason: EndReason::Failed { error },
+            } = &mut row.event
+            {
+                // Provider messages and request ids are unbounded and can
+                // quote secrets. Leave the stored event untouched.
+                *error = ErrorInfo::new(error.kind, "request failed");
+            }
+            publish(Update::Committed(Box::new(row)));
+        }
+        ClientEvent::Ephemeral(mut preview) => {
+            if let Ephemeral::Error { error } = &mut preview.event {
+                *error = ErrorInfo::new(error.kind, "request failed");
+            }
+            publish(Update::Preview(preview));
+        }
+        // Only submit can return a rejection, never a reader subscription.
+        ClientEvent::Rejected(_) => bail!("unexpected rejection in session history"),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
