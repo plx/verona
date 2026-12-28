@@ -70,6 +70,9 @@ mod shadow;
 #[path = "run/telemetry.rs"]
 mod telemetry;
 #[cfg(unix)]
+#[path = "run/tui/shell.rs"]
+mod tui;
+#[cfg(unix)]
 #[path = "run/unread_output.rs"]
 mod unread_output;
 #[path = "run/unusable_rules.rs"]

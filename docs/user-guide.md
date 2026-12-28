@@ -81,6 +81,19 @@ The operating system may eventually clear the temporary files. When done,
 delete only the generated `verona-example-…` directory. A live run or
 resume uses your configured provider and can incur charges.
 
+## Open the terminal inspector
+
+Run `verona tui -C DIR` from a terminal. Omit `-C DIR` to use the current
+directory. Both standard input and standard output must be terminals.
+Use at least 60 columns and 18 rows. If the window gets smaller, enlarge
+it to continue.
+
+The inspector opens offline. Opening it starts no provider, helper or
+session and makes no change to project trust. Press `?` or `F1` for help,
+`Esc` to return, `q` to quit, or Ctrl-C to exit with status 130.
+Pasting text outside an editor runs nothing. Use `verona sessions -C DIR`
+to list recordings from the command line.
+
 ## List and invoke slash commands
 
 Run `verona commands list` to see available slash commands with their names, argument hints and sources. Add `--json` to inspect the path and origin for each active definition and any definitions it shadows. The built-in `/help` command lists the same registry. Project files take precedence over personal files, and native Verona definitions take precedence over Claude definitions in the same scope.
