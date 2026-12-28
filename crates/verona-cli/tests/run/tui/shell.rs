@@ -14,6 +14,8 @@ mod invocation;
 mod journal;
 #[path = "live.rs"]
 mod live;
+#[path = "preview.rs"]
+mod preview;
 #[path = "recorded.rs"]
 mod recorded;
 #[path = "resolved.rs"]

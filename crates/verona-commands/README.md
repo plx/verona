@@ -45,9 +45,10 @@ Tool names are exact. Omitting `tools` permits tools the host offers, while `too
 
 ## Preview a package command
 
-A host can opt into named parameters for a public command resource. The CLI
-does this only for `verona commands preview`. For a complete example, put
-these four files together in `.verona/packages/review/`.
+A host can opt into named parameters for a public command resource. Use
+`verona commands preview` or the [terminal draft editor](../../docs/tui.md#preview-a-package-command).
+For a complete example, put these four files together in
+`.verona/packages/review/`.
 
 Declare the public command and two private contracts in `package.yaml`.
 

@@ -1,5 +1,5 @@
 //! Keyless client for listing slash commands and inspecting their invocation results (#237, #1071),
-//! including opt-in native package previews (#1595).
+//! including opt-in native package previews (#1595, #1642).
 
 use crate::{
     args::{ConfigOverride, OverrideParser, rejected},
@@ -19,16 +19,20 @@ use verona_commands::{
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::{
+    load::Config,
     packages::{Candidates, PackageFile},
     paths::StorageLayout,
 };
-use verona_core::prepare::{
-    commands::{BoundCommand, CommandPreview},
-    packages::PackagePlan,
+use verona_core::{
+    prepare::{
+        commands::{BoundCommand, CommandPreview},
+        packages::{FrozenPackages, PackagePlan},
+    },
+    scheduler::SchedulerConfig,
 };
 use verona_exec::env::Roots;
-use verona_tools::validate::{NativeSchema, SchemaCache, decode_native_json};
-use verona_types::{ByteSize, escape::Escaped, resource::ResourceLabel};
+use verona_tools::validate::{NativeJsonError, NativeSchema, SchemaCache, decode_native_json};
+use verona_types::{AbsolutePath, ByteSize, escape::Escaped, resource::ResourceLabel};
 
 /// Options shared by slash-command operations.
 #[derive(Debug, Args)]
@@ -97,25 +101,69 @@ impl TypedValueParser for ParametersParser {
     ) -> Result<Parameters, clap::Error> {
         // The native parser reports only a structural rule. Keep the value
         // out of clap's default invalid-argument diagnostic as well.
-        decode_native_json(value.as_encoded_bytes(), ByteSize::from_mib(1))
+        parse_parameters(value.as_encoded_bytes())
             .map(Parameters)
             .map_err(|error| rejected(cmd, arg, &error.to_string()))
     }
 }
 
-pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
-    let cwd = settings::working_directory(args.cwd.as_deref())?;
-    let layout = StorageLayout::from_env()?;
-    let (config, host) = settings::load(&cwd, &layout, &args.overrides)?;
-    let rules =
-        settings::validate_permissions(&config, &host, cwd.as_path(), settings::permission_home())?;
-    let reads = settings::reads(rules, settings::visibility(&config)?);
-    let files = settings::ProjectFiles::new(&cwd, &reads)?;
-    let registry = || -> Result<Registry> {
-        let claude = settings::instruction_settings(&config, &host)?
+pub(crate) const PARAMETER_LIMIT: ByteSize = ByteSize::from_mib(1);
+
+pub(crate) fn parse_parameters(bytes: &[u8]) -> Result<Value, NativeJsonError> {
+    decode_native_json(bytes, PARAMETER_LIMIT)
+}
+
+/// Both preview clients use the same host policy and explicit package source.
+pub(crate) struct CommandProject {
+    cwd: AbsolutePath,
+    layout: StorageLayout,
+    config: Config,
+    host: Config,
+    reads: SchedulerConfig,
+    files: settings::ProjectFiles,
+}
+
+impl CommandProject {
+    pub(crate) fn open(cwd: AbsolutePath, overrides: &[ConfigOverride]) -> Result<Self> {
+        let layout = StorageLayout::from_env()?;
+        let (config, host) = settings::load(&cwd, &layout, overrides)?;
+        let rules = settings::validate_permissions(
+            &config,
+            &host,
+            cwd.as_path(),
+            settings::permission_home(),
+        )?;
+        let reads = settings::reads(rules, settings::visibility(&config)?);
+        let files = settings::ProjectFiles::new(&cwd, &reads)?;
+        Ok(Self {
+            cwd,
+            layout,
+            config,
+            host,
+            reads,
+            files,
+        })
+    }
+
+    pub(crate) fn capture(&self, packages: &PackageFile) -> Result<FrozenPackages> {
+        let plan = PackagePlan {
+            workspace: Some((packages.clone(), Candidates::Immediate)),
+            ..PackagePlan::default()
+        };
+        Ok(plan
+            .prepare(
+                &self.reads,
+                &self.files.root,
+                &Roots::new(self.cwd.as_path())?,
+            )?
+            .freeze([])?)
+    }
+
+    fn registry(&self) -> Result<Registry> {
+        let claude = settings::instruction_settings(&self.config, &self.host)?
             .sources
             .claude;
-        let (registry, diagnostics) = discover(&layout, &files, claude);
+        let (registry, diagnostics) = discover(&self.layout, &self.files, claude);
         for diagnostic in diagnostics {
             // A parser's excerpt has lines of its own. Indent them, so that a line
             // break from the file can't start a line that looks like Verona's own.
@@ -123,7 +171,12 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
             tell("commands", text.replace('\n', "\n  "));
         }
         Ok(registry)
-    };
+    }
+}
+
+pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
+    let cwd = settings::working_directory(args.cwd.as_deref())?;
+    let project = CommandProject::open(cwd, &args.overrides)?;
     match &args.action {
         Action::Preview {
             label,
@@ -131,20 +184,14 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
             placement,
             params,
         } => {
-            let plan = PackagePlan {
-                workspace: Some((packages.clone(), Candidates::Immediate)),
-                ..PackagePlan::default()
-            };
-            let capture = plan
-                .prepare(&reads, &files.root, &Roots::new(cwd.as_path())?)?
-                .freeze([])?;
+            let capture = project.capture(packages)?;
             let command = BoundCommand::bind(&capture, &SchemaCache::new(), label.clone())?;
             let preview = command.preview(CommandCaller::User, *placement, params.0.clone())?;
             write_preview(out, &preview, args.json)?;
         }
-        Action::List => write_list(out, registry()?.list(), args.json)?,
+        Action::List => write_list(out, project.registry()?.list(), args.json)?,
         Action::Invoke { name, arguments } => {
-            let result = crate::runtime::one_shot(registry()?.invoke(
+            let result = crate::runtime::one_shot(project.registry()?.invoke(
                 name.as_str(),
                 arguments,
                 &arguments.join(" "),

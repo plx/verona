@@ -518,6 +518,7 @@ impl Browser {
             | Id::Back
             | Id::Dialog
             | Id::Close
+            | Id::Draft(_)
             | Id::Status
             | Id::Project => {}
         }

@@ -16,6 +16,7 @@ mod host;
 mod invocation;
 mod journal;
 mod live;
+mod preview;
 mod recorded;
 mod resolved;
 mod semantic;
@@ -55,6 +56,7 @@ enum Panel {
     Resolved,
     Guide,
     Checkout,
+    Preview,
 }
 
 impl Panel {
@@ -64,6 +66,7 @@ impl Panel {
         Self::Resolved,
         Self::Guide,
         Self::Checkout,
+        Self::Preview,
     ];
 
     fn label(self) -> &'static str {
@@ -73,6 +76,7 @@ impl Panel {
             Self::Resolved => "Resolved",
             Self::Guide => "Guide",
             Self::Checkout => "Checkout",
+            Self::Preview => "Preview",
         }
     }
 }
@@ -86,6 +90,7 @@ enum Completion {
     Invocation(Box<invocation::Reply>),
     Recorded(Box<recorded::Reply>),
     Checkout(AbsolutePath, Box<checkout::Checkout>),
+    Preview(Box<preview::Reply>),
 }
 
 async fn drive(
@@ -98,6 +103,7 @@ async fn drive(
 ) -> Result<Exit> {
     let mut app = Box::new(App::new(args.session));
     app.host.configure(args, logging);
+    app.preview.root.clone_from(&args.packages);
     let directory = args.cwd.clone();
     app.jobs.spawn_blocking(move || {
         settings::working_directory(directory.as_deref()).map(Completion::Project)
@@ -127,6 +133,7 @@ struct App {
     recorded: recorded::Recorded,
     guide: Browser,
     checkout: checkout::Checkout,
+    preview: preview::Preview,
     help: bool,
     light: bool,
     paste: bool,
@@ -149,6 +156,7 @@ impl App {
             recorded: recorded::Recorded::default(),
             guide: guide(),
             checkout: checkout::Checkout::new(),
+            preview: preview::Preview::new(),
             help: false,
             light: false,
             paste: false,
@@ -164,6 +172,12 @@ impl App {
                 self.sessions.refresh(&cwd, &mut self.jobs);
                 self.project = Some(cwd);
                 self.open_checkout();
+                self.preview
+                    .open(self.panel, self.project.as_ref(), &mut self.jobs);
+            }
+            Completion::Preview(reply) => {
+                self.preview
+                    .complete(*reply, self.project.as_ref(), &mut self.jobs);
             }
             Completion::Sessions(reply) => {
                 if self.sessions.complete(*reply) {
@@ -207,6 +221,7 @@ impl App {
             Panel::Resolved => self.resolved.browser(),
             Panel::Guide => &self.guide,
             Panel::Checkout => self.checkout.browser(),
+            Panel::Preview => &self.preview.browser,
         }
     }
 
@@ -220,7 +235,15 @@ impl App {
             Panel::Resolved => self.resolved.browser_mut(),
             Panel::Guide => &mut self.guide,
             Panel::Checkout => self.checkout.browser_mut(),
+            Panel::Preview => &mut self.preview.browser,
         }
+    }
+
+    fn hidden_editor(&self) -> bool {
+        self.live.as_ref().is_some_and(live::Live::editing)
+            || self.preview.modal()
+            || self.journal.editing()
+            || self.browser().focus() == Focus::Filter
     }
 
     fn input(&mut self, event: &Event) -> Option<Exit> {
@@ -233,7 +256,7 @@ impl App {
         if tree.nodes[0].focused {
             // Below the minimum size there is no clickable surface. Preserve
             // the panel, filter and modal until the window grows again.
-            if self.live.as_ref().is_some_and(live::Live::editing) {
+            if self.hidden_editor() {
                 // A character meant for a temporarily hidden draft must
                 // never turn into a global shortcut.
                 return None;
@@ -252,6 +275,18 @@ impl App {
                 return self.act(&tree.request(id, action));
             }
             self.published = None;
+            return None;
+        }
+        if !self.host.modal()
+            && self.panel == Panel::Preview
+            && self.preview.modal()
+            && matches!(event, Event::Key(_) | Event::Paste(_))
+        {
+            if let Some((id, action)) = self.preview.binding(event) {
+                return self.act(&tree.request(id, action));
+            }
+            self.published = None;
+            self.preview.edit(event);
             return None;
         }
         if !self.host.modal()
@@ -370,6 +405,7 @@ impl App {
             KeyCode::Esc if self.panel == Panel::Checkout && self.checkout.can_go_back() => {
                 (Id::CheckoutBack, Action::Activate)
             }
+            KeyCode::Char('p') => (Id::Tab(Panel::Preview), Action::Activate),
             KeyCode::Char('t') => (Id::Theme, Action::Activate),
             KeyCode::Char('/') => (Id::Filter, Action::Focus),
             KeyCode::Esc if browser.filtered() => (Id::Filter, Action::Activate),
@@ -465,12 +501,23 @@ impl App {
             Id::Tab(panel) => {
                 self.panel = *panel;
                 self.open_checkout();
+                self.preview
+                    .open(*panel, self.project.as_ref(), &mut self.jobs);
             }
             Id::Diagnostics => self.checkout.diagnostics(),
             Id::CheckoutBack => self.checkout.back(),
             Id::OpenSetting(key) => self.checkout.follow(key),
             Id::Row(Item::Diagnostic(Some(key))) if request.action == Action::Activate => {
                 self.checkout.follow(key);
+            }
+            Id::Draft(control) => self.preview.act(
+                *control,
+                request.action,
+                self.project.as_ref(),
+                &mut self.jobs,
+            ),
+            Id::Row(Item::Package(label)) if request.action == Action::Activate => {
+                self.preview.begin(label);
             }
             Id::Filter if request.action == Action::Activate => self.browser_mut().clear_filter(),
             Id::List | Id::Detail | Id::Filter | Id::Row(_) => {
@@ -522,11 +569,10 @@ impl App {
         ui.frame
             .render_widget(Block::new().style(ui.palette.body), area);
         if area.width < 60 || area.height < 18 {
-            let text = "Resize to 60 x 18 or larger.  q Quit";
-            let text = if self.live.as_ref().is_some_and(live::Live::editing) {
-                "Resize to 60 x 18 to return to the live session"
+            let text = if self.hidden_editor() {
+                "Resize to 60 x 18 to return to the editor"
             } else {
-                text
+                "Resize to 60 x 18 or larger.  q Quit"
             };
             ui.text(area, text, ui.palette.body);
             ui.tree.nodes[0].focused = true;
@@ -541,6 +587,10 @@ impl App {
         }
         if self.host.modal() {
             self.host.draw(ui, area, &self.project_name());
+            return;
+        }
+        if self.panel == Panel::Preview && self.preview.modal() {
+            self.preview.draw(ui, area);
             return;
         }
         self.draw_inspector(ui, area);
@@ -621,6 +671,9 @@ impl App {
             Some("  Enter Apply   Esc Cancel")
         } else if self.panel == Panel::Checkout && self.checkout.link_button(ui, status) {
             None
+        } else if self.panel == Panel::Preview {
+            self.preview.status(ui, status);
+            None
         } else {
             Some("  ↑↓ Move   Tab Focus   / Filter   Enter Details")
         };
@@ -643,7 +696,7 @@ impl App {
             Panel::Checkout => return self.checkout.draw(ui, body),
             Panel::Sessions => self.sessions.title(),
             Panel::Resolved if self.resolved.requests.visible() => "Invocations",
-            Panel::Journal | Panel::Resolved | Panel::Guide => self.panel.label(),
+            Panel::Journal | Panel::Resolved | Panel::Guide | Panel::Preview => self.panel.label(),
         };
         self.browser_mut().draw(ui, body, title);
         // Unfiltered journal rows belong to the full recording, even when
@@ -749,7 +802,7 @@ fn help(ui: &mut Ui<'_, '_>, body: Rect) {
         "  Enter        Apply filter or read details",
         "  Esc          Cancel or clear filter",
         "  s Sessions   j Journal   e Resolved   g Guide",
-        "  c Checkout   t Switch theme",
+        "  c Checkout   p Preview   t Switch theme",
         "  q            Quit from the main screen",
     ] {
         if let Some(line) = rows.next() {

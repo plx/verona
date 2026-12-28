@@ -56,6 +56,10 @@ def drive(master, slave, child, plan):
         elif action == "resize":
             resize(slave, *arg)
             child.send_signal(signal.SIGWINCH)
+        elif action == "revise-package":
+            # Only the isolated preview fixture supplies this replacement.
+            package = ".verona/packages/review/"
+            os.replace(package + "replacement.md", package + "COMMAND.md")
         else:
             raise ValueError("unknown PTY step")
 

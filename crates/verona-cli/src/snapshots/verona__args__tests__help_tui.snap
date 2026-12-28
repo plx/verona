@@ -24,6 +24,9 @@ Options:
   -c, --config <KEY=VALUE>
           Override a live setting. Repeatable. Inspection stays offline
 
+      --packages <DIR>
+          Enable offline command previews from this directory under the project configuration root
+
   -h, --help
           Print help (see a summary with '-h')
 

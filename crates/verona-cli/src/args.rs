@@ -462,6 +462,9 @@ pub(crate) struct TuiArgs {
     /// Override a live setting. Repeatable. Inspection stays offline.
     #[arg(short = 'c', long, value_name = "KEY=VALUE", value_parser = OverrideParser)]
     pub(crate) config: Vec<ConfigOverride>,
+    /// Enable offline command previews from this directory under the project configuration root.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) packages: Option<verona_config::packages::PackageFile>,
 }
 
 /// Arguments for `verona doctor`.

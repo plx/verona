@@ -22,6 +22,7 @@ pub(super) enum Item {
     Setting(KeyPath),
     Diagnostic(Option<KeyPath>),
     CheckoutError,
+    Package(verona_types::resource::ResourceLabel),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,6 +49,7 @@ pub(super) enum Id {
     Detail,
     Dialog,
     Close,
+    Draft(super::preview::Control),
     Status,
     Diagnostics,
     CheckoutInfo,
