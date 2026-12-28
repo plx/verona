@@ -348,7 +348,9 @@ and press Enter. If the user file sets 50000 and the project sets 5,
 **Merged** shows 5 from the project. **Applied** shows 50000 from the user
 file. Only the host can set a budget, even in a trusted checkout. Earlier
 sources appear in order from lowest precedence to highest. File locations
-use line and column numbers.
+use line and column numbers. If the project replaces the whole
+`budgets.session` table with a number, **Merged** says **masked by project**
+and **Applied** still shows the host limit.
 
 The browser shows the owner and authority of each registered section,
 including empty ones. It lists arrays as a single key and keeps quoted
