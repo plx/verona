@@ -111,3 +111,31 @@ fn redirected_input_or_output_is_refused_before_setup() {
         ));
     }
 }
+
+#[test]
+fn the_first_key_after_a_resize_needs_no_second_key_to_wake_the_reader() {
+    // Do not send another byte until Help has appeared. A resize can be
+    // delivered in the same poll as stdin, including while a frame is
+    // being written. Repeat with a fresh PTY to exercise that race.
+    let fixture = Fixture::new();
+    for _ in 0..4 {
+        check(&mut journey(
+            &fixture,
+            &json!({
+                "steps": [
+                    ["see", "Inspector"],
+                    ["key", "\u{1b}[200~local\u{1b}[201~"],
+                    ["see", "ignored"],
+                    ["resize", [43, 12]],
+                    ["see", "Resize"],
+                    ["resize", [60, 18]],
+                    ["see", "Inspector"],
+                    ["key", "?"],
+                    ["see", "Toggle"],
+                    ["key", "\u{3}"]
+                ],
+                "exit": 130
+            }),
+        ));
+    }
+}
