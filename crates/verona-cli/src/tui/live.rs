@@ -274,6 +274,8 @@ impl App {
     pub(super) fn start_writer(&mut self, opened: super::host::Opened) {
         let (project, head, role) = (opened.project(), opened.head(), opened.role());
         let writer = self.host.attach(opened);
+        // Resume always writes at the current head, independent of N.
+        let pin = self.history.resume_pin(&project, writer.cursor().session());
         self.sessions.show_writer(
             super::sessions::Opened {
                 project: project.clone(),
@@ -283,7 +285,9 @@ impl App {
             &mut self.jobs,
         );
         self.bind_writer(project, writer, head, role);
-        self.history.toggle_follow();
+        if !pin.is_some_and(|seq| self.history.apply(seq)) {
+            self.history.toggle_follow();
+        }
         self.open_resolved();
     }
 

@@ -61,8 +61,9 @@ pub(crate) enum Command {
     Run(RunArgs),
     /// Inspect recordings offline or start a live session explicitly.
     ///
-    /// Use n and confirm to start. Only live setup reads provider
-    /// credentials. Use --log-file for diagnostics while the screen is open.
+    /// Press n to start or R to resume the selected recording at its current
+    /// head. Live setup reads provider credentials only after confirmation.
+    /// Use --log-file for diagnostics while the screen is open.
     Tui(TuiArgs),
     /// Serve the session JSON-RPC protocol over stdio or a local socket.
     Serve(crate::serve::ServeArgs),
@@ -454,8 +455,8 @@ pub(crate) struct TuiArgs {
     /// Request this model when starting a new session.
     #[arg(short, long, value_name = "MODEL")]
     pub(crate) model: Option<ModelId>,
-    /// Choose default (interactive), plan (read only), accept-edits
-    /// (allow workspace edits) or bypass (only inside a sandbox).
+    /// For new sessions, choose default (interactive), plan (read only),
+    /// accept-edits (allow workspace edits) or bypass (only inside a sandbox).
     #[arg(long, value_name = "MODE", hide_possible_values = true)]
     pub(crate) permission_mode: Option<PermissionMode>,
     /// Override a live setting. Repeatable. Inspection stays offline.

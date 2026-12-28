@@ -127,12 +127,11 @@ enum Data {
     Summary(Opened, Row),
 }
 
-fn load(cwd: &AbsolutePath, id: Option<SessionId>) -> Result<Data> {
-    let project = project_paths(cwd)?;
+fn load(project: &ProjectDataPaths, id: Option<SessionId>) -> Result<Data> {
     let Some(id) = id else {
-        return list(&project).map(Data::List);
+        return list(project).map(Data::List);
     };
-    let reader = inspect::session_reader(&project, id)?;
+    let reader = inspect::session_reader(project, id)?;
     let head = reader.head()?;
     let opened = Opened {
         project: project.id().clone(),
@@ -146,6 +145,7 @@ fn load(cwd: &AbsolutePath, id: Option<SessionId>) -> Result<Data> {
 pub(super) struct Reply {
     generation: u64,
     id: Option<SessionId>,
+    project: Option<ProjectId>,
     result: Result<Data>,
 }
 
@@ -153,6 +153,7 @@ pub(super) struct Sessions {
     list: Browser,
     summary: Browser,
     opened: Option<Opened>,
+    project: Option<ProjectId>,
     target: Option<SessionId>,
     back_to: Option<SessionId>,
     listed: bool,
@@ -167,6 +168,7 @@ impl Sessions {
             list: Browser::new(Vec::new(), "Reading sessions…"),
             summary: Browser::new(Vec::new(), "Opening session…"),
             opened: None,
+            project: None,
             target: id,
             back_to: id,
             listed: false,
@@ -204,6 +206,20 @@ impl Sessions {
         self.opened.as_ref()
     }
 
+    /// Bind Resume to both identities as observed on the read worker, even
+    /// for a row whose summary cannot be decoded (#1647).
+    pub(super) fn selected_recording(&self) -> Option<(SessionId, &ProjectId)> {
+        let session = if let Some(id) = self.target {
+            id
+        } else {
+            let Item::Session(id) = self.list.selected()?.id else {
+                return None;
+            };
+            id
+        };
+        Some((session, self.project.as_ref()?))
+    }
+
     /// Select the recording that just opened, even when Start was invoked
     /// from another summary. Read its summary from this writer's reader.
     /// Returning to the list must discover the new recording too (#1646).
@@ -220,6 +236,7 @@ impl Sessions {
             Ok(Completion::Sessions(Box::new(Reply {
                 generation,
                 id,
+                project: Some(opened.project.clone()),
                 result: Ok(Data::Summary(opened, row)),
             })))
         });
@@ -243,10 +260,15 @@ impl Sessions {
             let generation = self.generation;
             let project = cwd.clone();
             jobs.spawn_blocking(move || {
+                let (project, result) = match project_paths(&project) {
+                    Ok(paths) => (Some(paths.id().clone()), load(&paths, id)),
+                    Err(error) => (None, Err(error)),
+                };
                 Ok(Completion::Sessions(Box::new(Reply {
                     generation,
                     id,
-                    result: load(&project, id),
+                    project,
+                    result,
                 })))
             });
         }
@@ -285,6 +307,10 @@ impl Sessions {
         if reply.generation != self.generation || reply.id != self.target {
             return false;
         }
+        if self.project != reply.project {
+            self.listed = false;
+        }
+        self.project = reply.project;
         match reply.result {
             Ok(Data::List(listing)) => {
                 self.listed = true;
@@ -415,6 +441,7 @@ mod tests {
             assert!(client.app.sessions.complete(Reply {
                 generation,
                 id: None,
+                project: None,
                 result,
             }));
             client.draw();
@@ -475,6 +502,7 @@ mod tests {
         let stale = || Reply {
             generation: first,
             id: Some(x),
+            project: None,
             result: Err(anyhow::anyhow!("private details")),
         };
         assert!(!client.app.sessions.complete(stale()));

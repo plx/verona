@@ -96,11 +96,21 @@ impl Position {
     }
 }
 
+/// Opening a summary and explicitly pinning its last event show the
+/// same N and H. Only the latter is a request to keep N across Resume.
+#[derive(Default, Eq, PartialEq)]
+enum Tracking {
+    #[default]
+    Initial,
+    Pinned,
+    Following,
+}
+
 #[derive(Default)]
 pub(super) struct History {
     binding: Option<(Position, SessionReader)>,
     generation: u64,
-    following: bool,
+    tracking: Tracking,
 }
 
 impl History {
@@ -123,7 +133,7 @@ impl History {
     pub(super) fn clear(&mut self) {
         self.generation += 1;
         self.binding = None;
-        self.following = false;
+        self.tracking = Tracking::Initial;
     }
 
     pub(super) fn position(&self) -> Option<&Position> {
@@ -131,7 +141,15 @@ impl History {
     }
 
     pub(super) fn following(&self) -> bool {
-        self.following
+        self.tracking == Tracking::Following
+    }
+
+    pub(super) fn resume_pin(&self, project: &ProjectId, session: SessionId) -> Option<Seq> {
+        let position = self.position()?;
+        (&position.project == project
+            && position.session == session
+            && (self.tracking == Tracking::Pinned || position.applied < position.head))
+            .then_some(position.applied)
     }
 
     pub(super) fn observe_head(&mut self, session: SessionId, head: Seq) -> bool {
@@ -142,7 +160,7 @@ impl History {
             return false;
         }
         position.head = head;
-        if self.following {
+        if self.tracking == Tracking::Following {
             position.applied = head;
             self.generation += 1;
             position.generation = self.generation;
@@ -157,7 +175,7 @@ impl History {
         if !position.contains(seq) {
             return false;
         }
-        self.following = false;
+        self.tracking = Tracking::Pinned;
         self.generation += 1;
         position.applied = seq;
         position.generation = self.generation;
@@ -165,11 +183,11 @@ impl History {
     }
 
     pub(super) fn toggle_follow(&mut self) {
-        if self.following {
-            self.following = false;
+        if self.following() {
+            self.tracking = Tracking::Pinned;
         } else if let Some(head) = self.position().map(|p| p.head) {
             self.apply(head);
-            self.following = true;
+            self.tracking = Tracking::Following;
         }
     }
 }

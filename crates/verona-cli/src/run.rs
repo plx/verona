@@ -233,7 +233,19 @@ async fn open(engine: &Engine, opening: Opening) -> Result<(SessionHandle, Seq)>
             let handle = engine
                 .open(command(Command::ResumeSession { session }))
                 .await
-                .map_err(|e| rejection(&e))?;
+                .map_err(|e| {
+                    // The engine maps lease contention to InvalidCommand.
+                    // Recover just that canonical refusal without testing
+                    // or acquiring the lease a second time (#1647).
+                    let active = verona_store::sessions::SessionError::ActiveWriter(session);
+                    if e.error.kind == ErrorKind::InvalidCommand
+                        && e.error.message == active.to_string()
+                    {
+                        anyhow::Error::new(active).context(e.command)
+                    } else {
+                        rejection(&e)
+                    }
+                })?;
             let head = handle.reader().offload(SessionReader::head).await?;
             (handle, head)
         }

@@ -178,6 +178,37 @@ edit and allowing a single edit. Stop if you see an unexpected change,
 missing approval, duplicate submission or uncertain result. Check the
 journal and the actual file before acting again.
 
+## Resume a recording
+
+Select a row in **Sessions** or open `verona tui --session ID`. Both
+actions leave the recording read only. To continue it, press uppercase
+`R` or click **Resume**. Check the project ID suffix and session ID. Esc cancels
+and Enter requests the writer.
+
+Resume continues at the **current head**. Another writer may have added
+events since you opened the summary. A Journal pin stays in place for
+inspection, even if you pinned the last event you saw. With no pin,
+the view follows new events. Sending from the composer appends to the
+same session at its head. To inspect the latest results, press `j`
+and then `f` to follow. Resume never rewinds or forks a recording.
+
+The session keeps its recorded model settings, permission mode, limits
+and history. The `--model` and `--permission-mode` flags apply to Start
+only. Verona rechecks the checkout, its current trust and the host's
+credentials, services and execution rules. If the model is unavailable,
+check `verona doctor` and the provider configuration. If another writer
+owns the recording, leave its lock file in place. Return to inspection
+with Esc. Sealed recordings remain available for reading.
+
+Opening can record [recovery](user-guide.md#resume-after-a-writer-stops).
+Review the counts at the recovered head before composing. A call
+cancelled before dispatch never ran. An **unknown effect** means a
+running tool may have changed something. An **unknown provider outcome**
+means a request may have reached the provider. Check the journal and any
+affected files or services before deciding what to do next. Resume sends
+no prompt, repeats no call and restores no expired approval or question.
+Use `l` to compose a new message when ready.
+
 ## Find an inspection command
 
 Press `g` for **Guide**. To find the command that shows the outcome of a

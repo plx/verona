@@ -347,7 +347,13 @@ impl App {
             Id::Theme => self.light = !self.light,
             Id::Host(control) => {
                 if let Some(cwd) = &self.project {
-                    self.host.act(*control, request.action, cwd);
+                    self.host.act(
+                        *control,
+                        request.action,
+                        cwd,
+                        &self.sessions,
+                        self.history.position(),
+                    );
                     if *control == host::Control::Compose
                         && let Some(live) = &mut self.live
                     {
@@ -479,7 +485,11 @@ impl App {
         self.toolbar(ui, bar);
         let name = self.project_name();
         let project = if self.project.is_some() && !self.sessions.busy() {
-            self.host.button(ui, project)
+            let selected = matches!(
+                self.panel,
+                Panel::Sessions | Panel::Journal | Panel::Resolved
+            ) && self.sessions.selected_recording().is_some();
+            self.host.button(ui, project, selected)
         } else {
             project
         };
