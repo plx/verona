@@ -238,6 +238,19 @@ async fn a_large_history_is_windowed_and_a_clicked_row_stays_put_after_resize() 
 }
 
 #[tokio::test]
+async fn a_jump_from_details_selects_the_requested_event_across_pages() {
+    let (mut client, _) = fixture(4_096).await;
+    client.key(KeyCode::Enter);
+    assert_eq!(client.focus(), &Id::Detail);
+    jump(&mut client, "12");
+    client.settle().await;
+    assert_position(&client, 12, 4_096, 4_096);
+    assert_eq!(client.focus(), &Id::Row(Item::Event(Seq::new(12))));
+    client.key(KeyCode::Char('a'));
+    assert_position(&client, 12, 12, 4_096);
+}
+
+#[tokio::test]
 async fn safe_metadata_jump_filter_and_independent_application() {
     let (mut client, _) = fixture(24).await;
     jump(&mut client, "2");

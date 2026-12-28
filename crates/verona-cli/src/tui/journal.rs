@@ -175,7 +175,9 @@ impl Journal {
         self.range = Some((page.first, page.last));
         self.notice = page.partial.then_some("Nearby events unavailable");
         self.browser.replace(page.rows, "No events");
-        if self.browser.focus() == Focus::List {
+        // Match an in-page jump even when it started in Details. Only
+        // a filter edit begun during the read still owns the selection.
+        if self.browser.focus() != Focus::Filter {
             self.browser.act(&Id::Row(Item::Event(seq)), Action::Focus);
         }
     }
