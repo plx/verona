@@ -185,6 +185,10 @@ async fn a_stop_and_stale_answer_cannot_reach_a_later_deliberate_send() {
     assert!(host.screen().contains("Unsent draft"));
 
     host.client.event(&send());
+    assert!(host.live().writer.is_some());
+    assert!(host.screen().contains("Decision closed"));
+    host.client.key(KeyCode::Tab);
+    host.client.event(&send());
     let current = host.decision(Some(&old)).await;
     assert_eq!(host.client.app.act(&stale), None);
     assert_eq!(host.client.focus(), &Id::Decision(current, Button::Details));
