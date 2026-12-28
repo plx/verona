@@ -454,51 +454,63 @@ async fn expiry_during_text_entry_withdraws_the_form_and_preserves_the_old_pin()
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_expired_answer_cannot_reveal_the_request_underneath() {
+async fn a_late_answer_after_timeout_or_interrupt_cannot_reveal_the_request_underneath() {
     use crate::tui::invocation::Control as Invocation;
 
-    let script = Script::new()
-        .turn(Turn::new().text("First answer."))
-        .turn(ask("expires", true))
-        .turn(Turn::new().text("Done."));
-    let mut host = Host::open(script).await;
-    host.client.key(KeyCode::Char('l'));
-    host.client.event(&Event::Paste("First prompt.".into()));
-    host.client.event(&send());
-    host.client.settle().await;
-    host.client.key(KeyCode::Tab);
-    host.client.key(KeyCode::Char('j'));
-    host.client.settle().await;
-    // Follow to the last event and pin that request during the next turn.
-    host.client.key(KeyCode::Char('f'));
-    host.client.settle().await;
-    host.client.key(KeyCode::Char('f'));
-    host.client.key(KeyCode::Char('e'));
-    host.client.settle().await;
-    host.client.key(KeyCode::Char('i'));
-    host.client.settle().await;
-    let reveal = Id::Invocation(Invocation::Reveal);
-    let button = host.client.tree().node(&reveal).unwrap().bounds;
-    let old = host.client.tree().request(reveal, Action::Activate);
-    host.prompt();
-    host.client.key(KeyCode::Tab);
-    let target = host.decision(None).await;
-    host.click(&target, Button::Write);
-    host.client.event(&Event::Paste("a late answer".into()));
-    tokio::time::advance(Duration::from_secs(31)).await;
-    host.client.settle().await;
-    host.client.key(KeyCode::Char('v'));
-    host.client.click(button.x, button.y);
-    assert!(!host.client.tree().accepts(&old));
-    assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
-    assert!(host.client.app.jobs.is_empty());
-    host.client.key(KeyCode::Tab);
-    assert!(host.screen().contains("Recorded requests"));
-    host.client.key(KeyCode::Char('v'));
-    host.client.settle().await;
-    assert!(host.screen().contains("Private input · page"));
-    let rows = host.finish(3).await;
-    assert_eq!(supplied(&rows)[0]["source"], "timeout_default");
+    for interrupt in [false, true] {
+        let script = Script::new()
+            .turn(Turn::new().text("First answer."))
+            .turn(ask("expires", true))
+            .turn(Turn::new().text("Done."));
+        let mut host = Host::open(script).await;
+        host.client.key(KeyCode::Char('l'));
+        host.client.event(&Event::Paste("First prompt.".into()));
+        host.client.event(&send());
+        host.client.settle().await;
+        host.client.key(KeyCode::Tab);
+        host.client.key(KeyCode::Char('j'));
+        host.client.settle().await;
+        // Follow to the last event and pin that request during the next turn.
+        host.client.key(KeyCode::Char('f'));
+        host.client.settle().await;
+        host.client.key(KeyCode::Char('f'));
+        host.client.key(KeyCode::Char('e'));
+        host.client.settle().await;
+        host.client.key(KeyCode::Char('i'));
+        host.client.settle().await;
+        let reveal = Id::Invocation(Invocation::Reveal);
+        let button = host.client.tree().node(&reveal).unwrap().bounds;
+        let old = host.client.tree().request(reveal, Action::Activate);
+        host.prompt();
+        host.client.key(KeyCode::Tab);
+        let target = host.decision(None).await;
+        host.click(&target, Button::Write);
+        host.client.event(&Event::Paste("a late answer".into()));
+        if interrupt {
+            host.client.event(&ctrl('c'));
+            host.client.key(KeyCode::Char('v'));
+            assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+        } else {
+            tokio::time::advance(Duration::from_secs(31)).await;
+        }
+        host.client.settle().await;
+        host.client.key(KeyCode::Char('v'));
+        host.client.click(button.x, button.y);
+        assert!(!host.client.tree().accepts(&old));
+        assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+        assert!(host.client.app.jobs.is_empty());
+        host.client.key(KeyCode::Tab);
+        assert!(host.screen().contains("Recorded requests"));
+        host.client.key(KeyCode::Char('v'));
+        host.client.settle().await;
+        assert!(host.screen().contains("Private input · page"));
+        if interrupt {
+            assert!(supplied(&host.finish(2).await).is_empty());
+        } else {
+            let rows = host.finish(3).await;
+            assert_eq!(supplied(&rows)[0]["source"], "timeout_default");
+        }
+    }
 }
 
 #[tokio::test]

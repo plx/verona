@@ -247,7 +247,6 @@ pub(super) struct Requests {
     reads: Reads<View>,
     origins: BTreeMap<RevisionId, Seq>,
     loading_link: Option<InvocationId>,
-    restore_link: bool,
     selected: Option<InvocationId>,
     summary: Option<Summary>,
     private: Option<usize>,
@@ -264,7 +263,6 @@ impl Requests {
         self.browser = None;
         self.origins.clear();
         self.loading_link = None;
-        self.restore_link = false;
         self.selected = None;
         self.summary = None;
         self.private = None;
@@ -341,26 +339,8 @@ impl Requests {
                 };
                 if let Some(loading) = &self.browser {
                     index.browser.inherit_filter(loading);
-                    // A status filter can start matching a different request
-                    // during a revision visit. Return to the original id.
-                    if self.restore_link
-                        && let Some(id) = self.loading_link
-                        && index
-                            .browser
-                            .selected()
-                            .is_none_or(|row| row.id != Item::Invocation(id))
-                    {
-                        let action = if loading.focus() == Focus::Detail {
-                            Action::Activate
-                        } else {
-                            Action::Focus
-                        };
-                        index.browser.clear_filter();
-                        index.browser.act(&Id::Row(Item::Invocation(id)), action);
-                    }
                 }
                 self.loading_link = None;
-                self.restore_link = false;
                 self.origins = index.origins;
                 self.browser = Some(index.browser);
                 self.select(&reply.ticket.position);
@@ -537,10 +517,13 @@ impl App {
             Some(Item::Invocation(id)) => Some(*id),
             _ => requests.selected.or(requests.loading_link),
         };
-        // Another append can supersede the return read before it finishes.
-        let restore_link = returning || requests.restore_link;
         self.open_invocations(linked);
-        self.resolved.requests.restore_link = restore_link;
+        if returning
+            && linked.is_some()
+            && let Some(loading) = &mut self.resolved.requests.browser
+        {
+            loading.prefer_target();
+        }
     }
 
     pub(super) fn sync_invocation(&mut self) {
@@ -603,10 +586,6 @@ impl App {
                 }
             }
             Id::Tab(_) | Id::Filter => {
-                if request.id == Id::Filter {
-                    // A fresh edit during the read takes precedence.
-                    requests.restore_link = false;
-                }
                 requests.hide();
                 return false;
             }
