@@ -6,7 +6,7 @@
 mod draft;
 mod host;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::BTreeMap;
 

@@ -31,8 +31,13 @@ fn editor() -> Client {
 
 fn editor_for(schema: &Value) -> Client {
     let mut client = Client::new(60, 18);
-    client.key(KeyCode::Char('p'));
+    open_editor(&mut client, schema);
     assert!(client.app.jobs.is_empty());
+    client
+}
+
+pub(in crate::tui) fn open_editor(client: &mut Client, schema: &Value) {
+    client.key(KeyCode::Char('p'));
     assert!(client.line(17).contains("--packages"));
     let cwd = project("example");
     let root = ".verona/packages".parse::<PackageFile>().unwrap();
@@ -70,7 +75,6 @@ fn editor_for(schema: &Value) -> Client {
     client.draw();
     client.click(5, 17);
     assert_eq!(client.focus(), &Id::Draft(Control::Input));
-    client
 }
 
 fn document(client: &Client) -> String {
@@ -86,6 +90,28 @@ fn control(client: &mut Client, key: char) {
 
 fn paste(client: &mut Client, text: &str) {
     client.event(&Event::Paste(text.into()));
+}
+
+#[test]
+fn a_long_command_cannot_hide_a_change_in_placement() {
+    let mut client = editor();
+    client.app.preview.draft.as_mut().unwrap().selection.label =
+        format!("@workspace//{}:command", "a".repeat(40))
+            .parse()
+            .unwrap();
+    client.draw();
+    for placement in ["Scope", "Prompt", "Scope"] {
+        assert!(client.line(0).contains(placement));
+        assert!(
+            client
+                .tree()
+                .node(&Id::Dialog)
+                .unwrap()
+                .name
+                .contains(placement)
+        );
+        client.key(KeyCode::F(3));
+    }
 }
 
 #[test]

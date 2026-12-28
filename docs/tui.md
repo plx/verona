@@ -324,7 +324,11 @@ a path stay literal.
 | Esc | Return from the checked preview to editing, or discard the draft |
 
 With F2, press Ctrl+U and paste `{"path":"src/retry.rs","depth":"quick"}`.
-Even a multiline paste waits for Enter. The same 1 MiB limit and unique-key
+Even a multiline paste waits for Enter. The title shows the requested
+placement. If a live approval or question covers the draft, press Tab
+or click the return button after the decision closes. The draft stays
+paused until then, so a late answer cannot change it.
+The same 1 MiB limit and unique-key
 rule apply to [headless preview](../crates/verona-commands/README.md#preview-a-package-command).
 Use the arrow keys to scroll a checked preview. The inspector shortens long
 lines and shows up to 128 lines each of the goal and prompt. Use headless

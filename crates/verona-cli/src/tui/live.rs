@@ -343,10 +343,12 @@ impl App {
             self.host.observe_mode(view.cursor.session(), mode);
         }
         let mut head = view.cursor.last();
-        // While typing, a question can expire before the next key. A late
-        // v must not reveal a private request, nor Ctrl-S send another draft.
+        // A question can expire before the next key. A late answer must
+        // neither reveal private text nor edit or send the covered draft.
         let protect = live.dialog.as_ref().is_some_and(|dialog| {
-            dialog.writing_answer() || (live.editing && !live.composer.text().is_empty())
+            dialog.writing_answer()
+                || self.preview.modal()
+                || (live.editing && !live.composer.text().is_empty())
         });
         live.view = view;
         if let Some((writer, result)) = delivery.finished {

@@ -409,6 +409,55 @@ async fn a_late_submit_after_timeout_cannot_send_the_covered_draft() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_late_answer_cannot_change_or_discard_a_package_draft() {
+    use crate::tui::preview::{Control as Draft, tests::open_editor};
+
+    for writing in [false, true] {
+        let script = Script::new()
+            .turn(ask("expires", true))
+            .turn(Turn::new().text("Done."));
+        let mut host = Host::open(script).await;
+        host.client.resize(60, 18);
+        host.prompt();
+        host.client.key(KeyCode::Tab);
+        open_editor(
+            &mut host.client,
+            &json!({"properties":{"path":{"type":"string"}}}),
+        );
+        host.client.event(&Event::Paste("src/retry.rs".into()));
+        let discard = host
+            .client
+            .tree()
+            .request(Id::Draft(Draft::Back), Action::Activate);
+        assert!(host.client.tree().accepts(&discard));
+        host.decision(None).await;
+        host.client.key(KeyCode::Tab);
+        if writing {
+            host.client.key(KeyCode::Char('t'));
+            host.client.event(&Event::Paste("stale answer".into()));
+        }
+        tokio::time::advance(Duration::from_secs(31)).await;
+        host.client.settle().await;
+        assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+        assert!(!host.client.tree().accepts(&discard));
+        host.client.event(&Event::Paste("after expiry".into()));
+        host.client.key(KeyCode::Char('2'));
+        host.client.event(&ctrl('n'));
+        host.client.key(KeyCode::Esc);
+        host.client.key(KeyCode::Enter);
+        host.client.click(46, 16);
+        assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+        assert!(host.client.app.jobs.is_empty());
+        host.client.key(KeyCode::Tab);
+        assert_eq!(host.client.focus(), &Id::Draft(Draft::Input));
+        assert!(host.screen().contains("src/retry.rs▏"));
+        assert!(!host.screen().contains("after expiry"));
+        let rows = host.finish(2).await;
+        assert_eq!(supplied(&rows)[0]["source"], "timeout_default");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn expiry_during_text_entry_withdraws_the_form_and_preserves_the_old_pin() {
     let script = Script::new()
         .turn(ask("expires", true))

@@ -321,34 +321,33 @@ impl Draft {
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
-        let title = if self.review.is_some() {
-            " Checked preview "
+        let view = if self.review.is_some() {
+            "Checked preview"
         } else {
-            " Package draft "
+            "Package draft"
         };
+        // Keep the requested placement visible even when the package
+        // label takes the entire width of the command row.
+        let title = format!(" {view} · {} ", placement_label(self.selection.placement));
         ui.frame
             .render_widget(Block::new().style(ui.palette.bar), area);
         let height = if self.review.is_some() { 24 } else { 18 };
         let area = area.centered(Constraint::Length(88), Constraint::Length(height));
         let border = Block::bordered()
-            .title(title)
+            .title(title.as_str())
             .style(ui.palette.body)
             .title_style(ui.palette.accent)
             .border_style(ui.palette.accent);
         let inner = border.inner(area).inner(Margin::new(1, 0));
         ui.frame.render_widget(border, area);
-        ui.tree.isolate(title, area);
+        ui.tree.isolate(&title, area);
         let [command, content, bottom] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
             Constraint::Length(1),
         ])
         .areas(inner);
-        let name = safe(&format!(
-            "{}  ·  {}",
-            self.selection.label,
-            placement_label(self.selection.placement)
-        ));
+        let name = safe(&self.selection.label.to_string());
         ui.text(command, &name, ui.palette.accent);
         if let Some(review) = &mut self.review {
             review.draw(ui, content);
