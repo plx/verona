@@ -1,0 +1,545 @@
+//! Shared filter, list, detail and focus behavior for the inspector (#1635).
+//!
+//! A panel supplies safe display rows with stable identities. Do the
+//! permission check, redaction and expensive reads before constructing rows.
+//! Only these projected strings can participate in search.
+
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Margin, Rect},
+    style::{Color, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType},
+};
+use verona_types::escape::Escaped;
+
+use super::semantic::{Action, Id, Item, NAVIGATION, Node, Role, Tree};
+
+/// A final safety net for labels, individual detail lines and semantic names.
+pub(super) fn safe(text: &str) -> String {
+    const LIMIT: usize = 1024;
+    let mut shown = Escaped::line(&text[..text.floor_char_boundary(LIMIT)]).to_string();
+    if shown.len() > LIMIT || text.len() > LIMIT {
+        shown.truncate(shown.floor_char_boundary(LIMIT));
+        shown.push('…');
+    }
+    shown
+}
+
+/// Keep the newest input visible without splitting a displayed grapheme.
+/// Bound the work before escaping, even for a large paste.
+pub(super) fn trailing_text(input: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let start = input.ceil_char_boundary(input.len().saturating_sub(1024));
+    let text = Escaped::line(&input[start..]).to_string();
+    let span = Span::raw(text.as_str());
+    let mut cells = span.width();
+    if start == 0 && cells <= width {
+        return text;
+    }
+    let mut tail = text.as_str();
+    for glyph in span.styled_graphemes(Style::new()) {
+        if cells < width {
+            break;
+        }
+        cells = cells.saturating_sub(Span::raw(glyph.symbol).width());
+        tail = &tail[glyph.symbol.len()..];
+    }
+    format!("…{tail}")
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Palette {
+    pub body: Style,
+    pub bar: Style,
+    pub muted: Style,
+    pub accent: Style,
+    pub selection: Style,
+}
+
+impl Palette {
+    pub(super) fn new(light: bool) -> Self {
+        let (background, panel, text, muted, accent, selection) = if light {
+            (
+                0xfa_fb_fa, 0xe7_ed_f2, 0x19_28_37, 0x46_5a_6b, 0x00_64_57, 0xc7_e3_f5,
+            )
+        } else {
+            (
+                0x10_17_21, 0x1b_29_37, 0xea_f0_f7, 0xa5_b7_c9, 0x7a_e0_cf, 0x24_47_62,
+            )
+        };
+        let body = Style::new()
+            .fg(Color::from_u32(text))
+            .bg(Color::from_u32(background));
+        Self {
+            body,
+            bar: body.bg(Color::from_u32(panel)),
+            muted: body.fg(Color::from_u32(muted)),
+            accent: body.fg(Color::from_u32(accent)).bold(),
+            selection: body.bg(Color::from_u32(selection)).bold(),
+        }
+    }
+}
+
+pub(super) struct Ui<'a, 'buf> {
+    pub frame: &'a mut Frame<'buf>,
+    pub tree: &'a mut Tree,
+    pub palette: Palette,
+}
+
+impl Ui<'_, '_> {
+    pub(super) fn text(&mut self, area: Rect, text: &str, style: Style) {
+        self.frame
+            .render_widget(Line::from(text).style(style), area);
+    }
+
+    pub(super) fn button(&mut self, parent: Id, id: Id, label: &str, area: Rect, focused: bool) {
+        let style = if focused {
+            self.palette.selection
+        } else {
+            self.palette.bar.bold()
+        };
+        self.text(area, label, style);
+        self.tree.add(
+            parent,
+            Node::new(id, Role::Button, label, area).bind(&[Action::Activate], focused),
+        );
+    }
+
+    fn pane(&mut self, area: Rect, title: &str, focused: bool) -> Rect {
+        let (style, prefix) = if focused {
+            (self.palette.accent, "▸ ")
+        } else {
+            (self.palette.muted, "")
+        };
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title(format!(" {prefix}{title} "))
+            .style(style);
+        let inner = block.inner(area);
+        self.frame.render_widget(block, area);
+        inner
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Row {
+    pub id: Item,
+    pub label: String,
+    pub detail: Vec<String>,
+}
+
+impl Row {
+    pub(super) fn new(
+        id: Item,
+        label: &str,
+        detail: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        Self {
+            id,
+            label: safe(label),
+            detail: detail
+                .into_iter()
+                .take(256)
+                .map(|line| safe(line.as_ref()))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Focus {
+    #[default]
+    List,
+    Detail,
+    Filter,
+}
+
+/// A bookmark in the source text. End follows the last page as it changes.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Anchor {
+    #[default]
+    Start,
+    Text {
+        line: usize,
+        byte: usize,
+    },
+    End,
+}
+
+/// Map a bookmark to the current wrapping. Only navigation changes it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Viewport {
+    rows: Vec<Anchor>,
+    page: usize,
+}
+
+impl Viewport {
+    /// Supply the source line and byte of each display row in order.
+    pub(super) fn reflow(
+        &mut self,
+        anchor: Anchor,
+        height: u16,
+        starts: impl Iterator<Item = (usize, usize)>,
+    ) -> usize {
+        self.page = usize::from(height).max(1);
+        self.rows.clear();
+        self.rows
+            .extend(starts.map(|(line, byte)| Anchor::Text { line, byte }));
+        self.top(anchor)
+    }
+
+    fn top(&self, anchor: Anchor) -> usize {
+        self.rows
+            .partition_point(|&row| row <= anchor)
+            .saturating_sub(1)
+            .min(self.rows.len().saturating_sub(self.page))
+    }
+
+    pub(super) fn scroll(&self, anchor: &mut Anchor, action: Action) {
+        let last = self.rows.len().saturating_sub(self.page);
+        let top = self.top(*anchor);
+        let next = moved(top, action, self.page, last + 1);
+        if action == Action::Home {
+            *anchor = Anchor::Start;
+        } else if action == Action::End || (next != top && next == last) {
+            *anchor = Anchor::End;
+        } else if next != top {
+            *anchor = self.rows[next];
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Cursor {
+    index: usize,
+    first: usize,
+    detail: Anchor,
+    focus: Focus,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Browser {
+    rows: Vec<Row>,
+    visible: Vec<usize>,
+    empty: String,
+    cursor: Cursor,
+    query: String,
+    editing: Option<(String, Cursor)>,
+    capacity: usize,
+    viewport: Viewport,
+}
+
+impl Browser {
+    pub(super) fn new(rows: Vec<Row>, empty: &str) -> Self {
+        Self {
+            visible: (0..rows.len()).collect(),
+            rows,
+            empty: safe(empty),
+            cursor: Cursor::default(),
+            query: String::new(),
+            editing: None,
+            capacity: 1,
+            viewport: Viewport::default(),
+        }
+    }
+
+    pub(super) fn selected(&self) -> Option<&Row> {
+        self.visible.get(self.cursor.index).map(|&i| &self.rows[i])
+    }
+
+    pub(super) fn focus(&self) -> Focus {
+        self.cursor.focus
+    }
+
+    pub(super) fn filtered(&self) -> bool {
+        !self.query.is_empty()
+    }
+
+    pub(super) fn clear_filter(&mut self) {
+        self.query.clear();
+        self.filter();
+    }
+
+    fn filter(&mut self) {
+        let before = self.visible.get(self.cursor.index).copied();
+        let needle = self.query.to_lowercase();
+        self.visible = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| needle.is_empty() || row.label.to_lowercase().contains(&needle))
+            .map(|(i, _)| i)
+            .collect();
+        let new = before.map_or(0, |prior| {
+            self.visible
+                .partition_point(|&i| i <= prior)
+                .saturating_sub(1)
+        });
+        if self.visible.get(new).copied() != before {
+            self.cursor.detail = Anchor::default();
+        }
+        self.cursor.index = new;
+        self.reveal();
+    }
+
+    /// Treat paste as a literal, bounded edit. No character is a command.
+    pub(super) fn edit(&mut self, event: &Event) {
+        const LIMIT: usize = 96;
+        match event {
+            Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                KeyCode::Esc => {
+                    if let Some((query, cursor)) = self.editing.take() {
+                        self.query = query;
+                        self.filter();
+                        self.cursor = cursor;
+                        self.reveal();
+                    }
+                    return;
+                }
+                KeyCode::Enter => {
+                    self.editing = None;
+                    self.cursor.focus = Focus::List;
+                    return;
+                }
+                KeyCode::Backspace => {
+                    self.query.pop();
+                }
+                KeyCode::Char(c)
+                    if !k
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && self.query.chars().count() < LIMIT =>
+                {
+                    self.query.push(c);
+                }
+                _ => return,
+            },
+            Event::Paste(value) => {
+                let space = LIMIT.saturating_sub(self.query.chars().count());
+                self.query.extend(value.chars().take(space));
+            }
+            _ => return,
+        }
+        self.filter();
+    }
+
+    pub(super) fn act(&mut self, id: &Id, action: Action) {
+        match id {
+            Id::Filter => {
+                if self.editing.is_none() {
+                    self.editing = Some((self.query.clone(), self.cursor.clone()));
+                    self.cursor.focus = Focus::Filter;
+                }
+            }
+            Id::Row(item) => {
+                if let Some(index) = self.visible.iter().position(|&i| self.rows[i].id == *item) {
+                    self.select(index);
+                    if action == Action::Activate {
+                        self.cursor.focus = Focus::Detail;
+                    }
+                }
+            }
+            Id::List => {
+                let index = moved(self.cursor.index, action, self.capacity, self.visible.len());
+                self.select(index);
+            }
+            Id::Detail => {
+                self.editing = None;
+                self.cursor.focus = Focus::Detail;
+                self.viewport.scroll(&mut self.cursor.detail, action);
+            }
+            Id::Window
+            | Id::Tab(_)
+            | Id::Theme
+            | Id::Help
+            | Id::Quit
+            | Id::Dialog
+            | Id::Close
+            | Id::Status
+            | Id::Project => {}
+        }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.editing = None;
+        self.cursor.focus = Focus::List;
+        if self.cursor.index != index {
+            self.cursor.index = index;
+            self.cursor.detail = Anchor::default();
+        }
+        self.reveal();
+    }
+
+    /// Clamp both ends after resize, before publishing click targets. Selecting
+    /// any row already in the window leaves that window exactly where it was.
+    fn reveal(&mut self) {
+        let capacity = self.capacity.max(1);
+        self.cursor.first = self
+            .cursor
+            .first
+            .min(self.cursor.index)
+            .min(self.visible.len().saturating_sub(capacity))
+            .max((self.cursor.index + 1).saturating_sub(capacity));
+    }
+
+    pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect, title: &str) {
+        let [filter, content] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        self.draw_filter(ui, filter);
+        let [left, right] = Layout::horizontal([
+            Constraint::Length((content.width / 5 * 2).clamp(24, 52)),
+            Constraint::Fill(1),
+        ])
+        .areas(content);
+        self.draw_list(ui, left, title);
+        self.draw_detail(ui, right);
+    }
+
+    fn draw_filter(&self, ui: &mut Ui<'_, '_>, area: Rect) {
+        const PROMPT: &str = " / Filter  ";
+        let focused = self.focus() == Focus::Filter;
+        let label = if focused || self.filtered() {
+            let width = usize::from(area.width).saturating_sub(PROMPT.len() + usize::from(focused));
+            let text = trailing_text(&self.query, width);
+            let caret = if focused { "▏" } else { "" };
+            format!("{PROMPT}{text}{caret}")
+        } else {
+            format!("{PROMPT}All")
+        };
+        ui.text(
+            area,
+            &label,
+            if focused {
+                ui.palette.selection
+            } else {
+                ui.palette.muted
+            },
+        );
+        ui.tree.add(
+            Id::Window,
+            Node::new(Id::Filter, Role::TextInput, &label, area)
+                .bind(&[Action::Focus, Action::Activate], focused),
+        );
+    }
+
+    fn draw_list(&mut self, ui: &mut Ui<'_, '_>, area: Rect, title: &str) {
+        let focused = self.focus() == Focus::List;
+        let count = self.visible.len();
+        let heading = format!("{title} · {count}");
+        let inner = ui.pane(area, &heading, focused);
+        self.capacity = usize::from(inner.height);
+        self.reveal();
+        ui.tree.add(
+            Id::Window,
+            Node::new(Id::List, Role::List, &heading, inner)
+                .bind(NAVIGATION, focused && count == 0),
+        );
+        for (index, line) in (self.cursor.first..count).zip(inner.rows()) {
+            let row = &self.rows[self.visible[index]];
+            let selected = index == self.cursor.index;
+            let style = if selected {
+                ui.palette.selection
+            } else {
+                ui.palette.body
+            };
+            let marker = if selected { "› " } else { "  " };
+            ui.text(line, &format!("{marker}{}", row.label), style);
+            let mut node = Node::new(Id::Row(row.id.clone()), Role::Item, &row.label, line)
+                .selected(selected)
+                .bind(&[Action::Focus, Action::Activate], focused && selected);
+            node.position = Some((index + 1, count));
+            ui.tree.add(Id::List, node);
+        }
+        if count == 0 {
+            let text = if self.filtered() {
+                "No matches"
+            } else {
+                &self.empty
+            };
+            ui.text(inner, text, ui.palette.muted);
+        }
+    }
+
+    fn draw_detail(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
+        let focused = self.focus() == Focus::Detail;
+        let inner = ui.pane(area, "Details", focused).inner(Margin::new(1, 0));
+        let selected = self.visible.get(self.cursor.index).map(|&i| &self.rows[i]);
+        let name = selected.map_or("No selection", |r| r.label.as_str());
+        ui.tree.add(
+            Id::Window,
+            Node::new(Id::Detail, Role::Document, name, inner).bind(NAVIGATION, focused),
+        );
+        let Some(row) = selected else {
+            self.viewport = Viewport::default();
+            ui.text(inner, name, ui.palette.muted);
+            return;
+        };
+        let mut lines = Vec::new();
+        for (line, text) in std::iter::once(&row.label).chain(&row.detail).enumerate() {
+            for (byte, part) in wrap(text, inner.width) {
+                lines.push(((line, byte), part));
+            }
+        }
+        let top = self.viewport.reflow(
+            self.cursor.detail,
+            inner.height,
+            lines.iter().map(|&(start, _)| start),
+        );
+        for (((line, _), part), rect) in lines.into_iter().skip(top).zip(inner.rows()) {
+            ui.text(
+                rect,
+                part,
+                if line == 0 {
+                    ui.palette.accent
+                } else {
+                    ui.palette.body
+                },
+            );
+        }
+    }
+}
+
+fn moved(index: usize, action: Action, page: usize, len: usize) -> usize {
+    let last = len.saturating_sub(1);
+    match action {
+        Action::Home => 0,
+        Action::End => last,
+        Action::Up => index.saturating_sub(1),
+        Action::Down => (index + 1).min(last),
+        Action::PageUp => index.saturating_sub(page),
+        Action::PageDown => (index + page).min(last),
+        Action::Focus | Action::Activate => index,
+    }
+}
+
+/// Wrap words when possible, long words at grapheme boundaries. Keep
+/// byte offsets in the source line so a resize preserves the bookmark.
+fn wrap(text: &str, width: u16) -> Vec<(usize, &str)> {
+    let mut fragments = Vec::new();
+    let mut start = 0;
+    loop {
+        let span = Span::raw(&text[start..]);
+        let (mut end, mut used, mut split) = (start, 0, None);
+        for glyph in span.styled_graphemes(Style::new()) {
+            let cells = Span::raw(glyph.symbol).width();
+            if used + cells > usize::from(width) && end > start {
+                end = split.unwrap_or(end);
+                break;
+            }
+            end += glyph.symbol.len();
+            used += cells;
+            if glyph.symbol == " " {
+                split = Some(end);
+            }
+        }
+        fragments.push((start, &text[start..end]));
+        if end == text.len() {
+            return fragments;
+        }
+        start = end;
+    }
+}

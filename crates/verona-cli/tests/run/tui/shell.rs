@@ -46,23 +46,26 @@ fn journey(fixture: &Fixture, plan: &Value) -> Command {
 fn resizing_help_pointer_and_paste_stay_offline() {
     let fixture = Fixture::new();
     let name = hostile::NAME;
+    // A diff may skip the space that the previous frame already painted.
+    let (escaped, suffix) = hostile::SHOWN.split_once(' ').unwrap();
     let checkout = fixture.root.join(name);
     std::fs::create_dir(&checkout).unwrap();
     let mut command = journey(
         &fixture,
         &json!({
             "steps": [
-                ["see", hostile::SHOWN],
+                ["see", escaped],
+                ["see", suffix],
                 ["key", "\u{1b}[200~q\nprivate-paste\n\u{1b}[201~"],
                 ["see", "ignored"],
                 ["resize", [43, 12]],
                 ["see", "Resize"],
                 ["resize", [60, 18]],
                 ["see", "Inspector"],
-                ["key", "?"],
-                ["see", "Toggle"],
                 ["key", "\u{1b}[<0;45;1M"],
-                ["see", hostile::SHOWN],
+                ["see", "Toggle"],
+                ["key", "\u{1b}"],
+                ["see", "recordings"],
                 ["key", "q"]
             ],
             "absent": ["private-paste", name, "verona tui:"],
