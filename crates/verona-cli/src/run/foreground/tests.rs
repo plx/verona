@@ -5,13 +5,14 @@ use std::{sync::Arc, time::Duration};
 use super::*;
 use crate::run::tests::{project_paths, scripted_engine};
 use verona_config::paths::ProjectDataPaths;
-use verona_model::id::{ProjectId, SessionId};
+use verona_model::id::ProjectId;
 use verona_protocol::{
     event::{OutputPart, StopReason},
     wire::{FeedItem, Subscribe},
 };
 use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
+use verona_tools::registry::{ToolOrigin, ToolRegistry};
 
 pub(crate) struct Recording {
     _root: tempfile::TempDir,
@@ -38,7 +39,12 @@ impl Recording {
             let root = tempfile::tempdir()?;
             let project = project_paths(root.path());
             let provider = Arc::new(ScriptedProvider::new(script));
-            let engine = scripted_engine(&project, &provider, 4)
+            let mut tools = ToolRegistry::new();
+            tools.register(
+                ToolOrigin::Builtin,
+                Arc::new(verona_tools_session::ask_user::AskUserTool),
+            )?;
+            let engine = scripted_engine(&project, &provider, 4, tools)
                 .interactive_approvals()
                 .build();
             Ok((root, project, provider, engine))

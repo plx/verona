@@ -1,4 +1,4 @@
-//! Foreground text and progress on the internal terminal host (#1643).
+//! Foreground text, progress and decisions on the internal terminal host (#1643, #1644).
 //!
 //! The TUI lends its one writer to a turn on the CLI runtime. A watch carries
 //! the latest projection, never an unbounded queue of deltas. A second job
@@ -6,8 +6,8 @@
 //! the final projection and the independently measured history position.
 //!
 //! Each of the two pending lists is a replacement snapshot for this writer.
-//! Route decisions and interrupts to the active turn via a control channel,
-//! alongside the watches in `Foreground::turn`. Never enqueue a second turn.
+//! Answers go to this turn alone. On interrupt, send the command and call
+//! `Live::withdraw` to retire all decision controls until the next turn.
 
 #[cfg(test)]
 mod tests;
@@ -25,7 +25,7 @@ use verona_model::id::{CommandId, IdGen, InvocationId, OperationId, ProjectId, S
 use verona_permissions::approval::ApprovalRequest;
 use verona_protocol::{
     command::ClientCommandId,
-    event::{Cursor, Durable, Ephemeral, OutputPart, ToolCallStatus},
+    event::{Cursor, Durable, Ephemeral, ErrorKind, OutputPart, ToolCallStatus},
     wire::PendingQuestion,
 };
 use verona_types::BlockIndex;
@@ -34,9 +34,10 @@ use super::{
     Action, App, Completion, Event, Id, Node, Role, Ui,
     composer::{Composer, Control, document, escape},
     controls::{Anchor, Viewport},
+    decisions::{Button, Dialog, Target},
     history::Position,
 };
-use crate::run::foreground::{Foreground, Outcome, Settlement, Update};
+use crate::run::foreground::{Controls, Foreground, Outcome, Settlement, Update};
 
 /// One visible answer. Keep only a bounded prefix in memory, including
 /// across many fragments for the same output block.
@@ -79,6 +80,7 @@ struct TurnView {
     last_tool: Option<ToolCallStatus>,
     approvals: Vec<ApprovalRequest>,
     questions: Vec<PendingQuestion>,
+    response: Option<(ClientCommandId, Result<(), ErrorKind>)>,
 }
 
 impl TurnView {
@@ -93,6 +95,7 @@ impl TurnView {
             last_tool: None,
             approvals: Vec::new(),
             questions: Vec::new(),
+            response: None,
         }
     }
 
@@ -101,6 +104,7 @@ impl TurnView {
             Update::Accepted(id) => self.accepted = self.request.as_ref() == Some(&id),
             Update::Approvals(list) => self.approvals = list,
             Update::Questions(list) => self.questions = list,
+            Update::Answered(id, result) => self.response = Some((id, result)),
             Update::Preview(row) if row.session == self.cursor.session() => match row.event {
                 Ephemeral::BlockStarted {
                     invocation,
@@ -174,6 +178,8 @@ pub(super) struct Live {
     editing: bool,
     composer: Composer,
     writer: Option<Foreground>,
+    controls: Option<Controls>,
+    dialog: Option<Dialog>,
     view: TurnView,
     outcome: Option<Result<Outcome>>,
     anchor: Anchor,
@@ -213,6 +219,8 @@ impl App {
             composer: Composer::default(),
             view: TurnView::new(writer.cursor(), None),
             writer: Some(writer),
+            controls: None,
+            dialog: None,
             outcome: None,
             anchor: Anchor::End,
             viewport: Viewport::default(),
@@ -227,8 +235,16 @@ impl App {
             return;
         }
         let mut head = view.cursor.last();
+        // A question can expire between an edit and Ctrl-S. The next raw
+        // key or click must not change or send the draft behind a decision.
+        let protect = live.editing
+            && live
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.writing_answer() || !live.composer.text().is_empty());
         live.view = view;
         if let Some((writer, result)) = delivery.finished {
+            live.withdraw();
             live.writer = Some(writer);
             live.outcome = Some(result.map(|settlement| {
                 live.view.cursor = settlement.cursor;
@@ -236,7 +252,19 @@ impl App {
                 settlement.outcome
             }));
         } else {
+            if live.controls.is_some() {
+                Dialog::sync(
+                    &mut live.dialog,
+                    live.view.cursor.session(),
+                    &live.view.approvals,
+                    &live.view.questions,
+                    live.view.response.as_ref(),
+                );
+            }
             listen(delivery.updates, &mut self.jobs);
+        }
+        if protect && live.dialog.is_none() {
+            live.composer.paused = true;
         }
         let session = live.view.cursor.session();
         self.observe_head(session, head);
@@ -245,11 +273,27 @@ impl App {
 
 impl Live {
     pub(super) fn editing(&self) -> bool {
-        self.editing
+        self.editing || self.dialog.is_some()
     }
 
-    pub(super) fn input(&mut self, event: &Event) -> Option<(Control, Action)> {
-        self.composer.input(event)
+    pub(super) fn input(&mut self, event: &Event) -> Option<(Id, Action)> {
+        if let Some(dialog) = &mut self.dialog {
+            return dialog.input(event);
+        }
+        self.composer
+            .input(event)
+            .map(|(control, action)| (Id::Live(control), action))
+    }
+
+    pub(super) fn decide(&mut self, target: &Target, button: Button, action: Action) {
+        if let (Some(dialog), Some(controls)) = (&mut self.dialog, &self.controls) {
+            dialog.act(target, button, action, controls);
+        }
+    }
+
+    fn withdraw(&mut self) {
+        self.dialog = None;
+        self.controls = None;
     }
 
     fn enabled(&self) -> bool {
@@ -273,7 +317,8 @@ impl Live {
             }
             Control::Output => self.viewport.scroll(&mut self.anchor, action),
             Control::Send if self.enabled() && self.composer.ready() => self.start(jobs),
-            Control::Draft | Control::Session | Control::Send => {}
+            Control::Draft => self.composer.paused = false,
+            Control::Session | Control::Send => {}
         }
     }
 
@@ -282,6 +327,7 @@ impl Live {
             return;
         };
         let text = self.composer.take();
+        self.controls = Some(writer.controls());
         let id = ClientCommandId::new(format!("tui/{}", SystemIdGen.next_id::<CommandId>()));
         self.view = TurnView::new(writer.cursor(), Some(id.clone()));
         self.outcome = None;
@@ -347,6 +393,10 @@ impl Live {
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.draw(ui, area);
+            return;
+        }
         ui.tree.isolate("Live session", area);
         let [session, status, answer, draft] = Layout::vertical([
             Constraint::Length(1),

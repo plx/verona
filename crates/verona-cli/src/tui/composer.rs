@@ -34,11 +34,12 @@ pub(super) struct Composer {
     // for display. Escaping happens only on draw.
     cursor: usize,
     refused: bool,
+    pub(super) paused: bool,
 }
 
 impl Composer {
     pub(super) fn ready(&self) -> bool {
-        !self.refused && !self.draft.trim().is_empty()
+        !self.paused && !self.refused && !self.draft.trim().is_empty()
     }
 
     pub(super) fn take(&mut self) -> String {
@@ -62,6 +63,10 @@ impl Composer {
     }
 
     pub(super) fn input(&mut self, event: &Event) -> Option<(Control, Action)> {
+        if self.paused {
+            return matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Tab)
+                .then_some((Control::Draft, Action::Focus));
+        }
         match event {
             Event::Paste(text) => self.insert(text),
             Event::Key(k) if k.kind != KeyEventKind::Release => {
@@ -103,35 +108,56 @@ impl Composer {
         None
     }
 
-    pub(super) fn draw(&self, ui: &mut Ui<'_, '_>, area: Rect, enabled: bool) {
-        let [editor, actions] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
-        let hint = if self.refused {
+    pub(super) fn text(&self) -> &str {
+        &self.draft
+    }
+
+    pub(super) fn field(
+        &self,
+        ui: &mut Ui<'_, '_>,
+        editor: Rect,
+        id: Id,
+        hint: &str,
+        focused: bool,
+    ) {
+        let hint = if self.paused {
+            " Decision closed · Tab or click the draft to edit "
+        } else if self.refused {
             " Edit ignored · 16 KiB limit · edit again to send "
         } else {
-            " Draft · Enter inserts a newline "
+            hint
         };
         let border = Block::bordered().title(hint).style(ui.palette.accent);
         let inner = border.inner(editor);
         ui.frame.render_widget(border, editor);
         let before = escape(&self.draft[..self.cursor]);
         let after = escape(&self.draft[self.cursor..]);
-        let shown = format!("{before}▏{after}");
+        let caret = if focused && !self.paused { "▏" } else { "" };
+        let shown = format!("{before}{caret}{after}");
         let rows = wrapped(&shown, inner.width);
         let cursor_line = rows.partition_point(|(byte, _)| *byte <= before.len());
         let first = cursor_line.saturating_sub(usize::from(inner.height));
         paint(ui, inner, &rows[first..]);
         ui.tree.add(
             Id::Dialog,
-            Node::new(
-                Id::Live(Control::Draft),
-                Role::TextInput,
-                &format!("{hint}{}", self.draft),
-                inner,
-            )
-            .bind(&[Action::Focus], true),
+            Node::new(id, Role::TextInput, &format!("{hint}{}", self.draft), inner)
+                .bind(&[Action::Focus], focused),
         );
+    }
 
+    pub(super) fn draw(&self, ui: &mut Ui<'_, '_>, area: Rect, enabled: bool) {
+        let [editor, actions] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+        self.field(
+            ui,
+            editor,
+            Id::Live(Control::Draft),
+            " Draft · Enter inserts a newline ",
+            true,
+        );
+        if self.paused {
+            return;
+        }
         let [send, browse, cancel] = Layout::horizontal([
             Constraint::Length(16),
             Constraint::Length(17),

@@ -31,6 +31,8 @@ pub(super) enum Id {
     Journal(super::journal::Control),
     #[cfg(test)]
     Live(super::composer::Control),
+    #[cfg(test)]
+    Decision(super::decisions::Target, super::decisions::Button),
     Filter,
     List,
     Row(Item),

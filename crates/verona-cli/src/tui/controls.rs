@@ -443,7 +443,7 @@ impl Browser {
             | Id::Status
             | Id::Project => {}
             #[cfg(test)]
-            Id::Live(_) => {}
+            Id::Live(_) | Id::Decision(..) => {}
         }
     }
 

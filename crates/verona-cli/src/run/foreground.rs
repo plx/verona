@@ -1,4 +1,4 @@
-//! One foreground writer for the terminal client (#1634).
+//! One foreground writer for the terminal client (#1634, #1644).
 //!
 //! The host gives [`Foreground::open`] its own engine and drives one
 //! [`Foreground::turn`] future to completion on the CLI runtime. Keep polling
@@ -6,23 +6,23 @@
 //! live previews, durable rows and *replacement* decision lists. It should
 //! only update host state. Escape and bound display text before rendering.
 //!
-//! Answers and interrupts belong beside the watches in the select below.
-//! Submit them on the same handle with fresh ids, never behind another
-//! prompt. Keep the future alive even when cancelling during acceptance.
+//! Request a fresh [`Foreground::controls`] before each turn. Control
+//! commands have their own receipts and share the same session handle.
+//! Keep the future alive even when cancelling during acceptance.
 //! On exit, including after a read error, await [`Foreground::close`]. It
 //! suspends the entire owned engine, so never share it with another host.
 
 use anyhow::{Context, Result, bail, ensure};
-use futures::StreamExt;
-use tokio::sync::watch;
+use futures::{StreamExt, stream::FuturesUnordered};
+use tokio::sync::{mpsc, watch};
 use verona_core::{
     api::{ApiError, Engine, SessionHandle, SessionReader},
     r#loop::LoopStop,
 };
-use verona_model::id::Seq;
+use verona_model::id::{Seq, SessionId};
 use verona_permissions::approval::ApprovalRequest;
 use verona_protocol::{
-    command::{ClientCommand, ClientCommandId, InputPart},
+    command::{ApprovalAnswer, ClientCommand, ClientCommandId, Command, InputPart},
     event::{
         ClientEvent, Cursor, Durable, DurableEvent, EndReason, Ephemeral, EphemeralEvent,
         ErrorInfo, ErrorKind, InvocationOutcome,
@@ -37,6 +37,7 @@ pub(crate) struct Foreground {
     handle: SessionHandle,
     approvals: watch::Receiver<Vec<ApprovalRequest>>,
     questions: watch::Receiver<Vec<PendingQuestion>>,
+    controls: Option<mpsc::Receiver<ClientCommand>>,
     cursor: Cursor,
     // A dropped submit future can still take effect. Do not accept more
     // input after an abandoned turn or a failed read.
@@ -49,6 +50,44 @@ pub(crate) enum Update {
     Committed(Box<DurableEvent>),
     Approvals(Vec<ApprovalRequest>),
     Questions(Vec<PendingQuestion>),
+    Answered(ClientCommandId, Result<(), ErrorKind>),
+}
+
+/// One UI, one session, one turn. A stale sender cannot reach the next
+/// turn even if both questions name the same tool.
+pub(crate) struct Controls {
+    session: SessionId,
+    sender: mpsc::Sender<ClientCommand>,
+}
+
+impl Controls {
+    pub(crate) fn answer(&self, command: Command) -> Result<ClientCommandId, ErrorKind> {
+        match &command {
+            Command::AnswerApproval {
+                session,
+                answer: ApprovalAnswer::AllowOnce | ApprovalAnswer::Deny { .. },
+                ..
+            }
+            | Command::AnswerQuestion { session, .. }
+                if *session == self.session => {}
+            _ => return Err(ErrorKind::InvalidCommand),
+        }
+        let command = super::command(command);
+        let id = command.id.clone();
+        match self.sender.try_send(command) {
+            Ok(()) => Ok(id),
+            // Both errors retain the private response. A late or duplicate
+            // answer must be discarded and the current request checked.
+            Err(_) => Err(ErrorKind::InvalidCommand),
+        }
+    }
+}
+
+async fn answer(handle: &SessionHandle, command: ClientCommand) -> Update {
+    let id = command.id.clone();
+    // A rejection can quote the answer. Expose its category only.
+    let result = handle.submit(command).await.map_err(|e| e.error.kind);
+    Update::Answered(id, result)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,6 +118,7 @@ impl Foreground {
             approvals: handle.approvals(),
             // Keeping this receiver alive enables interactive questions.
             questions: handle.questions(),
+            controls: None,
             handle,
             pending: None,
         })
@@ -93,6 +133,15 @@ impl Foreground {
         self.cursor
     }
 
+    pub(crate) fn controls(&mut self) -> Controls {
+        let (sender, receiver) = mpsc::channel(1);
+        self.controls = Some(receiver);
+        Controls {
+            sender,
+            session: self.handle.id(),
+        }
+    }
+
     /// The caller chooses one stable id per deliberate send. Never resubmit
     /// on an error. Store and subscription errors stay with the host.
     pub(crate) async fn turn(
@@ -102,6 +151,7 @@ impl Foreground {
         mut emit: impl FnMut(Update) + Send,
     ) -> Result<Settlement> {
         ensure!(self.pending.is_none(), "foreground turn has not settled");
+        let mut controls = self.controls.take();
         let reader = self.reader();
         // A fresh subscription discards any previews left in the old feed
         // after idle won the race. Attach before the writer can emit a delta.
@@ -128,11 +178,16 @@ impl Foreground {
         } else {
             publish(Update::Accepted(id.clone()));
             self.decisions(&mut publish);
+            let mut replies = FuturesUnordered::new();
             let idle = self.handle.wait_idle_for_client();
             tokio::pin!(idle);
             let result = loop {
                 tokio::select! {
                     result = &mut idle => break result,
+                    Some(command) = async { controls.as_mut()?.recv().await }, if replies.is_empty() => {
+                        replies.push(answer(&self.handle, command));
+                    }
+                    Some(reply) = replies.next() => publish(reply),
                     item = feed.next() => {
                         let event = item.context("foreground subscription closed")??;
                         deliver(&mut self.cursor, event, &mut publish)?;
@@ -147,6 +202,11 @@ impl Foreground {
                     }
                 }
             };
+            // An answer can release the last pending call before its own
+            // acknowledgement arrives. Observe every started submission.
+            while let Some(reply) = replies.next().await {
+                publish(reply);
+            }
             match result {
                 Ok(Some(run)) => Outcome::Stopped(run.stop),
                 Ok(None) => Outcome::Repeated,
