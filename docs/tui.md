@@ -369,7 +369,9 @@ Three settings show values when their types match. In addition to the
 token budget, `lsp.tools` always comes from the host, while
 `lsp.diagnostics.limit` can come from a trusted checkout. Other merged
 values stay redacted. **Applied** is **unknown** for other keys or when
-the owning reader fails.
+the owning reader fails. A project cannot supply `lsp.tools` or
+`instructions.external_imports` by putting a table at that key. A malformed
+value can still fail validation.
 
 Press `d` or click **Diagnostics**. Select a warning or failed check and
 click **Open setting** or press Enter, even if the settings filter hides

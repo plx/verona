@@ -389,8 +389,10 @@ fn setting_row(config: &Config, values: &BTreeMap<KeyPath, [String; 2]>, key: Ke
     let host_decision = matches!(key.segments(), [section, setting, ..]
         if section == DECISION.name
             && matches!(setting.as_str(), "points" | "shadow" | "local" | "subq" | "jev"));
-    let scope = if key == LSP.key(["tools"])
-        || key == INSTRUCTIONS.key(["external_imports"])
+    // A malformed table at a host-only key does not give its children
+    // the broader section's authority. A quoted dot stays in its segment.
+    let scope = if key.starts_with(&LSP.key(["tools"]))
+        || key.starts_with(&INSTRUCTIONS.key(["external_imports"]))
         || host_decision
     {
         Some(SectionScope::HostOnly)
@@ -407,7 +409,9 @@ fn setting_row(config: &Config, values: &BTreeMap<KeyPath, [String; 2]>, key: Ke
     if let Some(sources) = config.provenance(&key) {
         if !SectionScope::HostOnly.admits(sources.effective.layer) {
             match scope {
-                Some(SectionScope::HostOnly) => detail.push("Project and local ignored.".into()),
+                Some(SectionScope::HostOnly) => {
+                    detail.push("Project and local cannot set it.".into());
+                }
                 Some(SectionScope::Trusted) if !config.workspace_trusted() => {
                     detail.push("Checkout ignored until trusted.".into());
                 }
