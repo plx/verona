@@ -27,6 +27,30 @@ pub(super) fn safe(text: &str) -> String {
     shown
 }
 
+/// Keep the newest input visible without splitting a displayed grapheme.
+/// Bound the work before escaping, even for a large paste.
+pub(super) fn trailing_text(input: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let start = input.ceil_char_boundary(input.len().saturating_sub(1024));
+    let text = Escaped::line(&input[start..]).to_string();
+    let span = Span::raw(text.as_str());
+    let mut cells = span.width();
+    if start == 0 && cells <= width {
+        return text;
+    }
+    let mut tail = text.as_str();
+    for glyph in span.styled_graphemes(Style::new()) {
+        if cells < width {
+            break;
+        }
+        cells = cells.saturating_sub(Span::raw(glyph.symbol).width());
+        tail = &tail[glyph.symbol.len()..];
+    }
+    format!("…{tail}")
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
     pub body: Style,
@@ -343,13 +367,15 @@ impl Browser {
     }
 
     fn draw_filter(&self, ui: &mut Ui<'_, '_>, area: Rect) {
+        const PROMPT: &str = " / Filter  ";
         let focused = self.focus() == Focus::Filter;
-        let label = if focused {
-            format!(" / Filter  {}▏", safe(&self.query))
-        } else if self.filtered() {
-            format!(" / Filter  {}", safe(&self.query))
+        let label = if focused || self.filtered() {
+            let width = usize::from(area.width).saturating_sub(PROMPT.len() + usize::from(focused));
+            let text = trailing_text(&self.query, width);
+            let caret = if focused { "▏" } else { "" };
+            format!("{PROMPT}{text}{caret}")
         } else {
-            " / Filter  All".into()
+            format!("{PROMPT}All")
         };
         ui.text(
             area,
