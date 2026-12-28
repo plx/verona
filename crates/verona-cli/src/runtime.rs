@@ -6,7 +6,7 @@
 //!
 //! | Function | Flavor | Commands | Shutdown |
 //! | --- | --- | --- | --- |
-//! | [`run`] | multi-thread | `run`, `sessions resume` | Waits for blocking work, except after Ctrl-C during startup |
+//! | [`run`] | multi-thread | `run`, `sessions resume`, `tui` | Waits for blocking work, except after Ctrl-C during startup |
 //! | [`serve`] | multi-thread | `serve` | Kills running helper commands and does not wait |
 //! | [`one_shot`] | current-thread | `commands invoke`, `models discover`, `models refresh`, `decision-eval` | Waits for blocking work |
 //! | [`offline`] | current-thread | `doctor`, `models roles`, `models resolve` | Waits for blocking work, except after Ctrl-C |
@@ -21,7 +21,8 @@
 //! does not reach it, and only a live Verona enforces its deadline (#1181).
 //! A command that resolves credentials therefore handles Ctrl-C itself,
 //! through [`Interrupt`]. SIGTERM keeps its default action in every command
-//! but `serve`.
+//! but `serve` and `tui`. The terminal client also receives Ctrl-C as a
+//! key while the terminal is in raw mode.
 //!
 //! # SIGCHLD
 //!
@@ -61,7 +62,7 @@ const REFRESH_GRACE: Duration = Duration::from_secs(30);
 /// was abandoned.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
-/// Runs a session for `verona run` and `verona sessions resume`.
+/// Drives `verona run`, `verona sessions resume` or the terminal client.
 ///
 /// The session writer, tool processes and provider streams run as tasks
 /// beside the command's own future, so the runtime has worker threads.
@@ -173,8 +174,9 @@ fn interruptible(
 /// process, so from then on Ctrl-C ends nothing by itself. Every wait of the
 /// command goes through [`resolving`](Self::resolving) or
 /// [`until`](Self::until), or watches [`pressed`](Self::pressed). A command
-/// that also waits for the terminal, as for a prompt, does that before it
-/// builds its runtime. The default action then still ends it.
+/// that first waits for a prompt reads it before building its runtime.
+/// The default action then still ends it. The fullscreen client handles
+/// both terminal events and signals inside the runtime instead.
 pub(crate) struct Interrupt {
     presses: BoxStream<'static, ()>,
     /// Set when Ctrl-C stopped a step: how long the runtime then waits for

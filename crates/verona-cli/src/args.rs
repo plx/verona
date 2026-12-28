@@ -7,6 +7,7 @@
 //! | Command | Issue |
 //! | --- | --- |
 //! | `run` | #118 |
+//! | `tui` | #1633 |
 //! | `sessions` | #294 |
 //! | `inspect` | #114 |
 //! | `models` | #198 |
@@ -57,6 +58,8 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Run the agent once on a prompt, without an interactive UI.
     Run(RunArgs),
+    /// Open the offline terminal inspector for a project.
+    Tui(TuiArgs),
     /// Serve the session JSON-RPC protocol over stdio or a local socket.
     Serve(crate::serve::ServeArgs),
     /// List, show, and resume sessions.
@@ -88,6 +91,7 @@ impl Command {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Run(_) => "run",
+            Self::Tui(_) => "tui",
             Self::Serve(_) => "serve",
             Self::Sessions(_) => "sessions",
             Self::Commands(_) => "commands",
@@ -434,6 +438,14 @@ impl From<PermissionMode> for verona_types::PermissionMode {
 /// configuration layer decides how to interpret it for the key.
 pub(crate) type ConfigOverride = Override;
 
+/// Arguments for `verona tui`.
+#[derive(Debug, Args)]
+pub(crate) struct TuiArgs {
+    /// Inspect this working directory (defaults to the current one).
+    #[arg(short = 'C', long = "cwd", value_name = "DIR")]
+    pub(crate) cwd: Option<PathBuf>,
+}
+
 /// Arguments for `verona doctor`.
 #[derive(Debug, Clone, Args)]
 pub(crate) struct DoctorArgs {
@@ -508,7 +520,7 @@ mod tests {
             "inspect"
         );
         assert_eq!(parse(&["models", "list"]).unwrap().command.name(), "models");
-        for name in ["run", "sessions", "doctor"] {
+        for name in ["run", "tui", "sessions", "doctor"] {
             let cli = parse(&[name]).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert_eq!(cli.command.name(), name);
         }
@@ -849,6 +861,7 @@ mod tests {
     fn help_snapshot_for_each_command() {
         for name in [
             "run",
+            "tui",
             "serve",
             "sessions",
             "commands",

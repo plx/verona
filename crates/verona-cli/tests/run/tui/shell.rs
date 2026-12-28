@@ -1,0 +1,110 @@
+//! Terminal lifetime and shared PTY journeys (#1633).
+
+use std::{path::Path, process::Command};
+
+use serde_json::{Value, json};
+
+use super::{Fixture, hostile};
+
+/// A private PTY. Set any loopback server and fixture credentials explicitly.
+/// Each "see" waits for new bytes, never an earlier occurrence. The Python
+/// driver checks the direct child's exit status and terminal modes.
+fn terminal(project: &Path, home: &Path, plan: &Value) -> Command {
+    let mut command = Command::new("python3");
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TERM", "xterm-256color")
+        .env("HOME", project.join("user"))
+        .env("VERONA_HOME", home)
+        .current_dir(project)
+        .args([
+            "-B",
+            "-c",
+            include_str!("pty.py"),
+            &plan.to_string(),
+            env!("CARGO_BIN_EXE_verona"),
+            "tui",
+        ]);
+    command
+}
+
+fn check(command: &mut Command) {
+    let output = command.output().expect("start PTY driver");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn journey(fixture: &Fixture, plan: &Value) -> Command {
+    terminal(&fixture.root, &fixture.root.join("home"), plan)
+}
+
+#[test]
+fn resizing_help_pointer_and_paste_stay_offline() {
+    let fixture = Fixture::new();
+    let name = hostile::NAME;
+    let checkout = fixture.root.join(name);
+    std::fs::create_dir(&checkout).unwrap();
+    let mut command = journey(
+        &fixture,
+        &json!({
+            "steps": [
+                ["see", hostile::SHOWN],
+                ["key", "\u{1b}[200~q\nprivate-paste\n\u{1b}[201~"],
+                ["see", "ignored"],
+                ["resize", [43, 12]],
+                ["see", "Resize"],
+                ["resize", [60, 18]],
+                ["see", "Inspector"],
+                ["key", "?"],
+                ["see", "Toggle"],
+                ["key", "\u{1b}[<0;45;1M"],
+                ["see", hostile::SHOWN],
+                ["key", "q"]
+            ],
+            "absent": ["private-paste", name, "verona tui:"],
+            "exit": 0
+        }),
+    );
+    check(command.arg("-C").arg(checkout));
+    assert!(!fixture.root.join("home").exists());
+}
+
+#[test]
+fn ctrl_c_and_signals_restore_the_terminal() {
+    let fixture = Fixture::new();
+    for (stop, code) in [
+        (json!(["key", "\u{3}"]), 130),
+        (json!(["signal", "SIGINT"]), 130),
+        (json!(["signal", "SIGTERM"]), 0),
+        (json!(["signal", "SIGHUP"]), 0),
+    ] {
+        check(&mut journey(
+            &fixture,
+            &json!({
+                "steps": [["see", "Inspector"], stop],
+                "exit": code
+            }),
+        ));
+    }
+}
+
+#[test]
+fn a_failed_project_read_reports_after_restoration() {
+    let fixture = Fixture::new();
+    check(journey(&fixture, &json!({"steps": [], "exit": 1})).args(["-C", "missing"]));
+}
+
+#[test]
+fn redirected_input_or_output_is_refused_before_setup() {
+    let fixture = Fixture::new();
+    for stream in ["stdin", "stdout"] {
+        check(&mut journey(
+            &fixture,
+            &json!({"pipe": stream, "steps": [], "exit": 1}),
+        ));
+    }
+}
