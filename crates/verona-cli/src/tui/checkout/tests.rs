@@ -208,6 +208,18 @@ fn a_project_table_in_place_of_the_lsp_limit_only_fails_a_trusted_read() {
 }
 
 #[test]
+fn a_scalar_in_place_of_a_section_is_neither_empty_nor_disclosed() {
+    let mut client = inspect(&config("", "permissions='VT_PRIVATE_value'", false));
+    client.resize(140, 42);
+    filter(&mut client, "[permissions]");
+    let painted = screen(&client);
+    assert!(painted.contains("Merged     redacted · project"));
+    assert!(painted.contains("Type       string"));
+    assert!(!painted.contains("No settings supplied"));
+    assert_private(&client);
+}
+
+#[test]
 fn sections_count_their_supplied_keys_even_when_no_child_fits_the_listing() {
     let mut project = format!("ask_user.{}=true\n[roles.main.params]\n", "x".repeat(1025));
     project.extend((0..MAX_ROWS).map(|n| format!("k{n}=true\n")));
