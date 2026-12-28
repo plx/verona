@@ -374,8 +374,11 @@ fn setting_row(config: &Config, values: &BTreeMap<KeyPath, [String; 2]>, key: Ke
     if let Some(lines) = values.get(&key) {
         detail.extend_from_slice(lines);
     } else if let Some(sources) = config.provenance(&key) {
+        // The loader requires a table for every registered section.
+        // Only an empty table has provenance on the section itself.
+        let value = if section { "empty table" } else { "redacted" };
         detail.push(format!(
-            "Merged     redacted · {}",
+            "Merged     {value} · {}",
             location(&sources.effective)
         ));
         detail.push("Applied    unknown".into());
@@ -420,9 +423,7 @@ fn setting_row(config: &Config, values: &BTreeMap<KeyPath, [String; 2]>, key: Ke
         "Owner      {}",
         spec.map_or("Unregistered", |s| s.owner)
     ));
-    if (!section || config.provenance(&key).is_some())
-        && let Some(value) = config.get(&key)
-    {
+    if !section && let Some(value) = config.get(&key) {
         detail.push(format!("Type       {}", value.type_str()));
     }
     Row::new(Item::Setting(key), &label, detail)

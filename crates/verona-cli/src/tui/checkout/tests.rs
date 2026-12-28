@@ -208,13 +208,14 @@ fn a_project_table_in_place_of_the_lsp_limit_only_fails_a_trusted_read() {
 }
 
 #[test]
-fn a_scalar_in_place_of_a_section_is_neither_empty_nor_disclosed() {
-    let mut client = inspect(&config("", "permissions='VT_PRIVATE_value'", false));
+fn an_explicitly_empty_section_keeps_its_sources() {
+    let mut client = inspect(&config("[permissions]", "[permissions]", false));
     client.resize(140, 42);
     filter(&mut client, "[permissions]");
     let painted = screen(&client);
-    assert!(painted.contains("Merged     redacted · project"));
-    assert!(painted.contains("Type       string"));
+    assert!(painted.contains("Merged     empty table · project"));
+    let earlier = painted.split_once("Earlier sources").unwrap().1;
+    assert!(earlier.contains("user "));
     assert!(!painted.contains("No settings supplied"));
     assert_private(&client);
 }
