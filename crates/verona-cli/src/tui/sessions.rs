@@ -33,33 +33,30 @@ impl Opened {
             format!("Session {id}"),
             format!("Project {}", self.project.id()),
         ];
-        let title = match self.reader.state_at(self.head) {
-            Ok(state) => {
-                let status = if state.session.is_sealed() {
-                    "Sealed · history only"
-                } else {
-                    "Active · read only"
-                };
-                details.push(status.to_owned());
-                details.push(format!(
-                    "Model invocations {}",
-                    state.invocations.records().count()
-                ));
-                details.push(format!(
-                    "Tool operations {}",
-                    state.operations.records().count()
-                ));
-                state
-                    .session
-                    .title
-                    .unwrap_or_else(|| "Untitled session".into())
-            }
+        let title = if let Ok(state) = self.reader.state_at(self.head) {
+            let status = if state.session.is_sealed() {
+                "Sealed · history only"
+            } else {
+                "Active · read only"
+            };
+            details.push(status.to_owned());
+            details.push(format!(
+                "Model invocations {}",
+                state.invocations.records().count()
+            ));
+            details.push(format!(
+                "Tool operations {}",
+                state.operations.records().count()
+            ));
+            state
+                .session
+                .title
+                .unwrap_or_else(|| "Untitled session".into())
+        } else {
             // A later unsupported event can prevent replay. Keep the reader
             // for history and never send decoder details to the terminal.
-            Err(_) => {
-                details.push("Could not replay through this head.".into());
-                "Summary unavailable".into()
-            }
+            details.push("Could not replay through this head.".into());
+            "Summary unavailable".into()
         };
         Row::new(Item::Session(id), &title, details)
     }
@@ -142,7 +139,7 @@ pub(super) struct Reply {
 pub(super) struct Sessions {
     list: Browser,
     summary: Browser,
-    pub opened: Option<Opened>,
+    opened: Option<Opened>,
     target: Option<SessionId>,
     back_to: Option<SessionId>,
     listed: bool,

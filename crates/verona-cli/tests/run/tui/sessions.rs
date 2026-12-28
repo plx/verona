@@ -10,6 +10,7 @@ use verona_model::{
 use verona_store::{
     journal::Journal,
     layout::{ProjectStore, catalog_file},
+    schema::StoreOptions,
     sessions::SessionStart,
 };
 use verona_types::time::ManualClock;
@@ -57,7 +58,7 @@ fn an_absent_store_stays_absent_even_with_invalid_checkout_settings() {
 fn the_list_reconciles_missing_and_outdated_rows_without_repair_or_live_work() {
     let fixture = Fixture::new();
     let clock = std::sync::Arc::new(ManualClock::default());
-    let store = project_store(&fixture).with_clock(clock.clone());
+    let store = project_store(&fixture).with_clock(std::sync::Arc::<ManualClock>::clone(&clock));
     let id = record(&store, "OldTitle");
     clock.advance(Duration::from_secs(1));
     record(&store, "OtherTitle");
@@ -162,7 +163,7 @@ fn a_writer_and_damaged_neighbors_do_not_block_read_only_open() {
     let project = catalog.parent().unwrap();
     let journal = verona_store::journal::SqliteJournal::open_if_created(
         &project.join(verona_store::layout::session_file(&id)),
-        &Default::default(),
+        &StoreOptions::default(),
     )
     .unwrap()
     .unwrap();

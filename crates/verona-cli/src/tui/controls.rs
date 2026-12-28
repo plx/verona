@@ -206,7 +206,7 @@ impl Browser {
 
     fn restore(&mut self, query: &str, mut cursor: Cursor, id: Option<&Item>) {
         self.visible.clear();
-        self.query = query.to_owned();
+        query.clone_into(&mut self.query);
         self.filter();
         if let Some(index) = self
             .visible
