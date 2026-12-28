@@ -547,6 +547,7 @@ impl Resolved {
             Constraint::Fill(1),
         ])
         .areas(area);
+        let revision = super::recorded::button(ui, revision);
         let mode = if position.applied == position.head {
             "At head"
         } else {
@@ -568,7 +569,7 @@ impl Resolved {
                     Control::Revision,
                     revision,
                     path.revision
-                        .map_or_else(|| "  No revision".into(), |id| format!("  Revision {id}")),
+                        .map_or_else(|| " No revision".into(), |id| format!(" Revision {id}")),
                 ),
                 (
                     Control::Attempt,

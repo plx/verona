@@ -17,6 +17,7 @@ pub(super) enum Item {
     Event(Seq),
     Entry(EntryId),
     Invocation(InvocationId),
+    Recorded(super::recorded::Entry),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -36,6 +37,7 @@ pub(super) enum Id {
     Live(super::composer::Control),
     Decision(super::decisions::Target, super::decisions::Button),
     Invocation(super::invocation::Control),
+    Recorded(super::recorded::Control),
     Filter,
     List,
     Row(Item),
@@ -53,6 +55,7 @@ pub(super) enum Role {
     Item,
     Document,
     Button,
+    Checkbox,
     TextInput,
     Dialog,
     Status,
@@ -62,6 +65,7 @@ pub(super) enum Role {
 pub(super) enum Action {
     Focus,
     Activate,
+    Toggle,
     Up,
     Down,
     PageUp,
@@ -96,6 +100,7 @@ pub(super) struct Node {
     pub bounds: Rect,
     pub focused: bool,
     pub selected: Option<bool>,
+    pub checked: Option<bool>,
     /// One-based position and total in the filtered logical list.
     pub position: Option<(usize, usize)>,
     pub actions: &'static [Action],
@@ -111,6 +116,7 @@ impl Node {
             bounds,
             focused: false,
             selected: None,
+            checked: None,
             position: None,
             actions: &[],
         }
@@ -162,6 +168,14 @@ impl Tree {
     pub(super) fn isolate(&mut self, title: &str, area: Rect) {
         self.nodes.truncate(1);
         self.add(Id::Window, Node::new(Id::Dialog, Role::Dialog, title, area));
+    }
+
+    pub(super) fn surface(&self) -> Id {
+        if self.node(&Id::Dialog).is_some() {
+            Id::Dialog
+        } else {
+            Id::Window
+        }
     }
 
     pub(super) fn node(&self, id: &Id) -> Option<&Node> {

@@ -12,6 +12,8 @@ mod invocation;
 mod journal;
 #[path = "live.rs"]
 mod live;
+#[path = "recorded.rs"]
+mod recorded;
 #[path = "resolved.rs"]
 mod resolved;
 #[path = "resume.rs"]

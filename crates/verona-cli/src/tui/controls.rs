@@ -505,6 +505,7 @@ impl Browser {
             | Id::Decision(..)
             | Id::Resolved(_)
             | Id::Invocation(_)
+            | Id::Recorded(_)
             | Id::Back
             | Id::Dialog
             | Id::Close
@@ -569,7 +570,7 @@ impl Browser {
             },
         );
         ui.tree.add(
-            Id::Window,
+            ui.tree.surface(),
             Node::new(Id::Filter, Role::TextInput, &label, area)
                 .bind(&[Action::Focus, Action::Activate], focused),
         );
@@ -583,7 +584,7 @@ impl Browser {
         self.capacity = usize::from(inner.height);
         self.reveal();
         ui.tree.add(
-            Id::Window,
+            ui.tree.surface(),
             Node::new(Id::List, Role::List, &heading, inner)
                 .bind(NAVIGATION, focused && count == 0),
         );
@@ -619,7 +620,7 @@ impl Browser {
         let selected = self.visible.get(self.cursor.index).map(|&i| &self.rows[i]);
         let name = selected.map_or("No selection", |r| r.label.as_str());
         ui.tree.add(
-            Id::Window,
+            ui.tree.surface(),
             Node::new(Id::Detail, Role::Document, name, inner).bind(NAVIGATION, focused),
         );
         let Some(row) = selected else {
@@ -661,7 +662,7 @@ pub(super) fn moved(index: usize, action: Action, page: usize, len: usize) -> us
         Action::Down => (index + 1).min(last),
         Action::PageUp => index.saturating_sub(page),
         Action::PageDown => (index + page).min(last),
-        Action::Focus | Action::Activate => index,
+        Action::Focus | Action::Activate | Action::Toggle => index,
     }
 }
 

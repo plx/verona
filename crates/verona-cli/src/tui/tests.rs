@@ -54,6 +54,12 @@ impl Client {
         self.terminal.backend().buffer()
     }
 
+    pub(super) fn assert_contrast(&self, x: u16, y: u16) {
+        let cell = &self.buffer()[(x, y)];
+        let (f, b) = (luminance(cell.fg), luminance(cell.bg));
+        assert!((f.max(b) + 0.05) / (f.min(b) + 0.05) >= 4.5);
+    }
+
     pub(super) fn line(&self, y: u16) -> String {
         // A wide glyph covers the following cell. A differential backend
         // need not rewrite what was previously in that hidden cell.
@@ -344,9 +350,7 @@ fn cues_have_text_and_contrast_in_both_palettes() {
         assert!(client.line(2)[usize::from(tab.bounds.x)..].starts_with("[Guide]"));
         assert!(client.line(4).contains("▸ Guide"));
         for &(x, y) in &[(tab.bounds.x + 1, 2), (3, 5), (3, 6), (4, 3)] {
-            let cell = &client.buffer()[(x, y)];
-            let (f, b) = (luminance(cell.fg), luminance(cell.bg));
-            assert!((f.max(b) + 0.05) / (f.min(b) + 0.05) >= 4.5);
+            client.assert_contrast(x, y);
         }
         client.key(KeyCode::Char('t'));
     }

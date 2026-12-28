@@ -15,6 +15,7 @@ mod host;
 mod invocation;
 mod journal;
 mod live;
+mod recorded;
 mod resolved;
 mod semantic;
 mod sessions;
@@ -74,6 +75,7 @@ enum Completion {
     Resolved(Box<resolved::Reply>),
     Live(Option<Box<live::Delivery>>),
     Invocation(Box<invocation::Reply>),
+    Recorded(Box<recorded::Reply>),
 }
 
 async fn drive(
@@ -112,6 +114,7 @@ struct App {
     journal: journal::Journal,
     resolved: resolved::Resolved,
     live: Option<live::Live>,
+    recorded: recorded::Recorded,
     guide: Browser,
     help: bool,
     light: bool,
@@ -132,6 +135,7 @@ impl App {
             journal: journal::Journal::default(),
             resolved: resolved::Resolved::default(),
             live: None,
+            recorded: recorded::Recorded::default(),
             guide: guide(),
             help: false,
             light: false,
@@ -163,10 +167,14 @@ impl App {
                 }
             }
             Completion::Invocation(reply) => self.complete_invocation(*reply),
+            Completion::Recorded(reply) => self.complete_recorded(*reply),
         }
     }
 
     fn browser(&self) -> &Browser {
+        if let Some(browser) = self.recorded.browser() {
+            return browser;
+        }
         match self.panel {
             Panel::Sessions => self.sessions.browser(),
             Panel::Journal => self.journal.browser(),
@@ -176,6 +184,9 @@ impl App {
     }
 
     fn browser_mut(&mut self) -> &mut Browser {
+        if let Some(browser) = self.recorded.browser_mut() {
+            return browser;
+        }
         match self.panel {
             Panel::Sessions => self.sessions.browser_mut(),
             Panel::Journal => self.journal.browser_mut(),
@@ -232,7 +243,7 @@ impl App {
         {
             self.published = None;
             self.browser_mut().edit(event);
-            if self.panel == Panel::Resolved {
+            if !self.recorded.visible() && self.panel == Panel::Resolved {
                 self.resolved_selection_changed();
             }
             return None;
@@ -251,7 +262,7 @@ impl App {
                 let (id, action) = self.key(key.code)?;
                 // Holding a key may navigate, but never activate a second control.
                 if key.kind == KeyEventKind::Repeat
-                    && matches!(action, Action::Activate | Action::Focus)
+                    && matches!(action, Action::Activate | Action::Toggle | Action::Focus)
                 {
                     return None;
                 }
@@ -297,12 +308,17 @@ impl App {
         if let Some(id) = self.host.key(key) {
             return Some((id, Action::Activate));
         }
-        if self.panel == Panel::Journal
+        if let Some(binding) = self.recorded.key(key) {
+            return Some(binding);
+        }
+        if !self.recorded.visible()
+            && self.panel == Panel::Journal
             && let Some(id) = self.journal.key(key)
         {
             return Some((id, Action::Activate));
         }
-        if self.panel == Panel::Resolved
+        if !self.recorded.visible()
+            && self.panel == Panel::Resolved
             && let Some(id) = self.resolved.key(key)
         {
             return Some((id, Action::Activate));
@@ -337,6 +353,22 @@ impl App {
         })
     }
 
+    /// A visible settings dialog owns its history controls. Only its
+    /// unhandled browser commands can fall through to shared navigation.
+    fn history_action(&mut self, request: &Request) -> bool {
+        if self.recorded_action(request) {
+            return true;
+        }
+        if self.recorded.visible() {
+            return false;
+        }
+        match self.panel {
+            Panel::Journal => self.journal_action(request),
+            Panel::Resolved => self.resolved_action(request),
+            _ => false,
+        }
+    }
+
     /// Consume the committed frame *before* applying any accepted request.
     /// A second request cannot use it, even in the gap before redraw.
     fn act(&mut self, request: &Request) -> Option<Exit> {
@@ -345,10 +377,7 @@ impl App {
         }
         self.published = None;
         self.paste = false;
-        if self.panel == Panel::Journal && self.journal_action(request) {
-            return None;
-        }
-        if self.panel == Panel::Resolved && self.resolved_action(request) {
+        if self.history_action(request) {
             return None;
         }
         match &request.id {
@@ -408,10 +437,11 @@ impl App {
             | Id::Status
             | Id::Project
             | Id::Journal(_)
+            | Id::Recorded(_)
             | Id::Invocation(_)
             | Id::Resolved(_) => {}
         }
-        if self.panel == Panel::Resolved {
+        if !self.recorded.visible() && self.panel == Panel::Resolved {
             self.resolved_selection_changed();
         }
         None
@@ -423,6 +453,7 @@ impl App {
         sink: &mut impl Sink,
     ) -> Result<(), B::Error> {
         self.published = None;
+        self.recorded.sync(self.history.position(), self.panel);
         self.generation += 1;
         let mut next = None;
         terminal.draw(|frame| {
@@ -514,6 +545,9 @@ impl App {
         // At 60×18 the header can leave too little space for the last
         // row of Help, which owns its only focus and dismissal action.
         let overlay = body;
+        if self.recorded.draw(ui, body.union(status)) {
+            return;
+        }
         let body = if self.panel == Panel::Journal
             && let Some(position) = self.history.position()
         {

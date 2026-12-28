@@ -313,3 +313,31 @@ until you dismiss it.
 | 60 × 18 | [Guide](testing/tui/guide-60x18-dark.png) | [Guide](testing/tui/guide-60x18-light.png) |
 | 96 × 28 | [Guide](testing/tui/guide-96x28-dark.png) | [Guide](testing/tui/guide-96x28-light.png) |
 | 140 × 42 | [Guide](testing/tui/guide-140x42-dark.png) | [Guide](testing/tui/guide-140x42-light.png) |
+
+## Inspect recorded settings
+
+Press `b` in Journal or Resolved, or click **Recorded**. The dialog reads
+the settings after event **N**, even if you highlighted a different event.
+Pin N to keep that snapshot while a live session advances. Following the
+head refreshes the comparison and keeps your filter.
+
+The overview shows the role, its explicit model override if present, and the
+tool permission mode. Select a row to inspect approval modes, an override
+for another role or a configuration layer. Each layer starts with its
+event number, oldest first. The details omit the
+configuration contents, external locations and unknown source fields.
+
+Press `x` or click **Changes since previous event** to compare N−1 → N.
+For example, a project layer can change the permission mode from
+`default` to `accept-edits` without adding a message. The comparison covers
+role, explicit model overrides, permission mode and layer references.
+An absent override reads **none**. **Unchanged** means the values were
+read and compared. Event 1 has no predecessor. If settings are unavailable,
+close the dialog and try an earlier event with `[`.
+
+Select a layer and press `o` or Enter to highlight its event in Journal.
+Opening the event leaves N unchanged. If you are following the head, new
+events advance N while the layer's event stays highlighted. Press Esc to
+return to settings, then Esc to close the dialog. If you opened the layer
+during a Journal refresh, the refresh resumes when you return. The recorded
+values and changes keep separate filters, selections and scroll positions.
