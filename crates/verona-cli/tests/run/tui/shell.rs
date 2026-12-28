@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 
 use super::{Fixture, hostile};
 
+#[path = "sessions.rs"]
+mod sessions;
+
 /// A private PTY. Set any loopback server and fixture credentials explicitly.
 /// Each "see" waits for new bytes, never an earlier occurrence. The Python
 /// driver checks the direct child's exit status and terminal modes.
@@ -62,6 +65,7 @@ fn resizing_help_pointer_and_paste_stay_offline() {
                 ["see", "Resize"],
                 ["resize", [60, 18]],
                 ["see", "Inspector"],
+                ["key", "g"],
                 ["key", "\u{1b}[<0;45;1M"],
                 ["see", "Toggle"],
                 ["key", "\u{1b}"],

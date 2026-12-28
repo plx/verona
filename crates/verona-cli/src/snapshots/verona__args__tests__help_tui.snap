@@ -10,6 +10,9 @@ Options:
   -C, --cwd <DIR>
           Inspect this working directory (defaults to the current one)
 
+      --session <ID>
+          Open a recorded session for read-only inspection
+
   -h, --help
           Print help (see a summary with '-h')
 

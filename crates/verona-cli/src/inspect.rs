@@ -215,7 +215,10 @@ fn session_path(project: &ProjectDataPaths, session: SessionId) -> Result<PathBu
     Ok(path)
 }
 
-fn session_reader(project: &ProjectDataPaths, session: SessionId) -> Result<SessionReader> {
+pub(crate) fn session_reader(
+    project: &ProjectDataPaths,
+    session: SessionId,
+) -> Result<SessionReader> {
     read_only_env(project, session)
         .and_then(|env| Ok(SessionReader::open(&env, session)?))
         .with_context(|| reading(project, session))

@@ -15,7 +15,7 @@ pub(super) struct Client {
 impl Client {
     pub(super) fn new(width: u16, height: u16) -> Self {
         let mut client = Self {
-            app: App::new(),
+            app: App::new(None),
             terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
             captured: None,
         };
@@ -332,9 +332,11 @@ fn luminance(color: Color) -> f64 {
 fn cues_have_text_and_contrast_in_both_palettes() {
     let mut client = Client::new(96, 28);
     for _ in 0..2 {
-        assert!(client.line(2).starts_with("[Guide]"));
+        let tab = client.tree().node(&Id::Tab(Panel::Guide)).unwrap();
+        assert_eq!(tab.selected, Some(true));
+        assert!(client.line(2)[usize::from(tab.bounds.x)..].starts_with("[Guide]"));
         assert!(client.line(4).contains("▸ Guide"));
-        for &(x, y) in &[(1, 2), (3, 5), (3, 6), (4, 3)] {
+        for &(x, y) in &[(tab.bounds.x + 1, 2), (3, 5), (3, 6), (4, 3)] {
             let cell = &client.buffer()[(x, y)];
             let (f, b) = (luminance(cell.fg), luminance(cell.bg));
             assert!((f.max(b) + 0.05) / (f.min(b) + 0.05) >= 4.5);

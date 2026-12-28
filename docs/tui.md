@@ -4,6 +4,23 @@ Run `verona tui -C DIR` in a terminal on macOS or Linux. Omit `-C DIR` to
 use the current directory. Opening the inspector is offline. It starts no
 provider or credential helper and leaves project trust unchanged.
 
+## Open a recording
+
+**Sessions** (`s`) lists the current project's recordings by last use.
+Select a row by clicking it or moving with ↑ and ↓. Use `/` to filter by
+title, status or session ID. Press Enter or click **Open** for the recorded
+summary. Press Esc to go back and `r` to refresh. You can also start at the
+summary with `verona tui -C DIR --session ID`.
+
+Opening reads the journal without starting a writer, even when a different
+process owns it. The summary shows activity at one observed journal head.
+The project label shows only the 16 hex digits at the end of the project
+ID because its prefix can contain private text from the Git origin URL.
+A sealed session keeps its history. Unfinished files have no committed
+events. If a journal is unreadable, its last use is unknown, so the first
+visible row may not be the newest. You can still open a readable session
+by ID even if the catalog cannot be listed.
+
 ## Find an inspection command
 
 Press `g` for **Guide**. To find the command that shows the outcome of a
