@@ -506,7 +506,7 @@ async fn a_late_answer_after_timeout_or_interrupt_cannot_reveal_the_request_unde
         host.client.settle().await;
         assert!(host.screen().contains("Private input · page"));
         if interrupt {
-            assert!(supplied(&host.finish(2).await).is_empty());
+            assert_eq!(supplied(&host.finish(2).await), Vec::<&Value>::new());
         } else {
             let rows = host.finish(3).await;
             assert_eq!(supplied(&rows)[0]["source"], "timeout_default");
