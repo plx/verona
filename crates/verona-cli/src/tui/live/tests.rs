@@ -46,6 +46,15 @@ impl Host {
             .join("\n")
     }
 
+    fn check_resize_round_trip(&mut self) {
+        let before = self.screen();
+        let focus = self.client.focus().clone();
+        self.client.resize(140, 42);
+        self.client.resize(60, 18);
+        assert_eq!(self.screen(), before);
+        assert_eq!(self.client.focus(), &focus);
+    }
+
     async fn job(&mut self) -> Completion {
         self.client
             .app
@@ -283,6 +292,46 @@ async fn a_long_reply_scrolls_without_editing_the_draft_or_rendering_controls() 
     assert!(host.screen().contains("unchanged"));
     assert_eq!(host.client.focus(), &draft());
     host.finish(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn resizing_preserves_a_response_bookmark_and_following_resets_on_a_new_turn() {
+    let reply = (1..=60)
+        .map(|n| format!("Reply line {n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let script = Script::new()
+        .turn(
+            Turn::new()
+                .text(reply.clone())
+                .delay(Duration::from_secs(10))
+                .text("\nMore text"),
+        )
+        .turn(Turn::new().text(reply));
+    let mut host = Host::open(script).await;
+    host.client.resize(60, 18);
+    host.client.key(KeyCode::Char('l'));
+    host.client.event(&Event::Paste("read".into()));
+    host.client.event(&send());
+    while !host.screen().contains("Reply line 60") {
+        host.next().await;
+    }
+    host.check_resize_round_trip();
+    assert_eq!(host.live().anchor, Anchor::End);
+    host.client.key(KeyCode::PageUp);
+    host.client.key(KeyCode::PageUp);
+    assert!(!host.screen().contains("Reply line 60"));
+    assert!(!host.screen().contains("Reply line 01"));
+    host.check_resize_round_trip();
+    host.client.settle().await;
+    assert!(!host.screen().contains("More text"));
+    assert_eq!(host.client.focus(), &draft());
+
+    host.client.event(&Event::Paste("read again".into()));
+    host.client.event(&send());
+    host.client.settle().await;
+    assert!(host.screen().contains("Reply line 60"));
+    host.finish(2).await;
 }
 
 #[tokio::test]

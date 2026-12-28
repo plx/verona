@@ -115,6 +115,7 @@ pub(super) struct Reply {
 
 pub(super) struct Journal {
     browser: Browser,
+    prior: Option<Box<Browser>>,
     reads: Reads<View>,
     range: Option<(Seq, Seq)>,
     loading: Option<Seq>,
@@ -127,6 +128,7 @@ impl Default for Journal {
     fn default() -> Self {
         Self {
             browser: Browser::new(Vec::new(), "No events"),
+            prior: None,
             reads: Reads::default(),
             range: None,
             loading: None,
@@ -142,6 +144,7 @@ impl Journal {
         // Keep the old running slot until it returns, even across sessions.
         self.reads.cancel();
         self.browser = Browser::new(Vec::new(), "No events");
+        self.prior = None;
         self.range = None;
         self.loading = None;
         self.notice = None;
@@ -163,21 +166,41 @@ impl Journal {
         }
     }
 
+    /// A temporary filter may hide the event the user will return to.
+    /// Keep the refreshed page around it even when there are no matches.
+    fn anchor(&self) -> Option<Seq> {
+        self.loading.or_else(|| match self.browser.filter_anchor() {
+            Some(Item::Event(seq)) => Some(*seq),
+            _ => self.selected(),
+        })
+    }
+
     fn request(&mut self, position: &Position, seq: Seq) {
+        // On a refresh retain the cursor and scroll position separately
+        // from the empty loading view. A new jump supersedes both.
+        let refresh = self.anchor() == Some(seq);
+        let mut loading = Browser::new(Vec::new(), "Reading events…");
+        loading.inherit_filter(&self.browser);
+        let previous = std::mem::replace(&mut self.browser, loading);
+        if self.loading != Some(seq) {
+            self.prior = refresh.then(|| Box::new(previous));
+        }
         self.range = None;
         self.notice = None;
         self.loading = Some(seq);
-        self.browser.replace(Vec::new(), "Reading events…");
         self.reads.request(position, View::Page(seq));
     }
 
     fn show(&mut self, page: Page, seq: Seq) {
+        self.loading = None;
         self.range = Some((page.first, page.last));
         self.notice = page.partial.then_some("Nearby events unavailable");
-        self.browser.replace(page.rows, "No events");
-        if self.browser.focus() == Focus::List {
-            self.browser.act(&Id::Row(Item::Event(seq)), Action::Focus);
+        if let Some(mut prior) = self.prior.take() {
+            prior.inherit_filter(&self.browser);
+            self.browser = *prior;
         }
+        self.browser
+            .replace_at(page.rows, "No events", Some(&Item::Event(seq)));
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -187,14 +210,18 @@ impl Journal {
     /// Keep at most a u64's digits plus one overflow marker. Invalid text
     /// cannot turn into a different valid sequence or a keyboard shortcut.
     pub(super) fn edit(&mut self, event: &Event) {
+        const DIGITS: usize = 20;
         let Some(value) = &mut self.jump else { return };
         let mut push = |ch: char| {
-            if value.len() <= 20 {
-                value.push(if ch.is_ascii_digit() { ch } else { '!' });
+            if value.len() <= DIGITS {
+                // Even a digit at the cutoff must mark overflow. A prefix
+                // with leading zeroes can otherwise parse as a valid event.
+                let valid = value.len() < DIGITS && ch.is_ascii_digit();
+                value.push(if valid { ch } else { '!' });
             }
         };
         match event {
-            Event::Paste(s) => s.chars().take(21).for_each(push),
+            Event::Paste(s) => s.chars().take(DIGITS + 1).for_each(push),
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Backspace => {
                     value.pop();
@@ -365,10 +392,7 @@ impl App {
             let highlight = if self.history.following() {
                 head
             } else {
-                self.journal
-                    .loading
-                    .or_else(|| self.journal.selected())
-                    .unwrap_or(head)
+                self.journal.anchor().unwrap_or(head)
             };
             if self.panel == Panel::Journal {
                 self.request_page(highlight);
@@ -411,6 +435,7 @@ impl App {
         self.panel = Panel::Journal;
         self.journal.back = from;
         self.journal.browser.clear_filter();
+        self.journal.browser.act(&Id::List, Action::Focus);
         self.request_page(at);
     }
 
@@ -438,21 +463,20 @@ impl App {
     pub(super) fn complete_journal(&mut self, reply: Reply) {
         let Reply { ticket, result } = reply;
         if self.journal.reads.finish(&self.history, &ticket) {
-            self.journal.loading = None;
             match (ticket.view, result) {
                 (View::Page(seq), Ok(Read::Page(page))) => self.journal.show(page, seq),
                 (View::Head, Ok(Read::Head(head))) if head >= ticket.position.head => {
                     if head > ticket.position.head {
                         self.observe_head(ticket.position.session, head);
                     } else {
-                        self.request_page(
-                            self.journal.selected().unwrap_or(ticket.position.applied),
-                        );
+                        self.request_page(self.journal.anchor().unwrap_or(ticket.position.applied));
                     }
                 }
                 // Neither decoder diagnostics nor a stale projection belongs
                 // under the new position. A fresh jump can still read a prefix.
                 _ => {
+                    self.journal.loading = None;
+                    self.journal.prior = None;
                     self.journal
                         .browser
                         .replace(Vec::new(), "Events unavailable");
@@ -472,6 +496,9 @@ impl App {
                 .browser
                 .act(&Id::Row(Item::Event(seq)), Action::Focus);
         } else {
+            // An explicit jump moves to the list, even from Details.
+            // A refresh leaves focus on the pane the user is reading.
+            self.journal.browser.act(&Id::List, Action::Focus);
             self.request_page(seq);
         }
     }

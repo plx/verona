@@ -55,6 +55,33 @@ fn an_absent_store_stays_absent_even_with_invalid_checkout_settings() {
 }
 
 #[test]
+fn the_project_summary_keeps_git_origin_text_off_the_terminal() {
+    let fixture = Fixture::new();
+    let git = fixture.root.join(".git");
+    fs::create_dir(&git).unwrap();
+    fs::write(
+        git.join("config"),
+        "[remote \"origin\"]\nurl = https://example.test/repo.git?token=PRIVATE_CANARY\n",
+    )
+    .unwrap();
+    let store = project_store(&fixture);
+    let id = record(&store, "Example");
+    let key = store.dir().file_name().unwrap().to_str().unwrap();
+    let (_, digest) = key.rsplit_once('-').unwrap();
+    check(
+        journey(
+            &fixture,
+            &json!({
+                "steps": [["see", format!("…{digest}")], ["see", "invocations"], ["key", "q"]],
+                "absent": ["repo.git", "PRIVATE_CANARY"],
+                "exit": 0
+            }),
+        )
+        .args(["--session", &id.to_string()]),
+    );
+}
+
+#[test]
 fn the_list_reconciles_missing_and_outdated_rows_without_repair_or_live_work() {
     let fixture = Fixture::new();
     let clock = std::sync::Arc::new(ManualClock::default());

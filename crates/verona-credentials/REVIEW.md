@@ -5,7 +5,7 @@ to `verona-credentials`.
 
 - Errors and `KeySource` name where a key came from, never the key. A keyring
   error drops its payload, which can hold the secret (`BadEncoding`), and keeps
-  its kind in `KeychainFailure`. `failure` (`src/keychain/native.rs`) maps each
+  its kind in `KeychainFailure`. `failure_kind` (`src/keychain/native.rs`) maps each
   variant, and an update of `keyring-core` can add one.
   ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - `CredentialError::without_paths` gives what a client of `verona serve` reads
@@ -31,8 +31,9 @@ to `verona-credentials`.
   a headless Linux host where nothing listens on the session bus or no program
   provides the Secret Service. Any other failure of the probe is an error.
   `lacks_secret_service` (`src/keychain/native/linux.rs`) downcasts the errors
-  of `secret-service` and `zbus`, so both stay at the versions that `keyring`
-  uses.
+  of `secret-service` and `zbus`, so both stay at the versions that
+  `zbus-secret-service-keyring-store` uses. Keep the Secret Service password
+  content type `application/octet-stream`, as in the original store.
 - The file backend opens with `NOFOLLOW` and refuses a directory or file
   that another user owns or that has group or other mode bits, and a file
   with more than one link (`Directory::open`, `validate_file` in

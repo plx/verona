@@ -19,8 +19,8 @@ use verona_types::escape::Escaped;
 
 use super::{
     Action, Event, Id, KeyCode, KeyEventKind, KeyModifiers, Node, Role, Ui,
-    composer::{Composer, Control, paint, wrapped},
-    controls::moved,
+    composer::{Composer, Control, document},
+    controls::{Anchor, Viewport},
     semantic::NAVIGATION,
 };
 use crate::run::foreground::Controls;
@@ -34,6 +34,7 @@ pub(super) enum Target {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Button {
     Details,
+    Confirm,
     AllowOnce,
     Deny,
     Option(u8),
@@ -52,11 +53,12 @@ pub(super) struct Dialog {
     session: SessionId,
     request: Request,
     editor: Option<Composer>,
+    shortcuts: bool,
+    choice: Option<Button>,
     waiting: Option<ClientCommandId>,
     rejection: Option<ErrorKind>,
-    top: usize,
-    last: usize,
-    page: usize,
+    anchor: Anchor,
+    viewport: Viewport,
 }
 
 impl Dialog {
@@ -86,11 +88,12 @@ impl Dialog {
                 session,
                 request,
                 editor: None,
+                shortcuts: false,
+                choice: None,
                 waiting: None,
                 rejection: None,
-                top: 0,
-                last: 0,
-                page: 0,
+                anchor: Anchor::default(),
+                viewport: Viewport::default(),
             });
         }
         if let Some(dialog) = current
@@ -101,6 +104,10 @@ impl Dialog {
             dialog.rejection = Some(*kind);
         }
         // Success keeps the controls inert until a snapshot withdraws them.
+    }
+
+    pub(super) fn writing_answer(&self) -> bool {
+        self.editor.is_some() && self.waiting.is_none()
     }
 
     fn target(&self) -> Target {
@@ -119,6 +126,8 @@ impl Dialog {
         if self.waiting.is_some() {
             return None;
         }
+        // Typing can change the text that a pointer selection would submit.
+        self.choice = None;
         let button = if let Some(editor) = &mut self.editor {
             match editor.input(event)? {
                 (Control::Send, _) => Button::Send,
@@ -132,6 +141,13 @@ impl Dialog {
                 return None;
             }
             match (key.modifiers, key.code) {
+                // Raw keys have no frame ID. A digit typed into the covered
+                // editor, or a repeated approval key, cannot answer a new ID.
+                (KeyModifiers::NONE, KeyCode::Tab) => {
+                    self.shortcuts = true;
+                    return None;
+                }
+                (_, KeyCode::Char(_)) if !self.shortcuts => return None,
                 (KeyModifiers::CONTROL, KeyCode::Char('y')) => Button::AllowOnce,
                 (KeyModifiers::CONTROL, KeyCode::Char('n')) => Button::Deny,
                 (KeyModifiers::NONE, KeyCode::Char('1')) => Button::Option(1),
@@ -161,13 +177,27 @@ impl Dialog {
         if *target != self.target() || self.waiting.is_some() {
             return;
         }
+        if action == Action::Focus {
+            self.choice = match button {
+                Button::Details | Button::Field => None,
+                _ => Some(button),
+            };
+            return;
+        }
         if button == Button::Details {
-            self.top = moved(self.top, action, self.page, self.last + 1);
+            self.viewport.scroll(&mut self.anchor, action);
             return;
         }
         if action != Action::Activate {
             return;
         }
+        let choice = self.choice.take();
+        let button = if button == Button::Confirm {
+            let Some(choice) = choice else { return };
+            choice
+        } else {
+            button
+        };
         let session = self.session;
         let command = match (&self.request, button) {
             (Request::Approval(a), Button::Deny | Button::AllowOnce) => Command::AnswerApproval {
@@ -190,6 +220,7 @@ impl Dialog {
                 }
             }
             (Request::Question(q), Button::Write) if q.allow_free_text => {
+                self.shortcuts = true;
                 self.editor = Some(Composer::default());
                 return;
             }
@@ -246,15 +277,11 @@ impl Dialog {
         let inner = border.inner(body);
         ui.frame.render_widget(border, body);
         let (text, buttons) = self.content();
-        let rows = wrapped(&text, inner.width);
-        self.page = usize::from(inner.height);
-        self.last = rows.len().saturating_sub(self.page);
-        self.top = self.top.min(self.last);
-        paint(ui, inner, &rows[self.top..]);
+        document(ui, inner, &text, self.anchor, &mut self.viewport);
         ui.tree.add(
             Id::Dialog,
             Node::new(self.id(Button::Details), Role::Document, &text, inner)
-                .bind(NAVIGATION, self.editor.is_none()),
+                .bind(NAVIGATION, self.editor.is_none() && self.choice.is_none()),
         );
         if let Some(editor) = &self.editor {
             editor.field(
@@ -262,25 +289,56 @@ impl Dialog {
                 field,
                 self.id(Button::Field),
                 " Answer · Enter inserts a newline ",
+                self.choice.is_none(),
             );
         }
 
-        let message = if self.waiting.is_some() {
-            "  Submitting answer…"
-        } else if self.rejection.is_some() {
-            "  Answer rejected · review the current request"
-        } else {
-            "  Waiting for your decision"
-        };
-        ui.text(status, message, ui.palette.accent);
-        ui.tree.add(
-            Id::Dialog,
-            Node::new(Id::Status, Role::Status, message, status),
-        );
+        if self.choice.is_none() {
+            let message = if self.waiting.is_some() {
+                "  Submitting answer…"
+            } else if self.rejection.is_some() {
+                "  Answer rejected · review the current request"
+            } else if !self.shortcuts {
+                "  Tab enables shortcuts · or click a choice"
+            } else {
+                "  Waiting for your decision"
+            };
+            ui.text(status, message, ui.palette.accent);
+            ui.tree.add(
+                Id::Dialog,
+                Node::new(Id::Status, Role::Status, message, status),
+            );
+        }
         if self.waiting.is_none() {
             let slots = Layout::horizontal(vec![Constraint::Fill(1); buttons.len()]).split(actions);
             for ((button, label), slot) in buttons.into_iter().zip(slots.iter()) {
-                ui.button(Id::Dialog, self.id(button), &label, *slot, false);
+                if matches!(button, Button::Write | Button::Back) {
+                    ui.button(Id::Dialog, self.id(button), &label, *slot, false);
+                    continue;
+                }
+                // Send and successive requests reuse these cells. A second
+                // click can only select a choice. Confirm on a separate row.
+                let selected = self.choice == Some(button);
+                let style = if selected {
+                    ui.button(
+                        Id::Dialog,
+                        self.id(Button::Confirm),
+                        &format!("  Click to confirm ·{label}"),
+                        status,
+                        false,
+                    );
+                    ui.palette.selection
+                } else {
+                    ui.palette.bar.bold()
+                };
+                let mark = if selected { "▸" } else { " " };
+                ui.text(*slot, &format!("{mark}{}", label.trim_start()), style);
+                ui.tree.add(
+                    Id::Dialog,
+                    Node::new(self.id(button), Role::Button, &label, *slot)
+                        .bind(&[Action::Focus, Action::Activate], selected)
+                        .selected(selected),
+                );
             }
         }
     }
