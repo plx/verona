@@ -26,13 +26,12 @@ use crate::{
     runtime::Interrupt,
 };
 mod client_error;
-#[cfg(test)]
 pub(crate) mod foreground;
 pub(crate) mod profiles;
 mod setup;
 #[cfg(unix)]
 pub(crate) use setup::server_logging;
-pub(crate) use setup::{ServerEngine, ServerError};
+pub(crate) use setup::{ServerEngine, ServerError, TerminalEngine, TerminalSetup};
 
 /// Automatic discovery diagnostics share only these causes (#1071, #1234, #1372).
 /// A parser error can contain the entire rejected document.
@@ -542,21 +541,30 @@ impl Reply {
     // replies belong to their invocation alone. Tool summaries and pressure
     // handoffs additionally name their owning operation or policy.
     fn visible_text(self, reader: &SessionReader) -> Result<String> {
-        let after = Seq::new(self.seq.get().saturating_sub(1));
-        let rows = reader.events(after, self.seq)?;
-        let owner = rows
-            .first()
-            .filter(|row| row.id == self.id)
-            .and_then(|row| row.attribution.as_ref())
-            .filter(|owner| owner.invocation_id == Some(self.invocation))
-            .context("missing final invocation receipt")?;
-        if owner.operation_id.is_some()
-            || owner.policy_id == Some(verona_context::compaction::policy())
-        {
-            return Ok(String::new());
+        if visible_invocation(reader, self.seq, self.id, self.invocation)? {
+            Ok(self.text)
+        } else {
+            Ok(String::new())
         }
-        Ok(self.text)
     }
+}
+
+fn visible_invocation(
+    reader: &SessionReader,
+    seq: Seq,
+    id: EventId,
+    invocation: InvocationId,
+) -> Result<bool> {
+    let after = Seq::new(seq.get().saturating_sub(1));
+    let rows = reader.events(after, seq)?;
+    let owner = rows
+        .first()
+        .filter(|row| row.id == id)
+        .and_then(|row| row.attribution.as_ref())
+        .filter(|owner| owner.invocation_id == Some(invocation))
+        .context("missing final invocation receipt")?;
+    Ok(owner.operation_id.is_none()
+        && owner.policy_id != Some(verona_context::compaction::policy()))
 }
 
 fn reply_text(output: &[OutputPart]) -> Option<String> {

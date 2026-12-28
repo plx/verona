@@ -474,14 +474,15 @@ impl Browser {
             | Id::Open
             | Id::Refresh
             | Id::Journal(_)
+            | Id::Host(_)
+            | Id::Live(_)
+            | Id::Decision(..)
             | Id::Resolved(_)
             | Id::Back
             | Id::Dialog
             | Id::Close
             | Id::Status
             | Id::Project => {}
-            #[cfg(test)]
-            Id::Live(_) | Id::Decision(..) => {}
         }
     }
 

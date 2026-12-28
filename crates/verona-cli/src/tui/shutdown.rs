@@ -9,8 +9,8 @@
 //! Always call `App::shutdown` after the event loop, before restoring terminal
 //! modes. The foreground engine belongs exclusively to this host. Its worker
 //! returns the writer, then suspend stops child work without sealing sessions.
-//! A future production opener must also reclaim any in-flight opening before
-//! final suspension. Never give this host a shared server engine.
+//! The terminal host reclaims pending setup before this drain (#1646).
+//! Never give this host a shared server engine.
 
 use std::{io, panic::AssertUnwindSafe};
 
@@ -32,7 +32,6 @@ fn worker(job: Result<Result<Completion>, JoinError>) -> Result<Completion> {
 impl App {
     pub(super) fn interrupt_active(&mut self) -> bool {
         self.published = None;
-        #[cfg(test)]
         if let Some(live) = &mut self.live {
             return live.interrupt();
         }
@@ -41,7 +40,6 @@ impl App {
 
     pub(super) fn defer_quit(&mut self) -> bool {
         self.published = None;
-        #[cfg(test)]
         if let Some(live) = &mut self.live {
             return live.request_quit();
         }
@@ -62,7 +60,6 @@ impl App {
         tokio::pin!(stop);
         let result = AssertUnwindSafe(async {
             loop {
-                #[cfg(test)]
                 if self.live.as_ref().is_some_and(super::live::Live::leaving) {
                     return Ok(Exit::Success);
                 }
@@ -75,6 +72,11 @@ impl App {
                         }
                     }
                     () = &mut stop => return Ok(Exit::Success),
+                    reply = self.host.wait() => {
+                        if let Some(opened) = self.host.finish(reply, interrupt).await? {
+                            self.start_writer(opened);
+                        }
+                    }
                     Some(job) = self.jobs.join_next(), if !self.jobs.is_empty() => {
                         self.complete(worker(job)?);
                     }
@@ -98,14 +100,12 @@ impl App {
 
     pub(super) async fn shutdown(&mut self, mut result: Result<Exit>) -> Result<Exit> {
         self.published = None;
-        #[cfg(test)]
         if let Some(live) = &mut self.live {
             live.interrupt();
         }
         // Finish every owned job. Never schedule a replacement read on exit.
         while let Some(job) = self.jobs.join_next().await {
             match worker(job) {
-                #[cfg(test)]
                 Ok(Completion::Live(Some(delivery))) => self.complete_live(*delivery, true),
                 Ok(_) => {}
                 Err(error) => {
@@ -116,7 +116,6 @@ impl App {
                 }
             }
         }
-        #[cfg(test)]
         if let Some(live) = self.live.take() {
             return live.close(result).await;
         }

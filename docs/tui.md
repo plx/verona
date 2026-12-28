@@ -80,6 +80,104 @@ without replacing the detail you are reading. When the path changes, a
 surviving selection stays selected. Otherwise the nearest surviving
 predecessor takes its place, or the first available entry if none survived.
 
+## Start a live session
+
+Press `n` or click **Start**, then read the confirmation. Esc returns to
+inspection. Enter opens one new session in this project, even if you were
+reading an older recording. Opening can resolve credentials, create a
+journal and start configured services and hooks. It uses the existing
+checkout trust decision. It sends no prompt.
+
+Review the project ID suffix, session ID, trust, role, requested model, permission
+mode and session limits. Use Page Up and Page Down if the details span
+more than one screen. Press `u` to revisit them while browsing.
+A requested model is a starting choice. The Journal records each actual
+dispatch, including fallback attempts. Use `--model`, `--permission-mode`
+and repeated `-c KEY=VALUE` options to configure a new session. Use
+`--log-file PATH` to collect diagnostics away from the screen.
+
+During setup, Esc requests cancellation. A step already in progress may
+need to finish. Verona waits for cleanup before offering another Start.
+If a recording was created, it stays on disk. You can quit while a slow
+credential helper runs. After a setup failure, check the configuration
+and try again deliberately.
+
+Press `l` to compose. Enter adds a line, Ctrl-S sends once, Tab lets you
+browse with the draft intact and Esc discards the draft. A pasted newline
+does not send. Only one prompt runs at a time. **Accepted** means the writer
+received the prompt. Provisional text is replaced by recorded output.
+Use Page Up and Page Down to read it. **Budget limit** means the session
+or a scope reached a configured ceiling. A recorded answer can still be
+visible when this happens. A pinned Journal position stays
+fixed while the live head advances. Press `f` in Journal to catch up.
+
+If you open a different recording, **Live elsewhere** marks the active
+writer. Press `l` to check its session ID before sending. Tab returns to
+the recording you were reading. Opening a recording never redirects a draft.
+Reopening the active session from Sessions restores its pin or continues
+following its head.
+
+For each new approval or question, press Tab to enable its keyboard
+shortcuts. With the mouse, select a response, then use **Click to confirm**
+on the row above. This keeps a double-click on **Send** from approving a
+new request. Editing a written answer clears the selection.
+
+When an approval appears, review the tool, target and reason. Use Page Up
+and Page Down for a long request. Ctrl-Y allows that request once and
+Ctrl-N denies it. Enter has no default approval. If an approval timeout
+is configured, expiry denies the request. Approving a plan can change the
+session's permissions to **accept-edits**. Press Tab, then `u` for the
+current mode in **Live info**.
+
+For a question, press the number beside a choice, or `t` to write an
+answer if offered. Ctrl-S submits the written answer and Esc returns to
+the choices. If time runs out, `ask_user` uses the
+[configured default](configuration.md#structured-question-defaults),
+normally option 1 after 30 seconds. A withdrawn request can no longer
+be answered. If a decision covered an unsent draft or the question expired
+while you were typing, the composer pauses. Press Tab or click the draft
+to resume editing it. A late Ctrl-S cannot send that draft.
+
+Ctrl-C during a turn requests an interrupt. Wait for the recorded
+outcome before sending again. An interrupt cannot undo a file edit or
+another effect. If an outcome is unknown, check the journal and the
+affected files or services before retrying.
+
+Use Ctrl-Q in the composer or a decision, or `q` while browsing. When a
+turn is active, Enter or Esc keeps you in the session. Press `i` to
+interrupt and wait for cleanup before quitting. An idle Ctrl-C exits
+with status 130. Quitting leaves the recording available for inspection.
+
+### Try one read-only task
+
+This trial is optional and can incur charges. Use a disposable directory
+containing only a short, non-sensitive `meeting.txt`. Use an isolated
+account or shell with one explicitly configured provider. Keep the Verona
+home outside the project and start with tight [spending and time
+limits](user-guide.md#set-spending-and-time-limits).
+
+```sh
+trial=$(mktemp -d)
+mkdir "$trial/project"
+printf '%s\n' 'Meet at the north gate.' > "$trial/project/meeting.txt"
+export VERONA_HOME="$trial/verona"
+cd "$trial/project"
+verona tui --permission-mode plan -c budgets.session.iterations=3 \
+  -c budgets.session.tokens=20000 -c budgets.session.elapsed_ms=180000
+```
+
+Confirm **Start**. Check that the mode is **plan** and the limits match.
+Ask “Read meeting.txt and tell me which gate it names.” Check the answer,
+quit and compare `verona inspect context` and `verona usage` with the
+recording. Remove the provider credential from the trial environment
+and reopen with `verona tui --session ID`. A single response can exceed
+a token ceiling before the provider reports usage.
+
+Use a separate disposable session in default mode to test denying an
+edit and allowing a single edit. Stop if you see an unexpected change,
+missing approval, duplicate submission or uncertain result. Check the
+journal and the actual file before acting again.
+
 ## Find an inspection command
 
 Press `g` for **Guide**. To find the command that shows the outcome of a

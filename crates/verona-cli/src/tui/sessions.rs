@@ -33,7 +33,7 @@ pub(super) fn project_label(project: &ProjectId) -> String {
 /// A reader pins neither a writer lease nor a live subscription. All of
 /// the summary's counts describe precisely the head sampled on open.
 pub(super) struct Opened {
-    pub project: ProjectDataPaths,
+    pub project: ProjectId,
     pub reader: SessionReader,
     pub head: Seq,
 }
@@ -44,7 +44,7 @@ impl Opened {
         let mut details = vec![
             format!("Journal head {}", self.head),
             format!("Session {id}"),
-            project_label(self.project.id()),
+            project_label(&self.project),
         ];
         let title = if let Ok(state) = self.reader.state_at(self.head) {
             let status = if state.session.is_sealed() {
@@ -135,7 +135,7 @@ fn load(cwd: &AbsolutePath, id: Option<SessionId>) -> Result<Data> {
     let reader = inspect::session_reader(&project, id)?;
     let head = reader.head()?;
     let opened = Opened {
-        project,
+        project: project.id().clone(),
         reader,
         head,
     };
@@ -192,12 +192,37 @@ impl Sessions {
         }
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.busy
+    }
+
     pub(super) fn in_summary(&self) -> bool {
         self.target.is_some()
     }
 
     pub(super) fn opened(&self) -> Option<&Opened> {
         self.opened.as_ref()
+    }
+
+    /// Select the recording that just opened, even when Start was invoked
+    /// from another summary. Read its summary from this writer's reader.
+    /// Returning to the list must discover the new recording too (#1646).
+    pub(super) fn show_writer(&mut self, opened: Opened, jobs: &mut JoinSet<Result<Completion>>) {
+        let id = Some(opened.reader.id());
+        let generation = self.generation + 1;
+        *self = Self {
+            generation,
+            busy: true,
+            ..Self::new(id)
+        };
+        jobs.spawn_blocking(move || {
+            let row = opened.summary();
+            Ok(Completion::Sessions(Box::new(Reply {
+                generation,
+                id,
+                result: Ok(Data::Summary(opened, row)),
+            })))
+        });
     }
 
     pub(super) fn title(&self) -> &'static str {

@@ -241,8 +241,7 @@ async fn active_quit_can_stay_or_interrupt_and_wait_behind_a_modal() {
         if button == Button::Send {
             assert!(host.screen().contains("Do not send"));
         }
-        host.client
-            .action(Id::Live(Control::Quit), Action::Activate);
+        host.client.action(Id::Quit, Action::Activate);
         let stop = host
             .client
             .tree()

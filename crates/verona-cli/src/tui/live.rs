@@ -23,24 +23,24 @@ use ratatui::{
     widgets::Block,
 };
 use tokio::{sync::watch, task::JoinSet};
-use verona_core::{api::SessionReader, r#loop::LoopStop};
+use verona_core::r#loop::LoopStop;
 use verona_model::id::{
-    CommandId, IdGen, InvocationId, OperationId, ProjectId, SessionId, SystemIdGen,
+    CommandId, IdGen, InvocationId, OperationId, ProjectId, Seq, SessionId, SystemIdGen,
 };
 use verona_permissions::approval::ApprovalRequest;
 use verona_protocol::{
-    command::ClientCommandId,
+    command::{ClientCommandId, Control as SessionControl},
     event::{Cursor, Durable, Ephemeral, ErrorKind, OutputPart, ToolCallStatus},
     wire::PendingQuestion,
 };
-use verona_types::BlockIndex;
+use verona_types::{BlockIndex, PermissionMode, RoleId};
 
 use super::{
     Action, App, Completion, Event, Exit, Id, KeyCode, KeyEventKind, KeyModifiers, Node, Role, Ui,
     composer::{Composer, Control, document, escape},
     controls::{Anchor, Viewport},
     decisions::{Button, Dialog, Target},
-    history::Position,
+    history::{History, Position},
 };
 use crate::run::foreground::{Controls, Foreground, Outcome, Settlement, Update, after_close};
 
@@ -76,8 +76,10 @@ impl Answer {
 
 #[derive(Clone)]
 struct TurnView {
+    role: RoleId,
     cursor: Cursor,
     request: Option<ClientCommandId>,
+    mode: Option<PermissionMode>,
     accepted: bool,
     running: bool,
     answer: Answer,
@@ -92,10 +94,12 @@ struct TurnView {
 }
 
 impl TurnView {
-    fn new(cursor: Cursor, request: Option<ClientCommandId>) -> Self {
+    fn new(cursor: Cursor, request: Option<ClientCommandId>, role: RoleId) -> Self {
         Self {
+            role,
             cursor,
             request,
+            mode: None,
             accepted: false,
             running: false,
             answer: Answer::default(),
@@ -124,7 +128,14 @@ impl TurnView {
                     invocation,
                     index,
                     text,
-                } if self.answer.streaming == Some(invocation) => self.answer.append(index, &text),
+                } if self.answer.streaming == Some(invocation)
+                    // The compaction role can also be chosen for conversation.
+                    // Withhold its provisional text until the receipt tells
+                    // us whether this was an internal handoff.
+                    && self.role.as_str() != verona_context::compaction::ROLE =>
+                {
+                    self.answer.append(index, &text);
+                }
                 Ephemeral::ToolCallProgress {
                     operation,
                     progress,
@@ -141,13 +152,18 @@ impl TurnView {
             {
                 self.cursor = Cursor::after(row.session, row.seq);
                 match row.event {
+                    // A reviewed plan can change the mode for later calls.
+                    // Only the committed control establishes the new mode.
+                    Durable::ControlChanged {
+                        control: SessionControl::PermissionMode { mode },
+                    } => self.mode = Some(mode.into()),
                     Durable::InvocationStarted {
                         invocation, role, ..
                     } => {
                         self.running = true;
-                        // The scripted host uses the main role only. Keep
-                        // internal summaries and reasoning out of the surface.
-                        if role.as_str() == "main" {
+                        // Only the active conversation role contributes
+                        // previews. The driver checks the stored receipt.
+                        if role == self.role {
                             self.answer = Answer {
                                 streaming: Some(invocation),
                                 ..Answer::default()
@@ -197,6 +213,9 @@ impl TurnView {
 }
 
 pub(super) struct Live {
+    project: ProjectId,
+    head: Seq,
+    saved_pin: Option<Seq>,
     editing: bool,
     composer: Composer,
     writer: Option<Foreground>,
@@ -214,10 +233,10 @@ pub(super) struct Delivery {
     finished: Option<(Foreground, Result<Settlement>)>,
 }
 
-pub(super) fn header(ui: &mut Ui<'_, '_>, area: Rect, session: SessionId, active: bool) {
+pub(super) fn header(ui: &mut Ui<'_, '_>, area: Rect, session: SessionId, show_quit: bool) {
     let [label, leave] = Layout::horizontal([
         Constraint::Fill(1),
-        Constraint::Length(if active { 13 } else { 0 }),
+        Constraint::Length(if show_quit { 13 } else { 0 }),
     ])
     .areas(area);
     let name = format!("  Active session {session}");
@@ -232,14 +251,8 @@ pub(super) fn header(ui: &mut Ui<'_, '_>, area: Rect, session: SessionId, active
         Id::Dialog,
         Node::new(Id::Live(Control::Session), Role::Status, &name, label),
     );
-    if active {
-        ui.button(
-            Id::Dialog,
-            Id::Live(Control::Quit),
-            " Ctrl-Q Quit",
-            leave,
-            false,
-        );
+    if show_quit {
+        ui.button(Id::Dialog, Id::Quit, " Ctrl-Q Quit", leave, false);
     }
 }
 
@@ -258,6 +271,23 @@ fn listen(mut updates: watch::Receiver<TurnView>, jobs: &mut JoinSet<Result<Comp
 }
 
 impl App {
+    pub(super) fn start_writer(&mut self, opened: super::host::Opened) {
+        let (project, head, role) = (opened.project(), opened.head(), opened.role());
+        let writer = self.host.attach(opened);
+        self.sessions.show_writer(
+            super::sessions::Opened {
+                project: project.clone(),
+                reader: writer.reader(),
+                head,
+            },
+            &mut self.jobs,
+        );
+        self.bind_writer(project, writer, head, role);
+        self.history.toggle_follow();
+        self.open_resolved();
+    }
+
+    #[cfg(test)]
     pub(super) async fn attach_live(
         &mut self,
         project: ProjectId,
@@ -270,15 +300,23 @@ impl App {
             );
         }
         let reader = writer.reader();
-        let head = match reader.offload(SessionReader::head).await {
+        let head = match reader.offload(verona_core::api::SessionReader::head).await {
             Ok(head) => head,
             Err(error) => return after_close(Err(error.into()), writer.close().await),
         };
-        self.attach_history(project, reader, head);
+        self.bind_writer(project, writer, head, RoleId::new("main"));
+        Ok(())
+    }
+
+    fn bind_writer(&mut self, project: ProjectId, writer: Foreground, head: Seq, role: RoleId) {
+        self.attach_history(project.clone(), writer.reader(), head);
         self.live = Some(Live {
+            project,
+            head,
+            saved_pin: None,
             editing: false,
             composer: Composer::default(),
-            view: TurnView::new(writer.cursor(), None),
+            view: TurnView::new(writer.cursor(), None, role),
             writer: Some(writer),
             controls: None,
             dialog: None,
@@ -287,7 +325,6 @@ impl App {
             anchor: Anchor::End,
             viewport: Viewport::default(),
         });
-        Ok(())
     }
 
     pub(super) fn complete_live(&mut self, mut delivery: Delivery, draining: bool) {
@@ -295,6 +332,9 @@ impl App {
         let view = delivery.updates.borrow_and_update().clone();
         if live.writer.is_some() || view.request != live.view.request {
             return;
+        }
+        if let Some(mode) = view.mode {
+            self.host.observe_mode(view.cursor.session(), mode);
         }
         let mut head = view.cursor.last();
         // A question can expire between an edit and Ctrl-S. The next raw
@@ -330,12 +370,38 @@ impl App {
         }
         if !draining {
             let session = live.view.cursor.session();
-            self.observe_head(session, head);
+            live.head = live.head.max(head);
+            // A copied recording can retain its session ID in another project.
+            if self.history.position().is_some_and(|p| live.owns(p)) {
+                self.observe_head(session, head);
+            }
         }
     }
 }
 
 impl Live {
+    fn owns(&self, position: &Position) -> bool {
+        position.project == self.project && position.session == self.view.cursor.session()
+    }
+
+    /// Keep the writer's pin while Sessions replaces its read-only reader.
+    pub(super) fn remember_pin(&mut self, history: &History) {
+        if let Some(position) = history.position().filter(|p| self.owns(p)) {
+            self.head = self.head.max(position.head);
+            self.saved_pin = (!history.following()).then_some(position.applied);
+        }
+    }
+
+    pub(super) fn restore_pin(&self, history: &mut History) {
+        if history.position().is_some_and(|p| self.owns(p)) {
+            // A summary read can finish after the writer has already settled.
+            history.observe_head(self.view.cursor.session(), self.head);
+            if !self.saved_pin.is_some_and(|seq| history.apply(seq)) {
+                history.toggle_follow();
+            }
+        }
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.editing || self.dialog.is_some() || self.quit != Quit::Stay
     }
@@ -347,7 +413,7 @@ impl Live {
         if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press
             && k.code == KeyCode::Char('q') && k.modifiers == KeyModifiers::CONTROL)
         {
-            return Some((Id::Live(Control::Quit), Action::Activate));
+            return Some((Id::Quit, Action::Activate));
         }
         if let Some(dialog) = &mut self.dialog {
             return dialog.input(event);
@@ -425,9 +491,6 @@ impl Live {
         jobs: &mut JoinSet<Result<Completion>>,
     ) {
         match control {
-            Control::Quit => {
-                self.request_quit();
-            }
             Control::Stay => self.quit = Quit::Stay,
             Control::StopAndQuit => {
                 self.quit = Quit::Waiting;
@@ -454,7 +517,7 @@ impl Live {
         self.controls = Some(writer.controls());
         let id = ClientCommandId::new(format!("tui/{}", SystemIdGen.next_id::<CommandId>()));
         let uncertain = std::mem::take(&mut self.view.uncertain);
-        self.view = TurnView::new(writer.cursor(), Some(id.clone()));
+        self.view = TurnView::new(writer.cursor(), Some(id.clone()), self.view.role.clone());
         self.view.uncertain = uncertain;
         self.outcome = None;
         self.anchor = Anchor::End;
@@ -486,7 +549,9 @@ impl Live {
             None => "Accepted",
             Some(Ok(Outcome::Stopped(LoopStop::EndTurn))) => "Completed",
             Some(Ok(Outcome::Stopped(LoopStop::Interrupted))) => "Interrupted",
-            Some(Ok(Outcome::Stopped(_))) => "Stopped",
+            Some(Ok(Outcome::Stopped(LoopStop::BudgetLimit(_)))) => "Budget limit",
+            Some(Ok(Outcome::Stopped(LoopStop::IterationLimit))) => "Iteration limit",
+            Some(Ok(Outcome::Stopped(LoopStop::Stopped(_)))) => "Provider stopped",
             Some(Ok(Outcome::Rejected(_))) => "Rejected",
             Some(Ok(Outcome::Repeated)) => "Already received",
             Some(Ok(Outcome::Failed(_))) => "Failed",
@@ -495,13 +560,12 @@ impl Live {
     }
 
     pub(super) fn button(&self, ui: &mut Ui<'_, '_>, area: Rect, position: Option<&Position>) {
-        let unread =
-            position.is_some_and(|p| p.session == self.view.cursor.session() && p.applied < p.head);
-        let label = if unread {
-            format!(" l Live · Unread · {}", self.status())
-        } else {
-            format!(" l Live · {}", self.status())
+        let location = match position {
+            Some(p) if !self.owns(p) => "Live elsewhere",
+            Some(p) if p.applied < p.head => "Live · Unread",
+            _ => "Live",
         };
+        let label = format!(" l {location} · {}", self.status());
         ui.button(Id::Window, Id::Live(Control::Open), &label, area, false);
     }
 
@@ -554,12 +618,7 @@ impl Live {
             Constraint::Length(7),
         ])
         .areas(area);
-        header(
-            ui,
-            session,
-            self.view.cursor.session(),
-            self.writer.is_none(),
-        );
+        header(ui, session, self.view.cursor.session(), true);
         let accepted = if self.view.accepted && self.outcome.is_some() {
             "Accepted · "
         } else {

@@ -35,6 +35,14 @@ impl Recording {
         self.provider.requests().len()
     }
 
+    pub(crate) fn store(&self) -> verona_store::layout::ProjectStore {
+        verona_store::layout::ProjectStore::open(
+            self.project.dir(),
+            Arc::new(verona_store::catalog::ModelIndexer),
+        )
+        .unwrap()
+    }
+
     pub(crate) async fn reopen(&self, session: SessionId) -> Vec<DurableEvent> {
         replay(&self.project, session).await
     }

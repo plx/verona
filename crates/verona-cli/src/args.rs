@@ -59,7 +59,10 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Run the agent once on a prompt, without an interactive UI.
     Run(RunArgs),
-    /// Open the offline terminal inspector for a project.
+    /// Inspect recordings offline or start a live session explicitly.
+    ///
+    /// Use n and confirm to start. Only live setup reads provider
+    /// credentials. Use --log-file for diagnostics while the screen is open.
     Tui(TuiArgs),
     /// Serve the session JSON-RPC protocol over stdio or a local socket.
     Serve(crate::serve::ServeArgs),
@@ -448,6 +451,16 @@ pub(crate) struct TuiArgs {
     /// Open a recorded session for read-only inspection.
     #[arg(long, value_name = "ID")]
     pub(crate) session: Option<SessionId>,
+    /// Request this model when starting a new session.
+    #[arg(short, long, value_name = "MODEL")]
+    pub(crate) model: Option<ModelId>,
+    /// Choose default (interactive), plan (read only), accept-edits
+    /// (allow workspace edits) or bypass (only inside a sandbox).
+    #[arg(long, value_name = "MODE", hide_possible_values = true)]
+    pub(crate) permission_mode: Option<PermissionMode>,
+    /// Override a live setting. Repeatable. Inspection stays offline.
+    #[arg(short = 'c', long, value_name = "KEY=VALUE", value_parser = OverrideParser)]
+    pub(crate) config: Vec<ConfigOverride>,
 }
 
 /// Arguments for `verona doctor`.

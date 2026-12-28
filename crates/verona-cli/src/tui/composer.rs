@@ -25,7 +25,6 @@ pub(super) enum Control {
     Cancel,
     Send,
     Output,
-    Quit,
     Stay,
     StopAndQuit,
 }

@@ -31,9 +31,8 @@ pub(super) enum Id {
     Refresh,
     Journal(super::journal::Control),
     Resolved(super::resolved::Control),
-    #[cfg(test)]
+    Host(super::host::Control),
     Live(super::composer::Control),
-    #[cfg(test)]
     Decision(super::decisions::Target, super::decisions::Button),
     Filter,
     List,

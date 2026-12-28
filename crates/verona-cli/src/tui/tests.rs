@@ -108,7 +108,7 @@ fn press(key: KeyCode) -> Event {
     Event::Key(KeyEvent::new(key, KeyModifiers::NONE))
 }
 
-fn click(column: u16, row: u16) -> Event {
+pub(super) fn click(column: u16, row: u16) -> Event {
     Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column,
