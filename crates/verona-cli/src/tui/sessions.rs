@@ -6,21 +6,34 @@ use tokio::task::JoinSet;
 use verona_config::paths::ProjectDataPaths;
 use verona_core::api::{ApiError, SessionReader};
 use verona_model::{
-    id::{Seq, SessionId},
+    id::{ProjectId, Seq, SessionId},
     state::SessionStatus,
 };
 use verona_types::AbsolutePath;
 
-use super::{Action, Browser, Completion, Id, Item, Row, Ui, safe};
+use super::{Action, Browser, Completion, Focus, Id, Item, Row, Ui, safe};
 use crate::{
     inspect,
     sessions::{find_current, project_paths},
 };
 
+/// The readable prefix can contain private text from a Git origin URL.
+/// Show only the 16 hex digits emitted by `ProjectSource::project_id`. A
+/// recorded `ProjectId` can be any string, so never fall back to its text.
+pub(super) fn project_label(project: &ProjectId) -> String {
+    let id = project.as_str();
+    let digest = id.rsplit_once('-').map_or(id, |(_, suffix)| suffix);
+    if digest.len() == 16 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        format!("Project …{digest}")
+    } else {
+        "Project unavailable".into()
+    }
+}
+
 /// A reader pins neither a writer lease nor a live subscription. All of
 /// the summary's counts describe precisely the head sampled on open.
 pub(super) struct Opened {
-    pub project: ProjectDataPaths,
+    pub project: ProjectId,
     pub reader: SessionReader,
     pub head: Seq,
 }
@@ -31,7 +44,7 @@ impl Opened {
         let mut details = vec![
             format!("Journal head {}", self.head),
             format!("Session {id}"),
-            format!("Project {}", self.project.id()),
+            project_label(&self.project),
         ];
         let title = if let Ok(state) = self.reader.state_at(self.head) {
             let status = if state.session.is_sealed() {
@@ -114,15 +127,14 @@ enum Data {
     Summary(Opened, Row),
 }
 
-fn load(cwd: &AbsolutePath, id: Option<SessionId>) -> Result<Data> {
-    let project = project_paths(cwd)?;
+fn load(project: &ProjectDataPaths, id: Option<SessionId>) -> Result<Data> {
     let Some(id) = id else {
-        return list(&project).map(Data::List);
+        return list(project).map(Data::List);
     };
-    let reader = inspect::session_reader(&project, id)?;
+    let reader = inspect::session_reader(project, id)?;
     let head = reader.head()?;
     let opened = Opened {
-        project,
+        project: project.id().clone(),
         reader,
         head,
     };
@@ -133,6 +145,7 @@ fn load(cwd: &AbsolutePath, id: Option<SessionId>) -> Result<Data> {
 pub(super) struct Reply {
     generation: u64,
     id: Option<SessionId>,
+    project: Option<ProjectId>,
     result: Result<Data>,
 }
 
@@ -140,6 +153,7 @@ pub(super) struct Sessions {
     list: Browser,
     summary: Browser,
     opened: Option<Opened>,
+    project: Option<ProjectId>,
     target: Option<SessionId>,
     back_to: Option<SessionId>,
     listed: bool,
@@ -154,6 +168,7 @@ impl Sessions {
             list: Browser::new(Vec::new(), "Reading sessions…"),
             summary: Browser::new(Vec::new(), "Opening session…"),
             opened: None,
+            project: None,
             target: id,
             back_to: id,
             listed: false,
@@ -179,12 +194,52 @@ impl Sessions {
         }
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.busy
+    }
+
     pub(super) fn in_summary(&self) -> bool {
         self.target.is_some()
     }
 
     pub(super) fn opened(&self) -> Option<&Opened> {
         self.opened.as_ref()
+    }
+
+    /// Bind Resume to both identities as observed on the read worker, even
+    /// for a row whose summary cannot be decoded (#1647).
+    pub(super) fn selected_recording(&self) -> Option<(SessionId, &ProjectId)> {
+        let session = if let Some(id) = self.target {
+            id
+        } else {
+            let Item::Session(id) = self.list.selected()?.id else {
+                return None;
+            };
+            id
+        };
+        Some((session, self.project.as_ref()?))
+    }
+
+    /// Select the recording that just opened, even when Start was invoked
+    /// from another summary. Read its summary from this writer's reader.
+    /// Returning to the list must discover the new recording too (#1646).
+    pub(super) fn show_writer(&mut self, opened: Opened, jobs: &mut JoinSet<Result<Completion>>) {
+        let id = Some(opened.reader.id());
+        let generation = self.generation + 1;
+        *self = Self {
+            generation,
+            busy: true,
+            ..Self::new(id)
+        };
+        jobs.spawn_blocking(move || {
+            let row = opened.summary();
+            Ok(Completion::Sessions(Box::new(Reply {
+                generation,
+                id,
+                project: Some(opened.project.clone()),
+                result: Ok(Data::Summary(opened, row)),
+            })))
+        });
     }
 
     pub(super) fn title(&self) -> &'static str {
@@ -205,10 +260,15 @@ impl Sessions {
             let generation = self.generation;
             let project = cwd.clone();
             jobs.spawn_blocking(move || {
+                let (project, result) = match project_paths(&project) {
+                    Ok(paths) => (Some(paths.id().clone()), load(&paths, id)),
+                    Err(error) => (None, Err(error)),
+                };
                 Ok(Completion::Sessions(Box::new(Reply {
                     generation,
                     id,
-                    result: load(&project, id),
+                    project,
+                    result,
                 })))
             });
         }
@@ -247,12 +307,19 @@ impl Sessions {
         if reply.generation != self.generation || reply.id != self.target {
             return false;
         }
+        if self.project != reply.project {
+            self.listed = false;
+        }
+        self.project = reply.project;
         match reply.result {
             Ok(Data::List(listing)) => {
                 self.listed = true;
                 self.incomplete = listing.incomplete;
                 self.list.replace(listing.rows, "No sessions yet");
-                if let Some(id) = self.back_to.take() {
+                if let Some(id) = self.back_to.take()
+                    && self.list.focus() == Focus::List
+                    && !self.list.filtered()
+                {
                     self.list.act(&Id::Row(Item::Session(id)), Action::Focus);
                 }
             }
@@ -284,7 +351,7 @@ impl Sessions {
                     );
                 } else {
                     self.incomplete = false;
-                    self.list = Browser::new(Vec::new(), "Cannot list sessions");
+                    self.list.replace(Vec::new(), "Cannot list sessions");
                 }
             }
         }
@@ -310,7 +377,7 @@ impl Sessions {
         } else if self.busy {
             "Reading…"
         } else if self.opened.is_some() {
-            "j Journal   Tab Focus"
+            "j Journal   e Resolved"
         } else if self.incomplete && !self.in_summary() {
             "Unreadable · newest unknown"
         } else {
@@ -330,11 +397,60 @@ mod tests {
     use crate::tui::{KeyCode, Panel, tests::Client};
     use verona_model::id::{IdGen, SystemIdGen};
 
+    #[test]
+    fn project_labels_show_only_a_complete_digest() {
+        for id in ["0123456789abcdef", "private-name-0123456789abcdef"] {
+            assert_eq!(project_label(&id.into()), "Project …0123456789abcdef");
+        }
+        for id in [
+            "",
+            "private/name",
+            "private-abc",
+            "private-0123456789abcdeg",
+            "private-00123456789abcdef",
+        ] {
+            assert_eq!(project_label(&id.into()), "Project unavailable");
+        }
+    }
+
     fn listing(x: SessionId, y: SessionId) -> Vec<Row> {
         vec![
             Row::new(Item::Session(x), "Alpha", ["first"]),
             Row::new(Item::Session(y), "Beta", ["second"]),
         ]
+    }
+
+    #[test]
+    fn a_list_reply_cannot_end_an_in_progress_filter_edit() {
+        let (x, y) = (SystemIdGen.next_id(), SystemIdGen.next_id());
+        for result in [
+            Ok(Data::List(Listing {
+                rows: listing(x, y),
+                incomplete: false,
+            })),
+            Err(anyhow::anyhow!("private details")),
+        ] {
+            let mut client = Client::new(60, 18);
+            client.key(KeyCode::Char('s'));
+            // Back from an explicit --session ID has a preferred row,
+            // but the user can start searching before that list arrives.
+            client.app.sessions.back_to = Some(y);
+            client.key(KeyCode::Char('/'));
+            client.key(KeyCode::Char('a'));
+            let generation = client.app.sessions.generation;
+            assert!(client.app.sessions.complete(Reply {
+                generation,
+                id: None,
+                project: None,
+                result,
+            }));
+            client.draw();
+            assert_eq!(client.focus(), &Id::Filter);
+            client.key(KeyCode::Char('q'));
+            assert!(client.app.browser().selected().is_none());
+            client.key(KeyCode::Esc);
+            assert!(!client.app.browser().filtered());
+        }
     }
 
     #[test]
@@ -386,6 +502,7 @@ mod tests {
         let stale = || Reply {
             generation: first,
             id: Some(x),
+            project: None,
             result: Err(anyhow::anyhow!("private details")),
         };
         assert!(!client.app.sessions.complete(stale()));

@@ -47,6 +47,12 @@ def drive(master, slave, child, plan):
             os.write(master, arg.encode())
         elif action == "signal":
             child.send_signal(getattr(signal, arg))
+        elif action == "file":
+            deadline = time.monotonic() + 15
+            while not os.path.isfile(arg):
+                require(time.monotonic() < deadline and child.poll() is None,
+                        f"no fixture marker at step {index}")
+                read(0.05)
         elif action == "resize":
             resize(slave, *arg)
             child.send_signal(signal.SIGWINCH)

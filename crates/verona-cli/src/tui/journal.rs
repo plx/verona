@@ -115,24 +115,28 @@ pub(super) struct Reply {
 
 pub(super) struct Journal {
     browser: Browser,
+    prior: Option<Box<Browser>>,
     reads: Reads<View>,
     range: Option<(Seq, Seq)>,
     loading: Option<Seq>,
     notice: Option<&'static str>,
     jump: Option<String>,
     back: Panel,
+    visiting_origin: bool,
 }
 
 impl Default for Journal {
     fn default() -> Self {
         Self {
             browser: Browser::new(Vec::new(), "No events"),
+            prior: None,
             reads: Reads::default(),
             range: None,
             loading: None,
             notice: None,
             jump: None,
             back: Panel::Sessions,
+            visiting_origin: false,
         }
     }
 }
@@ -142,11 +146,13 @@ impl Journal {
         // Keep the old running slot until it returns, even across sessions.
         self.reads.cancel();
         self.browser = Browser::new(Vec::new(), "No events");
+        self.prior = None;
         self.range = None;
         self.loading = None;
         self.notice = None;
         self.jump = None;
         self.back = Panel::Sessions;
+        self.visiting_origin = false;
     }
 
     pub(super) fn browser(&self) -> &Browser {
@@ -163,21 +169,41 @@ impl Journal {
         }
     }
 
+    /// A temporary filter may hide the event the user will return to.
+    /// Keep the refreshed page around it even when there are no matches.
+    fn anchor(&self) -> Option<Seq> {
+        self.loading.or_else(|| match self.browser.filter_anchor() {
+            Some(Item::Event(seq)) => Some(*seq),
+            _ => self.selected(),
+        })
+    }
+
     fn request(&mut self, position: &Position, seq: Seq) {
+        // On a refresh retain the cursor and scroll position separately
+        // from the empty loading view. A new jump supersedes both.
+        let refresh = self.anchor() == Some(seq);
+        let mut loading = Browser::new(Vec::new(), "Reading events…");
+        loading.inherit_filter(&self.browser);
+        let previous = std::mem::replace(&mut self.browser, loading);
+        if self.loading != Some(seq) {
+            self.prior = refresh.then(|| Box::new(previous));
+        }
         self.range = None;
         self.notice = None;
         self.loading = Some(seq);
-        self.browser.replace(Vec::new(), "Reading events…");
         self.reads.request(position, View::Page(seq));
     }
 
     fn show(&mut self, page: Page, seq: Seq) {
+        self.loading = None;
         self.range = Some((page.first, page.last));
         self.notice = page.partial.then_some("Nearby events unavailable");
-        self.browser.replace(page.rows, "No events");
-        if self.browser.focus() == Focus::List {
-            self.browser.act(&Id::Row(Item::Event(seq)), Action::Focus);
+        if let Some(mut prior) = self.prior.take() {
+            prior.inherit_filter(&self.browser);
+            self.browser = *prior;
         }
+        self.browser
+            .replace_at(page.rows, "No events", Some(&Item::Event(seq)));
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -187,14 +213,18 @@ impl Journal {
     /// Keep at most a u64's digits plus one overflow marker. Invalid text
     /// cannot turn into a different valid sequence or a keyboard shortcut.
     pub(super) fn edit(&mut self, event: &Event) {
+        const DIGITS: usize = 20;
         let Some(value) = &mut self.jump else { return };
         let mut push = |ch: char| {
-            if value.len() <= 20 {
-                value.push(if ch.is_ascii_digit() { ch } else { '!' });
+            if value.len() <= DIGITS {
+                // Even a digit at the cutoff must mark overflow. A prefix
+                // with leading zeroes can otherwise parse as a valid event.
+                let valid = value.len() < DIGITS && ch.is_ascii_digit();
+                value.push(if valid { ch } else { '!' });
             }
         };
         match event {
-            Event::Paste(s) => s.chars().take(21).for_each(push),
+            Event::Paste(s) => s.chars().take(DIGITS + 1).for_each(push),
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Backspace => {
                     value.pop();
@@ -240,15 +270,7 @@ impl Journal {
             Constraint::Fill(1),
         ])
         .areas(area);
-        let [status, recorded] =
-            Layout::horizontal([Constraint::Fill(1), Constraint::Length(13)]).areas(status);
-        ui.button(
-            Id::Window,
-            Id::Recorded(super::recorded::Control::Open),
-            " b Recorded",
-            recorded,
-            false,
-        );
+        let status = super::recorded::button(ui, status);
         let mode = if following { "Following" } else { "Pinned" };
         let text = format!("  N {}   H {}   {mode}", position.applied, position.head);
         ui.text(status, &text, ui.palette.accent);
@@ -365,45 +387,57 @@ impl App {
     pub(super) fn attach_history(&mut self, project: ProjectId, reader: SessionReader, head: Seq) {
         self.published = None;
         self.journal.clear();
+        self.resolved.clear();
+        self.recorded.close();
         self.history.attach(project, reader, head);
     }
 
     pub(super) fn observe_head(&mut self, session: SessionId, head: Seq) {
         if self.history.observe_head(session, head) {
             self.published = None;
-            let highlight = if self.history.following() {
+            self.observe_recorded_head();
+            // Following advances N while a source visit or a covered
+            // Journal keeps its highlight, even during a page read.
+            let highlight = if self.history.following()
+                && !self.journal.visiting_origin
+                && !self.recorded.active()
+            {
                 head
             } else {
-                self.journal
-                    .loading
-                    .or_else(|| self.journal.selected())
-                    .unwrap_or(head)
+                self.journal.anchor().unwrap_or(head)
             };
             if self.panel == Panel::Journal {
                 self.request_page(highlight);
             } else {
                 self.journal.reads.cancel();
+                if self.panel == Panel::Resolved {
+                    self.open_resolved();
+                }
             }
         }
     }
 
     pub(super) fn sync_session(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.remember_pin(&self.history);
+        }
         if let Some(opened) = self.sessions.opened() {
             if self.history.position().is_some_and(|position| {
-                position.session == opened.reader.id() && &position.project == opened.project.id()
+                position.session == opened.reader.id() && position.project == opened.project
             }) {
                 self.observe_head(opened.reader.id(), opened.head);
             } else {
-                self.attach_history(
-                    opened.project.id().clone(),
-                    opened.reader.clone(),
-                    opened.head,
-                );
+                self.attach_history(opened.project.clone(), opened.reader.clone(), opened.head);
+                if let Some(live) = &self.live {
+                    live.restore_pin(&mut self.history);
+                }
             }
         } else {
             self.history.clear();
             self.journal.clear();
-            if self.panel == Panel::Journal {
+            self.resolved.clear();
+            self.recorded.close();
+            if matches!(self.panel, Panel::Journal | Panel::Resolved) {
                 self.panel = Panel::Sessions;
             }
         }
@@ -419,7 +453,9 @@ impl App {
         }
         self.panel = Panel::Journal;
         self.journal.back = from;
+        self.journal.visiting_origin = false;
         self.journal.browser.clear_filter();
+        self.journal.browser.act(&Id::List, Action::Focus);
         self.request_page(at);
     }
 
@@ -446,6 +482,11 @@ impl App {
         saved
     }
 
+    pub(super) fn open_origin(&mut self, at: Seq) {
+        self.open_journal(at, Panel::Resolved);
+        self.journal.visiting_origin = true;
+    }
+
     fn request_page(&mut self, at: Seq) {
         if let Some(position) = self.history.position()
             && position.contains(at)
@@ -470,21 +511,20 @@ impl App {
     pub(super) fn complete_journal(&mut self, reply: Reply) {
         let Reply { ticket, result } = reply;
         if self.journal.reads.finish(&self.history, &ticket) {
-            self.journal.loading = None;
             match (ticket.view, result) {
                 (View::Page(seq), Ok(Read::Page(page))) => self.journal.show(page, seq),
                 (View::Head, Ok(Read::Head(head))) if head >= ticket.position.head => {
                     if head > ticket.position.head {
                         self.observe_head(ticket.position.session, head);
                     } else {
-                        self.request_page(
-                            self.journal.selected().unwrap_or(ticket.position.applied),
-                        );
+                        self.request_page(self.journal.anchor().unwrap_or(ticket.position.applied));
                     }
                 }
                 // Neither decoder diagnostics nor a stale projection belongs
                 // under the new position. A fresh jump can still read a prefix.
                 _ => {
+                    self.journal.loading = None;
+                    self.journal.prior = None;
                     self.journal
                         .browser
                         .replace(Vec::new(), "Events unavailable");
@@ -504,6 +544,9 @@ impl App {
                 .browser
                 .act(&Id::Row(Item::Event(seq)), Action::Focus);
         } else {
+            // An explicit jump moves to the list, even from Details.
+            // A refresh leaves focus on the pane the user is reading.
+            self.journal.browser.act(&Id::List, Action::Focus);
             self.request_page(seq);
         }
     }
@@ -595,6 +638,7 @@ impl App {
                 let head = position.head;
                 self.history.toggle_follow();
                 if self.history.following() {
+                    self.journal.visiting_origin = false;
                     self.journal.browser.clear_filter();
                     self.highlight(head);
                 }
@@ -608,6 +652,7 @@ impl App {
         match request.id {
             Id::Journal(control) => self.activate_journal(control),
             Id::List => self.move_journal(request.action),
+            Id::Back if self.journal.back == Panel::Resolved => self.open_resolved(),
             Id::Back => self.panel = self.journal.back,
             Id::Refresh => {
                 if let Some(position) = self.history.position() {

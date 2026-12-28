@@ -26,12 +26,27 @@ use super::{
 };
 use crate::inspect::settings::{RecordedLayer, Settings, name, read};
 
+const READING: &str = "Reading settings…";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Control {
     Open,
     Toggle,
     Origin,
     Close,
+}
+
+pub(super) fn button(ui: &mut Ui<'_, '_>, line: Rect) -> Rect {
+    let [remaining, button] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(13)]).areas(line);
+    ui.button(
+        Id::Window,
+        Id::Recorded(Control::Open),
+        " b Recorded",
+        button,
+        false,
+    );
+    remaining
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -242,10 +257,42 @@ struct Dialog {
     saved: Option<Journal>,
     values: Browser,
     changes: Browser,
+    prior: Option<(Browser, Browser)>,
     comparing: bool,
 }
 
 impl Dialog {
+    /// Keep one pair of return anchors across any number of overlapping
+    /// appends. Only the empty browsers can be drawn or activated meanwhile.
+    fn reload(&mut self) {
+        if self.prior.is_none() {
+            let hold = |browser: &mut Browser| {
+                let mut loading = Browser::new(Vec::new(), READING);
+                loading.inherit_filter(browser);
+                std::mem::replace(browser, loading)
+            };
+            self.prior = Some((hold(&mut self.values), hold(&mut self.changes)));
+        }
+    }
+
+    fn install(&mut self, result: Result<Projection>) {
+        if let Some((mut values, mut changes)) = self.prior.take() {
+            values.inherit_filter(&self.values);
+            changes.inherit_filter(&self.changes);
+            self.values = values;
+            self.changes = changes;
+        }
+        if let Ok(projection) = result {
+            self.values.replace(projection.values, "No settings");
+            self.changes.replace(projection.changes, "No changes");
+        } else {
+            // Store errors can contain private paths. Leave the pin and
+            // navigation intact for recovery at another event.
+            self.values.replace(Vec::new(), "Settings unavailable");
+            self.changes.replace(Vec::new(), "Settings unavailable");
+        }
+    }
+
     fn browser(&self) -> &Browser {
         if self.comparing {
             &self.changes
@@ -336,6 +383,11 @@ pub(super) struct Recorded {
 }
 
 impl Recorded {
+    /// Includes the temporary Journal visit with a return to this dialog.
+    pub(super) fn active(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     pub(super) fn visible(&self) -> bool {
         self.dialog.as_ref().is_some_and(|d| d.saved.is_none())
     }
@@ -379,7 +431,7 @@ impl Recorded {
         })
     }
 
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.reads.cancel();
         self.dialog = None;
     }
@@ -406,11 +458,32 @@ impl App {
             position: position.clone(),
             caller: self.panel,
             saved: None,
-            values: Browser::new(Vec::new(), "Reading settings…"),
-            changes: Browser::new(Vec::new(), "Reading settings…"),
+            values: Browser::new(Vec::new(), READING),
+            changes: Browser::new(Vec::new(), READING),
+            prior: None,
             comparing: false,
         }));
-        self.recorded.reads.request(position, ());
+        self.recorded.reads.request_at_pin(position, ());
+        self.start_recorded_read();
+    }
+
+    /// An append can arrive while a filter edit or a read is in flight.
+    /// A fixed pin only needs a new header. Following needs a new projection.
+    pub(super) fn observe_recorded_head(&mut self) {
+        let (Some(position), Some(dialog)) = (self.history.position(), &mut self.recorded.dialog)
+        else {
+            return;
+        };
+        if dialog.position.same_pin(position) {
+            dialog.position.head = position.head;
+            return;
+        }
+        if !self.history.following() {
+            return;
+        }
+        dialog.position.clone_from(position);
+        dialog.reload();
+        self.recorded.reads.request_at_pin(position, ());
         self.start_recorded_read();
     }
 
@@ -427,15 +500,7 @@ impl App {
         if self.recorded.reads.finish(&self.history, &reply.ticket)
             && let Some(dialog) = &mut self.recorded.dialog
         {
-            if let Ok(projection) = reply.result {
-                dialog.values.replace(projection.values, "No settings");
-                dialog.changes.replace(projection.changes, "No changes");
-            } else {
-                // Store errors can contain private paths. Leave the pin and
-                // navigation intact for recovery at another event.
-                dialog.values.replace(Vec::new(), "Settings unavailable");
-                dialog.changes.replace(Vec::new(), "Settings unavailable");
-            }
+            dialog.install(reply.result);
         }
         self.start_recorded_read();
     }
@@ -447,6 +512,10 @@ impl App {
         {
             self.panel = dialog.caller;
             self.swap_journal(saved);
+            if self.panel == Panel::Resolved {
+                // N may have advanced while only Journal was on screen.
+                self.open_resolved();
+            }
             return true;
         }
         match request.id {

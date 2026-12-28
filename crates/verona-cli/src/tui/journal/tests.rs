@@ -238,6 +238,85 @@ async fn a_large_history_is_windowed_and_a_clicked_row_stays_put_after_resize() 
 }
 
 #[tokio::test]
+async fn a_jump_from_details_selects_the_requested_event_across_pages() {
+    let (mut client, _) = fixture(4_096).await;
+    client.key(KeyCode::Enter);
+    assert_eq!(client.focus(), &Id::Detail);
+    jump(&mut client, "12");
+    client.settle().await;
+    assert_position(&client, 12, 4_096, 4_096);
+    assert_eq!(client.focus(), &Id::Row(Item::Event(Seq::new(12))));
+    client.key(KeyCode::Char('a'));
+    assert_position(&client, 12, 12, 4_096);
+}
+
+#[tokio::test]
+async fn refreshing_the_same_event_preserves_its_row_as_the_page_moves() {
+    for head in [30, 180] {
+        let (mut client, mut recording) = fixture(head).await;
+        client.resize(60, 18);
+        for _ in 0..5 {
+            client.key(KeyCode::Up);
+        }
+        let row = Id::Row(Item::Event(Seq::new(head - 5)));
+        let before = client.tree().node(&row).unwrap().bounds;
+        client.key(KeyCode::Tab);
+        for _ in 0..2 {
+            recording.append(1, false);
+            client
+                .app
+                .observe_head(recording.reader.id(), recording.head);
+            client.draw();
+            assert!(client.tree().node(&row).is_none());
+        }
+        client.settle().await;
+        assert_position(&client, head - 5, head, head + 2);
+        assert_eq!(client.focus(), &Id::Detail);
+        assert_eq!(client.tree().node(&row).unwrap().bounds, before);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_filter_after_a_refresh_restores_the_original_highlight() {
+    let (mut client, mut recording) = fixture(240).await;
+    jump(&mut client, "12");
+    client.settle().await;
+    client.key(KeyCode::Enter);
+    client.key(KeyCode::Char('/'));
+    client.event(&Event::Paste("no match".into()));
+    assert!(client.app.journal.selected().is_none());
+    recording.append(2, false);
+    client
+        .app
+        .observe_head(recording.reader.id(), recording.head);
+    client.settle().await;
+    assert_eq!(client.focus(), &Id::Filter);
+    client.key(KeyCode::Esc);
+    assert_position(&client, 12, 240, 242);
+    assert_eq!(client.focus(), &Id::Detail);
+    client.key(KeyCode::Char('r'));
+    client.settle().await;
+    assert_position(&client, 12, 240, 242);
+    assert_eq!(client.focus(), &Id::Detail);
+}
+
+#[tokio::test]
+async fn a_filter_started_during_a_page_read_can_return_to_the_jump_target() {
+    let (mut client, _) = fixture(200).await;
+    jump(&mut client, "12");
+    client.key(KeyCode::Char('/'));
+    client.event(&Event::Paste("no match".into()));
+    client.settle().await;
+    assert_eq!(client.focus(), &Id::Filter);
+    client.key(KeyCode::Esc);
+    assert_position(&client, 12, 200, 200);
+    jump(&mut client, "185");
+    client.key(KeyCode::Char('r'));
+    client.settle().await;
+    assert_position(&client, 185, 200, 200);
+}
+
+#[tokio::test]
 async fn safe_metadata_jump_filter_and_independent_application() {
     let (mut client, _) = fixture(24).await;
     jump(&mut client, "2");
@@ -264,12 +343,24 @@ async fn safe_metadata_jump_filter_and_independent_application() {
         "+4",
         "12x",
         "18446744073709551616",
+        "0000000000000000000019",
+        "000000000000000000002x",
         "1\nq",
     ] {
         jump(&mut client, invalid);
         assert_position(&client, 12, 12, 24);
         assert!(client.line(4).contains("from 1 through H"));
     }
+    client.key(KeyCode::Char(':'));
+    for ch in "000000000000000000012".chars() {
+        client.key(KeyCode::Char(ch));
+    }
+    client.key(KeyCode::Enter);
+    assert_position(&client, 12, 12, 24);
+    assert!(client.line(4).contains("from 1 through H"));
+    jump(&mut client, "00000000000000000012");
+    assert_position(&client, 12, 12, 24);
+    assert!(!client.line(4).contains("from 1 through H"));
     client.key(KeyCode::Char(']'));
     assert_position(&client, 13, 13, 24);
     let button = client

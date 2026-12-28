@@ -21,20 +21,35 @@ use crossterm::{
 use futures::FutureExt;
 use ratatui::{Terminal, backend::CrosstermBackend};
 
-use crate::{Exit, args::TuiArgs, runtime};
+use crate::{
+    Exit,
+    args::{LoggingArgs, TuiArgs},
+    runtime,
+};
 
 pub(super) type Screen = Terminal<CrosstermBackend<io::Stdout>>;
 
-pub(crate) fn run(args: &TuiArgs) -> Result<Exit> {
+pub(crate) fn run(args: &TuiArgs, logging: &LoggingArgs) -> Result<Exit> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "standard input and output must both be terminals"
     );
+    // Install the strict policy before any service can log. Keep the
+    // subscriber lazy until a deliberate Start, as in the server.
+    verona_log::install_strict()?;
     runtime::run(async |interrupt| {
         let stop = stop_signal()?;
         on_screen(async {
             let mut screen = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-            super::drive(args, &mut screen, EventStream::new(), interrupt, stop).await
+            super::drive(
+                args,
+                logging,
+                &mut screen,
+                EventStream::new(),
+                interrupt,
+                stop,
+            )
+            .await
         })
         .await
     })

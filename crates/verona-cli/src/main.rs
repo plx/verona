@@ -113,7 +113,7 @@ where
     let mut out = Output::new(std::io::stdout());
     let result = match &cli.command {
         args::Command::Run(args) => run::run(args, &cli.logging),
-        args::Command::Tui(args) => tui::run(args),
+        args::Command::Tui(args) => tui::run(args, &cli.logging),
         args::Command::Serve(args) => serve::run(args, &cli.logging),
         args::Command::Trust(args) => trust::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Sessions(args) => sessions::run(args, &cli.logging),
