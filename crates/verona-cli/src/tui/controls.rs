@@ -158,10 +158,67 @@ pub(super) enum Focus {
     Filter,
 }
 
+/// A bookmark in the source text. End follows the last page as it changes.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-struct Anchor {
-    line: usize,
-    byte: usize,
+pub(super) enum Anchor {
+    #[default]
+    Start,
+    Text {
+        line: usize,
+        byte: usize,
+    },
+    End,
+}
+
+/// Map a bookmark to the current wrapping. Only navigation changes it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Viewport {
+    rows: Vec<Anchor>,
+    page: usize,
+}
+
+impl Viewport {
+    /// Supply the source line and byte of each display row in order.
+    pub(super) fn reflow(
+        &mut self,
+        anchor: Anchor,
+        height: u16,
+        starts: impl Iterator<Item = (usize, usize)>,
+    ) -> usize {
+        self.page = usize::from(height).max(1);
+        self.rows.clear();
+        self.rows
+            .extend(starts.map(|(line, byte)| Anchor::Text { line, byte }));
+        self.top(anchor)
+    }
+
+    fn top(&self, anchor: Anchor) -> usize {
+        self.rows
+            .partition_point(|&row| row <= anchor)
+            .saturating_sub(1)
+            .min(self.rows.len().saturating_sub(self.page))
+    }
+
+    pub(super) fn scroll(&self, anchor: &mut Anchor, action: Action) {
+        *anchor = match action {
+            Action::Home => Anchor::Start,
+            Action::End => Anchor::End,
+            Action::Focus | Action::Toggle | Action::Activate => return,
+            Action::Up | Action::Down | Action::PageUp | Action::PageDown => {
+                let last = self.rows.len().saturating_sub(self.page);
+                let top = self.top(*anchor);
+                let next = moved(top, action, self.page, last + 1);
+                if next == top {
+                    return;
+                }
+                if next == last {
+                    Anchor::End
+                } else {
+                    self.rows[next]
+                }
+            }
+        };
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -181,8 +238,7 @@ pub(super) struct Browser {
     query: String,
     editing: Option<(String, Cursor)>,
     capacity: usize,
-    detail_height: usize,
-    anchors: Vec<Anchor>,
+    viewport: Viewport,
 }
 
 impl Browser {
@@ -195,8 +251,7 @@ impl Browser {
             query: String::new(),
             editing: None,
             capacity: 1,
-            detail_height: 1,
-            anchors: Vec::new(),
+            viewport: Viewport::default(),
         }
     }
 
@@ -303,10 +358,7 @@ impl Browser {
             Id::Detail => {
                 self.editing = None;
                 self.cursor.focus = Focus::Detail;
-                let index = moved(self.top(), action, self.detail_height, self.last_top() + 1);
-                if let Some(&anchor) = self.anchors.get(index) {
-                    self.cursor.detail = anchor;
-                }
+                self.viewport.scroll(&mut self.cursor.detail, action);
             }
             Id::Window
             | Id::Tab(_)
@@ -340,17 +392,6 @@ impl Browser {
             .min(self.cursor.index)
             .min(self.visible.len().saturating_sub(capacity))
             .max((self.cursor.index + 1).saturating_sub(capacity));
-    }
-
-    fn top(&self) -> usize {
-        self.anchors
-            .partition_point(|&anchor| anchor <= self.cursor.detail)
-            .saturating_sub(1)
-            .min(self.last_top())
-    }
-
-    fn last_top(&self) -> usize {
-        self.anchors.len().saturating_sub(self.detail_height)
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect, title: &str) {
@@ -434,26 +475,29 @@ impl Browser {
     fn draw_detail(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
         let focused = self.focus() == Focus::Detail;
         let inner = ui.pane(area, "Details", focused).inner(Margin::new(1, 0));
-        self.detail_height = usize::from(inner.height);
         let selected = self.visible.get(self.cursor.index).map(|&i| &self.rows[i]);
         let name = selected.map_or("No selection", |r| r.label.as_str());
         ui.tree.add(
             Id::Window,
             Node::new(Id::Detail, Role::Document, name, inner).bind(NAVIGATION, focused),
         );
-        self.anchors.clear();
         let Some(row) = selected else {
+            self.viewport = Viewport::default();
             ui.text(inner, name, ui.palette.muted);
             return;
         };
         let mut lines = Vec::new();
         for (line, text) in std::iter::once(&row.label).chain(&row.detail).enumerate() {
             for (byte, part) in wrap(text, inner.width) {
-                self.anchors.push(Anchor { line, byte });
-                lines.push((line, part));
+                lines.push(((line, byte), part));
             }
         }
-        for ((line, part), rect) in lines.into_iter().skip(self.top()).zip(inner.rows()) {
+        let top = self.viewport.reflow(
+            self.cursor.detail,
+            inner.height,
+            lines.iter().map(|&(start, _)| start),
+        );
+        for (((line, _), part), rect) in lines.into_iter().skip(top).zip(inner.rows()) {
             ui.text(
                 rect,
                 part,
