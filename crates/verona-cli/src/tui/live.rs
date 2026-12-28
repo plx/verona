@@ -216,7 +216,13 @@ pub(super) fn header(ui: &mut Ui<'_, '_>, area: Rect, session: SessionId, active
     ])
     .areas(area);
     let name = format!("  Active session {session}");
-    ui.text(label, &name, ui.palette.bar.bold());
+    // The session id and both captions are ASCII. Shorten the caption
+    // before the quit button costs us any part of the id.
+    if usize::from(label.width) < name.len() {
+        ui.text(label, &format!("  Active {session}"), ui.palette.bar.bold());
+    } else {
+        ui.text(label, &name, ui.palette.bar.bold());
+    }
     ui.tree.add(
         Id::Dialog,
         Node::new(Id::Live(Control::Session), Role::Status, &name, label),

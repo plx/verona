@@ -186,6 +186,17 @@ async fn active_quit_can_stay_or_interrupt_and_wait_behind_a_modal() {
         let mut host = Host::open(script).await;
         host.prompt();
         let target = host.decision(None).await;
+        host.client.resize(60, 18);
+        let session = host.live().view.cursor.session();
+        let heading = host.client.line(0);
+        assert!(heading.contains(&format!("Active {session}")));
+        assert!(heading.contains("Ctrl-Q Quit"));
+        let label = host
+            .client
+            .tree()
+            .node(&Id::Live(Control::Session))
+            .unwrap();
+        assert!(label.name.contains(&format!("Active session {session}")));
         let button = if matches!(target, Target::Approval(..)) {
             Button::AllowOnce
         } else {
