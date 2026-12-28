@@ -106,10 +106,6 @@ impl Dialog {
         // Success keeps the controls inert until a snapshot withdraws them.
     }
 
-    pub(super) fn writing_answer(&self) -> bool {
-        self.editor.is_some() && self.waiting.is_none()
-    }
-
     fn target(&self) -> Target {
         match &self.request {
             Request::Approval(a) => Target::Approval(self.session, a.id.clone()),
@@ -279,12 +275,16 @@ impl Dialog {
                 .bind(NAVIGATION, self.editor.is_none() && self.choice.is_none()),
         );
         if let Some(editor) = &self.editor {
-            editor.field(
+            let field = editor.field(
                 ui,
                 field,
                 self.id(Button::Field),
                 " Answer · Enter inserts a newline ",
                 self.choice.is_none(),
+            );
+            ui.tree.add(
+                Id::Dialog,
+                field.bind(&[Action::Focus], self.choice.is_none()),
             );
         }
 
