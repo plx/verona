@@ -1,4 +1,4 @@
-//! Terminal lifetime and shared PTY journeys (#1633).
+//! Terminal lifetime and shared PTY journeys (#1633, #1645).
 
 use std::{path::Path, process::Command};
 
@@ -99,6 +99,25 @@ fn ctrl_c_and_signals_restore_the_terminal() {
             }),
         ));
     }
+}
+
+#[test]
+fn a_stop_signal_while_a_dialog_is_hidden_by_resize_restores_the_terminal() {
+    let fixture = Fixture::new();
+    check(&mut journey(
+        &fixture,
+        &json!({
+            "steps": [
+                ["see", "Inspector"],
+                ["key", "?"],
+                ["see", "Toggle"],
+                ["resize", [40, 12]],
+                ["see", "Resize"],
+                ["signal", "SIGTERM"]
+            ],
+            "exit": 0
+        }),
+    ));
 }
 
 #[test]

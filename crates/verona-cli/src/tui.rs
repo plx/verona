@@ -18,14 +18,14 @@ mod journal;
 mod live;
 mod semantic;
 mod sessions;
+mod shutdown;
 mod terminal;
 #[cfg(test)]
 mod tests;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use controls::{Browser, Focus, Palette, Row, Ui, safe};
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
-use futures::StreamExt;
 use ratatui::{
     Terminal,
     backend::Backend,
@@ -71,7 +71,7 @@ enum Completion {
 async fn drive(
     args: &TuiArgs,
     screen: &mut terminal::Screen,
-    mut events: EventStream,
+    events: EventStream,
     interrupt: &mut Interrupt,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<Exit> {
@@ -80,24 +80,8 @@ async fn drive(
     app.jobs.spawn_blocking(move || {
         settings::working_directory(directory.as_deref()).map(Completion::Project)
     });
-    tokio::pin!(stop);
-    loop {
-        app.render(screen, &mut Noop)
-            .context("drawing the terminal")?;
-        tokio::select! {
-            () = interrupt.pressed() => return Ok(Exit::Interrupted),
-            () = &mut stop => return Ok(Exit::Success),
-            Some(job) = app.jobs.join_next(), if !app.jobs.is_empty() => {
-                app.complete(job.context("joining a terminal worker")??);
-            }
-            event = events.next() => {
-                let event = event.context("terminal input ended")?.context("reading terminal input")?;
-                if let Some(exit) = app.input(&event) {
-                    return Ok(exit);
-                }
-            }
-        }
-    }
+    let result = app.run_loop(screen, events, interrupt, stop).await;
+    app.shutdown(result).await
 }
 
 struct App {
@@ -155,7 +139,7 @@ impl App {
             #[cfg(test)]
             Completion::Live(delivery) => {
                 if let Some(delivery) = delivery {
-                    self.complete_live(*delivery);
+                    self.complete_live(*delivery, false);
                 }
             }
         }
@@ -181,7 +165,7 @@ impl App {
         if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press &&
             k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
         {
-            return Some(Exit::Interrupted);
+            return (!self.interrupt_active()).then_some(Exit::Interrupted);
         }
         let tree = self.published.as_ref()?;
         if tree.nodes[0].focused {
@@ -193,8 +177,11 @@ impl App {
                 // never turn into a global shortcut.
                 return None;
             }
-            return matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('q'))
-                .then_some(Exit::Success);
+            if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('q'))
+            {
+                return (!self.defer_quit()).then_some(Exit::Success);
+            }
+            return None;
         }
         #[cfg(test)]
         if let Some(live) = &mut self.live
@@ -311,7 +298,7 @@ impl App {
             return None;
         }
         match &request.id {
-            Id::Quit => return Some(Exit::Success),
+            Id::Quit => return (!self.defer_quit()).then_some(Exit::Success),
             Id::Help => self.help = true,
             Id::Close => self.help = false,
             Id::Theme => self.light = !self.light,

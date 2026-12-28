@@ -1,7 +1,6 @@
 //! Decision identity, input and expiry with a real foreground writer (#1644).
 
 use serde_json::{Value, json};
-use verona_model::id::SessionId;
 use verona_protocol::{
     command::{ApprovalAnswer, Command, RememberScope},
     event::ApprovalId,
@@ -9,11 +8,11 @@ use verona_protocol::{
 
 use super::*;
 
-fn ctrl(ch: char) -> Event {
+pub(super) fn ctrl(ch: char) -> Event {
     Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
 }
 
-fn ask(call: &str, free: bool) -> Turn {
+pub(super) fn ask(call: &str, free: bool) -> Turn {
     Turn::new().tool_call(
         call,
         "ask_user",
@@ -25,7 +24,7 @@ fn ask(call: &str, free: bool) -> Turn {
     )
 }
 
-fn supplied(rows: &[DurableEvent]) -> Vec<&Value> {
+pub(super) fn supplied(rows: &[DurableEvent]) -> Vec<&Value> {
     rows.iter()
         .filter_map(|row| {
             if let Durable::ToolCallFinished { result, .. } = &row.event {
@@ -38,14 +37,14 @@ fn supplied(rows: &[DurableEvent]) -> Vec<&Value> {
 }
 
 impl Host {
-    fn prompt(&mut self) {
+    pub(super) fn prompt(&mut self) {
         self.client.key(KeyCode::Char('l'));
         self.client.event(&Event::Paste("Please check.".into()));
         self.client.event(&send());
         self.client.event(&Event::Paste("Unsent draft".into()));
     }
 
-    async fn until(&mut self, condition: impl Fn(&Self) -> bool + Send + Sync) {
+    pub(super) async fn until(&mut self, condition: impl Fn(&Self) -> bool + Send + Sync) {
         tokio::time::timeout(Duration::from_secs(90), async {
             while !condition(self) {
                 self.next().await;
@@ -55,7 +54,7 @@ impl Host {
         .expect("writer update");
     }
 
-    async fn decision(&mut self, previous: Option<&Target>) -> Target {
+    pub(super) async fn decision(&mut self, previous: Option<&Target>) -> Target {
         self.until(|host| matches!(
             host.client.focus(), Id::Decision(target, Button::Details) if Some(target) != previous
         )).await;

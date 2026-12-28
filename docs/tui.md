@@ -73,6 +73,9 @@ A paste goes into the active editor as text. Pasting a newline never acts
 like pressing Enter. A smaller window hides the controls until it reaches
 60 columns and 18 rows again. The selection survives resizing.
 
+When you quit, the inspector waits for outstanding background reads to finish.
+It restores the terminal before reporting a cleanup failure.
+
 ## Check a layout
 
 The tests use the same input and draw functions as the terminal. They

@@ -1,4 +1,4 @@
-//! One foreground writer for the terminal client (#1634, #1644).
+//! One foreground writer for the terminal client (#1634, #1644, #1645).
 //!
 //! The host gives [`Foreground::open`] its own engine and drives one
 //! [`Foreground::turn`] future to completion on the CLI runtime. Keep polling
@@ -15,6 +15,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, stream::FuturesUnordered};
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 use verona_core::{
     api::{ApiError, Engine, SessionHandle, SessionReader},
     r#loop::LoopStop,
@@ -38,6 +39,7 @@ pub(crate) struct Foreground {
     approvals: watch::Receiver<Vec<ApprovalRequest>>,
     questions: watch::Receiver<Vec<PendingQuestion>>,
     controls: Option<mpsc::Receiver<ClientCommand>>,
+    interrupt: CancellationToken,
     cursor: Cursor,
     // A dropped submit future can still take effect. Do not accept more
     // input after an abandoned turn or a failed read.
@@ -58,9 +60,16 @@ pub(crate) enum Update {
 pub(crate) struct Controls {
     session: SessionId,
     sender: mpsc::Sender<ClientCommand>,
+    interrupt: CancellationToken,
 }
 
 impl Controls {
+    /// Retire this turn's sender. The stop has its own slot even while an
+    /// answer waits for acknowledgement or the prompt awaits acceptance.
+    pub(crate) fn interrupt(self) {
+        self.interrupt.cancel();
+    }
+
     pub(crate) fn answer(&self, command: Command) -> Result<ClientCommandId, ErrorKind> {
         match &command {
             Command::AnswerApproval {
@@ -109,9 +118,50 @@ pub(crate) enum Outcome {
     Failed(ErrorKind),
 }
 
+/// Arm the interrupt only *after* the prompt's receipt. An earlier interrupt
+/// can pass an unaccepted message and leave the resulting turn running.
+/// The outer select keeps consuming the feed and both watches throughout.
+async fn wait(handle: &SessionHandle, interrupt: &CancellationToken) -> Result<Outcome> {
+    let result = tokio::select! {
+        settled = handle.wait_idle_for_client() => settled,
+        () = interrupt.cancelled() => {
+            let stop = super::command(Command::Interrupt { session: handle.id() });
+            if let Err(error) = handle.submit(stop).await
+                && error.error.kind != ErrorKind::InvalidCommand
+            {
+                // Details can quote private data. InvalidCommand means the
+                // writer was already idle, so trust its actual outcome.
+                bail!("foreground interrupt rejected ({:?})", error.error.kind);
+            }
+            handle.wait_idle_for_client().await
+        }
+    };
+    Ok(match result {
+        Ok(Some(run)) => Outcome::Stopped(run.stop),
+        Ok(None) => Outcome::Repeated,
+        Err(error) => Outcome::Failed(error.kind),
+    })
+}
+
+/// Preserve an earlier failure and report a failed suspend as well. Its
+/// raw message can contain private paths or output from a child session.
+pub(crate) fn after_close<T>(result: Result<T>, closed: Result<(), ErrorInfo>) -> Result<T> {
+    let Err(error) = closed else {
+        return result;
+    };
+    let message = format!("could not suspend foreground sessions ({:?})", error.kind);
+    Err(match result {
+        Ok(_) => anyhow::anyhow!(message),
+        Err(earlier) => earlier.context(message),
+    })
+}
+
 impl Foreground {
     pub(crate) async fn open(engine: Engine, opening: Opening) -> Result<Self> {
-        let (handle, after) = super::open(&engine, opening).await?;
+        let (handle, after) = match super::open(&engine, opening).await {
+            Ok(opened) => opened,
+            Err(error) => return after_close(Err(error), engine.suspend().await),
+        };
         Ok(Self {
             engine,
             cursor: Cursor::after(handle.id(), after),
@@ -119,6 +169,7 @@ impl Foreground {
             // Keeping this receiver alive enables interactive questions.
             questions: handle.questions(),
             controls: None,
+            interrupt: CancellationToken::new(),
             handle,
             pending: None,
         })
@@ -136,9 +187,11 @@ impl Foreground {
     pub(crate) fn controls(&mut self) -> Controls {
         let (sender, receiver) = mpsc::channel(1);
         self.controls = Some(receiver);
+        self.interrupt = CancellationToken::new();
         Controls {
             sender,
             session: self.handle.id(),
+            interrupt: self.interrupt.clone(),
         }
     }
 
@@ -152,6 +205,7 @@ impl Foreground {
     ) -> Result<Settlement> {
         ensure!(self.pending.is_none(), "foreground turn has not settled");
         let mut controls = self.controls.take();
+        let interrupt = std::mem::take(&mut self.interrupt);
         let reader = self.reader();
         // A fresh subscription discards any previews left in the old feed
         // after idle won the race. Attach before the writer can emit a delta.
@@ -179,13 +233,15 @@ impl Foreground {
             publish(Update::Accepted(id.clone()));
             self.decisions(&mut publish);
             let mut replies = FuturesUnordered::new();
-            let idle = self.handle.wait_idle_for_client();
+            let idle = wait(&self.handle, &interrupt);
             tokio::pin!(idle);
             let result = loop {
                 tokio::select! {
                     result = &mut idle => break result,
                     Some(command) = async { controls.as_mut()?.recv().await }, if replies.is_empty() => {
-                        replies.push(answer(&self.handle, command));
+                        if !interrupt.is_cancelled() {
+                            replies.push(answer(&self.handle, command));
+                        }
                     }
                     Some(reply) = replies.next() => publish(reply),
                     item = feed.next() => {
@@ -207,11 +263,7 @@ impl Foreground {
             while let Some(reply) = replies.next().await {
                 publish(reply);
             }
-            match result {
-                Ok(Some(run)) => Outcome::Stopped(run.stop),
-                Ok(None) => Outcome::Repeated,
-                Err(error) => Outcome::Failed(error.kind),
-            }
+            result?
         };
 
         // Idle can arrive before the subscription's final batch. Take a

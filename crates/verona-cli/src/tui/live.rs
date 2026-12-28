@@ -1,4 +1,4 @@
-//! Foreground text, progress and decisions on the internal terminal host (#1643, #1644).
+//! Foreground turns on the internal terminal host (#1643, #1644, #1645).
 //!
 //! The TUI lends its one writer to a turn on the CLI runtime. A watch carries
 //! the latest projection, never an unbounded queue of deltas. A second job
@@ -9,19 +9,27 @@
 //! Answers go to this turn alone. On interrupt, send the command and call
 //! `Live::withdraw` to retire all decision controls until the next turn.
 
+mod quit;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    panic::AssertUnwindSafe,
+};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use futures::FutureExt;
+use quit::Quit;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     widgets::Block,
 };
 use tokio::{sync::watch, task::JoinSet};
 use verona_core::{api::SessionReader, r#loop::LoopStop};
-use verona_model::id::{CommandId, IdGen, InvocationId, OperationId, ProjectId, SystemIdGen};
+use verona_model::id::{
+    CommandId, IdGen, InvocationId, OperationId, ProjectId, SessionId, SystemIdGen,
+};
 use verona_permissions::approval::ApprovalRequest;
 use verona_protocol::{
     command::ClientCommandId,
@@ -31,13 +39,13 @@ use verona_protocol::{
 use verona_types::BlockIndex;
 
 use super::{
-    Action, App, Completion, Event, Id, Node, Role, Ui,
+    Action, App, Completion, Event, Exit, Id, KeyCode, KeyEventKind, KeyModifiers, Node, Role, Ui,
     composer::{Composer, Control, escape, paint, wrapped},
     controls::moved,
     decisions::{Button, Dialog, Target},
     history::Position,
 };
-use crate::run::foreground::{Controls, Foreground, Outcome, Settlement, Update};
+use crate::run::foreground::{Controls, Foreground, Outcome, Settlement, Update, after_close};
 
 /// One visible answer. Keep only a bounded prefix in memory, including
 /// across many fragments for the same output block.
@@ -77,6 +85,7 @@ struct TurnView {
     running: bool,
     answer: Answer,
     progress: BTreeMap<OperationId, Option<f64>>,
+    uncertain: BTreeSet<OperationId>,
     last_tool: Option<ToolCallStatus>,
     approvals: Vec<ApprovalRequest>,
     questions: Vec<PendingQuestion>,
@@ -92,6 +101,7 @@ impl TurnView {
             running: false,
             answer: Answer::default(),
             progress: BTreeMap::new(),
+            uncertain: BTreeSet::new(),
             last_tool: None,
             approvals: Vec::new(),
             questions: Vec::new(),
@@ -164,6 +174,11 @@ impl TurnView {
                         operation, status, ..
                     } => {
                         self.progress.remove(&operation);
+                        if status == ToolCallStatus::Unknown {
+                            self.uncertain.insert(operation);
+                        } else {
+                            self.uncertain.remove(&operation);
+                        }
                         self.last_tool = Some(status);
                     }
                     _ => {}
@@ -180,6 +195,7 @@ pub(super) struct Live {
     writer: Option<Foreground>,
     controls: Option<Controls>,
     dialog: Option<Dialog>,
+    quit: Quit,
     view: TurnView,
     outcome: Option<Result<Outcome>>,
     // None follows the newest line as the response grows.
@@ -191,6 +207,29 @@ pub(super) struct Live {
 pub(super) struct Delivery {
     updates: watch::Receiver<TurnView>,
     finished: Option<(Foreground, Result<Settlement>)>,
+}
+
+pub(super) fn header(ui: &mut Ui<'_, '_>, area: Rect, session: SessionId, active: bool) {
+    let [label, leave] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(if active { 13 } else { 0 }),
+    ])
+    .areas(area);
+    let name = format!("  Active session {session}");
+    ui.text(label, &name, ui.palette.bar.bold());
+    ui.tree.add(
+        Id::Dialog,
+        Node::new(Id::Live(Control::Session), Role::Status, &name, label),
+    );
+    if active {
+        ui.button(
+            Id::Dialog,
+            Id::Live(Control::Quit),
+            " Ctrl-Q Quit",
+            leave,
+            false,
+        );
+    }
 }
 
 /// At most one notification job at a time. Closing this private watch
@@ -213,8 +252,17 @@ impl App {
         project: ProjectId,
         writer: Foreground,
     ) -> Result<()> {
+        if self.live.is_some() {
+            return after_close(
+                Err(anyhow!("a foreground writer is already attached")),
+                writer.close().await,
+            );
+        }
         let reader = writer.reader();
-        let head = reader.offload(SessionReader::head).await?;
+        let head = match reader.offload(SessionReader::head).await {
+            Ok(head) => head,
+            Err(error) => return after_close(Err(error.into()), writer.close().await),
+        };
         self.attach_history(project, reader, head);
         self.live = Some(Live {
             editing: false,
@@ -223,6 +271,7 @@ impl App {
             writer: Some(writer),
             controls: None,
             dialog: None,
+            quit: Quit::Stay,
             outcome: None,
             top: None,
             last: 0,
@@ -231,7 +280,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn complete_live(&mut self, mut delivery: Delivery) {
+    pub(super) fn complete_live(&mut self, mut delivery: Delivery, draining: bool) {
         let Some(live) = &mut self.live else { return };
         let view = delivery.updates.borrow_and_update().clone();
         if live.writer.is_some() || view.request != live.view.request {
@@ -247,7 +296,7 @@ impl App {
                 head = settlement.head;
                 settlement.outcome
             }));
-        } else {
+        } else if !draining {
             if live.controls.is_some() {
                 Dialog::sync(
                     &mut live.dialog,
@@ -259,17 +308,27 @@ impl App {
             }
             listen(delivery.updates, &mut self.jobs);
         }
-        let session = live.view.cursor.session();
-        self.observe_head(session, head);
+        if !draining {
+            let session = live.view.cursor.session();
+            self.observe_head(session, head);
+        }
     }
 }
 
 impl Live {
     pub(super) fn editing(&self) -> bool {
-        self.editing || self.dialog.is_some()
+        self.editing || self.dialog.is_some() || self.quit != Quit::Stay
     }
 
     pub(super) fn input(&mut self, event: &Event) -> Option<(Id, Action)> {
+        if self.quit != Quit::Stay {
+            return self.quit.input(event);
+        }
+        if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press
+            && k.code == KeyCode::Char('q') && k.modifiers == KeyModifiers::CONTROL)
+        {
+            return Some((Id::Live(Control::Quit), Action::Activate));
+        }
         if let Some(dialog) = &mut self.dialog {
             return dialog.input(event);
         }
@@ -289,6 +348,50 @@ impl Live {
         self.controls = None;
     }
 
+    pub(super) fn interrupt(&mut self) -> bool {
+        if let Some(controls) = self.controls.take() {
+            controls.interrupt();
+            self.withdraw();
+        }
+        self.writer.is_none()
+    }
+
+    pub(super) fn request_quit(&mut self) -> bool {
+        if self.writer.is_some() {
+            return false;
+        }
+        if self.quit == Quit::Stay {
+            self.quit = Quit::Confirm;
+        }
+        true
+    }
+
+    pub(super) fn leaving(&self) -> bool {
+        self.quit == Quit::Waiting && self.writer.is_some()
+    }
+
+    pub(super) async fn close(self, result: Result<Exit>) -> Result<Exit> {
+        fn failure(result: Result<Exit>, message: &'static str) -> Result<Exit> {
+            Err(match result {
+                Ok(_) => anyhow!("{message}"),
+                Err(error) => error.context(message),
+            })
+        }
+        let Some(writer) = self.writer else {
+            return failure(result, "foreground worker did not return its writer");
+        };
+        let mut result = result;
+        if matches!(self.outcome, Some(Err(_))) {
+            // A read or submission error can contain paths or model text.
+            result = failure(result, "foreground outcome unknown, check the journal");
+        }
+        if !self.view.uncertain.is_empty() {
+            // Active quit and signals can hide the final status line.
+            result = failure(result, "external tool outcome unknown, check its effects");
+        }
+        after_close(result, writer.close().await)
+    }
+
     fn enabled(&self) -> bool {
         // A failed read can leave the writer's outcome uncertain. Keep
         // the original error for teardown and do not offer another send.
@@ -302,6 +405,14 @@ impl Live {
         jobs: &mut JoinSet<Result<Completion>>,
     ) {
         match control {
+            Control::Quit => {
+                self.request_quit();
+            }
+            Control::Stay => self.quit = Quit::Stay,
+            Control::StopAndQuit => {
+                self.quit = Quit::Waiting;
+                self.interrupt();
+            }
             Control::Open => self.editing = true,
             Control::Browse => self.editing = false,
             Control::Cancel => {
@@ -335,11 +446,14 @@ impl Live {
         let (sender, updates) = watch::channel(self.view.clone());
         listen(updates.clone(), jobs);
         jobs.spawn(async move {
-            let result = writer
-                .turn(id, text, |update| {
-                    sender.send_modify(|view| view.apply(update));
-                })
-                .await;
+            let turn = writer.turn(id, text, |update| {
+                sender.send_modify(|view| view.apply(update));
+            });
+            let result = match AssertUnwindSafe(turn).catch_unwind().await {
+                Ok(result) => result,
+                // Return the writer for suspension, never the panic payload.
+                Err(_) => Err(anyhow!("foreground worker panicked")),
+            };
             Ok(Completion::Live(Some(Box::new(Delivery {
                 updates,
                 finished: Some((writer, result)),
@@ -350,6 +464,8 @@ impl Live {
     fn status(&self) -> &'static str {
         match &self.outcome {
             None if self.writer.is_some() => "Editing",
+            None if self.controls.is_none() && !self.view.accepted => "Stopping after acceptance",
+            None if self.controls.is_none() => "Interrupting",
             None if !self.view.accepted => "Sending",
             None if self.view.running => "Accepted · Running",
             None => "Accepted",
@@ -375,7 +491,12 @@ impl Live {
     }
 
     fn detail(&self) -> String {
-        if !self.view.approvals.is_empty() || !self.view.questions.is_empty() {
+        if !self.view.uncertain.is_empty() {
+            return " · Tool outcome unknown".into();
+        }
+        if self.controls.is_some()
+            && (!self.view.approvals.is_empty() || !self.view.questions.is_empty())
+        {
             return " · Decision pending".into();
         }
         if let Some(progress) = self.view.progress.values().flatten().next() {
@@ -393,6 +514,11 @@ impl Live {
     }
 
     pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
+        if self.quit != Quit::Stay {
+            self.quit
+                .draw(ui, area, self.view.cursor.session(), self.writer.is_none());
+            return;
+        }
         if let Some(dialog) = &mut self.dialog {
             dialog.draw(ui, area);
             return;
@@ -405,11 +531,11 @@ impl Live {
             Constraint::Length(7),
         ])
         .areas(area);
-        let name = format!("  Active session {}", self.view.cursor.session());
-        ui.text(session, &name, ui.palette.bar.bold());
-        ui.tree.add(
-            Id::Dialog,
-            Node::new(Id::Live(Control::Session), Role::Status, &name, session),
+        header(
+            ui,
+            session,
+            self.view.cursor.session(),
+            self.writer.is_none(),
         );
         let accepted = if self.view.accepted && self.outcome.is_some() {
             "Accepted · "

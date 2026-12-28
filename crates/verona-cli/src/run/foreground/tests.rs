@@ -1,4 +1,4 @@
-//! Scripted foreground writer and credential-free cold replay (#1634, #1643).
+//! Scripted foreground writer and credential-free cold replay (#1634, #1643, #1645).
 
 use std::{sync::Arc, time::Duration};
 
@@ -32,6 +32,10 @@ impl Recording {
 
     pub(crate) fn requests(&self) -> usize {
         self.provider.requests().len()
+    }
+
+    pub(crate) async fn reopen(&self, session: SessionId) -> Vec<DurableEvent> {
+        replay(&self.project, session).await
     }
 
     pub(crate) async fn open(script: Script) -> (Self, Foreground) {
@@ -73,7 +77,7 @@ impl Recording {
     ) -> Vec<DurableEvent> {
         let session = driver.reader().id();
         driver.close().await.unwrap();
-        let rows = replay(&self.project, session).await;
+        let rows = self.reopen(session).await;
         assert_eq!(self.requests(), expected_requests);
         self.provider.assert_finished();
         assert_eq!(

@@ -233,12 +233,7 @@ impl Dialog {
             Constraint::Length(1),
         ])
         .areas(area);
-        let name = format!("  Active session {}", self.session);
-        ui.text(header, &name, ui.palette.bar.bold());
-        ui.tree.add(
-            Id::Dialog,
-            Node::new(Id::Live(Control::Session), Role::Status, &name, header),
-        );
+        super::live::header(ui, header, self.session, true);
         let border = Block::bordered()
             .title(format!(" {title} "))
             .title_bottom(" PgUp / PgDn ")

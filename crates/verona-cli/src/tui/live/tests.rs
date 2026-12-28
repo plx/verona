@@ -1,6 +1,7 @@
 //! Persistent terminal journeys with the scripted writer and a cold store (#1643).
 
 mod decisions;
+mod shutdown;
 
 use std::time::Duration;
 
