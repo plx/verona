@@ -217,6 +217,7 @@ pub(super) struct Live {
     head: Seq,
     saved_pin: Option<Seq>,
     editing: bool,
+    inspector_paused: bool,
     composer: Composer,
     writer: Option<Foreground>,
     controls: Option<Controls>,
@@ -319,6 +320,7 @@ impl App {
             head,
             saved_pin: None,
             editing: false,
+            inspector_paused: false,
             composer: Composer::default(),
             view: TurnView::new(writer.cursor(), None, role),
             writer: Some(writer),
@@ -341,13 +343,11 @@ impl App {
             self.host.observe_mode(view.cursor.session(), mode);
         }
         let mut head = view.cursor.last();
-        // A question can expire between an edit and Ctrl-S. The next raw
-        // key or click must not change or send the draft behind a decision.
-        let protect = live.editing
-            && live
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.writing_answer() || !live.composer.text().is_empty());
+        // While typing, a question can expire before the next key. A late
+        // v must not reveal a private request, nor Ctrl-S send another draft.
+        let protect = live.dialog.as_ref().is_some_and(|dialog| {
+            dialog.writing_answer() || (live.editing && !live.composer.text().is_empty())
+        });
         live.view = view;
         if let Some((writer, result)) = delivery.finished {
             live.withdraw();
@@ -370,7 +370,11 @@ impl App {
             listen(delivery.updates, &mut self.jobs);
         }
         if protect && live.dialog.is_none() {
-            live.composer.paused = true;
+            if live.editing {
+                live.composer.paused = true;
+            } else {
+                live.inspector_paused = true;
+            }
         }
         if !draining {
             let session = live.view.cursor.session();
@@ -407,7 +411,7 @@ impl Live {
     }
 
     pub(super) fn editing(&self) -> bool {
-        self.editing || self.dialog.is_some() || self.quit != Quit::Stay
+        self.editing || self.inspector_paused || self.dialog.is_some() || self.quit != Quit::Stay
     }
 
     pub(super) fn input(&mut self, event: &Event) -> Option<(Id, Action)> {
@@ -421,6 +425,11 @@ impl Live {
         }
         if let Some(dialog) = &mut self.dialog {
             return dialog.input(event);
+        }
+        if self.inspector_paused {
+            return matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press
+                && k.code == KeyCode::Tab && k.modifiers.is_empty())
+            .then_some((Id::Live(Control::Browse), Action::Activate));
         }
         self.composer
             .input(event)
@@ -501,7 +510,10 @@ impl Live {
                 self.interrupt();
             }
             Control::Open => self.editing = true,
-            Control::Browse => self.editing = false,
+            Control::Browse => {
+                self.inspector_paused = false;
+                self.editing = false;
+            }
             Control::Cancel => {
                 self.composer = Composer::default();
                 self.editing = false;
@@ -615,6 +627,24 @@ impl Live {
             return;
         }
         ui.tree.isolate("Live session", area);
+        if self.inspector_paused {
+            let [name, _, back, _] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Fill(1),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .areas(area);
+            header(ui, name, self.view.cursor.session(), true);
+            ui.button(
+                Id::Dialog,
+                Id::Live(Control::Browse),
+                "  Decision closed · Tab to return to the inspector",
+                back,
+                true,
+            );
+            return;
+        }
         let [session, status, answer, draft] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),

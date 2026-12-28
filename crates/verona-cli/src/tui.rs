@@ -314,6 +314,14 @@ impl App {
         let request = match event {
             Event::Mouse(mouse) => tree.pointer(*mouse)?,
             Event::Key(key) if key.kind != KeyEventKind::Release => {
+                // Ctrl-V can be a paste shortcut. Only plain v requests
+                // private text in Resolved and its Requests view.
+                if self.panel == Panel::Resolved
+                    && key.code == KeyCode::Char('v')
+                    && key.modifiers != KeyModifiers::NONE
+                {
+                    return None;
+                }
                 let (id, action) = self.key(key.code)?;
                 // Holding a key may navigate, but never activate a second control.
                 if key.kind == KeyEventKind::Repeat

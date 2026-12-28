@@ -145,14 +145,22 @@ impl Checkout {
             findings.add(key, Some(&warning.source), reason);
         }
 
+        // Replacing a table can remove a leaf from the merge even when
+        // its owner ignores the replacement. Keep those keys linkable too.
+        let execution = config.execution_settings()?;
+        let values = display_values(config, host, &execution);
         let mut keys: BTreeSet<_> = config
             .schema()
             .sections()
             .iter()
             .map(SectionSpec::path)
+            .chain(values.keys().cloned())
             .collect();
         // Keep registered sections even in a very large, untrusted file.
         for (key, _) in config.provenance_under(&KeyPath::root()) {
+            if keys.contains(key) {
+                continue;
+            }
             if keys.len() >= MAX_ROWS || !fits(key) {
                 findings.add(None, None, "Some keys exceed the display limits.");
                 continue;
@@ -160,13 +168,9 @@ impl Checkout {
             keys.insert(key.clone());
         }
         let diagnostics = findings.rows(config, &mut keys);
-        let execution = config.execution_settings()?;
-        // The offline list reports failed owner reads. A failed read can
-        // never justify inferring an applied value from the merged TOML.
-        let registry = Registry::from_config(config).ok();
         let rows = keys
-            .into_iter()
-            .map(|key| setting_row(config, host, &execution, registry.as_ref(), key))
+            .iter()
+            .map(|key| setting_row(config, &keys, &values, key.clone()))
             .collect();
         let trust = if config.workspace_trusted() {
             "Trusted"
@@ -338,9 +342,8 @@ fn location(source: &Source) -> String {
 
 fn setting_row(
     config: &Config,
-    host: &Config,
-    execution: &Config,
-    registry: Option<&Registry>,
+    keys: &BTreeSet<KeyPath>,
+    values: &BTreeMap<KeyPath, [String; 2]>,
     key: KeyPath,
 ) -> Row {
     let spec = key
@@ -356,9 +359,10 @@ fn setting_row(
     let mut detail = Vec::new();
     if section && let Some(spec) = spec {
         detail.push(spec.summary.to_owned());
-        let count = config
-            .provenance_under(&key)
-            .filter(|(leaf, _)| *leaf != &key)
+        let count = keys
+            .range(key.clone()..)
+            .skip(1)
+            .take_while(|child| child.starts_with(&key))
             .count();
         detail.push(if count == 0 {
             "No settings supplied".into()
@@ -366,13 +370,14 @@ fn setting_row(
             format!("Keys       {count}")
         });
     }
-    if let Some(sources) = config.provenance(&key) {
-        let (merged, applied) = display_values(config, host, execution, registry, &key);
+    if let Some(lines) = values.get(&key) {
+        detail.extend_from_slice(lines);
+    } else if let Some(sources) = config.provenance(&key) {
         detail.push(format!(
-            "Merged     {merged} · {}",
+            "Merged     redacted · {}",
             location(&sources.effective)
         ));
-        detail.push(format!("Applied    {applied}"));
+        detail.push("Applied    unknown".into());
     }
     // The readers in settings::offline take decision points, shadow
     // settings and backend configuration from the host. The rules reader
@@ -420,48 +425,83 @@ fn setting_row(
     Row::new(Item::Setting(key), &label, detail)
 }
 
+/// A checkout may replace an ancestor with a scalar or the setting itself
+/// with a table. Only name a source that is still present in the merge.
+fn masked_by(config: &Config, key: &KeyPath) -> String {
+    for end in 1..key.segments().len() {
+        let parent = KeyPath::new(&key.segments()[..end]);
+        if let Some(sources) = config.provenance(&parent) {
+            return format!("masked by {}", location(&sources.effective));
+        }
+    }
+    if config.get(key).is_some()
+        && let Some(source) = config.locate(key)
+    {
+        return format!("table · {}", location(&source));
+    }
+    "absent".into()
+}
+
 /// The entire value allow-list. The raw merge is useful only for the
 /// expected scalar types. Applied values come from the owners' typed reads.
 fn display_values(
     config: &Config,
     host: &Config,
     execution: &Config,
-    registry: Option<&Registry>,
-    key: &KeyPath,
-) -> (String, String) {
-    let mut merged = "redacted".to_owned();
-    let mut applied = "unknown".to_owned();
-    let value = config.get(key);
-    let source = |settings: &Config| {
-        settings
-            .provenance(key)
-            .map_or_else(|| "default".to_owned(), |p| location(&p.effective))
+) -> BTreeMap<KeyPath, [String; 2]> {
+    let mut values = BTreeMap::new();
+    let mut add = |key: KeyPath,
+                   owner: &Config,
+                   scalar: fn(&toml::Value) -> Option<String>,
+                   applied: Option<String>| {
+        let source = owner.provenance(&key);
+        let merged = if let Some(sources) = config.provenance(&key) {
+            let value = config
+                .get(&key)
+                .and_then(scalar)
+                .unwrap_or_else(|| "redacted".into());
+            format!("{value} · {}", location(&sources.effective))
+        } else if source.is_some() {
+            masked_by(config, &key)
+        } else {
+            return;
+        };
+        let applied = applied.map_or_else(
+            || "unknown".into(),
+            |value| {
+                let at = source.map_or_else(|| "default".into(), |p| location(&p.effective));
+                format!("{value} · {at}")
+            },
+        );
+        values.insert(
+            key,
+            [
+                format!("Merged     {merged}"),
+                format!("Applied    {applied}"),
+            ],
+        );
     };
-    if key == &BUDGETS.key(["session", "tokens"]) {
-        if let Some(n) = value.and_then(toml::Value::as_integer) {
-            merged = n.to_string();
-        }
-        // Validation failures are reported separately in Diagnostics.
-        if let Ok(limits) = host.section::<Limits>(&BUDGETS) {
-            let limit = limits
-                .and_then(|l| l.session.tokens)
-                .map_or_else(|| "unlimited".into(), |n| n.to_string());
-            applied = format!("{limit} · {}", source(host));
-        }
-    } else if key == &LSP.key(["tools"]) {
-        if let Some(enabled) = value.and_then(toml::Value::as_bool) {
-            merged = enabled.to_string();
-        }
-        if let Some(registry) = registry {
-            applied = format!("{} · {}", registry.tools(), source(host));
-        }
-    } else if key == &LSP.key(["diagnostics", "limit"]) {
-        if let Some(limit) = value.and_then(toml::Value::as_integer) {
-            merged = limit.to_string();
-        }
-        if let Some(registry) = registry {
-            applied = format!("{} · {}", registry.diagnostics().limit, source(execution));
-        }
-    }
-    (merged, applied)
+    let integer = |value: &toml::Value| value.as_integer().map(|n| n.to_string());
+    // The offline checks report failures. Never infer an applied value from
+    // the raw merge when a typed read fails.
+    let budget = host.section::<Limits>(&BUDGETS).ok().map(|limits| {
+        limits
+            .and_then(|l| l.session.tokens)
+            .map_or_else(|| "unlimited".into(), |n| n.to_string())
+    });
+    add(BUDGETS.key(["session", "tokens"]), host, integer, budget);
+    let registry = Registry::from_config(config).ok();
+    add(
+        LSP.key(["tools"]),
+        host,
+        |value| value.as_bool().map(|enabled| enabled.to_string()),
+        registry.as_ref().map(|r| r.tools().to_string()),
+    );
+    add(
+        LSP.key(["diagnostics", "limit"]),
+        execution,
+        integer,
+        registry.as_ref().map(|r| r.diagnostics().limit.to_string()),
+    );
+    values
 }

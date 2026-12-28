@@ -649,6 +649,7 @@ impl App {
         let Some(position) = self.history.position() else {
             return;
         };
+        let returning = self.panel == Panel::Journal && self.journal.visiting_origin;
         self.panel = Panel::Resolved;
         if self
             .resolved
@@ -666,7 +667,7 @@ impl App {
             self.resolved.select(position);
             self.start_resolved_read();
             if reload {
-                self.reload_invocations();
+                self.reload_invocations(returning);
             }
         }
     }

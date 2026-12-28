@@ -124,6 +124,61 @@ fn owners_distinguish_the_merge_host_and_execution_in_both_palettes() {
 }
 
 #[test]
+fn ignored_replacements_keep_the_owners_leaves_and_their_sources_searchable() {
+    let user = "budgets.session.tokens=50000\nlsp.tools=true\nlsp.diagnostics.limit=12";
+    let project = "budgets.session='VT_PRIVATE_parent'\nlsp.diagnostics=false\nlsp.tools.flag=true";
+    let mut client = inspect(&config(user, project, false));
+    for (key, merged, applied) in [
+        ("budgets.session.tokens", "masked by project", "50000"),
+        ("lsp.diagnostics.limit", "masked by project", "12"),
+        ("lsp.tools", "table · project", "true"),
+    ] {
+        filter(&mut client, key);
+        let painted = screen(&client);
+        assert!(painted.contains(&format!("Merged     {merged}")), "{key}");
+        assert!(
+            painted.contains(&format!("Applied    {applied} · user")),
+            "{key}"
+        );
+        assert_private(&client);
+        client.key(KeyCode::Esc);
+    }
+
+    // A trusted checkout still cannot set budgets. Its diagnostics do
+    // reach the execution reader, so the hidden host limit no longer wins.
+    let mut client = inspect(&config(user, project, true));
+    filter(&mut client, "budgets.session.tokens");
+    assert!(screen(&client).contains("Applied    50000 · user"));
+    client.key(KeyCode::Esc);
+    filter(&mut client, "lsp.diagnostics.limit");
+    assert!(client.app.browser().selected().is_none());
+    assert_private(&client);
+}
+
+#[test]
+fn a_masked_invalid_host_budget_keeps_its_diagnostic_link() {
+    let mut client = inspect(&config(
+        "budgets.session.tokens='VT_PRIVATE_invalid'",
+        "budgets.session=5",
+        true,
+    ));
+    filter(&mut client, "lsp");
+    let bookmark = client.buffer().clone();
+    client.key(KeyCode::Char('d'));
+    filter(&mut client, "budgets.session.tokens");
+    let key = BUDGETS.key(["session", "tokens"]);
+    assert_eq!(client.focus(), &Id::Row(Item::Diagnostic(Some(key))));
+    assert!(screen(&client).contains("Validation failed"));
+    assert_private(&client);
+    client.key(KeyCode::Enter);
+    assert_eq!(client.focus(), &Id::Detail);
+    assert!(screen(&client).contains("Applied    unknown"));
+    assert_private(&client);
+    client.key(KeyCode::Esc);
+    assert_eq!(client.buffer(), &bookmark);
+}
+
+#[test]
 fn only_the_host_can_supply_decision_points_shadow_and_backend_settings() {
     let project = r#"
 decision.points."route.east".backend = "VT_PRIVATE_backend"

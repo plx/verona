@@ -247,6 +247,7 @@ pub(super) struct Requests {
     reads: Reads<View>,
     origins: BTreeMap<RevisionId, Seq>,
     loading_link: Option<InvocationId>,
+    restore_link: bool,
     selected: Option<InvocationId>,
     summary: Option<Summary>,
     private: Option<usize>,
@@ -263,6 +264,7 @@ impl Requests {
         self.browser = None;
         self.origins.clear();
         self.loading_link = None;
+        self.restore_link = false;
         self.selected = None;
         self.summary = None;
         self.private = None;
@@ -332,13 +334,35 @@ impl Requests {
         // Surface the affected read, keeping absence distinct from failure.
         match reply.result {
             Ok(Data::Index(mut index)) => {
-                self.loading_link = None;
+                self.status = if index.browser.selected().is_some() {
+                    "No selection"
+                } else {
+                    "No requests at N"
+                };
                 if let Some(loading) = &self.browser {
                     index.browser.inherit_filter(loading);
+                    // A status filter can start matching a different request
+                    // during a revision visit. Return to the original id.
+                    if self.restore_link
+                        && let Some(id) = self.loading_link
+                        && index
+                            .browser
+                            .selected()
+                            .is_none_or(|row| row.id != Item::Invocation(id))
+                    {
+                        let action = if loading.focus() == Focus::Detail {
+                            Action::Activate
+                        } else {
+                            Action::Focus
+                        };
+                        index.browser.clear_filter();
+                        index.browser.act(&Id::Row(Item::Invocation(id)), action);
+                    }
                 }
+                self.loading_link = None;
+                self.restore_link = false;
                 self.origins = index.origins;
                 self.browser = Some(index.browser);
-                self.status = "No requests at N";
                 self.select(&reply.ticket.position);
             }
             Ok(Data::Summary(summary)) => {
@@ -505,7 +529,7 @@ impl App {
         self.start_invocation_read();
     }
 
-    pub(super) fn reload_invocations(&mut self) {
+    pub(super) fn reload_invocations(&mut self, returning: bool) {
         let requests = &self.resolved.requests;
         // Rebuild the unfiltered selection first. Replaying the temporary
         // query can then hide it without handing Esc to a newer request.
@@ -513,7 +537,10 @@ impl App {
             Some(Item::Invocation(id)) => Some(*id),
             _ => requests.selected.or(requests.loading_link),
         };
+        // Another append can supersede the return read before it finishes.
+        let restore_link = returning || requests.restore_link;
         self.open_invocations(linked);
+        self.resolved.requests.restore_link = restore_link;
     }
 
     pub(super) fn sync_invocation(&mut self) {
@@ -547,7 +574,7 @@ impl App {
         let requests = &mut self.resolved.requests;
         match request.id {
             Id::Back | Id::Tab(Panel::Resolved) => requests.close(),
-            Id::Refresh => self.reload_invocations(),
+            Id::Refresh => self.reload_invocations(false),
             Id::Invocation(Control::Origin) => {
                 requests.hide();
                 if let Some(seq) = requests.origin() {
@@ -576,6 +603,10 @@ impl App {
                 }
             }
             Id::Tab(_) | Id::Filter => {
+                if request.id == Id::Filter {
+                    // A fresh edit during the read takes precedence.
+                    requests.restore_link = false;
+                }
                 requests.hide();
                 return false;
             }
