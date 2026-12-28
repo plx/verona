@@ -169,8 +169,8 @@ impl Checkout {
         }
         let diagnostics = findings.rows(config, &mut keys);
         let rows = keys
-            .iter()
-            .map(|key| setting_row(config, &keys, &values, key.clone()))
+            .into_iter()
+            .map(|key| setting_row(config, &values, key))
             .collect();
         let trust = if config.workspace_trusted() {
             "Trusted"
@@ -340,12 +340,7 @@ fn location(source: &Source) -> String {
     }
 }
 
-fn setting_row(
-    config: &Config,
-    keys: &BTreeSet<KeyPath>,
-    values: &BTreeMap<KeyPath, [String; 2]>,
-    key: KeyPath,
-) -> Row {
+fn setting_row(config: &Config, values: &BTreeMap<KeyPath, [String; 2]>, key: KeyPath) -> Row {
     let spec = key
         .segments()
         .first()
@@ -359,11 +354,17 @@ fn setting_row(
     let mut detail = Vec::new();
     if section && let Some(spec) = spec {
         detail.push(spec.summary.to_owned());
-        let count = keys
-            .range(key.clone()..)
-            .skip(1)
-            .take_while(|child| child.starts_with(&key))
+        // Count supplied keys even if their rows exceeded a display limit.
+        // An owner's key can survive without a corresponding merged leaf.
+        let leaves = config
+            .provenance_under(&key)
+            .filter(|(leaf, _)| *leaf != &key)
             .count();
+        let extra = values
+            .keys()
+            .filter(|path| path.starts_with(&key) && config.provenance(path).is_none())
+            .count();
+        let count = leaves + extra;
         detail.push(if count == 0 {
             "No settings supplied".into()
         } else {
@@ -461,7 +462,9 @@ fn display_values(
                 .and_then(scalar)
                 .unwrap_or_else(|| "redacted".into());
             format!("{value} · {}", location(&sources.effective))
-        } else if source.is_some() {
+        } else if owner.get(&key).is_some() || config.get(&key).is_some() {
+            // A nonempty table at a scalar path has no leaf provenance.
+            // Preserve its validation target even under a replaced parent.
             masked_by(config, &key)
         } else {
             return;

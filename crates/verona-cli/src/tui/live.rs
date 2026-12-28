@@ -343,13 +343,6 @@ impl App {
             self.host.observe_mode(view.cursor.session(), mode);
         }
         let mut head = view.cursor.last();
-        // A question can expire before the next key. A late answer must
-        // neither reveal private text nor edit or send the covered draft.
-        let protect = live.dialog.as_ref().is_some_and(|dialog| {
-            dialog.writing_answer()
-                || self.preview.modal()
-                || (live.editing && !live.composer.text().is_empty())
-        });
         live.view = view;
         if let Some((writer, result)) = delivery.finished {
             live.withdraw();
@@ -368,15 +361,17 @@ impl App {
                     &live.view.questions,
                     live.view.response.as_ref(),
                 );
+                // Pause a covered draft when the decision opens. An
+                // interrupt can withdraw it before the next update.
+                if live.dialog.is_some() {
+                    if live.editing && !live.composer.text().is_empty() {
+                        live.composer.paused = true;
+                    } else if self.preview.modal() {
+                        live.inspector_paused = true;
+                    }
+                }
             }
             listen(delivery.updates, &mut self.jobs);
-        }
-        if protect && live.dialog.is_none() {
-            if live.editing {
-                live.composer.paused = true;
-            } else {
-                live.inspector_paused = true;
-            }
         }
         if !draining {
             let session = live.view.cursor.session();
@@ -441,6 +436,15 @@ impl Live {
     pub(super) fn decide(&mut self, target: &Target, button: Button, action: Action) {
         if let (Some(dialog), Some(controls)) = (&mut self.dialog, &self.controls) {
             dialog.act(target, button, action, controls);
+            // A late key from the answer field must not become an
+            // inspector shortcut, such as v to reveal private text.
+            if dialog.writing_answer() {
+                if self.editing {
+                    self.composer.paused = true;
+                } else {
+                    self.inspector_paused = true;
+                }
+            }
         }
     }
 

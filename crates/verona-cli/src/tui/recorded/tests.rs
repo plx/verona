@@ -482,9 +482,18 @@ async fn a_layer_visit_resumes_a_delayed_journal_refresh_unless_superseded() {
         let mut client = journal(reader.clone(), Seq::new(6), 60, 18);
         client.settle().await;
         client.key(KeyCode::Up);
-        client.key(KeyCode::Tab);
         client.key(KeyCode::Char('r'));
         let late = client.app.jobs.join_next().await.unwrap().unwrap().unwrap();
+        assert!(client.line(4).contains("Checking for new events"));
+        // Neither a transient notice nor a focus change cancels the check.
+        if advanced {
+            client.key(KeyCode::Char(':'));
+            client.key(KeyCode::Char('0'));
+            client.key(KeyCode::Enter);
+            assert!(client.line(4).contains("from 1 through H"));
+        }
+        client.key(KeyCode::Tab);
+        assert_eq!(client.focus(), &Id::Detail);
         assert!(client.line(4).contains("Checking for new events"));
         client.key(KeyCode::Char('b'));
         client.settle().await;

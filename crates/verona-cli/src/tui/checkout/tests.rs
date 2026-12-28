@@ -156,26 +156,79 @@ fn ignored_replacements_keep_the_owners_leaves_and_their_sources_searchable() {
 }
 
 #[test]
-fn a_masked_invalid_host_budget_keeps_its_diagnostic_link() {
-    let mut client = inspect(&config(
-        "budgets.session.tokens='VT_PRIVATE_invalid'",
-        "budgets.session=5",
-        true,
-    ));
-    filter(&mut client, "lsp");
-    let bookmark = client.buffer().clone();
+fn an_invalid_host_budget_keeps_its_diagnostic_link_even_under_a_replaced_parent() {
+    let scalar = "budgets.session.tokens='VT_PRIVATE_invalid'";
+    let table = "budgets.session.tokens.value='VT_PRIVATE_invalid'";
+    for (user, project, merged) in [
+        (scalar, "budgets.session=5", "masked by project"),
+        (table, "budgets.session=5", "masked by project"),
+        (table, "", "table · user"),
+    ] {
+        let mut client = inspect(&config(user, project, true));
+        filter(&mut client, "lsp");
+        let bookmark = client.buffer().clone();
+        client.key(KeyCode::Char('d'));
+        filter(&mut client, "budgets.session.tokens");
+        let key = BUDGETS.key(["session", "tokens"]);
+        assert_eq!(client.focus(), &Id::Row(Item::Diagnostic(Some(key))));
+        assert!(screen(&client).contains("Validation failed"));
+        assert_private(&client);
+        client.key(KeyCode::Enter);
+        assert_eq!(client.focus(), &Id::Detail);
+        assert!(screen(&client).contains(&format!("Merged     {merged}")));
+        assert!(screen(&client).contains("Applied    unknown"));
+        assert_private(&client);
+        client.key(KeyCode::Esc);
+        assert_eq!(client.buffer(), &bookmark);
+    }
+}
+
+#[test]
+fn a_project_table_in_place_of_the_lsp_limit_only_fails_a_trusted_read() {
+    let project = "lsp.diagnostics.limit.value='VT_PRIVATE_invalid'";
+    for (trusted, applied) in [(false, "10 · default"), (true, "unknown")] {
+        let mut client = inspect(&config("", project, trusted));
+        filter(&mut client, "lsp.diagnostics.limit");
+        let key = LSP.key(["diagnostics", "limit"]);
+        assert_eq!(client.focus(), &Id::Row(Item::Setting(key.clone())));
+        let painted = screen(&client);
+        assert!(painted.contains("Merged     table · project"));
+        assert!(painted.contains(&format!("Applied    {applied}")));
+        assert_eq!(
+            client
+                .app
+                .checkout
+                .diagnostics
+                .row(&Item::Diagnostic(Some(key)))
+                .is_some(),
+            trusted
+        );
+        assert_private(&client);
+    }
+}
+
+#[test]
+fn sections_count_their_supplied_keys_even_when_no_child_fits_the_listing() {
+    let mut project = format!("ask_user.{}=true\n[roles.main.params]\n", "x".repeat(1025));
+    project.extend((0..MAX_ROWS).map(|n| format!("k{n}=true\n")));
+    let mut client = inspect(&config("web_search.hosted=true", &project, false));
+    assert_eq!(
+        client.tree().node(client.focus()).unwrap().position,
+        Some((1, MAX_ROWS))
+    );
+    // The first section loses a long key. The second sorts after a full
+    // listing. Both section rows and the display-limit warning must remain.
+    for section in ["ask_user", "web_search"] {
+        filter(&mut client, section);
+        let node = client.tree().node(client.focus()).unwrap();
+        assert_eq!(node.name, format!("[{section}]"));
+        assert_eq!(node.position, Some((1, 1)));
+        assert!(screen(&client).contains("Keys       1"));
+        client.key(KeyCode::Esc);
+    }
     client.key(KeyCode::Char('d'));
-    filter(&mut client, "budgets.session.tokens");
-    let key = BUDGETS.key(["session", "tokens"]);
-    assert_eq!(client.focus(), &Id::Row(Item::Diagnostic(Some(key))));
-    assert!(screen(&client).contains("Validation failed"));
-    assert_private(&client);
-    client.key(KeyCode::Enter);
-    assert_eq!(client.focus(), &Id::Detail);
-    assert!(screen(&client).contains("Applied    unknown"));
-    assert_private(&client);
-    client.key(KeyCode::Esc);
-    assert_eq!(client.buffer(), &bookmark);
+    filter(&mut client, "Other diagnostics");
+    assert!(screen(&client).contains("Some keys exceed"));
 }
 
 #[test]

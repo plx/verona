@@ -182,8 +182,9 @@ the choices. If time runs out, `ask_user` uses the
 [configured default](configuration.md#structured-question-defaults),
 normally option 1 after 30 seconds. A withdrawn request can no longer
 be answered. If a decision covered an unsent draft, press Tab or click
-the draft to resume editing it. If the question expired while you were
-typing, return to the composer or inspector with Tab or a click.
+the draft to resume editing it. After opening a written answer, use
+Tab or click to return to the composer or inspector when the question
+closes. This also applies after a timeout or an interrupt.
 This keeps a late Ctrl-S from sending a draft and a late `v` from
 revealing a private request.
 
@@ -326,8 +327,9 @@ a path stay literal.
 With F2, press Ctrl+U and paste `{"path":"src/retry.rs","depth":"quick"}`.
 Even a multiline paste waits for Enter. The title shows the requested
 placement. If a live approval or question covers the draft, press Tab
-or click the return button after the decision closes. The draft stays
-paused until then, so a late answer cannot change it.
+or click the return button after the decision closes, even if you
+interrupted it. The draft stays paused until then, so a late answer
+cannot change it.
 The same 1 MiB limit and unique-key
 rule apply to [headless preview](../crates/verona-commands/README.md#preview-a-package-command).
 Use the arrow keys to scroll a checked preview. The inspector shortens long
