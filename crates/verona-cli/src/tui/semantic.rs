@@ -29,6 +29,8 @@ pub(super) enum Id {
     Back,
     Refresh,
     Journal(super::journal::Control),
+    #[cfg(test)]
+    Live(super::composer::Control),
     Filter,
     List,
     Row(Item),

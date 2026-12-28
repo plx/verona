@@ -89,6 +89,10 @@ impl Foreground {
         self.handle.reader()
     }
 
+    pub(crate) fn cursor(&self) -> Cursor {
+        self.cursor
+    }
+
     /// The caller chooses one stable id per deliberate send. Never resubmit
     /// on an error. Store and subscription errors stay with the host.
     pub(crate) async fn turn(
@@ -228,4 +232,4 @@ fn deliver(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

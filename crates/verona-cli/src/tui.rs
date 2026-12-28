@@ -7,9 +7,13 @@
 //! Keep panel tests beside their module using `tests::Client`. The external
 //! terminal harness lives in tests/run/tui.
 
+#[cfg(test)]
+mod composer;
 mod controls;
 mod history;
 mod journal;
+#[cfg(test)]
+mod live;
 mod semantic;
 mod sessions;
 mod terminal;
@@ -58,6 +62,8 @@ enum Completion {
     Project(AbsolutePath),
     Sessions(Box<sessions::Reply>),
     Journal(Box<journal::Reply>),
+    #[cfg(test)]
+    Live(Option<Box<live::Delivery>>),
 }
 
 async fn drive(
@@ -99,6 +105,8 @@ struct App {
     sessions: sessions::Sessions,
     history: history::History,
     journal: journal::Journal,
+    #[cfg(test)]
+    live: Option<live::Live>,
     guide: Browser,
     help: bool,
     light: bool,
@@ -116,6 +124,8 @@ impl App {
             sessions: sessions::Sessions::new(session),
             history: history::History::default(),
             journal: journal::Journal::default(),
+            #[cfg(test)]
+            live: None,
             guide: guide(),
             help: false,
             light: false,
@@ -140,6 +150,12 @@ impl App {
                 }
             }
             Completion::Journal(reply) => self.complete_journal(*reply),
+            #[cfg(test)]
+            Completion::Live(delivery) => {
+                if let Some(delivery) = delivery {
+                    self.complete_live(*delivery);
+                }
+            }
         }
     }
 
@@ -169,8 +185,25 @@ impl App {
         if tree.nodes[0].focused {
             // Below the minimum size there is no clickable surface. Preserve
             // the panel, filter and modal until the window grows again.
+            #[cfg(test)]
+            if self.live.as_ref().is_some_and(live::Live::editing) {
+                // A character meant for a temporarily hidden draft must
+                // never turn into a global shortcut.
+                return None;
+            }
             return matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('q'))
                 .then_some(Exit::Success);
+        }
+        #[cfg(test)]
+        if let Some(live) = &mut self.live
+            && live.editing()
+            && matches!(event, Event::Key(_) | Event::Paste(_))
+        {
+            if let Some((control, action)) = live.input(event) {
+                return self.act(&tree.request(Id::Live(control), action));
+            }
+            self.published = None;
+            return None;
         }
         if self.journal.editing()
             && (matches!(event, Event::Paste(_))
@@ -237,6 +270,8 @@ impl App {
             KeyCode::Char('g') => (Id::Tab(Panel::Guide), Action::Activate),
             KeyCode::Char('s') => (Id::Tab(Panel::Sessions), Action::Activate),
             KeyCode::Char('j') => (Id::Tab(Panel::Journal), Action::Activate),
+            #[cfg(test)]
+            KeyCode::Char('l') => (Id::Live(composer::Control::Open), Action::Activate),
             KeyCode::Char('r') => (Id::Refresh, Action::Activate),
             KeyCode::Char('t') => (Id::Theme, Action::Activate),
             KeyCode::Char('/') => (Id::Filter, Action::Focus),
@@ -278,6 +313,12 @@ impl App {
             Id::Help => self.help = true,
             Id::Close => self.help = false,
             Id::Theme => self.light = !self.light,
+            #[cfg(test)]
+            Id::Live(control) => {
+                if let Some(live) = &mut self.live {
+                    live.act(*control, request.action, &mut self.jobs);
+                }
+            }
             Id::Tab(Panel::Journal) => {
                 if self.panel != Panel::Journal
                     && let Some(position) = self.history.position()
@@ -333,11 +374,28 @@ impl App {
             .render_widget(Block::new().style(ui.palette.body), area);
         if area.width < 60 || area.height < 18 {
             let text = "Resize to 60 x 18 or larger.  q Quit";
+            #[cfg(test)]
+            let text = if self.live.as_ref().is_some_and(live::Live::editing) {
+                "Resize to 60 x 18 to return to your draft"
+            } else {
+                text
+            };
             ui.text(area, text, ui.palette.body);
             ui.tree.nodes[0].focused = true;
             ui.tree.nodes[0].name = text.into();
             return;
         }
+        #[cfg(test)]
+        if let Some(live) = &mut self.live
+            && live.editing()
+        {
+            live.draw(ui, area);
+            return;
+        }
+        self.draw_inspector(ui, area);
+    }
+
+    fn draw_inspector(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
         let [bar, project, tabs, body, status] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -428,11 +486,6 @@ impl App {
             Constraint::Length(9),
         ])
         .areas(bar);
-        ui.text(
-            title,
-            "  VERONA  Inspector  /  Offline",
-            ui.palette.bar.bold(),
-        );
         ui.button(
             Id::Window,
             Id::Theme,
@@ -442,6 +495,16 @@ impl App {
         );
         ui.button(Id::Window, Id::Help, " ? Help", help, false);
         ui.button(Id::Window, Id::Quit, " q Quit", quit, false);
+        #[cfg(test)]
+        if let Some(live) = &self.live {
+            live.button(ui, title, self.history.position());
+            return;
+        }
+        ui.text(
+            title,
+            "  VERONA  Inspector  /  Offline",
+            ui.palette.bar.bold(),
+        );
     }
 
     fn tabs(&self, ui: &mut Ui<'_, '_>, mut area: Rect) {
