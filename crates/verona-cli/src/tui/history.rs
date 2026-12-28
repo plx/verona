@@ -12,8 +12,39 @@
 //! and following the head change N. A writer calls `App::observe_head` with
 //! the committed session and head, never with a speculative preview.
 
-use verona_core::api::SessionReader;
-use verona_model::id::{ProjectId, Seq, SessionId};
+use std::collections::{BTreeMap, BTreeSet};
+use verona_core::api::{ApiError, SessionReader};
+use verona_model::{
+    id::{ProjectId, Seq, SessionId},
+    refs::EventRef,
+};
+
+/// Resolve only the requested local references through the applied pin.
+/// Run on the history worker. Never retain a journal's worth of payloads.
+pub(super) fn origins(
+    reader: &SessionReader,
+    through: Seq,
+    refs: impl IntoIterator<Item = EventRef>,
+) -> Result<BTreeMap<EventRef, Seq>, ApiError> {
+    const BATCH: u64 = 256;
+    let mut wanted: BTreeSet<_> = refs
+        .into_iter()
+        .filter(|r| r.session_id == reader.id())
+        .collect();
+    let mut found = BTreeMap::new();
+    let mut after = Seq::ZERO;
+    while !wanted.is_empty() && after < through {
+        let end = Seq::new(after.get().saturating_add(BATCH)).min(through);
+        for event in reader.events(after, end)? {
+            let reference = event.event_ref();
+            if wanted.remove(&reference) {
+                found.insert(reference, event.seq);
+            }
+        }
+        after = end;
+    }
+    Ok(found)
+}
 
 /// A snapshot identifies the open as well as its durable coordinates.
 /// Reopening the same recording or applying 12 → 15 → 12 changes generation.

@@ -10,6 +10,7 @@
 mod controls;
 mod history;
 mod journal;
+mod recorded;
 mod semantic;
 mod sessions;
 mod terminal;
@@ -58,6 +59,7 @@ enum Completion {
     Project(AbsolutePath),
     Sessions(Box<sessions::Reply>),
     Journal(Box<journal::Reply>),
+    Recorded(Box<recorded::Reply>),
 }
 
 async fn drive(
@@ -99,6 +101,7 @@ struct App {
     sessions: sessions::Sessions,
     history: history::History,
     journal: journal::Journal,
+    recorded: recorded::Recorded,
     guide: Browser,
     help: bool,
     light: bool,
@@ -116,6 +119,7 @@ impl App {
             sessions: sessions::Sessions::new(session),
             history: history::History::default(),
             journal: journal::Journal::default(),
+            recorded: recorded::Recorded::default(),
             guide: guide(),
             help: false,
             light: false,
@@ -140,10 +144,14 @@ impl App {
                 }
             }
             Completion::Journal(reply) => self.complete_journal(*reply),
+            Completion::Recorded(reply) => self.complete_recorded(*reply),
         }
     }
 
     fn browser(&self) -> &Browser {
+        if let Some(browser) = self.recorded.browser() {
+            return browser;
+        }
         match self.panel {
             Panel::Sessions => self.sessions.browser(),
             Panel::Journal => self.journal.browser(),
@@ -152,6 +160,9 @@ impl App {
     }
 
     fn browser_mut(&mut self) -> &mut Browser {
+        if let Some(browser) = self.recorded.browser_mut() {
+            return browser;
+        }
         match self.panel {
             Panel::Sessions => self.sessions.browser_mut(),
             Panel::Journal => self.journal.browser_mut(),
@@ -195,7 +206,7 @@ impl App {
                 let (id, action) = self.key(key.code)?;
                 // Holding a key may navigate, but never activate a second control.
                 if key.kind == KeyEventKind::Repeat
-                    && matches!(action, Action::Activate | Action::Focus)
+                    && matches!(action, Action::Activate | Action::Toggle | Action::Focus)
                 {
                     return None;
                 }
@@ -223,7 +234,11 @@ impl App {
             )
             .then_some((Id::Close, Action::Activate));
         }
-        if self.panel == Panel::Journal
+        if let Some(binding) = self.recorded.key(key) {
+            return Some(binding);
+        }
+        if !self.recorded.visible()
+            && self.panel == Panel::Journal
             && let Some(id) = self.journal.key(key)
         {
             return Some((id, Action::Activate));
@@ -270,7 +285,11 @@ impl App {
         }
         self.published = None;
         self.paste = false;
-        if self.panel == Panel::Journal && self.journal_action(request) {
+        if self.recorded_action(request)
+            || (!self.recorded.visible()
+                && self.panel == Panel::Journal
+                && self.journal_action(request))
+        {
             return None;
         }
         match &request.id {
@@ -298,7 +317,12 @@ impl App {
             Id::List | Id::Detail | Id::Filter | Id::Row(_) => {
                 self.browser_mut().act(&request.id, request.action);
             }
-            Id::Dialog | Id::Window | Id::Status | Id::Project | Id::Journal(_) => {}
+            Id::Dialog
+            | Id::Window
+            | Id::Status
+            | Id::Project
+            | Id::Journal(_)
+            | Id::Recorded(_) => {}
         }
         None
     }
@@ -309,6 +333,7 @@ impl App {
         sink: &mut impl Sink,
     ) -> Result<(), B::Error> {
         self.published = None;
+        self.recorded.sync(self.history.position(), self.panel);
         self.generation += 1;
         let mut next = None;
         terminal.draw(|frame| {
@@ -365,6 +390,9 @@ impl App {
             Node::new(Id::Project, Role::Status, &name, project),
         );
         self.tabs(ui, tabs);
+        if self.recorded.draw(ui, body.union(status)) {
+            return;
+        }
         let body = if self.panel == Panel::Journal
             && let Some(position) = self.history.position()
         {

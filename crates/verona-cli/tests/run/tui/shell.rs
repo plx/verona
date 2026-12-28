@@ -8,6 +8,8 @@ use super::{Fixture, hostile};
 
 #[path = "journal.rs"]
 mod journal;
+#[path = "recorded.rs"]
+mod recorded;
 #[path = "sessions.rs"]
 mod sessions;
 

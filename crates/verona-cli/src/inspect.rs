@@ -5,7 +5,7 @@ mod cache;
 mod decisions;
 mod diff;
 mod labels;
-mod settings;
+pub(crate) mod settings;
 mod transitions;
 
 use std::collections::BTreeMap;

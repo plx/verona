@@ -240,6 +240,15 @@ impl Journal {
             Constraint::Fill(1),
         ])
         .areas(area);
+        let [status, recorded] =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(13)]).areas(status);
+        ui.button(
+            Id::Window,
+            Id::Recorded(super::recorded::Control::Open),
+            " b Recorded",
+            recorded,
+            false,
+        );
         let mode = if following { "Following" } else { "Pinned" };
         let text = format!("  N {}   H {}   {mode}", position.applied, position.head);
         ui.text(status, &text, ui.palette.accent);
@@ -414,6 +423,29 @@ impl App {
         self.request_page(at);
     }
 
+    /// Visit a layer origin without losing an underlying Journal's viewport.
+    /// Keep the worker slot (and its serial) live across both transitions.
+    pub(super) fn swap_journal(&mut self, mut next: Journal) -> Journal {
+        self.journal.reads.cancel();
+        std::mem::swap(&mut self.journal.reads, &mut next.reads);
+        let saved = std::mem::replace(&mut self.journal, next);
+        if let Some(at) = self.journal.loading {
+            self.request_page(at);
+        }
+        saved
+    }
+
+    pub(super) fn open_layer(&mut self, at: Seq) -> Journal {
+        let from = if self.panel == Panel::Journal {
+            self.journal.back
+        } else {
+            self.panel
+        };
+        let saved = self.swap_journal(Journal::default());
+        self.open_journal(at, from);
+        saved
+    }
+
     fn request_page(&mut self, at: Seq) {
         if let Some(position) = self.history.position()
             && position.contains(at)
@@ -516,7 +548,7 @@ impl App {
             Action::Down | Action::PageDown => {
                 Seq::new(at.get().saturating_add(step)).min(position.head)
             }
-            Action::Focus | Action::Activate => {
+            Action::Focus | Action::Activate | Action::Toggle => {
                 self.journal.browser.act(&Id::List, action);
                 return;
             }
