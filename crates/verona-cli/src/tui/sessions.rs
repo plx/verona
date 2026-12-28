@@ -6,7 +6,7 @@ use tokio::task::JoinSet;
 use verona_config::paths::ProjectDataPaths;
 use verona_core::api::{ApiError, SessionReader};
 use verona_model::{
-    id::{Seq, SessionId},
+    id::{ProjectId, Seq, SessionId},
     state::SessionStatus,
 };
 use verona_types::AbsolutePath;
@@ -16,6 +16,19 @@ use crate::{
     inspect,
     sessions::{find_current, project_paths},
 };
+
+/// The readable prefix can contain private text from a Git origin URL.
+/// Show only the 16 hex digits emitted by `ProjectSource::project_id`. A
+/// recorded `ProjectId` can be any string, so never fall back to its text.
+pub(super) fn project_label(project: &ProjectId) -> String {
+    let id = project.as_str();
+    let digest = id.rsplit_once('-').map_or(id, |(_, suffix)| suffix);
+    if digest.len() == 16 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        format!("Project …{digest}")
+    } else {
+        "Project unavailable".into()
+    }
+}
 
 /// A reader pins neither a writer lease nor a live subscription. All of
 /// the summary's counts describe precisely the head sampled on open.
@@ -31,7 +44,7 @@ impl Opened {
         let mut details = vec![
             format!("Journal head {}", self.head),
             format!("Session {id}"),
-            format!("Project {}", self.project.id()),
+            project_label(self.project.id()),
         ];
         let title = if let Ok(state) = self.reader.state_at(self.head) {
             let status = if state.session.is_sealed() {
@@ -326,6 +339,22 @@ mod tests {
     use super::*;
     use crate::tui::{KeyCode, Panel, tests::Client};
     use verona_model::id::{IdGen, SystemIdGen};
+
+    #[test]
+    fn project_labels_show_only_a_complete_digest() {
+        for id in ["0123456789abcdef", "private-name-0123456789abcdef"] {
+            assert_eq!(project_label(&id.into()), "Project …0123456789abcdef");
+        }
+        for id in [
+            "",
+            "private/name",
+            "private-abc",
+            "private-0123456789abcdeg",
+            "private-00123456789abcdef",
+        ] {
+            assert_eq!(project_label(&id.into()), "Project unavailable");
+        }
+    }
 
     fn listing(x: SessionId, y: SessionId) -> Vec<Row> {
         vec![

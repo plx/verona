@@ -14,6 +14,8 @@ summary with `verona tui -C DIR --session ID`.
 
 Opening reads the journal without starting a writer, even when a different
 process owns it. The summary shows activity at one observed journal head.
+The project label shows only the 16 hex digits at the end of the project
+ID because its prefix can contain private text from the Git origin URL.
 A sealed session keeps its history. Unfinished files have no committed
 events. If a journal is unreadable, its last use is unknown, so the first
 visible row may not be the newest. You can still open a readable session
