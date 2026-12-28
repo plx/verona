@@ -26,6 +26,8 @@ use crate::{
     runtime::Interrupt,
 };
 mod client_error;
+#[cfg(test)]
+pub(crate) mod foreground;
 pub(crate) mod profiles;
 mod setup;
 #[cfg(unix)]
@@ -689,13 +691,13 @@ mod tests {
         (driven.exit.unwrap(), bytes)
     }
 
-    fn project_paths(root: &std::path::Path) -> ProjectDataPaths {
+    pub(super) fn project_paths(root: &std::path::Path) -> ProjectDataPaths {
         StorageLayout::under_home(root)
             .project_data_by_id("test".into())
             .unwrap()
     }
 
-    fn scripted_engine(
+    pub(super) fn scripted_engine(
         paths: &ProjectDataPaths,
         provider: &Arc<ScriptedProvider>,
         limit: usize,
