@@ -33,7 +33,7 @@ event observed when the session was opened or refreshed. N starts at H.
 | Control | Action |
 | --- | --- |
 | ↑ / ↓, Page Up / Page Down, Home / End | Browse without changing N |
-| `:` then a number and Enter | Highlight an exact event from 1 through H |
+| `:` then a number and Enter | Highlight an exact event from 1 through H using up to 20 digits |
 | `/` | Filter the current page by number or event kind. Page Up and Page Down search adjacent pages with the same filter |
 | Enter or Tab | Focus the details |
 | `a` | Apply the highlighted event and pin N |

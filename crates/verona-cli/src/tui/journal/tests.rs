@@ -251,6 +251,32 @@ async fn a_jump_from_details_selects_the_requested_event_across_pages() {
 }
 
 #[tokio::test]
+async fn refreshing_the_same_event_preserves_its_row_as_the_page_moves() {
+    for head in [30, 180] {
+        let (mut client, mut recording) = fixture(head).await;
+        client.resize(60, 18);
+        for _ in 0..5 {
+            client.key(KeyCode::Up);
+        }
+        let row = Id::Row(Item::Event(Seq::new(head - 5)));
+        let before = client.tree().node(&row).unwrap().bounds;
+        client.key(KeyCode::Tab);
+        for _ in 0..2 {
+            recording.append(1, false);
+            client
+                .app
+                .observe_head(recording.reader.id(), recording.head);
+            client.draw();
+            assert!(client.tree().node(&row).is_none());
+        }
+        client.settle().await;
+        assert_position(&client, head - 5, head, head + 2);
+        assert_eq!(client.focus(), &Id::Detail);
+        assert_eq!(client.tree().node(&row).unwrap().bounds, before);
+    }
+}
+
+#[tokio::test]
 async fn cancelling_a_filter_after_a_refresh_restores_the_original_highlight() {
     let (mut client, mut recording) = fixture(240).await;
     jump(&mut client, "12");
@@ -317,12 +343,24 @@ async fn safe_metadata_jump_filter_and_independent_application() {
         "+4",
         "12x",
         "18446744073709551616",
+        "0000000000000000000019",
+        "000000000000000000002x",
         "1\nq",
     ] {
         jump(&mut client, invalid);
         assert_position(&client, 12, 12, 24);
         assert!(client.line(4).contains("from 1 through H"));
     }
+    client.key(KeyCode::Char(':'));
+    for ch in "000000000000000000012".chars() {
+        client.key(KeyCode::Char(ch));
+    }
+    client.key(KeyCode::Enter);
+    assert_position(&client, 12, 12, 24);
+    assert!(client.line(4).contains("from 1 through H"));
+    jump(&mut client, "00000000000000000012");
+    assert_position(&client, 12, 12, 24);
+    assert!(!client.line(4).contains("from 1 through H"));
     client.key(KeyCode::Char(']'));
     assert_position(&client, 13, 13, 24);
     let button = client

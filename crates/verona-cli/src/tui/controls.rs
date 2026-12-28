@@ -288,6 +288,11 @@ impl Browser {
             .iter()
             .position(|&i| Some(&self.rows[i].id) == id)
         {
+            // A new page can start at a different event. Keep a scrolled
+            // selection on its previous screen row whenever space permits.
+            if cursor.first > 0 {
+                cursor.first = index.saturating_sub(cursor.index.saturating_sub(cursor.first));
+            }
             cursor.index = index;
         } else {
             cursor.index = 0;
@@ -313,6 +318,30 @@ impl Browser {
     pub(super) fn clear_filter(&mut self) {
         self.query.clear();
         self.filter();
+    }
+
+    fn cancel_filter(&mut self) {
+        if let Some((query, cursor)) = self.editing.take() {
+            self.query = query;
+            self.filter();
+            self.cursor = cursor;
+            self.reveal();
+        }
+    }
+
+    /// Transfer the filter to or from a loading view. Reapply the text
+    /// against this list so Esc restores a real row, never a placeholder.
+    pub(super) fn inherit_filter(&mut self, other: &Self) {
+        self.cancel_filter();
+        if let Some((query, cursor)) = &other.editing {
+            self.query.clone_from(query);
+            self.filter();
+            self.cursor.focus = cursor.focus;
+            self.editing = Some((query.clone(), self.cursor.clone()));
+        }
+        self.query.clone_from(&other.query);
+        self.filter();
+        self.cursor.focus = other.focus();
     }
 
     fn matching_rows(&self, query: &str) -> impl Iterator<Item = usize> {
@@ -345,12 +374,7 @@ impl Browser {
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Esc => {
-                    if let Some((query, cursor)) = self.editing.take() {
-                        self.query = query;
-                        self.filter();
-                        self.cursor = cursor;
-                        self.reveal();
-                    }
+                    self.cancel_filter();
                     return;
                 }
                 KeyCode::Enter => {

@@ -115,6 +115,7 @@ pub(super) struct Reply {
 
 pub(super) struct Journal {
     browser: Browser,
+    prior: Option<Box<Browser>>,
     reads: Reads<View>,
     range: Option<(Seq, Seq)>,
     loading: Option<Seq>,
@@ -127,6 +128,7 @@ impl Default for Journal {
     fn default() -> Self {
         Self {
             browser: Browser::new(Vec::new(), "No events"),
+            prior: None,
             reads: Reads::default(),
             range: None,
             loading: None,
@@ -142,6 +144,7 @@ impl Journal {
         // Keep the old running slot until it returns, even across sessions.
         self.reads.cancel();
         self.browser = Browser::new(Vec::new(), "No events");
+        self.prior = None;
         self.range = None;
         self.loading = None;
         self.notice = None;
@@ -173,10 +176,18 @@ impl Journal {
     }
 
     fn request(&mut self, position: &Position, seq: Seq) {
+        // On a refresh retain the cursor and scroll position separately
+        // from the empty loading view. A new jump supersedes both.
+        let refresh = self.anchor() == Some(seq);
+        let mut loading = Browser::new(Vec::new(), "Reading events…");
+        loading.inherit_filter(&self.browser);
+        let previous = std::mem::replace(&mut self.browser, loading);
+        if self.loading != Some(seq) {
+            self.prior = refresh.then(|| Box::new(previous));
+        }
         self.range = None;
         self.notice = None;
         self.loading = Some(seq);
-        self.browser.replace(Vec::new(), "Reading events…");
         self.reads.request(position, View::Page(seq));
     }
 
@@ -184,6 +195,10 @@ impl Journal {
         self.loading = None;
         self.range = Some((page.first, page.last));
         self.notice = page.partial.then_some("Nearby events unavailable");
+        if let Some(mut prior) = self.prior.take() {
+            prior.inherit_filter(&self.browser);
+            self.browser = *prior;
+        }
         self.browser
             .replace_at(page.rows, "No events", Some(&Item::Event(seq)));
     }
@@ -195,14 +210,18 @@ impl Journal {
     /// Keep at most a u64's digits plus one overflow marker. Invalid text
     /// cannot turn into a different valid sequence or a keyboard shortcut.
     pub(super) fn edit(&mut self, event: &Event) {
+        const DIGITS: usize = 20;
         let Some(value) = &mut self.jump else { return };
         let mut push = |ch: char| {
-            if value.len() <= 20 {
-                value.push(if ch.is_ascii_digit() { ch } else { '!' });
+            if value.len() <= DIGITS {
+                // Even a digit at the cutoff must mark overflow. A prefix
+                // with leading zeroes can otherwise parse as a valid event.
+                let valid = value.len() < DIGITS && ch.is_ascii_digit();
+                value.push(if valid { ch } else { '!' });
             }
         };
         match event {
-            Event::Paste(s) => s.chars().take(21).for_each(push),
+            Event::Paste(s) => s.chars().take(DIGITS + 1).for_each(push),
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Backspace => {
                     value.pop();
@@ -457,6 +476,7 @@ impl App {
                 // under the new position. A fresh jump can still read a prefix.
                 _ => {
                     self.journal.loading = None;
+                    self.journal.prior = None;
                     self.journal
                         .browser
                         .replace(Vec::new(), "Events unavailable");
