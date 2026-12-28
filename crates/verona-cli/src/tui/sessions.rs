@@ -183,6 +183,10 @@ impl Sessions {
         self.target.is_some()
     }
 
+    pub(super) fn opened(&self) -> Option<&Opened> {
+        self.opened.as_ref()
+    }
+
     pub(super) fn title(&self) -> &'static str {
         if self.in_summary() {
             "Summary"
@@ -305,6 +309,8 @@ impl Sessions {
             "Paste ignored outside an editor"
         } else if self.busy {
             "Reading…"
+        } else if self.opened.is_some() {
+            "j Journal   Tab Focus"
         } else if self.incomplete && !self.in_summary() {
             "Unreadable · newest unknown"
         } else {

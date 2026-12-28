@@ -226,6 +226,11 @@ impl Browser {
         self.cursor.focus
     }
 
+    pub(super) fn page_size(&self) -> u64 {
+        // The viewport comes from a u16 terminal height.
+        u64::try_from(self.capacity).unwrap_or(u64::from(u16::MAX))
+    }
+
     pub(super) fn filtered(&self) -> bool {
         !self.query.is_empty()
     }
@@ -333,6 +338,7 @@ impl Browser {
             | Id::Quit
             | Id::Open
             | Id::Refresh
+            | Id::Journal(_)
             | Id::Back
             | Id::Dialog
             | Id::Close

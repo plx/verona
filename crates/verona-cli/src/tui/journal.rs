@@ -1,0 +1,591 @@
+//! A bounded window of safe envelope metadata and explicit history actions (#1637).
+
+#[cfg(test)]
+mod tests;
+
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    widgets::{Block, Clear},
+};
+use verona_core::api::{ApiError, SessionReader};
+use verona_model::{
+    apply::AnyEvent,
+    event::RawEvent,
+    id::{ProjectId, Seq, SessionId},
+};
+
+use super::{
+    Action, App, Browser, Completion, Event, Focus, Id, Item, KeyCode, KeyEventKind, Node, Panel,
+    Request, Role, Row, Ui,
+    history::{Position, Reads, Ticket},
+};
+
+const PAGE: u64 = 96;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Control {
+    Apply,
+    Earlier,
+    Later,
+    Follow,
+    Jump,
+    Input,
+    Go,
+    Cancel,
+    Position,
+    Highlight,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum View {
+    Page(Seq),
+    Head,
+}
+
+struct Page {
+    rows: Vec<Row>,
+    first: Seq,
+    last: Seq,
+    partial: bool,
+}
+
+impl Page {
+    fn read(reader: &SessionReader, at: Seq, head: Seq) -> Result<Self, ApiError> {
+        let after = Seq::new(
+            at.get()
+                .saturating_sub(PAGE / 2)
+                .min(head.get().saturating_sub(PAGE)),
+        );
+        let through = Seq::new(after.get().saturating_add(PAGE).min(head.get()));
+        let events = reader.events(after, through);
+        let (first, last, events, partial) = if let Ok(rows) = events {
+            (Seq::new(after.get() + 1), through, rows, false)
+        } else {
+            // A damaged neighbor must not hide a valid prefix. Retry only
+            // the requested event and mark the incomplete window explicitly.
+            let before = Seq::new(at.get() - 1);
+            (at, at, reader.events(before, at)?, true)
+        };
+        Ok(Self {
+            rows: events.into_iter().map(event_row).collect(),
+            first,
+            last,
+            partial,
+        })
+    }
+}
+
+/// The display vocabulary is closed. Unknown kind names and decoder errors
+/// can carry arbitrary text. Neither ever reaches a row, filter or capture.
+fn event_row(raw: RawEvent) -> Row {
+    let seq = raw.seq;
+    let id = raw.id;
+    let version = raw.schema_version;
+    let kind = if raw.kind.is_known() {
+        raw.kind.as_str().to_owned()
+    } else {
+        "Unknown event".to_owned()
+    };
+    let note = match AnyEvent::from_raw(raw) {
+        Ok(AnyEvent::Known(_)) => "Committed event",
+        Ok(AnyEvent::Raw(_)) => "Unknown kind or version · metadata only",
+        // Decoder messages may include private payload fields.
+        Err(_) => "Unreadable payload · metadata only",
+    };
+    Row::new(
+        Item::Event(seq),
+        &format!("{seq}  {kind}"),
+        [
+            note.to_owned(),
+            format!("Schema version {version}"),
+            format!("Event {id}"),
+        ],
+    )
+}
+
+enum Read {
+    Page(Page),
+    Head(Seq),
+}
+
+pub(super) struct Reply {
+    ticket: Ticket<View>,
+    result: Result<Read, ApiError>,
+}
+
+pub(super) struct Journal {
+    browser: Browser,
+    reads: Reads<View>,
+    range: Option<(Seq, Seq)>,
+    loading: Option<Seq>,
+    notice: Option<&'static str>,
+    jump: Option<String>,
+    back: Panel,
+}
+
+impl Default for Journal {
+    fn default() -> Self {
+        Self {
+            browser: Browser::new(Vec::new(), "No events"),
+            reads: Reads::default(),
+            range: None,
+            loading: None,
+            notice: None,
+            jump: None,
+            back: Panel::Sessions,
+        }
+    }
+}
+
+impl Journal {
+    fn clear(&mut self) {
+        // Keep the old running slot until it returns, even across sessions.
+        self.reads.cancel();
+        self.browser = Browser::new(Vec::new(), "No events");
+        self.range = None;
+        self.loading = None;
+        self.notice = None;
+        self.jump = None;
+        self.back = Panel::Sessions;
+    }
+
+    pub(super) fn browser(&self) -> &Browser {
+        &self.browser
+    }
+    pub(super) fn browser_mut(&mut self) -> &mut Browser {
+        &mut self.browser
+    }
+
+    fn selected(&self) -> Option<Seq> {
+        match self.browser.selected()?.id {
+            Item::Event(seq) => Some(seq),
+            _ => None,
+        }
+    }
+
+    fn request(&mut self, position: &Position, seq: Seq) {
+        self.range = None;
+        self.notice = None;
+        self.loading = Some(seq);
+        self.browser.replace(Vec::new(), "Reading events…");
+        self.reads.request(position, View::Page(seq));
+    }
+
+    fn show(&mut self, page: Page, seq: Seq) {
+        self.range = Some((page.first, page.last));
+        self.notice = page.partial.then_some("Nearby events unavailable");
+        self.browser.replace(page.rows, "No events");
+        if self.browser.focus() == Focus::List {
+            self.browser.act(&Id::Row(Item::Event(seq)), Action::Focus);
+        }
+    }
+
+    pub(super) fn editing(&self) -> bool {
+        self.jump.is_some()
+    }
+
+    /// Keep at most a u64's digits plus one overflow marker. Invalid text
+    /// cannot turn into a different valid sequence or a keyboard shortcut.
+    pub(super) fn edit(&mut self, event: &Event) {
+        let Some(value) = &mut self.jump else { return };
+        let mut push = |ch: char| {
+            if value.len() <= 20 {
+                value.push(if ch.is_ascii_digit() { ch } else { '!' });
+            }
+        };
+        match event {
+            Event::Paste(s) => s.chars().take(21).for_each(push),
+            Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                KeyCode::Backspace => {
+                    value.pop();
+                }
+                KeyCode::Char(ch) => push(ch),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    pub(super) fn key(&self, key: KeyCode) -> Option<Id> {
+        if self.editing() {
+            return match key {
+                KeyCode::Esc => Some(Id::Journal(Control::Cancel)),
+                KeyCode::Enter => Some(Id::Journal(Control::Go)),
+                _ => None,
+            };
+        }
+        Some(match key {
+            KeyCode::Char(':') => Id::Journal(Control::Jump),
+            KeyCode::Char('a') => Id::Journal(Control::Apply),
+            KeyCode::Char('[') => Id::Journal(Control::Earlier),
+            KeyCode::Char(']') => Id::Journal(Control::Later),
+            KeyCode::Char('f') => Id::Journal(Control::Follow),
+            KeyCode::Esc if !self.browser.filtered() && self.browser.focus() == Focus::List => {
+                Id::Back
+            }
+            _ => return None,
+        })
+    }
+
+    pub(super) fn header(
+        &self,
+        ui: &mut Ui<'_, '_>,
+        area: Rect,
+        position: &Position,
+        following: bool,
+    ) -> Rect {
+        let [status, note, body] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+        let mode = if following { "Following" } else { "Pinned" };
+        let text = format!("  N {}   H {}   {mode}", position.applied, position.head);
+        ui.text(status, &text, ui.palette.accent);
+        ui.tree.add(
+            Id::Window,
+            Node::new(Id::Journal(Control::Position), Role::Status, &text, status),
+        );
+        let message = if let Some(message) = self.notice {
+            format!("  {message}")
+        } else if let Some(seq) = self.loading {
+            format!("  Reading event {seq}…")
+        } else {
+            let highlight = self
+                .selected()
+                .map_or_else(|| "—".into(), |seq| seq.to_string());
+            let window = self.range.map_or_else(String::new, |(first, last)| {
+                format!("   Page {first}–{last}")
+            });
+            format!("  Highlight {highlight}{window}")
+        };
+        ui.text(note, &message, ui.palette.muted);
+        ui.tree.add(
+            Id::Window,
+            Node::new(
+                Id::Journal(Control::Highlight),
+                Role::Status,
+                &message,
+                note,
+            ),
+        );
+        body
+    }
+
+    pub(super) fn footer(&self, ui: &mut Ui<'_, '_>, area: Rect, following: bool) {
+        let buttons = [
+            (Id::Journal(Control::Jump), " : Jump ", true),
+            (
+                Id::Journal(Control::Apply),
+                " a Apply ",
+                self.selected().is_some(),
+            ),
+            (Id::Journal(Control::Earlier), " [ Prev", true),
+            (Id::Journal(Control::Later), " ] Next", true),
+            (
+                Id::Journal(Control::Follow),
+                if following { " f Pin  " } else { " f Follow " },
+                true,
+            ),
+            (Id::Refresh, " r Refresh", true),
+            (Id::Back, " Esc Back", true),
+        ];
+        let mut left = area.x;
+        for (id, label, enabled) in buttons {
+            let width = u16::try_from(label.len())
+                .unwrap_or(area.width)
+                .min(area.right() - left);
+            let rect = Rect {
+                x: left,
+                width,
+                ..area
+            };
+            if enabled {
+                ui.button(Id::Window, id, label, rect, false);
+            } else {
+                ui.text(rect, label, ui.palette.muted);
+            }
+            left += width;
+        }
+    }
+
+    pub(super) fn dialog(&self, ui: &mut Ui<'_, '_>, body: Rect) {
+        let Some(value) = &self.jump else { return };
+        let area = body.centered(Constraint::Length(42), Constraint::Length(6));
+        let block = Block::bordered()
+            .title(" Jump to event ")
+            .style(ui.palette.accent);
+        let inside = block.inner(area);
+        ui.frame.render_widget(Clear, area);
+        ui.frame.render_widget(block, area);
+        ui.tree.isolate("Jump to event", area);
+        let [input, hint, buttons] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Fill(1),
+            Constraint::Length(1),
+        ])
+        .areas(inside);
+        let label = format!(" Sequence {value}▏");
+        ui.text(input, &label, ui.palette.selection);
+        ui.tree.add(
+            Id::Dialog,
+            Node::new(Id::Journal(Control::Input), Role::TextInput, &label, input).bind(&[], true),
+        );
+        ui.text(hint, " Moves the highlight only", ui.palette.body);
+        let [go, cancel] =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(buttons);
+        ui.button(
+            Id::Dialog,
+            Id::Journal(Control::Go),
+            " Enter Jump",
+            go,
+            false,
+        );
+        ui.button(
+            Id::Dialog,
+            Id::Journal(Control::Cancel),
+            " Esc Cancel",
+            cancel,
+            false,
+        );
+    }
+}
+
+impl App {
+    pub(super) fn attach_history(&mut self, project: ProjectId, reader: SessionReader, head: Seq) {
+        self.published = None;
+        self.journal.clear();
+        self.history.attach(project, reader, head);
+    }
+
+    pub(super) fn observe_head(&mut self, session: SessionId, head: Seq) {
+        if self.history.observe_head(session, head) {
+            self.published = None;
+            let highlight = if self.history.following() {
+                head
+            } else {
+                self.journal
+                    .loading
+                    .or_else(|| self.journal.selected())
+                    .unwrap_or(head)
+            };
+            if self.panel == Panel::Journal {
+                self.request_page(highlight);
+            } else {
+                self.journal.reads.cancel();
+            }
+        }
+    }
+
+    pub(super) fn sync_session(&mut self) {
+        if let Some(opened) = self.sessions.opened() {
+            if self.history.position().is_some_and(|position| {
+                position.session == opened.reader.id() && &position.project == opened.project.id()
+            }) {
+                self.observe_head(opened.reader.id(), opened.head);
+            } else {
+                self.attach_history(
+                    opened.project.id().clone(),
+                    opened.reader.clone(),
+                    opened.head,
+                );
+            }
+        } else {
+            self.history.clear();
+            self.journal.clear();
+            if self.panel == Panel::Journal {
+                self.panel = Panel::Sessions;
+            }
+        }
+    }
+
+    pub(super) fn open_journal(&mut self, at: Seq, from: Panel) {
+        if !self
+            .history
+            .position()
+            .is_some_and(|position| position.contains(at))
+        {
+            return;
+        }
+        self.panel = Panel::Journal;
+        self.journal.back = from;
+        self.journal.browser.clear_filter();
+        self.request_page(at);
+    }
+
+    fn request_page(&mut self, at: Seq) {
+        if let Some(position) = self.history.position()
+            && position.contains(at)
+        {
+            self.journal.request(position, at);
+            self.start_journal_read();
+        }
+    }
+
+    fn start_journal_read(&mut self) {
+        if let Some((ticket, reader)) = self.journal.reads.next(&self.history) {
+            self.jobs.spawn_blocking(move || {
+                let result = match ticket.view {
+                    View::Head => reader.head().map(Read::Head),
+                    View::Page(at) => Page::read(&reader, at, ticket.position.head).map(Read::Page),
+                };
+                Ok(Completion::Journal(Box::new(Reply { ticket, result })))
+            });
+        }
+    }
+
+    pub(super) fn complete_journal(&mut self, reply: Reply) {
+        let Reply { ticket, result } = reply;
+        if self.journal.reads.finish(&self.history, &ticket) {
+            self.journal.loading = None;
+            match (ticket.view, result) {
+                (View::Page(seq), Ok(Read::Page(page))) => self.journal.show(page, seq),
+                (View::Head, Ok(Read::Head(head))) if head >= ticket.position.head => {
+                    if head > ticket.position.head {
+                        self.observe_head(ticket.position.session, head);
+                    } else {
+                        self.request_page(
+                            self.journal.selected().unwrap_or(ticket.position.applied),
+                        );
+                    }
+                }
+                // Neither decoder diagnostics nor a stale projection belongs
+                // under the new position. A fresh jump can still read a prefix.
+                _ => {
+                    self.journal
+                        .browser
+                        .replace(Vec::new(), "Events unavailable");
+                    self.journal.range = None;
+                    self.journal.notice = Some("Read failed · jump to an earlier event or refresh");
+                }
+            }
+        }
+        self.start_journal_read();
+    }
+
+    fn highlight(&mut self, seq: Seq) {
+        if let Some((first, last)) = self.journal.range
+            && (first..=last).contains(&seq)
+        {
+            self.journal
+                .browser
+                .act(&Id::Row(Item::Event(seq)), Action::Focus);
+        } else {
+            self.request_page(seq);
+        }
+    }
+
+    fn move_journal(&mut self, action: Action) {
+        let Some(position) = self.history.position() else {
+            return;
+        };
+        let browser = &mut self.journal.browser;
+        if browser.filtered() {
+            if let Some((first, last)) = self.journal.range {
+                let target = match action {
+                    Action::PageUp if first.get() > 1 => {
+                        Some(first.get().saturating_sub(PAGE / 2).max(1))
+                    }
+                    Action::PageDown if last < position.head => {
+                        Some(last.get().saturating_add(PAGE / 2).min(position.head.get()))
+                    }
+                    _ => None,
+                };
+                if let Some(seq) = target {
+                    self.request_page(Seq::new(seq));
+                    return;
+                }
+            }
+            browser.act(&Id::List, action);
+            return;
+        }
+        let step = match action {
+            Action::PageDown | Action::PageUp => browser.page_size(),
+            _ => 1,
+        };
+        let at = self
+            .journal
+            .loading
+            .or_else(|| self.journal.selected())
+            .unwrap_or(position.applied);
+        let target = match action {
+            Action::Home => Seq::new(1),
+            Action::End => position.head,
+            Action::Up | Action::PageUp => Seq::new(at.get().saturating_sub(step).max(1)),
+            Action::Down | Action::PageDown => {
+                Seq::new(at.get().saturating_add(step)).min(position.head)
+            }
+            Action::Focus | Action::Activate => {
+                self.journal.browser.act(&Id::List, action);
+                return;
+            }
+        };
+        self.highlight(target);
+    }
+
+    fn activate_journal(&mut self, control: Control) {
+        let Some(position) = self.history.position() else {
+            return;
+        };
+        match control {
+            Control::Jump => self.journal.jump = Some(String::new()),
+            Control::Cancel => self.journal.jump = None,
+            Control::Go => {
+                let input = self.journal.jump.take().unwrap_or_default();
+                if let Ok(seq) = input.parse::<Seq>()
+                    && position.contains(seq)
+                {
+                    self.journal.browser.clear_filter();
+                    self.highlight(seq);
+                } else {
+                    self.journal.notice = Some("Enter an event number from 1 through H");
+                }
+            }
+            Control::Apply => {
+                if let Some(seq) = self.journal.selected() {
+                    self.history.apply(seq);
+                }
+            }
+            Control::Earlier | Control::Later => {
+                let number = position.applied.get();
+                let target = if control == Control::Earlier {
+                    Seq::new(number.saturating_sub(1))
+                } else {
+                    Seq::new(number.saturating_add(1))
+                };
+                if self.history.apply(target) {
+                    self.journal.browser.clear_filter();
+                    self.highlight(target);
+                }
+            }
+            Control::Follow => {
+                let head = position.head;
+                self.history.toggle_follow();
+                if self.history.following() {
+                    self.journal.browser.clear_filter();
+                    self.highlight(head);
+                }
+            }
+            Control::Input | Control::Position | Control::Highlight => {}
+        }
+    }
+
+    pub(super) fn journal_action(&mut self, request: &Request) -> bool {
+        self.journal.notice = None;
+        match request.id {
+            Id::Journal(control) => self.activate_journal(control),
+            Id::List => self.move_journal(request.action),
+            Id::Back => self.panel = self.journal.back,
+            Id::Refresh => {
+                if let Some(position) = self.history.position() {
+                    self.journal.reads.request(position, View::Head);
+                    self.journal.notice = Some("Checking for new events…");
+                    self.start_journal_read();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}

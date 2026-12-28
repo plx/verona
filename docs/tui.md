@@ -19,6 +19,33 @@ events. If a journal is unreadable, its last use is unknown, so the first
 visible row may not be the newest. You can still open a readable session
 by ID even if the catalog cannot be listed.
 
+## Browse the Journal
+
+Open a summary and press `j` or click **Journal**. Each row is one committed
+event, including internal events that do not appear in a conversation.
+The right pane shows envelope metadata. Private payloads and unknown kind
+names do not enter the list or filter.
+
+Three positions have different jobs. **Highlight** is the row you are
+looking at. **N** is the event applied to history views. **H** is the last
+event observed when the session was opened or refreshed. N starts at H.
+
+| Control | Action |
+| --- | --- |
+| ↑ / ↓, Page Up / Page Down, Home / End | Browse without changing N |
+| `:` then a number and Enter | Highlight an exact event from 1 through H |
+| `/` | Filter the current page by number or event kind. Page Up and Page Down search adjacent pages with the same filter |
+| Enter or Tab | Focus the details |
+| `a` | Apply the highlighted event and pin N |
+| `[` / `]` | Apply the previous or next event |
+| `r` | Read the latest head. A pinned N stays fixed |
+| `f` | Follow H on refresh, or pin the current position again |
+| Esc | Dismiss an edit, clear a filter, leave details or return to the calling view |
+
+The Journal reads at most 96 events per page. If a neighboring row is
+damaged, it retries the requested event alone. A jump to an earlier event
+can still succeed when a later event is unreadable.
+
 ## Find an inspection command
 
 Press `g` for **Guide**. To find the command that shows the outcome of a

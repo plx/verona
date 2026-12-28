@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use super::{Fixture, hostile};
 
+#[path = "journal.rs"]
+mod journal;
 #[path = "sessions.rs"]
 mod sessions;
 
