@@ -88,11 +88,16 @@ impl Preview {
         self.invalidate();
         self.draft = None;
         self.contracts.clear();
-        if self.root.is_none() || panel != Panel::Preview {
+        if panel != Panel::Preview {
             self.browser = Browser::new(Vec::new(), "Use --packages DIR");
             return;
         }
-        self.browser = Browser::new(Vec::new(), "Reading packages…");
+        if self.root.is_none() {
+            self.browser.replace(Vec::new(), "Use --packages DIR");
+            return;
+        }
+        // The project can finish opening after the user has begun a filter.
+        self.browser.replace(Vec::new(), "Reading packages…");
         self.request(project, jobs);
     }
 
@@ -154,7 +159,7 @@ impl Preview {
         }
         if let Some(draft) = self.draft.as_mut() {
             if matches!(reply.outcome, Outcome::Unavailable) {
-                self.browser = Browser::new(Vec::new(), "Reload with p");
+                self.browser.replace(Vec::new(), "Reload with p");
                 self.contracts.clear();
             }
             draft.receive(reply.outcome);
@@ -164,7 +169,7 @@ impl Preview {
                 // Indistinguishable empty, hidden, invalid and inaccessible roots.
                 _ => (Vec::new(), BTreeMap::new()),
             };
-            self.browser = Browser::new(rows, "No visible commands");
+            self.browser.replace(rows, "No visible commands");
             self.contracts = contracts;
         }
     }

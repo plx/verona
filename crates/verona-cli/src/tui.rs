@@ -146,6 +146,10 @@ impl App {
         }
     }
 
+    fn hidden_editor(&self) -> bool {
+        self.preview.modal() || self.browser().focus() == Focus::Filter
+    }
+
     fn input(&mut self, event: &Event) -> Option<Exit> {
         if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press &&
             k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
@@ -156,7 +160,7 @@ impl App {
         if tree.nodes[0].focused {
             // Below the minimum size there is no clickable surface. Preserve
             // the panel, filter and modal until the window grows again.
-            if self.preview.modal() {
+            if self.hidden_editor() {
                 // A character meant for a temporarily hidden draft must
                 // never turn into a global shortcut.
                 return None;
@@ -308,7 +312,7 @@ impl App {
         ui.frame
             .render_widget(Block::new().style(ui.palette.body), area);
         if area.width < 60 || area.height < 18 {
-            let text = if self.preview.modal() {
+            let text = if self.hidden_editor() {
                 "Resize to 60 x 18 to return to the editor"
             } else {
                 "Resize to 60 x 18 or larger.  q Quit"

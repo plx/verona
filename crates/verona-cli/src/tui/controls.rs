@@ -180,6 +180,48 @@ impl Browser {
         self.visible.get(self.cursor.index).map(|&i| &self.rows[i])
     }
 
+    /// Keep both the current selection and the one Esc can restore by ID.
+    /// A refresh may reorder or remove rows during a filter edit.
+    pub(super) fn replace(&mut self, rows: Vec<Row>, empty: &str) {
+        let selected = self.selected().map(|r| r.id.clone());
+        let current = self.cursor.clone();
+        let query = self.query.clone();
+        let editing = self.editing.take().map(|(query, cursor)| {
+            self.query.clone_from(&query);
+            self.filter();
+            let id = self
+                .visible
+                .get(cursor.index)
+                .map(|&i| self.rows[i].id.clone());
+            (query, cursor, id)
+        });
+        self.rows = rows;
+        self.empty = safe(empty);
+        if let Some((before, cursor, id)) = editing {
+            self.restore(&before, cursor, id.as_ref());
+            self.editing = Some((before, self.cursor.clone()));
+        }
+        self.restore(&query, current, selected.as_ref());
+    }
+
+    fn restore(&mut self, query: &str, mut cursor: Cursor, id: Option<&Item>) {
+        self.visible.clear();
+        query.clone_into(&mut self.query);
+        self.filter();
+        if let Some(index) = self
+            .visible
+            .iter()
+            .position(|&i| Some(&self.rows[i].id) == id)
+        {
+            cursor.index = index;
+        } else {
+            cursor.index = 0;
+            cursor.detail = Anchor::default();
+        }
+        self.cursor = cursor;
+        self.reveal();
+    }
+
     pub(super) fn focus(&self) -> Focus {
         self.cursor.focus
     }

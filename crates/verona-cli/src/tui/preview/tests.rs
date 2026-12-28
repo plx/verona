@@ -84,6 +84,50 @@ fn paste(client: &mut Client, text: &str) {
     client.event(&Event::Paste(text.into()));
 }
 
+#[test]
+fn a_filter_stays_active_across_project_and_package_replies() {
+    for available in [true, false] {
+        let mut client = Client::new(60, 18);
+        client.app.preview.root = Some(".verona/packages".parse().unwrap());
+        client.key(KeyCode::Char('p'));
+        client.key(KeyCode::Char('/'));
+        paste(&mut client, "vi");
+
+        // Complete just the package part of project startup. Hold the
+        // request before dispatch so this test never opens a real root.
+        let app = &mut client.app;
+        app.project = Some(project("example"));
+        app.preview.running = true;
+        app.preview
+            .open(app.panel, app.project.as_ref(), &mut app.jobs);
+        let Work { ticket, .. } = app.preview.queued.take().unwrap();
+        let outcome = if available {
+            let label = "@workspace//review:command".parse().unwrap();
+            Outcome::List(Catalog {
+                rows: vec![Row::new(Item::Package(label), "review", ["description"])],
+                contracts: BTreeMap::new(),
+            })
+        } else {
+            Outcome::Unavailable
+        };
+        app.complete(Completion::Preview(Box::new(Reply { ticket, outcome })));
+        client.draw();
+        assert_eq!(client.focus(), &Id::Filter);
+        assert!(client.line(3).contains("vi▏"));
+        assert_eq!(client.app.preview.browser.selected().is_some(), available);
+        // A key intended for the filter must never start a global action.
+        client.resize(59, 18);
+        client.key(KeyCode::Char('q'));
+        client.resize(60, 18);
+        client.key(KeyCode::Char('q'));
+        assert!(client.line(3).contains("viq▏"));
+        assert!(client.app.preview.browser.selected().is_none());
+        client.key(KeyCode::Esc);
+        assert!(!client.app.preview.browser.filtered());
+        assert_eq!(client.app.preview.browser.selected().is_some(), available);
+    }
+}
+
 /// Stop immediately before dispatch. No unit test consults the user's home.
 fn pending(client: &mut Client) -> Reply {
     client.app.preview.running = true;
