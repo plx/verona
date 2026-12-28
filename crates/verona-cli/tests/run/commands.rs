@@ -1,7 +1,7 @@
 //! The real command invocation client executes local Markdown against a fixture server.
 #[cfg(unix)]
 #[path = "commands/first_session.rs"]
-mod first_session;
+pub(super) mod first_session;
 
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};

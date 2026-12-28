@@ -1,13 +1,29 @@
-//! Terminal lifetime and shared PTY journeys (#1633).
-
-#[path = "preview.rs"]
-mod preview;
+//! Terminal lifetime and shared PTY journeys (#1633, #1645).
 
 use std::{path::Path, process::Command};
 
 use serde_json::{Value, json};
 
 use super::{Fixture, hostile};
+
+#[path = "checkout.rs"]
+mod checkout;
+#[path = "invocation.rs"]
+mod invocation;
+#[path = "journal.rs"]
+mod journal;
+#[path = "live.rs"]
+mod live;
+#[path = "preview.rs"]
+mod preview;
+#[path = "recorded.rs"]
+mod recorded;
+#[path = "resolved.rs"]
+mod resolved;
+#[path = "resume.rs"]
+mod resume;
+#[path = "sessions.rs"]
+mod sessions;
 
 /// A private PTY. Set any loopback server and fixture credentials explicitly.
 /// Each "see" waits for new bytes, never an earlier occurrence. The Python
@@ -65,6 +81,7 @@ fn resizing_help_pointer_and_paste_stay_offline() {
                 ["see", "Resize"],
                 ["resize", [60, 18]],
                 ["see", "Inspector"],
+                ["key", "g"],
                 ["key", "\u{1b}[<0;45;1M"],
                 ["see", "Toggle"],
                 ["key", "\u{1b}"],
@@ -99,6 +116,25 @@ fn ctrl_c_and_signals_restore_the_terminal() {
 }
 
 #[test]
+fn a_stop_signal_while_a_dialog_is_hidden_by_resize_restores_the_terminal() {
+    let fixture = Fixture::new();
+    check(&mut journey(
+        &fixture,
+        &json!({
+            "steps": [
+                ["see", "Inspector"],
+                ["key", "?"],
+                ["see", "Toggle"],
+                ["resize", [40, 12]],
+                ["see", "Resize"],
+                ["signal", "SIGTERM"]
+            ],
+            "exit": 0
+        }),
+    ));
+}
+
+#[test]
 fn a_failed_project_read_reports_after_restoration() {
     let fixture = Fixture::new();
     check(journey(&fixture, &json!({"steps": [], "exit": 1})).args(["-C", "missing"]));
@@ -111,6 +147,34 @@ fn redirected_input_or_output_is_refused_before_setup() {
         check(&mut journey(
             &fixture,
             &json!({"pipe": stream, "steps": [], "exit": 1}),
+        ));
+    }
+}
+
+#[test]
+fn the_first_key_after_a_resize_needs_no_second_key_to_wake_the_reader() {
+    // Do not send another byte until Help has appeared. A resize can be
+    // delivered in the same poll as stdin, including while a frame is
+    // being written. Repeat with a fresh PTY to exercise that race.
+    let fixture = Fixture::new();
+    for _ in 0..4 {
+        check(&mut journey(
+            &fixture,
+            &json!({
+                "steps": [
+                    ["see", "Inspector"],
+                    ["key", "\u{1b}[200~local\u{1b}[201~"],
+                    ["see", "ignored"],
+                    ["resize", [43, 12]],
+                    ["see", "Resize"],
+                    ["resize", [60, 18]],
+                    ["see", "Inspector"],
+                    ["key", "?"],
+                    ["see", "Toggle"],
+                    ["key", "\u{3}"]
+                ],
+                "exit": 130
+            }),
         ));
     }
 }

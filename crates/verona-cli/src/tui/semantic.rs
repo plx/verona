@@ -5,6 +5,8 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use verona_config::layer::KeyPath;
+use verona_model::id::{EntryId, InvocationId, Seq, SessionId};
 
 use super::{Panel, controls::safe};
 
@@ -12,6 +14,14 @@ use super::{Panel, controls::safe};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Item {
     Guide(&'static str),
+    Session(SessionId),
+    Event(Seq),
+    Entry(EntryId),
+    Invocation(InvocationId),
+    Recorded(super::recorded::Entry),
+    Setting(KeyPath),
+    Diagnostic(Option<KeyPath>),
+    CheckoutError,
     Package(verona_types::resource::ResourceLabel),
 }
 
@@ -23,6 +33,16 @@ pub(super) enum Id {
     Theme,
     Help,
     Quit,
+    Open,
+    Back,
+    Refresh,
+    Journal(super::journal::Control),
+    Resolved(super::resolved::Control),
+    Host(super::host::Control),
+    Live(super::composer::Control),
+    Decision(super::decisions::Target, super::decisions::Button),
+    Invocation(super::invocation::Control),
+    Recorded(super::recorded::Control),
     Filter,
     List,
     Row(Item),
@@ -31,6 +51,10 @@ pub(super) enum Id {
     Close,
     Draft(super::preview::Control),
     Status,
+    Diagnostics,
+    CheckoutInfo,
+    CheckoutBack,
+    OpenSetting(KeyPath),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +65,7 @@ pub(super) enum Role {
     Item,
     Document,
     Button,
+    Checkbox,
     TextInput,
     Dialog,
     Status,
@@ -50,6 +75,7 @@ pub(super) enum Role {
 pub(super) enum Action {
     Focus,
     Activate,
+    Toggle,
     Up,
     Down,
     PageUp,
@@ -84,6 +110,7 @@ pub(super) struct Node {
     pub bounds: Rect,
     pub focused: bool,
     pub selected: Option<bool>,
+    pub checked: Option<bool>,
     /// One-based position and total in the filtered logical list.
     pub position: Option<(usize, usize)>,
     pub actions: &'static [Action],
@@ -99,6 +126,7 @@ impl Node {
             bounds,
             focused: false,
             selected: None,
+            checked: None,
             position: None,
             actions: &[],
         }
@@ -150,6 +178,14 @@ impl Tree {
     pub(super) fn isolate(&mut self, title: &str, area: Rect) {
         self.nodes.truncate(1);
         self.add(Id::Window, Node::new(Id::Dialog, Role::Dialog, title, area));
+    }
+
+    pub(super) fn surface(&self) -> Id {
+        if self.node(&Id::Dialog).is_some() {
+            Id::Dialog
+        } else {
+            Id::Window
+        }
     }
 
     pub(super) fn node(&self, id: &Id) -> Option<&Node> {

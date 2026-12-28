@@ -15,7 +15,7 @@ pub(super) struct Client {
 impl Client {
     pub(super) fn new(width: u16, height: u16) -> Self {
         let mut client = Self {
-            app: App::new(),
+            app: App::new(None),
             terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
             captured: None,
         };
@@ -54,6 +54,12 @@ impl Client {
         self.terminal.backend().buffer()
     }
 
+    pub(super) fn assert_contrast(&self, x: u16, y: u16) {
+        let cell = &self.buffer()[(x, y)];
+        let (f, b) = (luminance(cell.fg), luminance(cell.bg));
+        assert!((f.max(b) + 0.05) / (f.min(b) + 0.05) >= 4.5);
+    }
+
     pub(super) fn line(&self, y: u16) -> String {
         // A wide glyph covers the following cell. A differential backend
         // need not rewrite what was previously in that hidden cell.
@@ -87,6 +93,13 @@ impl Client {
         self.draw();
     }
 
+    pub(super) async fn settle(&mut self) {
+        while let Some(job) = self.app.jobs.join_next().await {
+            self.app.complete(job.unwrap().unwrap());
+            self.draw();
+        }
+    }
+
     pub(super) fn resize(&mut self, width: u16, height: u16) {
         self.terminal.backend_mut().resize(width, height);
         self.event(&Event::Resize(width, height));
@@ -101,7 +114,7 @@ fn press(key: KeyCode) -> Event {
     Event::Key(KeyEvent::new(key, KeyModifiers::NONE))
 }
 
-fn click(column: u16, row: u16) -> Event {
+pub(super) fn click(column: u16, row: u16) -> Event {
     Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column,
@@ -259,6 +272,60 @@ fn hostile_wide_and_combining_text_survives_reflow_at_the_size_boundary() {
     assert_eq!(client.line(5), first);
 }
 
+#[test]
+fn the_same_passage_and_the_end_survive_a_temporary_change_in_wrapping() {
+    let mut client = Client::new(60, 18);
+    client.app.guide = Browser::new(
+        vec![Row::new(
+            Item::Guide("long"),
+            "Long details",
+            (0..25).map(|i| format!("Line {i:02} {} end {i:02}", "x".repeat(46))),
+        )],
+        "Empty",
+    );
+    client.draw();
+    client.key(KeyCode::Tab);
+    client.key(KeyCode::PageDown);
+    client.key(KeyCode::PageDown);
+    let first = client.line(5);
+    client.resize(140, 42);
+    client.resize(60, 18);
+    assert_eq!(client.line(5), first);
+    client.key(KeyCode::End);
+    for (width, height) in [(60, 18), (96, 28), (60, 18)] {
+        client.resize(width, height);
+        let detail = client.tree().node(&Id::Detail).unwrap().bounds;
+        assert!(client.line(detail.bottom() - 1).contains("end 24"));
+    }
+}
+
+#[test]
+fn a_long_filter_keeps_the_last_edit_and_caret_visible_after_resize() {
+    let mut client = Client::new(96, 28);
+    let query = "e\u{301}".repeat(40) + &"界".repeat(10);
+    client.app.guide = Browser::new(
+        vec![Row::new(Item::Guide("long"), &query, ["Matched"])],
+        "Empty",
+    );
+    client.draw();
+    client.key(KeyCode::Char('/'));
+    client.event(&Event::Paste(query.clone()));
+    let y = client.tree().node(&Id::Filter).unwrap().bounds.y;
+    assert!(client.line(y).contains(&format!("{query}▏")));
+    client.resize(60, 18);
+    let tail = "e\u{301}".repeat(27) + &"界".repeat(10);
+    assert_eq!(client.line(y), format!(" / Filter  …{tail}▏"));
+    assert!(client.tree().node(&topic("long")).is_some());
+    client.key(KeyCode::Char('z'));
+    assert!(client.line(y).ends_with("界z▏"));
+    assert!(client.tree().node(&topic("long")).is_none());
+    assert_eq!(client.focus(), &Id::Filter);
+    client.resize(96, 28);
+    assert!(client.line(y).contains(&format!("{query}z▏")));
+    client.key(KeyCode::Esc);
+    assert_eq!(client.focus(), &topic("long"));
+}
+
 fn luminance(color: Color) -> f64 {
     let Color::Rgb(r, g, b) = color else {
         panic!("RGB palette")
@@ -278,12 +345,12 @@ fn luminance(color: Color) -> f64 {
 fn cues_have_text_and_contrast_in_both_palettes() {
     let mut client = Client::new(96, 28);
     for _ in 0..2 {
-        assert!(client.line(2).starts_with("[Guide]"));
+        let tab = client.tree().node(&Id::Tab(Panel::Guide)).unwrap();
+        assert_eq!(tab.selected, Some(true));
+        assert!(client.line(2)[usize::from(tab.bounds.x)..].starts_with("[Guide]"));
         assert!(client.line(4).contains("▸ Guide"));
-        for &(x, y) in &[(1, 2), (3, 5), (3, 6), (4, 3)] {
-            let cell = &client.buffer()[(x, y)];
-            let (f, b) = (luminance(cell.fg), luminance(cell.bg));
-            assert!((f.max(b) + 0.05) / (f.min(b) + 0.05) >= 4.5);
+        for &(x, y) in &[(tab.bounds.x + 1, 2), (3, 5), (3, 6), (4, 3)] {
+            client.assert_contrast(x, y);
         }
         client.key(KeyCode::Char('t'));
     }

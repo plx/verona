@@ -20,6 +20,16 @@ fn project(path: &str) -> AbsolutePath {
 }
 
 fn editor() -> Client {
+    editor_for(&json!({
+        "required":["path","depth"],
+        "properties":{
+            "path":{"type":"string"},
+            "depth":{"type":"string","enum":["quick","thorough"],"default":"quick"}
+        }
+    }))
+}
+
+fn editor_for(schema: &Value) -> Client {
     let mut client = Client::new(60, 18);
     client.key(KeyCode::Char('p'));
     assert!(client.app.jobs.is_empty());
@@ -38,13 +48,7 @@ fn editor() -> Client {
             revision: Blake3Digest::from_bytes([1; 32]),
             placement: CommandPlacement::Scope,
         },
-        fields: host::fields(&json!({
-            "required":["path","depth"],
-            "properties":{
-                "path":{"type":"string"},
-                "depth":{"type":"string","enum":["quick","thorough"],"default":"quick"}
-            }
-        })),
+        fields: host::fields(schema),
     };
     let reply = Reply {
         ticket: Ticket {
@@ -193,6 +197,23 @@ fn switching_to_json_can_expand_newlines_but_never_traps_the_editor() {
 }
 
 #[test]
+fn a_field_fits_by_display_cells_even_when_its_draft_uses_more_bytes() {
+    let mut client = editor();
+    let text = "e\u{301}".repeat(38) + &"界".repeat(8) + "z";
+    paste(&mut client, &text);
+    assert!(client.line(7).contains(&format!("{text}▏")));
+    client.key(KeyCode::Char('x'));
+    assert!(client.line(7).contains("…e\u{301}"));
+    assert!(client.line(7).contains("界zx▏"));
+    client.resize(96, 28);
+    assert!((0..28).any(|y| client.line(y).contains(&format!("{text}x▏"))));
+    assert_eq!(
+        serde_json::from_str::<Value>(&document(&client)).unwrap()["path"],
+        text + "x"
+    );
+}
+
+#[test]
 fn pasted_text_cannot_activate_a_control_or_leak_into_inspection() {
     let mut client = editor();
     let old = client
@@ -257,6 +278,34 @@ fn check_targets_a_field_without_discarding_the_other_value_and_review_is_read_o
 }
 
 #[test]
+fn nested_diagnostics_target_the_parent_field_and_preserve_the_exact_draft() {
+    let mut client = editor_for(&json!({
+        "required":["path","opts"],
+        "properties":{
+            "path":{"type":"string"},
+            "opts":{"type":"object","properties":{"depth":{"enum":["quick"]}}},
+            "opts/depth":{"type":"string"}
+        }
+    }));
+    client.key(KeyCode::F(2));
+    control(&mut client, 'u');
+    let draft = r#"{"path": "ok", "opts/depth": "valid", "opts": {"depth": "bad"}}"#;
+    paste(&mut client, draft);
+    let mut reply = pending(&mut client);
+    reply.outcome = Outcome::Invalid {
+        reason: "choice at #/opts/depth".into(),
+        pointer: "/opts/depth".into(),
+    };
+    client.app.complete(Completion::Preview(Box::new(reply)));
+    client.draw();
+    assert_eq!(document(&client), draft);
+    client.key(KeyCode::F(2));
+    assert!(client.line(3).contains(" opts "));
+    let value = parse_parameters(document(&client).as_bytes()).unwrap();
+    assert_eq!(value, parse_parameters(draft.as_bytes()).unwrap());
+}
+
+#[test]
 fn a_reply_is_scoped_to_command_revision_project_source_placement_and_edit() {
     for change in 0..8 {
         let mut client = editor();
@@ -284,6 +333,33 @@ fn a_reply_is_scoped_to_command_revision_project_source_placement_and_edit() {
         client.app.complete(Completion::Preview(Box::new(reply)));
         client.draw();
         assert_eq!(client.focus(), &Id::Draft(Control::Input));
+    }
+}
+
+#[test]
+fn the_checked_prompt_keeps_its_place_when_the_same_review_is_resized() {
+    let mut client = editor();
+    let mut reply = pending(&mut client);
+    reply.outcome = Outcome::Checked(vec![host::Section {
+        title: "Prompt",
+        lines: (1..=80)
+            .map(|n| format!("Line {n:02} {} end {n:02}", "x".repeat(60)))
+            .collect(),
+    }]);
+    client.app.complete(Completion::Preview(Box::new(reply)));
+    client.draw();
+    let area = |c: &Client| c.tree().node(&Id::Draft(Control::Review)).unwrap().bounds;
+    client.key(KeyCode::PageDown);
+    client.key(KeyCode::PageDown);
+    let first = client.line(area(&client).y);
+    client.resize(140, 42);
+    client.resize(60, 18);
+    assert_eq!(client.line(area(&client).y), first);
+    client.key(KeyCode::End);
+    for (width, height) in [(60, 18), (140, 42), (60, 18)] {
+        client.resize(width, height);
+        assert!(client.line(area(&client).bottom() - 1).contains("end 80"));
+        assert_eq!(client.focus(), &Id::Draft(Control::Review));
     }
 }
 

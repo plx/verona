@@ -4,8 +4,8 @@
 mod cache;
 mod decisions;
 mod diff;
-mod labels;
-mod settings;
+pub(crate) mod labels;
+pub(crate) mod settings;
 mod transitions;
 
 use std::collections::BTreeMap;
@@ -215,7 +215,10 @@ fn session_path(project: &ProjectDataPaths, session: SessionId) -> Result<PathBu
     Ok(path)
 }
 
-fn session_reader(project: &ProjectDataPaths, session: SessionId) -> Result<SessionReader> {
+pub(crate) fn session_reader(
+    project: &ProjectDataPaths,
+    session: SessionId,
+) -> Result<SessionReader> {
     read_only_env(project, session)
         .and_then(|env| Ok(SessionReader::open(&env, session)?))
         .with_context(|| reading(project, session))
@@ -388,7 +391,7 @@ impl ScopeText {
     }
 }
 
-fn decoded_scope_text(raw: &str) -> Option<String> {
+pub(crate) fn decoded_scope_text(raw: &str) -> Option<String> {
     let value: Value = serde_json::from_str(raw).ok()?;
     if let Value::String(text) = value {
         return Some(text);

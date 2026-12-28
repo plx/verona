@@ -2,13 +2,27 @@
 source: crates/verona-cli/src/args.rs
 expression: "long_help(&[name])"
 ---
-Open the offline terminal inspector for a project
+Inspect recordings offline or start a live session explicitly.
+
+Press n to start or R to resume the selected recording at its current head. Live setup reads provider credentials only after confirmation. Use --log-file for diagnostics while the screen is open.
 
 Usage: verona tui [OPTIONS]
 
 Options:
   -C, --cwd <DIR>
           Inspect this working directory (defaults to the current one)
+
+      --session <ID>
+          Open a recorded session for read-only inspection
+
+  -m, --model <MODEL>
+          Request this model when starting a new session
+
+      --permission-mode <MODE>
+          For new sessions, choose default (interactive), plan (read only), accept-edits (allow workspace edits) or bypass (only inside a sandbox)
+
+  -c, --config <KEY=VALUE>
+          Override a live setting. Repeatable. Inspection stays offline
 
       --packages <DIR>
           Enable offline command previews from this directory under the project configuration root

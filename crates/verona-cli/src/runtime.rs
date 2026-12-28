@@ -203,6 +203,24 @@ impl Interrupt {
         }
     }
 
+    /// Keep listening for both terminal input and signals while a live
+    /// opening is pending. Forward exit requests to its setup interrupt.
+    pub(crate) fn forwarded() -> (tokio::sync::mpsc::Sender<()>, Self) {
+        let (send, mut receive) = tokio::sync::mpsc::channel(2);
+        (
+            send,
+            Self::on(stream::poll_fn(move |cx| receive.poll_recv(cx))),
+        )
+    }
+
+    /// A forwarded interrupt has the same shutdown deadline as if this
+    /// listener had driven the setup directly.
+    pub(crate) fn finish_forwarding(&mut self, setup: &Self) {
+        if setup.grace.is_some() {
+            self.grace = setup.grace;
+        }
+    }
+
     /// An interrupt that never comes, for tests that drive a command.
     #[cfg(test)]
     pub(crate) fn never() -> Self {

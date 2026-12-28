@@ -15,7 +15,7 @@ use verona_types::ByteSize;
 use super::{
     super::{
         Action, Id, Node, Role, Ui,
-        controls::{moved, wrap},
+        controls::{Anchor, Viewport, trailing_text, wrap},
         safe,
         semantic::NAVIGATION,
     },
@@ -38,9 +38,8 @@ enum Input {
 
 struct Review {
     sections: Vec<Section>,
-    top: usize,
-    page: usize,
-    height: usize,
+    anchor: Anchor,
+    viewport: Viewport,
 }
 
 pub(super) struct Draft {
@@ -98,14 +97,16 @@ impl Draft {
                 self.message.clear();
                 self.review = Some(Review {
                     sections,
-                    top: 0,
-                    page: 0,
-                    height: 0,
+                    anchor: Anchor::default(),
+                    viewport: Viewport::default(),
                 });
             }
             Outcome::Invalid { reason, pointer } => {
                 self.message = safe(&reason);
-                if let Some(field) = pointer.strip_prefix('/')
+                // The native diagnostic masks unsafe pointer segments. Only
+                // the first segment names one of this editor's fields.
+                if let Some(path) = pointer.strip_prefix('/')
+                    && let Some(field) = path.split('/').next()
                     && field != "*"
                     && let Some(index) = self.fields.iter().position(|f| f.name == field)
                 {
@@ -194,12 +195,7 @@ impl Draft {
             };
         }
         if let Some(review) = &mut self.review {
-            review.top = moved(
-                review.top,
-                action,
-                review.page,
-                review.height.saturating_sub(review.page) + 1,
-            );
+            review.viewport.scroll(&mut review.anchor, action);
             return Transition::Keep;
         }
         if matches!(control, Control::Input | Control::Open | Control::Review) {
@@ -455,17 +451,8 @@ impl Draft {
 
     fn visible_text(&self, width: u16) -> String {
         let (left, right) = self.text().split_at(self.cursor);
-        let start = left.ceil_char_boundary(left.len().saturating_sub(usize::from(width)));
-        let left = safe(&left[start..]);
-        let tail = wrap(&left, width.saturating_sub(2))
-            .last()
-            .map_or("", |(_, part)| *part);
-        let mark = if start > 0 || tail.len() < left.len() {
-            "…"
-        } else {
-            ""
-        };
-        format!("{mark}{tail}▏{}", safe(right))
+        let tail = trailing_text(left, usize::from(width.saturating_sub(1)));
+        format!("{tail}▏{}", safe(right))
     }
 }
 
@@ -479,21 +466,27 @@ impl Review {
             ui.palette.muted,
         );
         let mut lines = Vec::new();
+        let mut line = 0;
         for section in &self.sections {
             if !lines.is_empty() {
-                lines.push(("", ui.palette.body));
+                lines.push(((line, 0), "", ui.palette.body));
+                line += 1;
             }
-            lines.push((section.title, ui.palette.accent));
+            lines.push(((line, 0), section.title, ui.palette.accent));
+            line += 1;
             for text in &section.lines {
-                for (_, part) in wrap(text, area.width) {
-                    lines.push((part, ui.palette.body));
+                for (byte, part) in wrap(text, area.width) {
+                    lines.push(((line, byte), part, ui.palette.body));
                 }
+                line += 1;
             }
         }
-        self.height = lines.len();
-        self.page = usize::from(area.height);
-        self.top = self.top.min(self.height.saturating_sub(self.page));
-        for ((line, style), rect) in lines.into_iter().skip(self.top).zip(area.rows()) {
+        let top = self.viewport.reflow(
+            self.anchor,
+            area.height,
+            lines.iter().map(|&(start, _, _)| start),
+        );
+        for ((_, line, style), rect) in lines.into_iter().skip(top).zip(area.rows()) {
             ui.text(rect, line, style);
         }
         ui.tree.add(
