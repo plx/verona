@@ -87,6 +87,13 @@ impl Client {
         self.draw();
     }
 
+    pub(super) async fn settle(&mut self) {
+        while let Some(job) = self.app.jobs.join_next().await {
+            self.app.complete(job.unwrap().unwrap());
+            self.draw();
+        }
+    }
+
     pub(super) fn resize(&mut self, width: u16, height: u16) {
         self.terminal.backend_mut().resize(width, height);
         self.event(&Event::Resize(width, height));

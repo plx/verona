@@ -8,6 +8,8 @@
 //! terminal harness lives in tests/run/tui.
 
 mod controls;
+mod history;
+mod journal;
 mod semantic;
 mod sessions;
 mod terminal;
@@ -36,15 +38,17 @@ pub(crate) use terminal::run;
 enum Panel {
     #[default]
     Sessions,
+    Journal,
     Guide,
 }
 
 impl Panel {
-    const ALL: &[Self] = &[Self::Sessions, Self::Guide];
+    const ALL: &[Self] = &[Self::Sessions, Self::Journal, Self::Guide];
 
     fn label(self) -> &'static str {
         match self {
             Self::Sessions => "Sessions",
+            Self::Journal => "Journal",
             Self::Guide => "Guide",
         }
     }
@@ -53,6 +57,7 @@ impl Panel {
 enum Completion {
     Project(AbsolutePath),
     Sessions(Box<sessions::Reply>),
+    Journal(Box<journal::Reply>),
 }
 
 async fn drive(
@@ -92,6 +97,8 @@ struct App {
     jobs: JoinSet<Result<Completion>>,
     panel: Panel,
     sessions: sessions::Sessions,
+    history: history::History,
+    journal: journal::Journal,
     guide: Browser,
     help: bool,
     light: bool,
@@ -107,6 +114,8 @@ impl App {
             jobs: JoinSet::new(),
             panel: Panel::default(),
             sessions: sessions::Sessions::new(session),
+            history: history::History::default(),
+            journal: journal::Journal::default(),
             guide: guide(),
             help: false,
             light: false,
@@ -124,18 +133,20 @@ impl App {
                 self.project = Some(cwd);
             }
             Completion::Sessions(reply) => {
-                if !self.sessions.complete(*reply)
-                    && let Some(cwd) = &self.project
-                {
+                if self.sessions.complete(*reply) {
+                    self.sync_session();
+                } else if let Some(cwd) = &self.project {
                     self.sessions.refresh(cwd, &mut self.jobs);
                 }
             }
+            Completion::Journal(reply) => self.complete_journal(*reply),
         }
     }
 
     fn browser(&self) -> &Browser {
         match self.panel {
             Panel::Sessions => self.sessions.browser(),
+            Panel::Journal => self.journal.browser(),
             Panel::Guide => &self.guide,
         }
     }
@@ -143,6 +154,7 @@ impl App {
     fn browser_mut(&mut self) -> &mut Browser {
         match self.panel {
             Panel::Sessions => self.sessions.browser_mut(),
+            Panel::Journal => self.journal.browser_mut(),
             Panel::Guide => &mut self.guide,
         }
     }
@@ -160,7 +172,16 @@ impl App {
             return matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('q'))
                 .then_some(Exit::Success);
         }
+        if self.journal.editing()
+            && (matches!(event, Event::Paste(_))
+                || matches!(event, Event::Key(k) if !matches!(k.code, KeyCode::Enter | KeyCode::Esc)))
+        {
+            self.published = None;
+            self.journal.edit(event);
+            return None;
+        }
         if !self.help
+            && !self.journal.editing()
             && self.browser().focus() == Focus::Filter
             && matches!(event, Event::Key(_) | Event::Paste(_))
         {
@@ -202,6 +223,11 @@ impl App {
             )
             .then_some((Id::Close, Action::Activate));
         }
+        if self.panel == Panel::Journal
+            && let Some(id) = self.journal.key(key)
+        {
+            return Some((id, Action::Activate));
+        }
         let browser = self.browser();
         let detail = browser.focus() == Focus::Detail;
         let target = if detail { Id::Detail } else { Id::List };
@@ -210,6 +236,7 @@ impl App {
             KeyCode::Char('?') | KeyCode::F(1) => (Id::Help, Action::Activate),
             KeyCode::Char('g') => (Id::Tab(Panel::Guide), Action::Activate),
             KeyCode::Char('s') => (Id::Tab(Panel::Sessions), Action::Activate),
+            KeyCode::Char('j') => (Id::Tab(Panel::Journal), Action::Activate),
             KeyCode::Char('r') => (Id::Refresh, Action::Activate),
             KeyCode::Char('t') => (Id::Theme, Action::Activate),
             KeyCode::Char('/') => (Id::Filter, Action::Focus),
@@ -243,22 +270,35 @@ impl App {
         }
         self.published = None;
         self.paste = false;
+        if self.panel == Panel::Journal && self.journal_action(request) {
+            return None;
+        }
         match &request.id {
             Id::Quit => return Some(Exit::Success),
             Id::Help => self.help = true,
             Id::Close => self.help = false,
             Id::Theme => self.light = !self.light,
+            Id::Tab(Panel::Journal) => {
+                if self.panel != Panel::Journal
+                    && let Some(position) = self.history.position()
+                {
+                    self.open_journal(position.applied, self.panel);
+                }
+            }
             Id::Tab(panel) => self.panel = *panel,
             Id::Open | Id::Back | Id::Refresh => {
                 if let Some(cwd) = &self.project {
                     self.sessions.act(&request.id, cwd, &mut self.jobs);
+                    if request.id == Id::Back {
+                        self.sync_session();
+                    }
                 }
             }
             Id::Filter if request.action == Action::Activate => self.browser_mut().clear_filter(),
             Id::List | Id::Detail | Id::Filter | Id::Row(_) => {
                 self.browser_mut().act(&request.id, request.action);
             }
-            Id::Dialog | Id::Window | Id::Status | Id::Project => {}
+            Id::Dialog | Id::Window | Id::Status | Id::Project | Id::Journal(_) => {}
         }
         None
     }
@@ -325,13 +365,39 @@ impl App {
             Node::new(Id::Project, Role::Status, &name, project),
         );
         self.tabs(ui, tabs);
+        let body = if self.panel == Panel::Journal
+            && let Some(position) = self.history.position()
+        {
+            self.journal
+                .header(ui, body, position, self.history.following())
+        } else {
+            body
+        };
         let title = match self.panel {
             Panel::Sessions => self.sessions.title(),
-            Panel::Guide => self.panel.label(),
+            Panel::Journal | Panel::Guide => self.panel.label(),
         };
         self.browser_mut().draw(ui, body, title);
+        // Unfiltered journal rows belong to the full recording, even when
+        // the loaded window is smaller. A filter is local to its page.
+        if self.panel == Panel::Journal
+            && !self.browser().filtered()
+            && let Some(position) = self.history.position()
+            && let Ok(total) = usize::try_from(position.head.get())
+        {
+            for node in &mut ui.tree.nodes {
+                if let Id::Row(Item::Event(seq)) = node.id
+                    && let Ok(index) = usize::try_from(seq.get())
+                {
+                    node.position = Some((index, total));
+                }
+            }
+        }
         let message = if self.panel == Panel::Sessions && self.browser().focus() != Focus::Filter {
             self.sessions.footer(ui, status, self.paste);
+            None
+        } else if self.panel == Panel::Journal && self.browser().focus() != Focus::Filter {
+            self.journal.footer(ui, status, self.history.following());
             None
         } else if self.paste {
             Some("  Paste ignored outside an editor")
@@ -349,6 +415,8 @@ impl App {
         }
         if self.help {
             help(ui, body);
+        } else if self.journal.editing() {
+            self.journal.dialog(ui, body);
         }
     }
 
@@ -378,6 +446,9 @@ impl App {
 
     fn tabs(&self, ui: &mut Ui<'_, '_>, mut area: Rect) {
         for &panel in Panel::ALL {
+            if panel == Panel::Journal && self.history.position().is_none() {
+                continue;
+            }
             let name = panel.label();
             let selected = panel == self.panel;
             let text = if selected {
@@ -428,7 +499,7 @@ fn help(ui: &mut Ui<'_, '_>, body: Rect) {
         "  /            Filter the list",
         "  Enter        Apply filter or read details",
         "  Esc          Cancel or clear filter",
-        "  s  Sessions  g  Guide   t  Switch theme",
+        "  s Sessions   j Journal   g Guide   t Theme",
         "  q            Quit from the main screen",
     ] {
         if let Some(line) = rows.next() {

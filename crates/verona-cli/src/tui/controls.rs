@@ -254,25 +254,29 @@ impl Browser {
     /// Keep both the current selection and the one Esc can restore by ID.
     /// A refresh may reorder or remove rows during a filter edit.
     pub(super) fn replace(&mut self, rows: Vec<Row>, empty: &str) {
+        self.replace_at(rows, empty, None);
+    }
+
+    /// A page read can pass through an empty loading view. Use its target
+    /// for the selection and for Esc when no row survived that view.
+    pub(super) fn replace_at(&mut self, rows: Vec<Row>, empty: &str, target: Option<&Item>) {
         let selected = self.selected().map(|r| r.id.clone());
         let current = self.cursor.clone();
         let query = self.query.clone();
-        let editing = self.editing.take().map(|(query, cursor)| {
-            self.query.clone_from(&query);
-            self.filter();
-            let id = self
-                .visible
-                .get(cursor.index)
-                .map(|&i| self.rows[i].id.clone());
-            (query, cursor, id)
-        });
+        let saved = self.filter_anchor().cloned();
         self.rows = rows;
         self.empty = safe(empty);
-        if let Some((before, cursor, id)) = editing {
-            self.restore(&before, cursor, id.as_ref());
+        if let Some((before, cursor)) = self.editing.take() {
+            self.restore(&before, cursor, saved.as_ref().or(target));
             self.editing = Some((before, self.cursor.clone()));
         }
-        self.restore(&query, current, selected.as_ref());
+        self.restore(&query, current, selected.as_ref().or(target));
+    }
+
+    pub(super) fn filter_anchor(&self) -> Option<&Item> {
+        let (query, cursor) = self.editing.as_ref()?;
+        let index = self.matching_rows(query).nth(cursor.index)?;
+        Some(&self.rows[index].id)
     }
 
     fn restore(&mut self, query: &str, mut cursor: Cursor, id: Option<&Item>) {
@@ -284,6 +288,11 @@ impl Browser {
             .iter()
             .position(|&i| Some(&self.rows[i].id) == id)
         {
+            // A new page can start at a different event. Keep a scrolled
+            // selection on its previous screen row whenever space permits.
+            if cursor.first > 0 {
+                cursor.first = index.saturating_sub(cursor.index.saturating_sub(cursor.first));
+            }
             cursor.index = index;
         } else {
             cursor.index = 0;
@@ -297,6 +306,11 @@ impl Browser {
         self.cursor.focus
     }
 
+    pub(super) fn page_size(&self) -> u64 {
+        // The viewport comes from a u16 terminal height.
+        u64::try_from(self.capacity).unwrap_or(u64::from(u16::MAX))
+    }
+
     pub(super) fn filtered(&self) -> bool {
         !self.query.is_empty()
     }
@@ -306,16 +320,42 @@ impl Browser {
         self.filter();
     }
 
-    fn filter(&mut self) {
-        let before = self.visible.get(self.cursor.index).copied();
-        let needle = self.query.to_lowercase();
-        self.visible = self
-            .rows
+    fn cancel_filter(&mut self) {
+        if let Some((query, cursor)) = self.editing.take() {
+            self.query = query;
+            self.filter();
+            self.cursor = cursor;
+            self.reveal();
+        }
+    }
+
+    /// Transfer the filter to or from a loading view. Reapply the text
+    /// against this list so Esc restores a real row, never a placeholder.
+    pub(super) fn inherit_filter(&mut self, other: &Self) {
+        self.cancel_filter();
+        if let Some((query, cursor)) = &other.editing {
+            self.query.clone_from(query);
+            self.filter();
+            self.cursor.focus = cursor.focus;
+            self.editing = Some((query.clone(), self.cursor.clone()));
+        }
+        self.query.clone_from(&other.query);
+        self.filter();
+        self.cursor.focus = other.focus();
+    }
+
+    fn matching_rows(&self, query: &str) -> impl Iterator<Item = usize> {
+        let needle = query.to_lowercase();
+        self.rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| needle.is_empty() || row.label.to_lowercase().contains(&needle))
+            .filter(move |(_, row)| needle.is_empty() || row.label.to_lowercase().contains(&needle))
             .map(|(i, _)| i)
-            .collect();
+    }
+
+    fn filter(&mut self) {
+        let before = self.visible.get(self.cursor.index).copied();
+        self.visible = self.matching_rows(&self.query).collect();
         let new = before.map_or(0, |prior| {
             self.visible
                 .partition_point(|&i| i <= prior)
@@ -334,12 +374,7 @@ impl Browser {
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Esc => {
-                    if let Some((query, cursor)) = self.editing.take() {
-                        self.query = query;
-                        self.filter();
-                        self.cursor = cursor;
-                        self.reveal();
-                    }
+                    self.cancel_filter();
                     return;
                 }
                 KeyCode::Enter => {
@@ -401,6 +436,7 @@ impl Browser {
             | Id::Quit
             | Id::Open
             | Id::Refresh
+            | Id::Journal(_)
             | Id::Back
             | Id::Dialog
             | Id::Close
