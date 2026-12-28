@@ -27,6 +27,30 @@ pub(super) fn safe(text: &str) -> String {
     shown
 }
 
+/// Keep the newest input visible without splitting a displayed grapheme.
+/// Bound the work before escaping, even for a large paste.
+pub(super) fn trailing_text(input: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let start = input.ceil_char_boundary(input.len().saturating_sub(1024));
+    let text = Escaped::line(&input[start..]).to_string();
+    let span = Span::raw(text.as_str());
+    let mut cells = span.width();
+    if start == 0 && cells <= width {
+        return text;
+    }
+    let mut tail = text.as_str();
+    for glyph in span.styled_graphemes(Style::new()) {
+        if cells < width {
+            break;
+        }
+        cells = cells.saturating_sub(Span::raw(glyph.symbol).width());
+        tail = &tail[glyph.symbol.len()..];
+    }
+    format!("…{tail}")
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
     pub body: Style,
@@ -134,10 +158,59 @@ pub(super) enum Focus {
     Filter,
 }
 
+/// A bookmark in the source text. End follows the last page as it changes.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-struct Anchor {
-    line: usize,
-    byte: usize,
+pub(super) enum Anchor {
+    #[default]
+    Start,
+    Text {
+        line: usize,
+        byte: usize,
+    },
+    End,
+}
+
+/// Map a bookmark to the current wrapping. Only navigation changes it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Viewport {
+    rows: Vec<Anchor>,
+    page: usize,
+}
+
+impl Viewport {
+    /// Supply the source line and byte of each display row in order.
+    pub(super) fn reflow(
+        &mut self,
+        anchor: Anchor,
+        height: u16,
+        starts: impl Iterator<Item = (usize, usize)>,
+    ) -> usize {
+        self.page = usize::from(height).max(1);
+        self.rows.clear();
+        self.rows
+            .extend(starts.map(|(line, byte)| Anchor::Text { line, byte }));
+        self.top(anchor)
+    }
+
+    fn top(&self, anchor: Anchor) -> usize {
+        self.rows
+            .partition_point(|&row| row <= anchor)
+            .saturating_sub(1)
+            .min(self.rows.len().saturating_sub(self.page))
+    }
+
+    pub(super) fn scroll(&self, anchor: &mut Anchor, action: Action) {
+        let last = self.rows.len().saturating_sub(self.page);
+        let top = self.top(*anchor);
+        let next = moved(top, action, self.page, last + 1);
+        if action == Action::Home {
+            *anchor = Anchor::Start;
+        } else if action == Action::End || (next != top && next == last) {
+            *anchor = Anchor::End;
+        } else if next != top {
+            *anchor = self.rows[next];
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -157,8 +230,7 @@ pub(super) struct Browser {
     query: String,
     editing: Option<(String, Cursor)>,
     capacity: usize,
-    detail_height: usize,
-    anchors: Vec<Anchor>,
+    viewport: Viewport,
 }
 
 impl Browser {
@@ -171,8 +243,7 @@ impl Browser {
             query: String::new(),
             editing: None,
             capacity: 1,
-            detail_height: 1,
-            anchors: Vec::new(),
+            viewport: Viewport::default(),
         }
     }
 
@@ -321,10 +392,7 @@ impl Browser {
             Id::Detail => {
                 self.editing = None;
                 self.cursor.focus = Focus::Detail;
-                let index = moved(self.top(), action, self.detail_height, self.last_top() + 1);
-                if let Some(&anchor) = self.anchors.get(index) {
-                    self.cursor.detail = anchor;
-                }
+                self.viewport.scroll(&mut self.cursor.detail, action);
             }
             Id::Window
             | Id::Tab(_)
@@ -363,17 +431,6 @@ impl Browser {
             .max((self.cursor.index + 1).saturating_sub(capacity));
     }
 
-    fn top(&self) -> usize {
-        self.anchors
-            .partition_point(|&anchor| anchor <= self.cursor.detail)
-            .saturating_sub(1)
-            .min(self.last_top())
-    }
-
-    fn last_top(&self) -> usize {
-        self.anchors.len().saturating_sub(self.detail_height)
-    }
-
     pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect, title: &str) {
         let [filter, content] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
@@ -388,13 +445,15 @@ impl Browser {
     }
 
     fn draw_filter(&self, ui: &mut Ui<'_, '_>, area: Rect) {
+        const PROMPT: &str = " / Filter  ";
         let focused = self.focus() == Focus::Filter;
-        let label = if focused {
-            format!(" / Filter  {}▏", safe(&self.query))
-        } else if self.filtered() {
-            format!(" / Filter  {}", safe(&self.query))
+        let label = if focused || self.filtered() {
+            let width = usize::from(area.width).saturating_sub(PROMPT.len() + usize::from(focused));
+            let text = trailing_text(&self.query, width);
+            let caret = if focused { "▏" } else { "" };
+            format!("{PROMPT}{text}{caret}")
         } else {
-            " / Filter  All".into()
+            format!("{PROMPT}All")
         };
         ui.text(
             area,
@@ -453,26 +512,29 @@ impl Browser {
     fn draw_detail(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
         let focused = self.focus() == Focus::Detail;
         let inner = ui.pane(area, "Details", focused).inner(Margin::new(1, 0));
-        self.detail_height = usize::from(inner.height);
         let selected = self.visible.get(self.cursor.index).map(|&i| &self.rows[i]);
         let name = selected.map_or("No selection", |r| r.label.as_str());
         ui.tree.add(
             Id::Window,
             Node::new(Id::Detail, Role::Document, name, inner).bind(NAVIGATION, focused),
         );
-        self.anchors.clear();
         let Some(row) = selected else {
+            self.viewport = Viewport::default();
             ui.text(inner, name, ui.palette.muted);
             return;
         };
         let mut lines = Vec::new();
         for (line, text) in std::iter::once(&row.label).chain(&row.detail).enumerate() {
             for (byte, part) in wrap(text, inner.width) {
-                self.anchors.push(Anchor { line, byte });
-                lines.push((line, part));
+                lines.push(((line, byte), part));
             }
         }
-        for ((line, part), rect) in lines.into_iter().skip(self.top()).zip(inner.rows()) {
+        let top = self.viewport.reflow(
+            self.cursor.detail,
+            inner.height,
+            lines.iter().map(|&(start, _)| start),
+        );
+        for (((line, _), part), rect) in lines.into_iter().skip(top).zip(inner.rows()) {
             ui.text(
                 rect,
                 part,

@@ -259,6 +259,60 @@ fn hostile_wide_and_combining_text_survives_reflow_at_the_size_boundary() {
     assert_eq!(client.line(5), first);
 }
 
+#[test]
+fn the_same_passage_and_the_end_survive_a_temporary_change_in_wrapping() {
+    let mut client = Client::new(60, 18);
+    client.app.guide = Browser::new(
+        vec![Row::new(
+            Item::Guide("long"),
+            "Long details",
+            (0..25).map(|i| format!("Line {i:02} {} end {i:02}", "x".repeat(46))),
+        )],
+        "Empty",
+    );
+    client.draw();
+    client.key(KeyCode::Tab);
+    client.key(KeyCode::PageDown);
+    client.key(KeyCode::PageDown);
+    let first = client.line(5);
+    client.resize(140, 42);
+    client.resize(60, 18);
+    assert_eq!(client.line(5), first);
+    client.key(KeyCode::End);
+    for (width, height) in [(60, 18), (96, 28), (60, 18)] {
+        client.resize(width, height);
+        let detail = client.tree().node(&Id::Detail).unwrap().bounds;
+        assert!(client.line(detail.bottom() - 1).contains("end 24"));
+    }
+}
+
+#[test]
+fn a_long_filter_keeps_the_last_edit_and_caret_visible_after_resize() {
+    let mut client = Client::new(96, 28);
+    let query = "e\u{301}".repeat(40) + &"界".repeat(10);
+    client.app.guide = Browser::new(
+        vec![Row::new(Item::Guide("long"), &query, ["Matched"])],
+        "Empty",
+    );
+    client.draw();
+    client.key(KeyCode::Char('/'));
+    client.event(&Event::Paste(query.clone()));
+    let y = client.tree().node(&Id::Filter).unwrap().bounds.y;
+    assert!(client.line(y).contains(&format!("{query}▏")));
+    client.resize(60, 18);
+    let tail = "e\u{301}".repeat(27) + &"界".repeat(10);
+    assert_eq!(client.line(y), format!(" / Filter  …{tail}▏"));
+    assert!(client.tree().node(&topic("long")).is_some());
+    client.key(KeyCode::Char('z'));
+    assert!(client.line(y).ends_with("界z▏"));
+    assert!(client.tree().node(&topic("long")).is_none());
+    assert_eq!(client.focus(), &Id::Filter);
+    client.resize(96, 28);
+    assert!(client.line(y).contains(&format!("{query}z▏")));
+    client.key(KeyCode::Esc);
+    assert_eq!(client.focus(), &topic("long"));
+}
+
 fn luminance(color: Color) -> f64 {
     let Color::Rgb(r, g, b) = color else {
         panic!("RGB palette")
