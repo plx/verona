@@ -130,7 +130,7 @@ pub(super) struct Journal {
     notice: Option<JournalNotice>,
     jump: Option<String>,
     back: Panel,
-    visiting_origin: bool,
+    pub(super) visiting_origin: bool,
 }
 
 impl Default for Journal {

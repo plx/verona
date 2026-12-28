@@ -97,11 +97,13 @@ or unknown outcome can still have confirmed receipt. The details show the
 saved model, the last event available during preparation and recorded
 sources. The first 12 sources are shown. Entry and event references name
 their session, which can be an earlier recording. Press `o` to highlight
-the event that defined the input revision
-in Journal. N stays put. Esc returns to the same invocation.
+the event that defined the input revision in Journal. This leaves N unchanged.
+Esc returns to the same invocation. If its status changed while you were
+in Journal, Requests clears a filter that would hide it.
 
-Use **Private input** (`v`) only where you can safely display prompts,
-tool results and other session data. This reads the original stored body,
+Use **Private input** (plain `v`) only where you can safely display prompts,
+tool results and other session data. Ctrl-V and Alt-V do not reveal text
+in Requests or Resolved. This view reads the original stored body,
 starting with the last 4 KiB page. Press End for the final lines. Use
 `[` and `]` for adjacent pages. UTF-8 text keeps its original spelling with
 terminal controls escaped. Binary input has no text view. Press `v` again
@@ -168,9 +170,11 @@ answer if offered. Ctrl-S submits the written answer and Esc returns to
 the choices. If time runs out, `ask_user` uses the
 [configured default](configuration.md#structured-question-defaults),
 normally option 1 after 30 seconds. A withdrawn request can no longer
-be answered. If a decision covered an unsent draft or the question expired
-while you were typing, the composer pauses. Press Tab or click the draft
-to resume editing it. A late Ctrl-S cannot send that draft.
+be answered. If a decision covered an unsent draft, press Tab or click
+the draft to resume editing it. If the question expired while you were
+typing, return to the composer or inspector with Tab or a click.
+This keeps a late Ctrl-S from sending a draft and a late `v` from
+revealing a private request.
 
 Ctrl-C during a turn requests an interrupt. Wait for the recorded
 outcome before sending again. An interrupt cannot undo a file edit or
