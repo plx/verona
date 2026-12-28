@@ -273,7 +273,7 @@ async fn an_allow_once_applies_to_one_write_and_denial_leaves_the_next_file_abse
                 ["key", "\u{1b}[<0;6;28M\u{1b}[<0;6;28m"], ["see", "Click to confirm"],
                 ["key", "\u{1b}[<0;6;27M\u{1b}[<0;6;27m"], ["see", "refused.txt"],
                 ["key", "\u{19}\t\u{e}"],
-                ["see", "Completed"], ["key", "\t"], ["see", "Resolved"],
+                ["see", "Completed"], ["key", "\u{12}\t"], ["see", "Resolved"],
                 ["see", "llo."], ["key", "q"]
             ],
             "absent": ["fixture-only-key", "verona tui:", "private-value", "private-helper", "WARN "],
@@ -343,7 +343,7 @@ async fn live_info_shows_the_committed_permission_mode_after_plan_review() {
                     ["see", "yet"], ["key", "n"], ["see", "new session?"], ["key", "\r"],
                     ["see", "plan"], ["see", "Requested"], ["key", "l"], ["see", "Active"],
                     ["key", "plan a note\u{13}"], ["see", "Ctrl-Y"], ["key", "\t"], ["key", answer],
-                    ["see", "Completed"], ["key", "\t"], ["see", "Live info"], ["key", "u"],
+                    ["see", "Completed"], ["key", "\u{12}\t"], ["see", "Live info"], ["key", "u"],
                     ["see", "Permissions"], ["see", mode], ["see", "Requested"], ["key", "q"]
                 ],
                 "absent": ["fixture-only-key", "verona tui:"],
@@ -369,9 +369,11 @@ async fn a_structured_question_records_the_selection_as_the_user() {
                 ["see", "yet"], ["key", "n"], ["see", "new session?"], ["key", "\r"],
                 ["see", "Requested"], ["key", "l"], ["see", "Active"],
                 ["key", "choose a color\u{13}"], ["see", "Question"], ["see", "Forest"],
-                ["key", "1\t2"], ["see", "Completed"], ["key", "unsent\u{11}"]
+                ["key", "1\t2"], ["see", "Completed"],
+                ["key", "\t2VT_LATE\u{13}"], ["key", "\u{12}"], ["see", "Tab Browse"],
+                ["key", "unsent\u{11}"]
             ],
-            "absent": ["fixture-only-key", "verona tui:"],
+            "absent": ["fixture-only-key", "verona tui:", "VT_LATE"],
             "exit": 0
         }),
     );

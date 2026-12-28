@@ -183,6 +183,9 @@ async fn a_late_answer_cannot_authorize_the_next_step_of_the_same_operation() {
     host.client.key(KeyCode::Tab);
     host.client.event(&ctrl('n'));
     host.client.settle().await;
+    assert_eq!(host.client.focus(), &Id::Live(Control::Return));
+    host.client
+        .action(Id::Live(Control::Return), Action::Activate);
     assert_eq!(host.client.focus(), &draft());
     assert!(host.screen().contains("Unsent draft"));
     assert!(host.screen().contains("Done."));
@@ -322,11 +325,15 @@ async fn choices_and_written_answers_are_explicit_and_have_distinct_receipts() {
     let (second_id, result) = host.live().view.response.clone().unwrap();
     result.unwrap();
     assert_ne!(first_id, second_id);
-    assert_eq!(host.client.focus(), &draft());
+    assert_eq!(host.client.focus(), &Id::Live(Control::Return));
     assert!(host.screen().contains("Unsent draft"));
     assert!(host.client.tree().node(&Id::Live(Control::Send)).is_none());
     let field = host.client.tree().node(&draft()).unwrap().bounds;
     host.client.click(field.x, field.y);
+    assert_eq!(host.client.focus(), &Id::Live(Control::Return));
+    let back = host.client.tree().node(host.client.focus()).unwrap().bounds;
+    host.client.click(back.x, back.y);
+    assert_eq!(host.client.focus(), &draft());
     assert!(host.client.tree().node(&Id::Live(Control::Send)).is_some());
     let rows = host.finish(3).await;
     let answers = supplied(&rows);
@@ -400,15 +407,18 @@ async fn a_late_submit_after_timeout_cannot_send_the_covered_draft() {
     host.client.event(&Event::Paste("stale answer".into()));
     tokio::time::advance(Duration::from_secs(31)).await;
     host.client.settle().await;
-    assert_eq!(host.client.focus(), &draft());
+    assert_eq!(host.client.focus(), &Id::Live(Control::Return));
     assert!(host.screen().contains("Decision closed"));
+    host.client.key(KeyCode::Tab);
+    host.client.key(KeyCode::Char('2'));
     host.client.event(&Event::Paste("after expiry".into()));
     host.client.event(&send());
     assert!(host.live().writer.is_some());
     assert!(host.screen().contains("Unsent draft"));
     assert!(!host.screen().contains("after expiry"));
     assert!(host.client.tree().node(&Id::Live(Control::Send)).is_none());
-    host.client.key(KeyCode::Tab);
+    host.client.event(&ctrl('r'));
+    assert_eq!(host.client.focus(), &draft());
     assert!(host.client.tree().node(&Id::Live(Control::Send)).is_some());
     assert_eq!(host.live().composer.text(), "Unsent draft");
     let rows = host.finish(2).await;
@@ -435,8 +445,8 @@ async fn a_late_answer_cannot_change_or_discard_a_package_draft() {
             .request(Id::Draft(Draft::Back), Action::Activate);
         assert!(host.client.tree().accepts(&discard));
         host.decision(None).await;
-        host.client.key(KeyCode::Tab);
         if writing {
+            host.client.key(KeyCode::Tab);
             host.client.key(KeyCode::Char('t'));
             host.client.event(&Event::Paste("stale answer".into()));
         }
@@ -444,22 +454,24 @@ async fn a_late_answer_cannot_change_or_discard_a_package_draft() {
             host.client.event(&ctrl('c'));
             host.client.event(&ctrl('n'));
             host.client.key(KeyCode::Esc);
-            assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+            assert_eq!(host.client.focus(), &Id::Live(Control::Return));
         } else {
             tokio::time::advance(Duration::from_secs(31)).await;
         }
         host.client.settle().await;
-        assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+        assert_eq!(host.client.focus(), &Id::Live(Control::Return));
         assert!(!host.client.tree().accepts(&discard));
-        host.client.event(&Event::Paste("after expiry".into()));
+        // The shortcut can arrive just after the decision expires.
+        host.client.key(KeyCode::Tab);
         host.client.key(KeyCode::Char('2'));
+        host.client.event(&Event::Paste("after expiry".into()));
         host.client.event(&ctrl('n'));
         host.client.key(KeyCode::Esc);
         host.client.key(KeyCode::Enter);
         host.client.click(46, 16);
-        assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+        assert_eq!(host.client.focus(), &Id::Live(Control::Return));
         assert!(host.client.app.jobs.is_empty());
-        host.client.key(KeyCode::Tab);
+        host.client.event(&ctrl('r'));
         assert_eq!(host.client.focus(), &Id::Draft(Draft::Input));
         assert!(host.screen().contains("src/retry.rs▏"));
         assert!(!host.screen().contains("after expiry"));
@@ -498,7 +510,7 @@ async fn expiry_during_text_entry_withdraws_the_form_and_preserves_the_old_pin()
     let back = host
         .client
         .tree()
-        .node(&Id::Live(Control::Browse))
+        .node(&Id::Live(Control::Return))
         .unwrap()
         .bounds;
     host.client.click(back.x, back.y);
@@ -518,9 +530,10 @@ async fn expiry_during_text_entry_withdraws_the_form_and_preserves_the_old_pin()
 async fn a_late_answer_after_timeout_or_interrupt_cannot_reveal_the_request_underneath() {
     use crate::tui::invocation::Control as Invocation;
 
-    for interrupt in [false, true] {
+    for (writing, interrupt) in [(false, false), (true, false), (false, true), (true, true)] {
         let script = Script::new().turn(Turn::new().text("First answer."));
         let mut host = Host::open(pending_question(script, interrupt)).await;
+        host.client.resize(60, 18);
         host.client.key(KeyCode::Char('l'));
         host.client.event(&Event::Paste("First prompt.".into()));
         host.client.event(&send());
@@ -542,22 +555,31 @@ async fn a_late_answer_after_timeout_or_interrupt_cannot_reveal_the_request_unde
         host.prompt();
         host.client.key(KeyCode::Tab);
         let target = host.decision(None).await;
-        host.click(&target, Button::Write);
-        host.client.event(&Event::Paste("a late answer".into()));
+        let option = Id::Decision(target.clone(), Button::Option(1));
+        let first = host.client.tree().node(&option).unwrap().bounds;
+        assert_eq!(button.y, first.y);
+        if writing {
+            host.click(&target, Button::Write);
+            host.client.event(&Event::Paste("a late answer".into()));
+        }
         if interrupt {
             host.client.event(&ctrl('c'));
             host.client.key(KeyCode::Char('v'));
-            assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+            assert_eq!(host.client.focus(), &Id::Live(Control::Return));
         } else {
             tokio::time::advance(Duration::from_secs(31)).await;
         }
         host.client.settle().await;
+        // An option click arriving after expiry would hit Private input.
+        host.client.click(first.x, first.y);
+        host.client.key(KeyCode::Tab);
+        host.client.key(KeyCode::Char('2'));
         host.client.key(KeyCode::Char('v'));
         host.client.click(button.x, button.y);
         assert!(!host.client.tree().accepts(&old));
-        assert_eq!(host.client.focus(), &Id::Live(Control::Browse));
+        assert_eq!(host.client.focus(), &Id::Live(Control::Return));
         assert!(host.client.app.jobs.is_empty());
-        host.client.key(KeyCode::Tab);
+        host.client.event(&ctrl('r'));
         assert!(host.screen().contains("Recorded requests"));
         host.client.key(KeyCode::Char('v'));
         host.client.settle().await;
