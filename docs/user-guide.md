@@ -96,8 +96,10 @@ Pasting text outside an editor runs nothing. Use `verona sessions -C DIR`
 to list recordings from the command line.
 
 Use `verona tui --session ID` to open a recorded summary directly.
-Press `n` and confirm **Start** only to create a new session. Live setup
-can run credential helpers and start services. Review the project, trust,
+Press `n` to **Start** a new session or uppercase `R` to
+[resume a recording](tui.md#resume-a-recording) at the current head.
+After you confirm, live setup can run credential helpers and start
+services. Review the project, trust,
 model, mode and budget before sending. The [terminal guide](tui.md)
 covers inspection and a [disposable live trial](tui.md#try-one-read-only-task).
 
@@ -706,6 +708,11 @@ A child with `inherit` follows your current data policy too. A [cost limit](#set
 **Other names.** Verona skips a file with any other name, such as `best`. `verona doctor` [lists the file](#understand-startup-warnings).
 
 ## Resume after a writer stops
+
+In the [terminal inspector](tui.md#resume-a-recording), select the
+recording and press uppercase `R`. Confirm the project and session to
+resume at the current head. An older inspection pin stays read only.
+Check recovery before composing a new message.
 
 Only one engine can write a session at a time. During normal operation the engine releases the writer lock once the last handle and its active work finish, even if another process is starting. Leave the lock file in place. Its presence alone does not indicate a running writer.
 

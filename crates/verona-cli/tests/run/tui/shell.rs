@@ -12,6 +12,8 @@ mod journal;
 mod live;
 #[path = "resolved.rs"]
 mod resolved;
+#[path = "resume.rs"]
+mod resume;
 #[path = "sessions.rs"]
 mod sessions;
 

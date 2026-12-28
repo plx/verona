@@ -77,7 +77,7 @@ async fn opened() -> (Recording, Opened) {
     let project = fixture.project_id();
     let info = writer
         .reader()
-        .offload(move |r| LiveSettings::read(r, project, false, ModelId::new("selected")))
+        .offload(move |r| LiveSettings::read(r, project, false, ModelId::new("selected"), false))
         .await
         .unwrap();
     (fixture, Opened { writer, info })
@@ -248,6 +248,102 @@ async fn the_ready_screen_fits_at_minimum_size_and_never_sends() {
     let quit = client.tree().node(&Id::Quit).unwrap().bounds;
     let click = super::super::tests::click(quit.x, quit.y);
     assert_eq!(client.app.input(&click), Some(crate::Exit::Success));
+    assert_eq!(fixture.requests(), 0);
+    client.app.shutdown(Ok(crate::Exit::Success)).await.unwrap();
+}
+
+#[tokio::test]
+async fn resume_keeps_an_explicit_pin_at_the_last_seen_head() {
+    for (actions, pinned) in [("", false), ("a", true), ("f", false), ("ff", true)] {
+        let (fixture, opened) = opened().await;
+        let mut client = client();
+        // Another writer appended after the Inspector sampled the store.
+        // At the time of the pin, N and H were equal.
+        let seen = Seq::new(1);
+        let head = opened.head();
+        assert!(head > seen);
+        client
+            .app
+            .attach_history(fixture.project_id(), opened.writer.reader(), seen);
+        client.draw();
+        client.key(KeyCode::Char('j'));
+        client.settle().await;
+        for ch in actions.chars() {
+            client.key(KeyCode::Char(ch));
+            client.settle().await;
+        }
+        client.app.start_writer(opened);
+        client.settle().await;
+        let position = client.app.history.position().unwrap();
+        assert_eq!(position.head, head);
+        assert_eq!(position.applied, if pinned { seen } else { head });
+        assert_eq!(client.app.history.following(), !pinned);
+        assert_eq!(fixture.requests(), 0);
+        client.app.shutdown(Ok(crate::Exit::Success)).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn resume_confirms_the_displayed_identity_without_rewinding_the_writer() {
+    let (fixture, mut opened) = opened().await;
+    let mut client = client();
+    let session = opened.info.session;
+    opened.info.project = ProjectId::new("PRIVATE_ORIGIN_CANARY-0123456789abcdef");
+    let head = opened.head();
+    let pin = Seq::new(1);
+    assert!(head > pin);
+    client.app.sessions.show_writer(
+        sessions::Opened {
+            project: opened.info.project.clone(),
+            reader: opened.writer.reader(),
+            head,
+        },
+        &mut client.app.jobs,
+    );
+    client.settle().await;
+    assert!(client.app.history.apply(pin));
+    client.draw();
+    // Even an existing selection on another tab is hidden in Guide.
+    let resume = Id::Host(Control::Resume);
+    assert!(client.tree().node(&resume).is_none());
+    client.key(KeyCode::Char('s'));
+    let button = client.tree().node(&resume).unwrap().bounds;
+    client.click(button.x, button.y);
+    assert_eq!(client.focus(), &Id::Host(Control::Confirm));
+    assert!(client.line(2).contains("Project …0123456789abcdef"));
+    assert!(!client.line(2).contains("PRIVATE_ORIGIN_CANARY"));
+    assert!(client.line(3).contains(&session.to_string()));
+    assert!(client.line(4).contains("Inspecting event 1"));
+    assert!(client.line(5).contains("older pin"));
+    assert!(client.app.host.pending.is_none());
+    let stale = client
+        .tree()
+        .request(Id::Host(Control::Confirm), Action::Activate);
+    client.key(KeyCode::Esc);
+    client.key(KeyCode::Char('n'));
+    assert!(client.line(0).contains("new session"));
+    assert_eq!(client.app.act(&stale), None);
+    assert!(client.app.host.pending.is_none());
+    client.key(KeyCode::Esc);
+    client.key(KeyCode::Char('R'));
+    opened.info.recovery = Some(Recovery {
+        cancelled: 1,
+        effects: 2,
+        dispatches: 3,
+    });
+    client.app.start_writer(opened);
+    client.settle().await;
+    assert!(client.line(2).contains("Project …0123456789abcdef"));
+    assert!(!client.line(2).contains("PRIVATE_ORIGIN_CANARY"));
+    assert!(
+        client
+            .line(8)
+            .contains("Cancelled calls 1 · Unknown effects 2")
+    );
+    assert!(client.line(9).contains("Unknown provider outcomes 3"));
+    assert!(client.tree().node(&resume).is_none());
+    let position = client.app.history.position().unwrap();
+    assert_eq!((position.applied, position.head), (pin, head));
     assert_eq!(fixture.requests(), 0);
     client.app.shutdown(Ok(crate::Exit::Success)).await.unwrap();
 }

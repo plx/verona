@@ -211,6 +211,20 @@ pub(super) async fn transcript(fixture: &Fixture) -> Vec<Durable> {
     .unwrap()
 }
 
+pub(super) async fn tool_outcomes(fixture: &Fixture) -> Vec<ToolCallStatus> {
+    transcript(fixture)
+        .await
+        .into_iter()
+        .filter_map(|event| {
+            if let Durable::ToolCallFinished { status, .. } = event {
+                Some(status)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn an_allow_once_applies_to_one_write_and_denial_leaves_the_next_file_absent() {
     let fixture = Fixture::new();
@@ -285,17 +299,7 @@ async fn an_allow_once_applies_to_one_write_and_denial_leaves_the_next_file_abse
         b"saved"
     );
     assert!(!fixture.root.join("refused.txt").try_exists().unwrap());
-    let results: Vec<_> = transcript(&fixture)
-        .await
-        .into_iter()
-        .filter_map(|event| {
-            if let Durable::ToolCallFinished { status, .. } = event {
-                Some(status)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let results = tool_outcomes(&fixture).await;
     assert_eq!(results, [ToolCallStatus::Succeeded, ToolCallStatus::Denied]);
 }
 
