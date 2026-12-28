@@ -365,11 +365,11 @@ fn setting_row(config: &Config, values: &BTreeMap<KeyPath, [String; 2]>, key: Ke
             .filter(|path| path.starts_with(&key) && config.provenance(path).is_none())
             .count();
         let count = leaves + extra;
-        detail.push(if count == 0 {
-            "No settings supplied".into()
-        } else {
-            format!("Keys       {count}")
-        });
+        if count > 0 {
+            detail.push(format!("Keys       {count}"));
+        } else if config.get(&key).is_none() {
+            detail.push("No settings supplied".into());
+        }
     }
     if let Some(lines) = values.get(&key) {
         detail.extend_from_slice(lines);
@@ -420,7 +420,9 @@ fn setting_row(config: &Config, values: &BTreeMap<KeyPath, [String; 2]>, key: Ke
         "Owner      {}",
         spec.map_or("Unregistered", |s| s.owner)
     ));
-    if !section && let Some(value) = config.get(&key) {
+    if (!section || config.provenance(&key).is_some())
+        && let Some(value) = config.get(&key)
+    {
         detail.push(format!("Type       {}", value.type_str()));
     }
     Row::new(Item::Setting(key), &label, detail)

@@ -381,12 +381,19 @@ async fn a_question_keeps_its_reading_position_as_the_window_and_answer_field_re
     assert_eq!(supplied(&rows)[0]["text"], "Forest");
 }
 
+fn pending_question(script: Script, interrupt: bool) -> Script {
+    let script = script.turn(ask("expires", true));
+    // Only a timeout supplies a default answer and continues the turn.
+    if interrupt {
+        script
+    } else {
+        script.turn(Turn::new().text("Done."))
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_late_submit_after_timeout_cannot_send_the_covered_draft() {
-    let script = Script::new()
-        .turn(ask("expires", true))
-        .turn(Turn::new().text("Done."));
-    let mut host = Host::open(script).await;
+    let mut host = Host::open(pending_question(Script::new(), false)).await;
     host.prompt();
     let target = host.decision(None).await;
     host.click(&target, Button::Write);
@@ -470,10 +477,7 @@ async fn a_late_answer_cannot_change_or_discard_a_package_draft() {
 
 #[tokio::test(start_paused = true)]
 async fn expiry_during_text_entry_withdraws_the_form_and_preserves_the_old_pin() {
-    let script = Script::new()
-        .turn(ask("expires", true))
-        .turn(Turn::new().text("Done."));
-    let mut host = Host::open(script).await;
+    let mut host = Host::open(pending_question(Script::new(), false)).await;
     host.client.key(KeyCode::Char('j'));
     host.client.settle().await;
     host.client.key(KeyCode::Home);
@@ -518,11 +522,8 @@ async fn a_late_answer_after_timeout_or_interrupt_cannot_reveal_the_request_unde
     use crate::tui::invocation::Control as Invocation;
 
     for interrupt in [false, true] {
-        let script = Script::new()
-            .turn(Turn::new().text("First answer."))
-            .turn(ask("expires", true))
-            .turn(Turn::new().text("Done."));
-        let mut host = Host::open(script).await;
+        let script = Script::new().turn(Turn::new().text("First answer."));
+        let mut host = Host::open(pending_question(script, interrupt)).await;
         host.client.key(KeyCode::Char('l'));
         host.client.event(&Event::Paste("First prompt.".into()));
         host.client.event(&send());
@@ -565,7 +566,7 @@ async fn a_late_answer_after_timeout_or_interrupt_cannot_reveal_the_request_unde
         host.client.settle().await;
         assert!(host.screen().contains("Private input · page"));
         if interrupt {
-            assert!(supplied(&host.finish(2).await).is_empty());
+            assert_eq!(supplied(&host.finish(2).await), Vec::<&Value>::new());
         } else {
             let rows = host.finish(3).await;
             assert_eq!(supplied(&rows)[0]["source"], "timeout_default");
