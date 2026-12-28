@@ -91,12 +91,11 @@ fn a_missing_secret_service_is_told_from_one_that_failed() {
         let address: Address = "unix:path=/private-token".parse().expect("bus address");
         Service::Zbus(zbus::Error::Connection(
             Arc::new(io::Error::new(kind, PRIVATE)),
-            address,
+            Box::new(address),
         ))
     };
     let reply = |name: &str| {
         let message = zbus::Message::method_call("/org/freedesktop/secrets", "OpenSession")
-            .expect("method call")
             .build(&())
             .expect("message");
         zbus::Error::MethodError(
@@ -127,6 +126,12 @@ fn a_missing_secret_service_is_told_from_one_that_failed() {
             KeychainFailure::NoStore,
         ),
         (
+            Service::Zbus(zbus::Error::FDO(Box::new(fdo::Error::NameHasNoOwner(
+                PRIVATE.to_owned(),
+            )))),
+            KeychainFailure::NoStore,
+        ),
+        (
             connect(io::ErrorKind::PermissionDenied),
             KeychainFailure::Platform,
         ),
@@ -143,6 +148,7 @@ fn a_missing_secret_service_is_told_from_one_that_failed() {
             Service::ZbusFdo(fdo::Error::NoReply(PRIVATE.to_owned())),
             KeychainFailure::Platform,
         ),
+        (Service::PromptDisconnected, KeychainFailure::Platform),
         (Service::Crypto("private-token"), KeychainFailure::Platform),
     ] {
         let shown = format!("{error:?}");
