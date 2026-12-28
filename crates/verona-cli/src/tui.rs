@@ -156,6 +156,11 @@ impl App {
         if tree.nodes[0].focused {
             // Below the minimum size there is no clickable surface. Preserve
             // the panel, filter and modal until the window grows again.
+            if self.preview.modal() {
+                // A character meant for a temporarily hidden draft must
+                // never turn into a global shortcut.
+                return None;
+            }
             return matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Char('q'))
                 .then_some(Exit::Success);
         }
@@ -303,7 +308,11 @@ impl App {
         ui.frame
             .render_widget(Block::new().style(ui.palette.body), area);
         if area.width < 60 || area.height < 18 {
-            let text = "Resize to 60 x 18 or larger.  q Quit";
+            let text = if self.preview.modal() {
+                "Resize to 60 x 18 to return to the editor"
+            } else {
+                "Resize to 60 x 18 or larger.  q Quit"
+            };
             ui.text(area, text, ui.palette.body);
             ui.tree.nodes[0].focused = true;
             ui.tree.nodes[0].name = text.into();

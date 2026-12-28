@@ -159,6 +159,11 @@ fn pasted_text_cannot_activate_a_control_or_leak_into_inspection() {
     assert!(client.line(7).contains(r"\u001B"));
     assert!(!format!("{:?}", client.tree()).contains("SECRET"));
     client.resize(32, 12);
+    // Keystrokes meant for a hidden field are never global shortcuts.
+    client.key(KeyCode::Char('q'));
+    client.key(KeyCode::Char('n'));
+    client.key(KeyCode::Enter);
+    assert!(client.app.preview.modal());
     client.resize(100, 30);
     assert_eq!(client.app.act(&old), None);
     assert!(client.app.jobs.is_empty());
