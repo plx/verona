@@ -52,13 +52,12 @@ impl StoreJournal for Counted {
 
     fn append_with(
         &self,
-        session: &SessionId,
-        expected_head: Seq,
-        events: &[NewEvent],
-        within: &mut WithinAppend<'_>,
+        _: &SessionId,
+        _: Seq,
+        _: &[NewEvent],
+        _: &mut WithinAppend<'_>,
     ) -> Result<Appended, JournalError> {
-        self.inner
-            .append_with(session, expected_head, events, within)
+        panic!("a history reader must never attempt a write")
     }
 }
 
@@ -96,7 +95,10 @@ impl Recording {
             data: json!({}),
             unknown_fields: serde_json::Map::new(),
         };
-        store.append_events(&session, Seq::ZERO, &[first]).unwrap();
+        store
+            .inner
+            .append_events(&session, Seq::ZERO, &[first])
+            .unwrap();
         Self {
             store,
             ids,
@@ -139,6 +141,7 @@ impl Recording {
         }
         self.head = self
             .store
+            .inner
             .append(&session, self.head, &entries)
             .unwrap()
             .head;
