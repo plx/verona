@@ -251,6 +251,46 @@ async fn a_jump_from_details_selects_the_requested_event_across_pages() {
 }
 
 #[tokio::test]
+async fn cancelling_a_filter_after_a_refresh_restores_the_original_highlight() {
+    let (mut client, mut recording) = fixture(240).await;
+    jump(&mut client, "12");
+    client.settle().await;
+    client.key(KeyCode::Enter);
+    client.key(KeyCode::Char('/'));
+    client.event(&Event::Paste("no match".into()));
+    assert!(client.app.journal.selected().is_none());
+    recording.append(2, false);
+    client
+        .app
+        .observe_head(recording.reader.id(), recording.head);
+    client.settle().await;
+    assert_eq!(client.focus(), &Id::Filter);
+    client.key(KeyCode::Esc);
+    assert_position(&client, 12, 240, 242);
+    assert_eq!(client.focus(), &Id::Detail);
+    client.key(KeyCode::Char('r'));
+    client.settle().await;
+    assert_position(&client, 12, 240, 242);
+    assert_eq!(client.focus(), &Id::Detail);
+}
+
+#[tokio::test]
+async fn a_filter_started_during_a_page_read_can_return_to_the_jump_target() {
+    let (mut client, _) = fixture(200).await;
+    jump(&mut client, "12");
+    client.key(KeyCode::Char('/'));
+    client.event(&Event::Paste("no match".into()));
+    client.settle().await;
+    assert_eq!(client.focus(), &Id::Filter);
+    client.key(KeyCode::Esc);
+    assert_position(&client, 12, 200, 200);
+    jump(&mut client, "185");
+    client.key(KeyCode::Char('r'));
+    client.settle().await;
+    assert_position(&client, 185, 200, 200);
+}
+
+#[tokio::test]
 async fn safe_metadata_jump_filter_and_independent_application() {
     let (mut client, _) = fixture(24).await;
     jump(&mut client, "2");

@@ -183,25 +183,29 @@ impl Browser {
     /// Keep both the current selection and the one Esc can restore by ID.
     /// A refresh may reorder or remove rows during a filter edit.
     pub(super) fn replace(&mut self, rows: Vec<Row>, empty: &str) {
+        self.replace_at(rows, empty, None);
+    }
+
+    /// A page read can pass through an empty loading view. Use its target
+    /// for the selection and for Esc when no row survived that view.
+    pub(super) fn replace_at(&mut self, rows: Vec<Row>, empty: &str, target: Option<&Item>) {
         let selected = self.selected().map(|r| r.id.clone());
         let current = self.cursor.clone();
         let query = self.query.clone();
-        let editing = self.editing.take().map(|(query, cursor)| {
-            self.query.clone_from(&query);
-            self.filter();
-            let id = self
-                .visible
-                .get(cursor.index)
-                .map(|&i| self.rows[i].id.clone());
-            (query, cursor, id)
-        });
+        let saved = self.filter_anchor().cloned();
         self.rows = rows;
         self.empty = safe(empty);
-        if let Some((before, cursor, id)) = editing {
-            self.restore(&before, cursor, id.as_ref());
+        if let Some((before, cursor)) = self.editing.take() {
+            self.restore(&before, cursor, saved.as_ref().or(target));
             self.editing = Some((before, self.cursor.clone()));
         }
-        self.restore(&query, current, selected.as_ref());
+        self.restore(&query, current, selected.as_ref().or(target));
+    }
+
+    pub(super) fn filter_anchor(&self) -> Option<&Item> {
+        let (query, cursor) = self.editing.as_ref()?;
+        let index = self.matching_rows(query).nth(cursor.index)?;
+        Some(&self.rows[index].id)
     }
 
     fn restore(&mut self, query: &str, mut cursor: Cursor, id: Option<&Item>) {
@@ -240,16 +244,18 @@ impl Browser {
         self.filter();
     }
 
-    fn filter(&mut self) {
-        let before = self.visible.get(self.cursor.index).copied();
-        let needle = self.query.to_lowercase();
-        self.visible = self
-            .rows
+    fn matching_rows(&self, query: &str) -> impl Iterator<Item = usize> {
+        let needle = query.to_lowercase();
+        self.rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| needle.is_empty() || row.label.to_lowercase().contains(&needle))
+            .filter(move |(_, row)| needle.is_empty() || row.label.to_lowercase().contains(&needle))
             .map(|(i, _)| i)
-            .collect();
+    }
+
+    fn filter(&mut self) {
+        let before = self.visible.get(self.cursor.index).copied();
+        self.visible = self.matching_rows(&self.query).collect();
         let new = before.map_or(0, |prior| {
             self.visible
                 .partition_point(|&i| i <= prior)

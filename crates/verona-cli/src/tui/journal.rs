@@ -163,6 +163,15 @@ impl Journal {
         }
     }
 
+    /// A temporary filter may hide the event the user will return to.
+    /// Keep the refreshed page around it even when there are no matches.
+    fn anchor(&self) -> Option<Seq> {
+        self.loading.or_else(|| match self.browser.filter_anchor() {
+            Some(Item::Event(seq)) => Some(*seq),
+            _ => self.selected(),
+        })
+    }
+
     fn request(&mut self, position: &Position, seq: Seq) {
         self.range = None;
         self.notice = None;
@@ -172,14 +181,11 @@ impl Journal {
     }
 
     fn show(&mut self, page: Page, seq: Seq) {
+        self.loading = None;
         self.range = Some((page.first, page.last));
         self.notice = page.partial.then_some("Nearby events unavailable");
-        self.browser.replace(page.rows, "No events");
-        // Match an in-page jump even when it started in Details. Only
-        // a filter edit begun during the read still owns the selection.
-        if self.browser.focus() != Focus::Filter {
-            self.browser.act(&Id::Row(Item::Event(seq)), Action::Focus);
-        }
+        self.browser
+            .replace_at(page.rows, "No events", Some(&Item::Event(seq)));
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -367,10 +373,7 @@ impl App {
             let highlight = if self.history.following() {
                 head
             } else {
-                self.journal
-                    .loading
-                    .or_else(|| self.journal.selected())
-                    .unwrap_or(head)
+                self.journal.anchor().unwrap_or(head)
             };
             if self.panel == Panel::Journal {
                 self.request_page(highlight);
@@ -413,6 +416,7 @@ impl App {
         self.panel = Panel::Journal;
         self.journal.back = from;
         self.journal.browser.clear_filter();
+        self.journal.browser.act(&Id::List, Action::Focus);
         self.request_page(at);
     }
 
@@ -440,21 +444,19 @@ impl App {
     pub(super) fn complete_journal(&mut self, reply: Reply) {
         let Reply { ticket, result } = reply;
         if self.journal.reads.finish(&self.history, &ticket) {
-            self.journal.loading = None;
             match (ticket.view, result) {
                 (View::Page(seq), Ok(Read::Page(page))) => self.journal.show(page, seq),
                 (View::Head, Ok(Read::Head(head))) if head >= ticket.position.head => {
                     if head > ticket.position.head {
                         self.observe_head(ticket.position.session, head);
                     } else {
-                        self.request_page(
-                            self.journal.selected().unwrap_or(ticket.position.applied),
-                        );
+                        self.request_page(self.journal.anchor().unwrap_or(ticket.position.applied));
                     }
                 }
                 // Neither decoder diagnostics nor a stale projection belongs
                 // under the new position. A fresh jump can still read a prefix.
                 _ => {
+                    self.journal.loading = None;
                     self.journal
                         .browser
                         .replace(Vec::new(), "Events unavailable");
@@ -474,6 +476,9 @@ impl App {
                 .browser
                 .act(&Id::Row(Item::Event(seq)), Action::Focus);
         } else {
+            // An explicit jump moves to the list, even from Details.
+            // A refresh leaves focus on the pane the user is reading.
+            self.journal.browser.act(&Id::List, Action::Focus);
             self.request_page(seq);
         }
     }
