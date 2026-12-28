@@ -188,6 +188,7 @@ async fn a_stop_and_stale_answer_cannot_reach_a_later_deliberate_send() {
     let current = host.decision(Some(&old)).await;
     assert_eq!(host.client.app.act(&stale), None);
     assert_eq!(host.client.focus(), &Id::Decision(current, Button::Details));
+    host.client.key(KeyCode::Tab);
     host.client.key(KeyCode::Char('2'));
     tokio::time::timeout(DEADLINE, host.client.settle())
         .await
@@ -219,6 +220,7 @@ async fn active_quit_can_stay_or_interrupt_and_wait_behind_a_modal() {
         let button = if matches!(target, Target::Approval(..)) {
             Button::AllowOnce
         } else {
+            host.client.key(KeyCode::Tab);
             host.client.key(KeyCode::Char('t'));
             host.client.event(&Event::Paste("Do not send".into()));
             Button::Send

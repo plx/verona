@@ -61,10 +61,16 @@ impl Host {
         let Id::Decision(target, _) = self.client.focus() else {
             panic!("a decision should have focus");
         };
-        assert!(self.screen().contains(&format!(
-            "Active session {}",
-            self.live().view.cursor.session()
-        )));
+        let session = self.live().view.cursor.session();
+        assert!(self.client.line(0).contains(&session.to_string()));
+        assert!(
+            self.client
+                .tree()
+                .node(&Id::Live(Control::Session))
+                .unwrap()
+                .name
+                .contains(&format!("Active session {session}"))
+        );
         assert!(self.client.tree().node(&Id::Quit).is_none());
         assert!(self.client.tree().node(&draft()).is_none());
         assert!(self.live().writer.is_none());
@@ -84,7 +90,11 @@ async fn a_late_answer_cannot_authorize_the_next_step_of_the_same_operation() {
         .turn(Turn::new().tool_call("open", "scope_enter", json!({"goal":"Check report"})))
         .turn(Turn::new().text("Done."));
     let mut host = Host::open(script).await;
-    host.prompt();
+    host.client.resize(60, 18);
+    host.client.key(KeyCode::Char('l'));
+    host.client.event(&Event::Paste("Please check.".into()));
+    host.client.click(5, 17);
+    host.client.event(&Event::Paste("Unsent draft".into()));
     let first = host.decision(None).await;
     let Target::Approval(session, permission) = first.clone() else {
         panic!("expected tool permission");
@@ -95,7 +105,18 @@ async fn a_late_answer_cannot_authorize_the_next_step_of_the_same_operation() {
     let allow = Id::Decision(first.clone(), Button::AllowOnce);
     let stale = host.client.tree().request(allow.clone(), Action::Activate);
     assert!(host.client.tree().accepts(&stale));
-    host.click(&first, Button::AllowOnce);
+    // The second click of a double-click on Send now falls on Allow once.
+    host.client.click(5, 17);
+    assert_eq!(host.client.focus(), &allow);
+    assert_eq!(
+        host.client.tree().node(&allow).unwrap().selected,
+        Some(true)
+    );
+    assert!(host.client.line(16).contains("Click to confirm"));
+    let confirm = Id::Decision(first.clone(), Button::Confirm);
+    let stale_confirm = host.client.tree().request(confirm, Action::Activate);
+    assert!(host.client.tree().accepts(&stale_confirm));
+    host.client.click(5, 16);
     assert!(host.client.tree().node(&allow).is_none());
 
     // Coalesce the withdrawal and replacement before the very next draw.
@@ -127,6 +148,17 @@ async fn a_late_answer_cannot_authorize_the_next_step_of_the_same_operation() {
     );
     assert!(!host.client.tree().accepts(&stale));
     assert_eq!(host.client.app.act(&stale), None);
+    assert!(!host.client.tree().accepts(&stale_confirm));
+    // Repeating the previous confirmation cannot approve its replacement.
+    host.client.click(5, 16);
+    host.client.event(&ctrl('y'));
+    assert!(host.screen().contains("Tab enables shortcuts"));
+    assert!(
+        host.client
+            .tree()
+            .node(&Id::Decision(second.clone(), Button::AllowOnce))
+            .is_some()
+    );
     let replayed = host.client.tree().request(allow, Action::Activate);
     assert!(!host.client.tree().accepts(&replayed));
 
@@ -145,6 +177,7 @@ async fn a_late_answer_cannot_authorize_the_next_step_of_the_same_operation() {
     })
     .await;
     assert_eq!(host.client.focus(), &Id::Decision(second, Button::Details));
+    host.client.key(KeyCode::Tab);
     host.client.event(&ctrl('n'));
     host.client.settle().await;
     assert_eq!(host.client.focus(), &draft());
@@ -200,6 +233,7 @@ async fn approval_requires_a_full_reviewable_summary_and_a_deliberate_press() {
     host.prompt();
     let first = host.decision(None).await;
     let allow = Id::Decision(first, Button::AllowOnce);
+    host.client.key(KeyCode::Tab);
     host.client.event(&Event::Key(KeyEvent::new_with_kind(
         KeyCode::Char('y'),
         KeyModifiers::CONTROL,
@@ -221,6 +255,7 @@ async fn approval_requires_a_full_reviewable_summary_and_a_deliberate_press() {
     assert!(host.screen().contains("Request too long"));
     assert!(host.client.tree().node(&allow).is_none());
     assert!(!host.client.tree().accepts(&stale));
+    host.client.key(KeyCode::Tab);
     host.client.event(&ctrl('y'));
     host.client.event(&ctrl('n'));
     host.client.settle().await;
@@ -243,6 +278,10 @@ async fn choices_and_written_answers_are_explicit_and_have_distinct_receipts() {
     let first = host.decision(None).await;
     assert!(host.screen().contains("1. Ocean"));
     assert!(host.screen().contains("2. Forest"));
+    // This could have been typed into a filter while the question arrived.
+    host.client.key(KeyCode::Char('1'));
+    assert!(host.screen().contains("Tab enables shortcuts"));
+    host.client.key(KeyCode::Tab);
     host.client.key(KeyCode::Char('t'));
     host.client.key(KeyCode::Char('3'));
     host.client.event(&Event::Paste("1".into()));
@@ -262,25 +301,108 @@ async fn choices_and_written_answers_are_explicit_and_have_distinct_receipts() {
     let (first_id, result) = host.live().view.response.clone().unwrap();
     result.unwrap();
 
+    host.client.key(KeyCode::Tab);
     host.client.key(KeyCode::Char('t'));
     assert_eq!(
         host.client.focus(),
         &Id::Decision(second.clone(), Button::Field)
     );
-    host.client.event(&Event::Paste("Violet".into()));
+    host.client.event(&Event::Paste("Viol".into()));
     host.click(&second, Button::Send);
+    let confirm = Id::Decision(second.clone(), Button::Confirm);
+    assert!(host.client.tree().node(&confirm).is_some());
+    host.client.event(&Event::Paste("et".into()));
+    assert!(host.client.tree().node(&confirm).is_none());
+    host.click(&second, Button::Send);
+    host.click(&second, Button::Confirm);
     host.client.settle().await;
     let (second_id, result) = host.live().view.response.clone().unwrap();
     result.unwrap();
     assert_ne!(first_id, second_id);
     assert_eq!(host.client.focus(), &draft());
     assert!(host.screen().contains("Unsent draft"));
+    assert!(host.client.tree().node(&Id::Live(Control::Send)).is_none());
+    let field = host.client.tree().node(&draft()).unwrap().bounds;
+    host.client.click(field.x, field.y);
+    assert!(host.client.tree().node(&Id::Live(Control::Send)).is_some());
     let rows = host.finish(3).await;
     let answers = supplied(&rows);
     assert_eq!(answers.len(), 2);
     assert_eq!(answers[0]["text"], "Forest");
     assert_eq!(answers[1]["text"], "Violet");
     assert!(answers.iter().all(|a| a["source"] == "client"));
+}
+
+#[tokio::test]
+async fn a_question_keeps_its_reading_position_as_the_window_and_answer_field_resize() {
+    let question = (1..=60)
+        .map(|n| format!("clause-{n:02}-choose-a-color-for-this-section"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let script = Script::new()
+        .turn(Turn::new().tool_call(
+            "pick",
+            "ask_user",
+            json!({
+                "question": question,
+                "options": ["Ocean", "Forest"],
+                "allow_free_text": true
+            }),
+        ))
+        .turn(Turn::new().text("Chosen."));
+    let mut host = Host::open(script).await;
+    host.prompt();
+    let target = host.decision(None).await;
+    host.client.resize(60, 18);
+    assert!(host.screen().contains("clause-01-"));
+    host.check_resize_round_trip();
+
+    host.client.key(KeyCode::PageDown);
+    host.client.key(KeyCode::PageDown);
+    assert!(!host.screen().contains("clause-01-"));
+    assert!(!host.screen().contains("clause-60-"));
+    host.check_resize_round_trip();
+
+    host.client
+        .action(Id::Decision(target, Button::Details), Action::End);
+    assert!(host.screen().contains("2. Forest"));
+    host.check_resize_round_trip();
+    host.client.key(KeyCode::Tab);
+    host.client.key(KeyCode::Char('t'));
+    assert!(host.screen().contains("2. Forest"));
+    host.client.key(KeyCode::Esc);
+    host.client.key(KeyCode::Char('2'));
+    host.client.settle().await;
+    assert!(host.screen().contains("Unsent draft"));
+    let rows = host.finish(2).await;
+    assert_eq!(supplied(&rows)[0]["text"], "Forest");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_submit_after_timeout_cannot_send_the_covered_draft() {
+    let script = Script::new()
+        .turn(ask("expires", true))
+        .turn(Turn::new().text("Done."));
+    let mut host = Host::open(script).await;
+    host.prompt();
+    let target = host.decision(None).await;
+    host.click(&target, Button::Write);
+    host.client.event(&Event::Paste("stale answer".into()));
+    tokio::time::advance(Duration::from_secs(31)).await;
+    host.client.settle().await;
+    assert_eq!(host.client.focus(), &draft());
+    assert!(host.screen().contains("Decision closed"));
+    host.client.event(&Event::Paste("after expiry".into()));
+    host.client.event(&send());
+    assert!(host.live().writer.is_some());
+    assert!(host.screen().contains("Unsent draft"));
+    assert!(!host.screen().contains("after expiry"));
+    assert!(host.client.tree().node(&Id::Live(Control::Send)).is_none());
+    host.client.key(KeyCode::Tab);
+    assert!(host.client.tree().node(&Id::Live(Control::Send)).is_some());
+    assert_eq!(host.live().composer.text(), "Unsent draft");
+    let rows = host.finish(2).await;
+    assert_eq!(supplied(&rows)[0]["source"], "timeout_default");
 }
 
 #[tokio::test(start_paused = true)]
@@ -330,6 +452,7 @@ async fn a_rejected_answer_can_be_corrected_and_cannot_leak_to_another_question(
     let mut host = Host::open(script).await;
     host.prompt();
     let first = host.decision(None).await;
+    host.client.key(KeyCode::Tab);
     host.client.key(KeyCode::Char('t'));
     // The writer validates a maximum of 4096 characters for a text answer.
     host.client.event(&Event::Paste("x".repeat(4097)));
@@ -359,6 +482,7 @@ async fn a_rejected_answer_can_be_corrected_and_cannot_leak_to_another_question(
     assert!(!host.screen().contains("Answer rejected"));
     host.client.key(KeyCode::Esc);
     host.click(&second, Button::Option(2));
+    host.click(&second, Button::Confirm);
     host.client.settle().await;
     let rows = host.finish(3).await;
     assert!(!rows.iter().any(|r| r.command.as_ref() == Some(&rejected)));

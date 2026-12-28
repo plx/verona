@@ -10,7 +10,8 @@ use ratatui::{
 use verona_types::escape::Escaped;
 
 use super::{
-    Action, Event, Id, KeyCode, KeyEventKind, KeyModifiers, Node, Role, Ui, controls::wrap,
+    Action, Event, Id, KeyCode, KeyEventKind, KeyModifiers, Node, Role, Ui,
+    controls::{Anchor, Viewport, wrap},
 };
 
 const LIMIT: usize = 16 * 1024;
@@ -36,11 +37,12 @@ pub(super) struct Composer {
     // for display. Escaping happens only on draw.
     cursor: usize,
     refused: bool,
+    pub(super) paused: bool,
 }
 
 impl Composer {
     pub(super) fn ready(&self) -> bool {
-        !self.refused && !self.draft.trim().is_empty()
+        !self.paused && !self.refused && !self.draft.trim().is_empty()
     }
 
     pub(super) fn take(&mut self) -> String {
@@ -64,6 +66,10 @@ impl Composer {
     }
 
     pub(super) fn input(&mut self, event: &Event) -> Option<(Control, Action)> {
+        if self.paused {
+            return matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Tab)
+                .then_some((Control::Draft, Action::Focus));
+        }
         match event {
             Event::Paste(text) => self.insert(text),
             Event::Key(k) if k.kind != KeyEventKind::Release => {
@@ -109,8 +115,17 @@ impl Composer {
         &self.draft
     }
 
-    pub(super) fn field(&self, ui: &mut Ui<'_, '_>, editor: Rect, id: Id, hint: &str) {
-        let hint = if self.refused {
+    pub(super) fn field(
+        &self,
+        ui: &mut Ui<'_, '_>,
+        editor: Rect,
+        id: Id,
+        hint: &str,
+        focused: bool,
+    ) {
+        let hint = if self.paused {
+            " Decision closed · Tab or click the draft to edit "
+        } else if self.refused {
             " Edit ignored · 16 KiB limit · edit again to send "
         } else {
             hint
@@ -120,7 +135,8 @@ impl Composer {
         ui.frame.render_widget(border, editor);
         let before = escape(&self.draft[..self.cursor]);
         let after = escape(&self.draft[self.cursor..]);
-        let shown = format!("{before}▏{after}");
+        let caret = if focused && !self.paused { "▏" } else { "" };
+        let shown = format!("{before}{caret}{after}");
         let rows = wrapped(&shown, inner.width);
         let cursor_line = rows.partition_point(|(byte, _)| *byte <= before.len());
         let first = cursor_line.saturating_sub(usize::from(inner.height));
@@ -128,7 +144,7 @@ impl Composer {
         ui.tree.add(
             Id::Dialog,
             Node::new(id, Role::TextInput, &format!("{hint}{}", self.draft), inner)
-                .bind(&[Action::Focus], true),
+                .bind(&[Action::Focus], focused),
         );
     }
 
@@ -140,7 +156,11 @@ impl Composer {
             editor,
             Id::Live(Control::Draft),
             " Draft · Enter inserts a newline ",
+            true,
         );
+        if self.paused {
+            return;
+        }
         let [send, browse, cancel] = Layout::horizontal([
             Constraint::Length(16),
             Constraint::Length(17),
@@ -179,8 +199,21 @@ pub(super) fn escape(text: &str) -> String {
     Escaped::block(text).to_string().replace('\t', r"\t")
 }
 
+/// Keep a position in escaped text across changes in the available space.
+pub(super) fn document(
+    ui: &mut Ui<'_, '_>,
+    area: Rect,
+    text: &str,
+    anchor: Anchor,
+    viewport: &mut Viewport,
+) {
+    let rows = wrapped(text, area.width);
+    let top = viewport.reflow(anchor, area.height, rows.iter().map(|&(byte, _)| (0, byte)));
+    paint(ui, area, &rows[top..]);
+}
+
 /// Wrap escaped text, retaining byte offsets across explicit line breaks.
-pub(super) fn wrapped(text: &str, width: u16) -> Vec<(usize, &str)> {
+fn wrapped(text: &str, width: u16) -> Vec<(usize, &str)> {
     let mut start = 0;
     let mut rows = Vec::new();
     for line in text.split('\n') {
@@ -192,7 +225,7 @@ pub(super) fn wrapped(text: &str, width: u16) -> Vec<(usize, &str)> {
     rows
 }
 
-pub(super) fn paint(ui: &mut Ui<'_, '_>, area: Rect, rows: &[(usize, &str)]) {
+fn paint(ui: &mut Ui<'_, '_>, area: Rect, rows: &[(usize, &str)]) {
     for (row, (_, part)) in area.rows().zip(rows) {
         ui.text(row, part, ui.palette.body);
     }

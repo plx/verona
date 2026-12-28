@@ -4,6 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use super::*;
 use crate::run::tests::{project_paths, scripted_engine};
+use futures::FutureExt;
 use verona_config::paths::ProjectDataPaths;
 use verona_model::id::ProjectId;
 use verona_protocol::{
@@ -288,6 +289,53 @@ async fn rejection_has_no_receipt_or_recorded_message() {
             .iter()
             .any(|row| matches!(row.event, Durable::MessageReceived { .. }))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_feed_stops_accepted_work_before_the_host_closes() {
+    let turn = Turn::new().text("part").delay(Duration::from_secs(60));
+    let mut fixture = Fixture::open(Script::new().turn(turn)).await;
+    let driver = &mut fixture.driver;
+    let session = driver.cursor().session();
+    // Fail an actual subscription only once streaming has started. The
+    // provider would otherwise be free to continue after the host's error.
+    let feed = driver
+        .reader()
+        .subscribe(driver.cursor().last())
+        .await
+        .unwrap()
+        .map(move |event| match event {
+            Ok(ClientEvent::Ephemeral(_)) => Err(ApiError::Missing(session)),
+            other => other,
+        })
+        .boxed();
+    let mut updates = Vec::new();
+    let error = driver
+        .submit_on_feed("active".into(), "start".into(), feed, |event| {
+            updates.push(event);
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(updates.first(), Some(Update::Accepted(_))));
+    assert!(
+        matches!(error.downcast_ref::<ApiError>(), Some(ApiError::Missing(id)) if *id == session)
+    );
+    let stopped = driver
+        .handle
+        .wait_idle_for_client()
+        .now_or_never()
+        .expect("the writer must already be idle")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stopped.stop, LoopStop::Interrupted);
+    let rows = fixture.finish(1).await;
+    assert!(rows.iter().any(|row| matches!(
+        row.event,
+        Durable::InvocationFinished {
+            outcome: InvocationOutcome::Interrupted,
+            ..
+        }
+    )));
 }
 
 #[tokio::test(start_paused = true)]

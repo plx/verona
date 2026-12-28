@@ -14,6 +14,8 @@ summary with `verona tui -C DIR --session ID`.
 
 Opening reads the journal without starting a writer, even when a different
 process owns it. The summary shows activity at one observed journal head.
+The project label shows only the 16 hex digits at the end of the project
+ID because its prefix can contain private text from the Git origin URL.
 A sealed session keeps its history. Unfinished files have no committed
 events. If a journal is unreadable, its last use is unknown, so the first
 visible row may not be the newest. You can still open a readable session
@@ -33,7 +35,7 @@ event observed when the session was opened or refreshed. N starts at H.
 | Control | Action |
 | --- | --- |
 | ↑ / ↓, Page Up / Page Down, Home / End | Browse without changing N |
-| `:` then a number and Enter | Highlight an exact event from 1 through H |
+| `:` then a number and Enter | Highlight an exact event from 1 through H using up to 20 digits |
 | `/` | Filter the current page by number or event kind. Page Up and Page Down search adjacent pages with the same filter |
 | Enter or Tab | Focus the details |
 | `a` | Apply the highlighted event and pin N |

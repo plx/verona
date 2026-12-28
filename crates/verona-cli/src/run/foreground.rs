@@ -9,11 +9,15 @@
 //! Request a fresh [`Foreground::controls`] before each turn. Control
 //! commands have their own receipts and share the same session handle.
 //! Keep the future alive even when cancelling during acceptance.
-//! On exit, including after a read error, await [`Foreground::close`]. It
-//! suspends the entire owned engine, so never share it with another host.
+//! Losing the feed during accepted work suspends the owned engine before
+//! returning the error. Always await [`Foreground::close`] on exit, too.
+//! Never share this engine with another host.
 
 use anyhow::{Context, Result, bail, ensure};
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{
+    StreamExt,
+    stream::{BoxStream, FuturesUnordered},
+};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use verona_core::{
@@ -44,6 +48,9 @@ pub(crate) struct Foreground {
     // A dropped submit future can still take effect. Do not accept more
     // input after an abandoned turn or a failed read.
     pending: Option<ClientCommandId>,
+    // Report an emergency suspend failure on the normal close path. The UI
+    // redacts the original read error and a second suspend can succeed.
+    suspended: Option<Result<(), ErrorInfo>>,
 }
 
 pub(crate) enum Update {
@@ -172,6 +179,7 @@ impl Foreground {
             interrupt: CancellationToken::new(),
             handle,
             pending: None,
+            suspended: None,
         })
     }
 
@@ -201,15 +209,25 @@ impl Foreground {
         &mut self,
         id: ClientCommandId,
         text: String,
-        mut emit: impl FnMut(Update) + Send,
+        emit: impl FnMut(Update) + Send,
     ) -> Result<Settlement> {
         ensure!(self.pending.is_none(), "foreground turn has not settled");
+        // A fresh subscription discards any previews left in the old feed
+        // after idle won the race. Attach before the writer can emit a delta.
+        let feed = self.reader().subscribe(self.cursor.last()).await?;
+        self.submit_on_feed(id, text, feed, emit).await
+    }
+
+    async fn submit_on_feed(
+        &mut self,
+        id: ClientCommandId,
+        text: String,
+        mut feed: BoxStream<'static, Result<ClientEvent, ApiError>>,
+        mut emit: impl FnMut(Update) + Send,
+    ) -> Result<Settlement> {
         let mut controls = self.controls.take();
         let interrupt = std::mem::take(&mut self.interrupt);
         let reader = self.reader();
-        // A fresh subscription discards any previews left in the old feed
-        // after idle won the race. Attach before the writer can emit a delta.
-        let mut feed = reader.subscribe(self.cursor.last()).await?;
         let input = RunInput::Message(vec![InputPart::text(text)]);
         let command = ClientCommand::new(id.clone(), input.into_command(self.handle.id()));
         self.pending = Some(id.clone());
@@ -233,31 +251,40 @@ impl Foreground {
             publish(Update::Accepted(id.clone()));
             self.decisions(&mut publish);
             let mut replies = FuturesUnordered::new();
-            let idle = wait(&self.handle, &interrupt);
-            tokio::pin!(idle);
-            let result = loop {
-                tokio::select! {
-                    result = &mut idle => break result,
-                    Some(command) = async { controls.as_mut()?.recv().await }, if replies.is_empty() => {
-                        if !interrupt.is_cancelled() {
-                            replies.push(answer(&self.handle, command));
+            let result = async {
+                let idle = wait(&self.handle, &interrupt);
+                tokio::pin!(idle);
+                loop {
+                    tokio::select! {
+                        result = &mut idle => break result,
+                        Some(command) = async { controls.as_mut()?.recv().await }, if replies.is_empty() => {
+                            if !interrupt.is_cancelled() {
+                                replies.push(answer(&self.handle, command));
+                            }
+                        }
+                        Some(reply) = replies.next() => publish(reply),
+                        item = feed.next() => {
+                            let event = item.context("foreground subscription closed")??;
+                            deliver(&mut self.cursor, event, &mut publish)?;
+                        }
+                        changed = self.approvals.changed() => {
+                            changed?;
+                            publish(Update::Approvals(snapshot(&mut self.approvals)));
+                        }
+                        changed = self.questions.changed() => {
+                            changed?;
+                            publish(Update::Questions(snapshot(&mut self.questions)));
                         }
                     }
-                    Some(reply) = replies.next() => publish(reply),
-                    item = feed.next() => {
-                        let event = item.context("foreground subscription closed")??;
-                        deliver(&mut self.cursor, event, &mut publish)?;
-                    }
-                    changed = self.approvals.changed() => {
-                        changed?;
-                        publish(Update::Approvals(snapshot(&mut self.approvals)));
-                    }
-                    changed = self.questions.changed() => {
-                        changed?;
-                        publish(Update::Questions(snapshot(&mut self.questions)));
-                    }
                 }
-            };
+            }.await;
+            if result.is_err() {
+                // A lost subscription does not stop accepted work. Retire
+                // input and settle this writer and its children before the
+                // UI can leave the failed turn unattended.
+                drop(controls);
+                self.suspended = Some(self.engine.suspend().await);
+            }
             // An answer can release the last pending call before its own
             // acknowledgement arrives. Observe every started submission.
             while let Some(reply) = replies.next().await {
@@ -298,7 +325,10 @@ impl Foreground {
     }
 
     pub(crate) async fn close(self) -> Result<(), ErrorInfo> {
-        self.engine.suspend().await
+        match self.suspended {
+            Some(result) => result,
+            None => self.engine.suspend().await,
+        }
     }
 }
 
