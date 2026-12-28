@@ -1,11 +1,11 @@
-//! Scripted foreground writer and credential-free cold replay (#1634).
+//! Scripted foreground writer and credential-free cold replay (#1634, #1643).
 
 use std::{sync::Arc, time::Duration};
 
 use super::*;
 use crate::run::tests::{project_paths, scripted_engine};
 use verona_config::paths::ProjectDataPaths;
-use verona_model::id::SessionId;
+use verona_model::id::{ProjectId, SessionId};
 use verona_protocol::{
     event::{OutputPart, StopReason},
     wire::{FeedItem, Subscribe},
@@ -13,15 +13,27 @@ use verona_protocol::{
 use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
 
-struct Fixture {
+pub(crate) struct Recording {
     _root: tempfile::TempDir,
     project: ProjectDataPaths,
     provider: Arc<ScriptedProvider>,
+}
+
+struct Fixture {
+    recording: Recording,
     driver: Foreground,
 }
 
-impl Fixture {
-    async fn open(script: Script) -> Self {
+impl Recording {
+    pub(crate) fn project_id(&self) -> ProjectId {
+        self.project.id().clone()
+    }
+
+    pub(crate) fn requests(&self) -> usize {
+        self.provider.requests().len()
+    }
+
+    pub(crate) async fn open(script: Script) -> (Self, Foreground) {
         let (root, project, provider, engine) = crate::runtime::blocking(move || {
             let root = tempfile::tempdir()?;
             let project = project_paths(root.path());
@@ -37,12 +49,47 @@ impl Fixture {
             controls: vec![],
             project: project.clone(),
         };
-        Self {
-            _root: root,
-            project,
-            provider,
-            driver: Foreground::open(engine, opening).await.unwrap(),
-        }
+        let driver = Foreground::open(engine, opening).await.unwrap();
+        (
+            Self {
+                _root: root,
+                project,
+                provider,
+            },
+            driver,
+        )
+    }
+
+    pub(crate) async fn finish(
+        self,
+        driver: Foreground,
+        expected_requests: usize,
+    ) -> Vec<DurableEvent> {
+        let session = driver.reader().id();
+        driver.close().await.unwrap();
+        let rows = replay(&self.project, session).await;
+        assert_eq!(self.requests(), expected_requests);
+        self.provider.assert_finished();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| matches!(row.event, Durable::InvocationStarted { .. }))
+                .count(),
+            expected_requests
+        );
+        rows
+    }
+}
+
+impl Foreground {
+    pub(crate) async fn stop_for_test(&self) {
+        self.engine.suspend().await.unwrap();
+    }
+}
+
+impl Fixture {
+    async fn open(script: Script) -> Self {
+        let (recording, driver) = Recording::open(script).await;
+        Self { recording, driver }
     }
 
     async fn send(&mut self, id: &str) -> (Settlement, Vec<Update>) {
@@ -61,18 +108,7 @@ impl Fixture {
     }
 
     async fn finish(self, expected_requests: usize) -> Vec<DurableEvent> {
-        let session = self.driver.reader().id();
-        self.driver.close().await.unwrap();
-        let rows = replay(&self.project, session).await;
-        assert_eq!(self.provider.requests().len(), expected_requests);
-        self.provider.assert_finished();
-        assert_eq!(
-            rows.iter()
-                .filter(|row| matches!(row.event, Durable::InvocationStarted { .. }))
-                .count(),
-            expected_requests
-        );
-        rows
+        self.recording.finish(self.driver, expected_requests).await
     }
 }
 
@@ -225,7 +261,7 @@ async fn failures_before_and_during_streaming_keep_the_kind_and_do_not_resend() 
 #[tokio::test]
 async fn rejection_has_no_receipt_or_recorded_message() {
     let mut fixture = Fixture::open(Script::new()).await;
-    fixture.driver.engine.suspend().await.unwrap();
+    fixture.driver.stop_for_test().await;
     let (settled, updates) = fixture.send("rejected").await;
     assert_eq!(
         settled.outcome,
