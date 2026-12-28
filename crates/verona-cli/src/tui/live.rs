@@ -217,6 +217,7 @@ pub(super) struct Live {
     head: Seq,
     saved_pin: Option<Seq>,
     editing: bool,
+    paused: bool,
     composer: Composer,
     writer: Option<Foreground>,
     controls: Option<Controls>,
@@ -319,6 +320,7 @@ impl App {
             head,
             saved_pin: None,
             editing: false,
+            paused: false,
             composer: Composer::default(),
             view: TurnView::new(writer.cursor(), None, role),
             writer: Some(writer),
@@ -341,13 +343,6 @@ impl App {
             self.host.observe_mode(view.cursor.session(), mode);
         }
         let mut head = view.cursor.last();
-        // A question can expire between an edit and Ctrl-S. The next raw
-        // key or click must not change or send the draft behind a decision.
-        let protect = live.editing
-            && live
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.writing_answer() || !live.composer.text().is_empty());
         live.view = view;
         if let Some((writer, result)) = delivery.finished {
             live.withdraw();
@@ -366,11 +361,12 @@ impl App {
                     &live.view.questions,
                     live.view.response.as_ref(),
                 );
+                // Even a question that expires before Tab can leave a
+                // click on the private-input button underneath. Pause at
+                // entry, since interrupt can withdraw the dialog immediately.
+                live.paused |= live.dialog.is_some();
             }
             listen(delivery.updates, &mut self.jobs);
-        }
-        if protect && live.dialog.is_none() {
-            live.composer.paused = true;
         }
         if !draining {
             let session = live.view.cursor.session();
@@ -407,7 +403,7 @@ impl Live {
     }
 
     pub(super) fn editing(&self) -> bool {
-        self.editing || self.dialog.is_some() || self.quit != Quit::Stay
+        self.editing || self.paused || self.quit != Quit::Stay
     }
 
     pub(super) fn input(&mut self, event: &Event) -> Option<(Id, Action)> {
@@ -421,6 +417,13 @@ impl Live {
         }
         if let Some(dialog) = &mut self.dialog {
             return dialog.input(event);
+        }
+        if self.paused {
+            // Tab belongs to the old decision. A delayed Tab and digit
+            // must not reach a draft or act on any inspector shortcut.
+            return matches!(event, Event::Key(k) if k.kind == KeyEventKind::Press
+                && k.code == KeyCode::Char('r') && k.modifiers == KeyModifiers::CONTROL)
+            .then_some((Id::Live(Control::Return), Action::Activate));
         }
         self.composer
             .input(event)
@@ -485,7 +488,7 @@ impl Live {
     fn enabled(&self) -> bool {
         // A failed read can leave the writer's outcome uncertain. Keep
         // the original error for teardown and do not offer another send.
-        self.writer.is_some() && !matches!(self.outcome, Some(Err(_)))
+        !self.paused && self.writer.is_some() && !matches!(self.outcome, Some(Err(_)))
     }
 
     pub(super) fn act(
@@ -501,6 +504,7 @@ impl Live {
                 self.interrupt();
             }
             Control::Open => self.editing = true,
+            Control::Return => self.paused = false,
             Control::Browse => self.editing = false,
             Control::Cancel => {
                 self.composer = Composer::default();
@@ -508,8 +512,7 @@ impl Live {
             }
             Control::Output => self.viewport.scroll(&mut self.anchor, action),
             Control::Send if self.enabled() && self.composer.ready() => self.start(jobs),
-            Control::Draft => self.composer.paused = false,
-            Control::Session | Control::Send => {}
+            Control::Draft | Control::Session | Control::Send => {}
         }
     }
 
@@ -615,9 +618,10 @@ impl Live {
             return;
         }
         ui.tree.isolate("Live session", area);
-        let [session, status, answer, draft] = Layout::vertical([
+        let [session, status, back, answer, draft] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
+            Constraint::Length(u16::from(self.paused)),
             Constraint::Fill(1),
             Constraint::Length(7),
         ])
@@ -634,6 +638,24 @@ impl Live {
             Id::Dialog,
             Node::new(Id::Status, Role::Status, &state, status),
         );
+        if self.paused {
+            // Keep this target above the old choices and answer field.
+            let name = if self.editing {
+                "composer"
+            } else {
+                "inspector"
+            };
+            ui.button(
+                Id::Dialog,
+                Id::Live(Control::Return),
+                &format!("  Decision closed · Ctrl-R or click to return to {name}"),
+                back,
+                true,
+            );
+            if !self.editing {
+                return;
+            }
+        }
         let title = if self.view.answer.streaming.is_some() {
             " Provisional "
         } else if self.view.answer.bytes > 0 {
@@ -641,23 +663,22 @@ impl Live {
         } else {
             " Response "
         };
-        let border = Block::bordered()
-            .title(title)
-            .title_bottom(" PgUp / PgDn · Click for latest ")
-            .style(ui.palette.muted);
+        let mut border = Block::bordered().title(title).style(ui.palette.muted);
+        if !self.paused {
+            border = border.title_bottom(" PgUp / PgDn · Click for latest ");
+        }
         let inside = border.inner(answer);
         ui.frame.render_widget(border, answer);
         let text = escape(&self.view.answer.text());
         document(ui, inside, &text, self.anchor, &mut self.viewport);
-        ui.tree.add(
-            Id::Dialog,
-            Node::new(
-                Id::Live(Control::Output),
-                Role::Document,
-                &format!("{title}{text}"),
-                inside,
-            )
-            .bind(
+        let mut output = Node::new(
+            Id::Live(Control::Output),
+            Role::Document,
+            &format!("{title}{text}"),
+            inside,
+        );
+        if !self.paused {
+            output = output.bind(
                 &[
                     Action::End,
                     Action::Up,
@@ -666,8 +687,9 @@ impl Live {
                     Action::PageDown,
                 ],
                 false,
-            ),
-        );
-        self.composer.draw(ui, draft, self.enabled());
+            );
+        }
+        ui.tree.add(Id::Dialog, output);
+        self.composer.draw(ui, draft, self.enabled(), self.paused);
     }
 }

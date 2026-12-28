@@ -309,7 +309,7 @@ async fn revoking_trust_removes_the_checkouts_permission_grant() {
             ["see", "Ctrl-Y"],
             ["key", "\t\u{e}"],
             ["see", "Completed"],
-            ["key", "\t"],
+            ["key", "\u{12}\t"],
             ["key", "q"]
         ]),
     );

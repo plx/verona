@@ -80,6 +80,42 @@ without replacing the detail you are reading. When the path changes, a
 surviving selection stays selected. Otherwise the nearest surviving
 predecessor takes its place, or the first available entry if none survived.
 
+## Inspect a recorded request
+
+In **Resolved**, press `i` for **Requests**. The list includes invocations
+from work that has since folded into a scope result. It opens on the
+selected entry's invocation when linked. Otherwise it starts on the last
+request by preparation position. Use `/` to find an invocation ID.
+With N pinned, a new dispatch leaves the inspected request unchanged.
+When following the head, the list refreshes and keeps your filter.
+Press `r` to reload the selected request.
+
+The header shows the evidence recorded through **N**. Preparation, intent
+to dispatch and a dispatch attempt each leave receipt unconfirmed. A
+provider acknowledgment or a response confirms receipt. A later failure
+or unknown outcome can still have confirmed receipt. The details show the
+saved model, the last event available during preparation and recorded
+sources. The first 12 sources are shown. Entry and event references name
+their session, which can be an earlier recording. Press `o` to highlight
+the event that defined the input revision in Journal. This leaves N unchanged.
+Esc returns to the same invocation. If its status changed while you were
+in Journal, Requests clears a filter that would hide it.
+
+Use **Private input** (plain `v`) only where you can safely display prompts,
+tool results and other session data. Ctrl-V and Alt-V do not reveal text
+in Requests or Resolved. This view reads the original stored body,
+starting with the last 4 KiB page. Press End for the final lines. Use
+`[` and `]` for adjacent pages. UTF-8 text keeps its original spelling with
+terminal controls escaped. Binary input has no text view. Press `v` again
+to hide the input. The filter searches only the labels. Private source
+maps and retained execution results stay out of this view.
+
+For example, in the [meeting-note recording](user-guide.md#try-a-session-without-a-provider-key),
+filter for the invocation ID printed with the example and open its private
+input. The saved observation still says north gate after the file changes
+to west gate. A context preview estimates a possible next request at the
+head. It cannot reconstruct this earlier input.
+
 ## Start a live session
 
 Press `n` or click **Start**, then read the confirmation. Esc returns to
@@ -126,17 +162,22 @@ When an approval appears, review the tool, target and reason. Use Page Up
 and Page Down for a long request. Ctrl-Y allows that request once and
 Ctrl-N denies it. Enter has no default approval. If an approval timeout
 is configured, expiry denies the request. Approving a plan can change the
-session's permissions to **accept-edits**. Press Tab, then `u` for the
-current mode in **Live info**.
+session's permissions to **accept-edits**. After returning to the
+inspector, press `u` for the current mode in **Live info**.
 
 For a question, press the number beside a choice, or `t` to write an
 answer if offered. Ctrl-S submits the written answer and Esc returns to
 the choices. If time runs out, `ask_user` uses the
 [configured default](configuration.md#structured-question-defaults),
 normally option 1 after 30 seconds. A withdrawn request can no longer
-be answered. If a decision covered an unsent draft or the question expired
-while you were typing, the composer pauses. Press Tab or click the draft
-to resume editing it. A late Ctrl-S cannot send that draft.
+be answered.
+
+When **Decision closed** appears, press Ctrl-R or click that line to
+return to the composer or inspector. From the composer, press Tab to
+browse again. This applies after an answer, a timeout or an interrupt,
+even if you never enabled the shortcuts. A late Tab and digit, Ctrl-S
+or click on an old choice cannot edit a draft, send it or reveal a
+private request.
 
 Ctrl-C during a turn requests an interrupt. Wait for the recorded
 outcome before sending again. An interrupt cannot undo a file edit or

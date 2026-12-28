@@ -33,6 +33,7 @@ pub(super) enum Control {
     Status,
     View,
     Origin,
+    Requests,
     Revision,
     Attempt,
 }
@@ -369,6 +370,7 @@ pub(super) struct Reply {
 }
 
 pub(super) struct Resolved {
+    pub(super) requests: super::invocation::Requests,
     browser: Browser,
     prior: Option<Browser>,
     presented: bool,
@@ -382,6 +384,7 @@ pub(super) struct Resolved {
 impl Default for Resolved {
     fn default() -> Self {
         Self {
+            requests: super::invocation::Requests::default(),
             browser: Browser::new(Vec::new(), "Open a session"),
             prior: None,
             presented: false,
@@ -396,13 +399,14 @@ impl Default for Resolved {
 
 impl Resolved {
     pub(super) fn browser(&self) -> &Browser {
-        &self.browser
+        self.requests.browser.as_ref().unwrap_or(&self.browser)
     }
     pub(super) fn browser_mut(&mut self) -> &mut Browser {
-        &mut self.browser
+        self.requests.browser.as_mut().unwrap_or(&mut self.browser)
     }
 
     pub(super) fn clear(&mut self) {
+        self.requests.close();
         self.reads.cancel();
         self.browser = Browser::new(Vec::new(), "Open a session");
         self.path = None;
@@ -511,7 +515,11 @@ impl Resolved {
     }
 
     pub(super) fn key(&self, key: KeyCode) -> Option<Id> {
+        if self.requests.visible() {
+            return self.requests.key(key);
+        }
         match key {
+            KeyCode::Char('i') => Some(Id::Resolved(Control::Requests)),
             KeyCode::Char('o') => Some(Id::Resolved(Control::Origin)),
             KeyCode::Char('v') => Some(Id::Resolved(Control::View)),
             KeyCode::Enter
@@ -529,6 +537,9 @@ impl Resolved {
     }
 
     pub(super) fn header(&mut self, ui: &mut Ui<'_, '_>, area: Rect, position: &Position) -> Rect {
+        if self.requests.visible() {
+            return self.requests.header(ui, area, position);
+        }
         let [status, revision, attempt, rest] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -579,10 +590,15 @@ impl Resolved {
     }
 
     pub(super) fn footer(&self, ui: &mut Ui<'_, '_>, area: Rect) {
-        let [view, origin, refresh, back] = Layout::horizontal([
-            Constraint::Length(16),
-            Constraint::Length(14),
+        if self.requests.visible() {
+            self.requests.footer(ui, area);
+            return;
+        }
+        let [view, origin, requests, refresh, back] = Layout::horizontal([
             Constraint::Length(13),
+            Constraint::Length(10),
+            Constraint::Length(13),
+            Constraint::Length(10),
             Constraint::Fill(1),
         ])
         .areas(area);
@@ -605,16 +621,34 @@ impl Resolved {
                 );
             }
         }
+        if self.path.is_some() {
+            ui.button(
+                Id::Window,
+                Id::Resolved(Control::Requests),
+                " i Requests",
+                requests,
+                false,
+            );
+        }
         ui.button(Id::Window, Id::Refresh, " r Reload", refresh, false);
         ui.button(Id::Window, Id::Back, " Esc Sessions", back, false);
     }
 }
 
 impl App {
+    pub(super) fn resolved_selection_changed(&mut self) {
+        if self.resolved.requests.visible() {
+            self.sync_invocation();
+        } else {
+            self.resolved.selection_changed();
+        }
+    }
+
     pub(super) fn open_resolved(&mut self) {
         let Some(position) = self.history.position() else {
             return;
         };
+        let returning = self.panel == Panel::Journal && self.journal.visiting_origin;
         self.panel = Panel::Resolved;
         if self
             .resolved
@@ -622,8 +656,18 @@ impl App {
             .as_ref()
             .is_none_or(|at| !at.same_pin(position))
         {
+            // Following can advance N while the user is typing in Requests.
+            // Reload the linked request without dismissing its filter. A
+            // deliberate pin change still returns to the new context.
+            let reload = self.resolved.requests.visible() && self.history.following();
+            if !reload {
+                self.resolved.requests.close();
+            }
             self.resolved.select(position);
             self.start_resolved_read();
+            if reload {
+                self.reload_invocations(returning);
+            }
         }
     }
 
@@ -665,11 +709,21 @@ impl App {
     }
 
     pub(super) fn resolved_action(&mut self, request: &Request) -> bool {
+        if self.resolved.requests.visible() {
+            return self.invocation_action(request);
+        }
         let Some(position) = self.history.position() else {
             return false;
         };
         match request.id {
             Id::Back => self.panel = Panel::Sessions,
+            Id::Resolved(Control::Requests) => {
+                let linked = self
+                    .resolved
+                    .selected()
+                    .and_then(|(_, link)| link.invocation);
+                self.open_invocations(linked);
+            }
             Id::Refresh => {
                 self.resolved.select(position);
                 self.start_resolved_read();
