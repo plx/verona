@@ -156,12 +156,8 @@ async fn a_late_answer_cannot_authorize_the_next_step_of_the_same_operation() {
     host.client.click(5, 16);
     host.client.event(&ctrl('y'));
     assert!(host.screen().contains("Tab enables shortcuts"));
-    assert!(
-        host.client
-            .tree()
-            .node(&Id::Decision(second.clone(), Button::AllowOnce))
-            .is_some()
-    );
+    let second_allow = Id::Decision(second.clone(), Button::AllowOnce);
+    assert!(host.client.tree().node(&second_allow).is_some());
     let replayed = host.client.tree().request(allow, Action::Activate);
     assert!(!host.client.tree().accepts(&replayed));
 
