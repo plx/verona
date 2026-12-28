@@ -13,10 +13,7 @@ mod quit;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    panic::AssertUnwindSafe,
-};
+use std::{collections::BTreeMap, panic::AssertUnwindSafe};
 
 use anyhow::{Result, anyhow};
 use futures::FutureExt;
@@ -85,7 +82,9 @@ struct TurnView {
     running: bool,
     answer: Answer,
     progress: BTreeMap<OperationId, Option<f64>>,
-    uncertain: BTreeSet<OperationId>,
+    // Keep the first prompt that observed each unresolved external effect.
+    // A successful later prompt says nothing about an earlier operation.
+    uncertain: BTreeMap<OperationId, Option<ClientCommandId>>,
     last_tool: Option<ToolCallStatus>,
     approvals: Vec<ApprovalRequest>,
     questions: Vec<PendingQuestion>,
@@ -101,7 +100,7 @@ impl TurnView {
             running: false,
             answer: Answer::default(),
             progress: BTreeMap::new(),
-            uncertain: BTreeSet::new(),
+            uncertain: BTreeMap::new(),
             last_tool: None,
             approvals: Vec::new(),
             questions: Vec::new(),
@@ -174,10 +173,18 @@ impl TurnView {
                         operation, status, ..
                     } => {
                         self.progress.remove(&operation);
-                        if status == ToolCallStatus::Unknown {
-                            self.uncertain.insert(operation);
-                        } else {
-                            self.uncertain.remove(&operation);
+                        match status {
+                            ToolCallStatus::Succeeded
+                            | ToolCallStatus::Failed
+                            | ToolCallStatus::Denied
+                            | ToolCallStatus::Cancelled => {
+                                self.uncertain.remove(&operation);
+                            }
+                            _ => {
+                                self.uncertain
+                                    .entry(operation)
+                                    .or_insert_with(|| self.request.clone());
+                            }
                         }
                         self.last_tool = Some(status);
                     }
@@ -446,7 +453,9 @@ impl Live {
         let text = self.composer.take();
         self.controls = Some(writer.controls());
         let id = ClientCommandId::new(format!("tui/{}", SystemIdGen.next_id::<CommandId>()));
+        let uncertain = std::mem::take(&mut self.view.uncertain);
         self.view = TurnView::new(writer.cursor(), Some(id.clone()));
+        self.view.uncertain = uncertain;
         self.outcome = None;
         self.top = None;
         let (sender, updates) = watch::channel(self.view.clone());
@@ -498,6 +507,14 @@ impl Live {
 
     fn detail(&self) -> String {
         if !self.view.uncertain.is_empty() {
+            if self
+                .view
+                .uncertain
+                .values()
+                .all(|id| *id != self.view.request)
+            {
+                return " · Earlier tool outcome unknown".into();
+            }
             return " · Tool outcome unknown".into();
         }
         if self.controls.is_some()

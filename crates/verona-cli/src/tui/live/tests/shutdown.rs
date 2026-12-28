@@ -36,6 +36,25 @@ fn approvals() -> Script {
 }
 
 impl Host {
+    // Feed a synthetic external receipt through the real projection. No
+    // actual external process or side effect is needed for the test.
+    fn tool_result(&mut self, operation: OperationId, status: ToolCallStatus) {
+        let view = &mut self.client.app.live.as_mut().unwrap().view;
+        let row = DurableEvent::new(
+            view.cursor.session(),
+            Seq::new(view.cursor.last().get() + 1),
+            SystemIdGen.next_id(),
+            Timestamp::from_millis(0),
+            Durable::ToolCallFinished {
+                operation,
+                status,
+                result: ToolOutput::default(),
+            },
+        );
+        view.apply(Update::Committed(Box::new(row)));
+        self.client.draw();
+    }
+
     async fn closed(mut self, result: Result<Exit>) -> (Result<Exit>, Vec<DurableEvent>, usize) {
         let session = self.live().view.cursor.session();
         let result = tokio::time::timeout(DEADLINE, self.client.app.shutdown(result))
@@ -303,15 +322,7 @@ async fn a_second_open_is_closed_without_replacing_the_foreground_writer() {
 #[tokio::test]
 async fn an_unresolved_external_result_is_reported_if_quit_hides_the_last_frame() {
     let mut host = Host::open(Script::new()).await;
-    let operation = SequentialIdGen::new().next_id();
-    host.client
-        .app
-        .live
-        .as_mut()
-        .unwrap()
-        .view
-        .uncertain
-        .insert(operation);
+    host.tool_result(SystemIdGen.next_id(), ToolCallStatus::Unknown);
     let (exit, rows, requests) = host.closed(Ok(Exit::Success)).await;
     assert!(
         exit.unwrap_err()
@@ -328,29 +339,55 @@ async fn an_unknown_external_result_persists_until_that_same_operation_is_reconc
     host.client.key(KeyCode::Char('l'));
     let ids = SequentialIdGen::starting_at(1);
     let [first, other] = [ids.next_id(), ids.next_id()];
-    for (seq, operation, status) in [
-        (1, first, ToolCallStatus::Unknown),
-        (2, other, ToolCallStatus::Succeeded),
-        (3, first, ToolCallStatus::Succeeded),
-    ] {
-        let view = &mut host.client.app.live.as_mut().unwrap().view;
-        let row = DurableEvent::new(
-            view.cursor.session(),
-            Seq::new(seq),
-            ids.next_id(),
-            Timestamp::from_millis(0),
-            Durable::ToolCallFinished {
-                operation,
-                status,
-                result: ToolOutput::default(),
-            },
-        );
-        view.apply(Update::Committed(Box::new(row)));
-        host.client.draw();
-        assert_eq!(host.screen().contains("Tool outcome unknown"), seq < 3);
-    }
+    host.tool_result(first, ToolCallStatus::Unknown);
+    assert!(host.screen().contains("Tool outcome unknown"));
+    host.tool_result(other, ToolCallStatus::Succeeded);
+    assert!(host.screen().contains("Tool outcome unknown"));
+    host.tool_result(first, ToolCallStatus::Succeeded);
     assert!(host.screen().contains("Tool succeeded"));
     assert_eq!(messages(&host.finish(0).await), 0);
+}
+
+#[tokio::test]
+async fn a_later_successful_turn_cannot_clear_an_earlier_unknown_effect() {
+    for reconciled in [false, true] {
+        let script = Script::new()
+            .turn(Turn::new().text("First"))
+            .turn(Turn::new().text("Second"));
+        let mut host = Host::open(script).await;
+        host.client.resize(60, 18);
+        host.prompt();
+        host.client.settle().await;
+        let operation = SystemIdGen.next_id();
+        host.tool_result(operation, ToolCallStatus::Unknown);
+        assert!(host.screen().contains("Tool outcome unknown"));
+        host.client.event(&send());
+        assert!(host.screen().contains("Earlier tool outcome unknown"));
+        host.client.settle().await;
+        assert!(host.screen().contains("Second"));
+        assert!(
+            host.screen()
+                .contains("Completed · Earlier tool outcome unknown")
+        );
+        host.tool_result(SystemIdGen.next_id(), ToolCallStatus::Succeeded);
+        assert!(host.screen().contains("Earlier tool outcome unknown"));
+        if reconciled {
+            host.tool_result(operation, ToolCallStatus::Succeeded);
+            assert!(host.screen().contains("Tool succeeded"));
+        }
+        let (exit, rows, requests) = host.closed(Ok(Exit::Success)).await;
+        if reconciled {
+            assert_eq!(exit.unwrap(), Exit::Success);
+        } else {
+            assert!(
+                exit.unwrap_err()
+                    .to_string()
+                    .contains("external tool outcome unknown")
+            );
+        }
+        assert_eq!(messages(&rows), 2);
+        assert_eq!(requests, 2);
+    }
 }
 
 #[tokio::test]
