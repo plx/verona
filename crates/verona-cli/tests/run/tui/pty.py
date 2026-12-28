@@ -94,6 +94,9 @@ def main():
         child = subprocess.Popen(sys.argv[2:], start_new_session=True, **streams)
         try:
             drive(master, slave, child, plan)
+            # On macOS, switching back to canonical mode can set PENDIN
+            # until the line discipline next checks for pending input.
+            select.select([slave], [], [], 0)
             require(termios.tcgetattr(slave) == before, "terminal attributes changed")
         finally:
             if child.poll() is None:
