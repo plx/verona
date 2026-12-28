@@ -251,6 +251,43 @@ impl Browser {
         self.visible.get(self.cursor.index).map(|&i| &self.rows[i])
     }
 
+    /// Walk the old path before a fold removes entries. The live filter
+    /// and its Esc target can have different surviving predecessors.
+    pub(super) fn retain_predecessors(&mut self, survives: impl Fn(&Item) -> bool) {
+        let retain = |cursor: &mut Cursor, visible: &[usize]| {
+            let prior = visible
+                .iter()
+                .take(cursor.index + 1)
+                .rposition(|&i| survives(&self.rows[i].id));
+            if prior != Some(cursor.index) {
+                cursor.index = prior.unwrap_or(0);
+                cursor.detail = Anchor::default();
+                if cursor.focus == Focus::Detail {
+                    cursor.focus = Focus::List;
+                }
+            }
+        };
+        if let Some((query, mut cursor)) = self.editing.take() {
+            let visible: Vec<_> = self.matching_rows(&query).collect();
+            retain(&mut cursor, &visible);
+            self.editing = Some((query, cursor));
+        }
+        retain(&mut self.cursor, &self.visible);
+    }
+
+    pub(super) fn detail(&mut self, item: &Item, lines: Vec<String>) {
+        if let Some(row) = self.rows.iter_mut().find(|r| &r.id == item) {
+            row.detail = lines
+                .into_iter()
+                .take(256)
+                .map(|line| safe(&line))
+                .collect();
+            if self.selected().is_some_and(|r| &r.id == item) {
+                self.cursor.detail = Anchor::default();
+            }
+        }
+    }
+
     /// Keep both the current selection and the one Esc can restore by ID.
     /// A refresh may reorder or remove rows during a filter edit.
     pub(super) fn replace(&mut self, rows: Vec<Row>, empty: &str) {
@@ -437,6 +474,7 @@ impl Browser {
             | Id::Open
             | Id::Refresh
             | Id::Journal(_)
+            | Id::Resolved(_)
             | Id::Back
             | Id::Dialog
             | Id::Close

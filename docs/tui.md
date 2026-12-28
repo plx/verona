@@ -48,6 +48,38 @@ The Journal reads at most 96 events per page. If a neighboring row is
 damaged, it retries the requested event alone. A jump to an earlier event
 can still succeed when a later event is unreadable.
 
+## Read the active context
+
+Press `e` for **Resolved**. The entries appear in the order Verona could
+use at N. The header names the selected revision and active attempt, if
+any. A scope result stands in for the region that was folded. Tool
+requests and results show the same operation ID and its status at N.
+
+At the head, the first visit selects the latest model answer and shows
+its text only when the stored message has the assistant role. A request
+to correct an invalid answer appears as **Input**. Use `v` to view or hide
+a selected entry's text. Text can be private. The inspector limits each
+excerpt to 40 lines and 8 KiB, omits tool arguments and opaque blocks,
+and refuses objects over 1 MiB.
+Filters search the labels only. Press `o` to see the event that defined
+the entry. Esc in the Journal returns to the same place in Resolved.
+Visiting an origin leaves N unchanged. If you follow the head,
+N can advance while the Journal keeps the source highlighted. Cancelling
+a filter with Esc returns to the excerpt and line you were reading.
+
+For example, after the [meeting-note command](user-guide.md#try-a-session-without-a-provider-key), open the
+recording. Pick the scope result to read the outcome. To see the earlier
+note, open Journal, highlight the context transition after the read,
+press `a` to apply it and return to Resolved with `e`. Select **Tool
+result** and press `v`. The saved observation can still say “north gate”
+when the file on disk now says “west gate”. Browsing never repeats the edit.
+
+Use `r` in Resolved to reload the same position. To check for later
+commits, refresh in Journal. While N is pinned, a new head updates H
+without replacing the detail you are reading. When the path changes, a
+surviving selection stays selected. Otherwise the nearest surviving
+predecessor takes its place, or the first available entry if none survived.
+
 ## Find an inspection command
 
 Press `g` for **Guide**. To find the command that shows the outcome of a

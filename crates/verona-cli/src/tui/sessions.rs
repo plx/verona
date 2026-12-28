@@ -326,7 +326,7 @@ impl Sessions {
         } else if self.busy {
             "Reading…"
         } else if self.opened.is_some() {
-            "j Journal   Tab Focus"
+            "j Journal   e Resolved"
         } else if self.incomplete && !self.in_summary() {
             "Unreadable · newest unknown"
         } else {

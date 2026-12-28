@@ -21,7 +21,7 @@ pub(super) const fn dispatch(status: DispatchStatus) -> &'static str {
 }
 
 /// How an attempt ended.
-pub(super) const fn closure(disposition: ClosureDisposition) -> &'static str {
+pub(crate) const fn closure(disposition: ClosureDisposition) -> &'static str {
     match disposition {
         ClosureDisposition::Completed => "Completed",
         ClosureDisposition::Failed => "Failed",
