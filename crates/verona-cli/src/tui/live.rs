@@ -32,8 +32,8 @@ use verona_types::BlockIndex;
 
 use super::{
     Action, App, Completion, Event, Id, Node, Role, Ui,
-    composer::{Composer, Control, escape, paint, wrapped},
-    controls::moved,
+    composer::{Composer, Control, document, escape},
+    controls::{Anchor, Viewport},
     history::Position,
 };
 use crate::run::foreground::{Foreground, Outcome, Settlement, Update};
@@ -176,10 +176,8 @@ pub(super) struct Live {
     writer: Option<Foreground>,
     view: TurnView,
     outcome: Option<Result<Outcome>>,
-    // None follows the newest line as the response grows.
-    top: Option<usize>,
-    last: usize,
-    page: usize,
+    anchor: Anchor,
+    viewport: Viewport,
 }
 
 pub(super) struct Delivery {
@@ -216,9 +214,8 @@ impl App {
             view: TurnView::new(writer.cursor(), None),
             writer: Some(writer),
             outcome: None,
-            top: None,
-            last: 0,
-            page: 0,
+            anchor: Anchor::End,
+            viewport: Viewport::default(),
         });
         Ok(())
     }
@@ -274,15 +271,7 @@ impl Live {
                 self.composer = Composer::default();
                 self.editing = false;
             }
-            Control::Output => {
-                let index = moved(
-                    self.top.unwrap_or(self.last),
-                    action,
-                    self.page,
-                    self.last + 1,
-                );
-                self.top = (index < self.last).then_some(index);
-            }
+            Control::Output => self.viewport.scroll(&mut self.anchor, action),
             Control::Send if self.enabled() && self.composer.ready() => self.start(jobs),
             Control::Draft | Control::Session | Control::Send => {}
         }
@@ -296,7 +285,7 @@ impl Live {
         let id = ClientCommandId::new(format!("tui/{}", SystemIdGen.next_id::<CommandId>()));
         self.view = TurnView::new(writer.cursor(), Some(id.clone()));
         self.outcome = None;
-        self.top = None;
+        self.anchor = Anchor::End;
         let (sender, updates) = watch::channel(self.view.clone());
         listen(updates.clone(), jobs);
         jobs.spawn(async move {
@@ -397,11 +386,7 @@ impl Live {
         let inside = border.inner(answer);
         ui.frame.render_widget(border, answer);
         let text = escape(&self.view.answer.text());
-        let rows = wrapped(&text, inside.width);
-        self.page = usize::from(inside.height);
-        self.last = rows.len().saturating_sub(self.page);
-        self.top = self.top.filter(|top| *top < self.last);
-        paint(ui, inside, &rows[self.top.unwrap_or(self.last)..]);
+        document(ui, inside, &text, self.anchor, &mut self.viewport);
         ui.tree.add(
             Id::Dialog,
             Node::new(

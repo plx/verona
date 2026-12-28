@@ -10,7 +10,8 @@ use ratatui::{
 use verona_types::escape::Escaped;
 
 use super::{
-    Action, Event, Id, KeyCode, KeyEventKind, KeyModifiers, Node, Role, Ui, controls::wrap,
+    Action, Event, Id, KeyCode, KeyEventKind, KeyModifiers, Node, Role, Ui,
+    controls::{Anchor, Viewport, wrap},
 };
 
 const LIMIT: usize = 16 * 1024;
@@ -169,8 +170,21 @@ pub(super) fn escape(text: &str) -> String {
     Escaped::block(text).to_string().replace('\t', r"\t")
 }
 
+/// Keep a position in escaped text across changes in the available space.
+pub(super) fn document(
+    ui: &mut Ui<'_, '_>,
+    area: Rect,
+    text: &str,
+    anchor: Anchor,
+    viewport: &mut Viewport,
+) {
+    let rows = wrapped(text, area.width);
+    let top = viewport.reflow(anchor, area.height, rows.iter().map(|&(byte, _)| (0, byte)));
+    paint(ui, area, &rows[top..]);
+}
+
 /// Wrap escaped text, retaining byte offsets across explicit line breaks.
-pub(super) fn wrapped(text: &str, width: u16) -> Vec<(usize, &str)> {
+fn wrapped(text: &str, width: u16) -> Vec<(usize, &str)> {
     let mut start = 0;
     let mut rows = Vec::new();
     for line in text.split('\n') {
@@ -182,7 +196,7 @@ pub(super) fn wrapped(text: &str, width: u16) -> Vec<(usize, &str)> {
     rows
 }
 
-pub(super) fn paint(ui: &mut Ui<'_, '_>, area: Rect, rows: &[(usize, &str)]) {
+fn paint(ui: &mut Ui<'_, '_>, area: Rect, rows: &[(usize, &str)]) {
     for (row, (_, part)) in area.rows().zip(rows) {
         ui.text(row, part, ui.palette.body);
     }
