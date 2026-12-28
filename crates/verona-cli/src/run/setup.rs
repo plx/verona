@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1328, #1329, #1330, #1353).
+//! Project configuration, tools and provider setup for CLI hosts (#118, #1071, #1283, #1294, #1328, #1329, #1330, #1353, #1646).
 
 use super::client_error::{Described, Hidden, describe};
 use crate::{
@@ -34,7 +34,7 @@ use verona_core::{
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
 use verona_instructions::{InstructionLoad, InstructionLoader};
 use verona_model::{
-    id::SessionId,
+    id::{ProjectId, SessionId},
     session::{ProjectBasis, SessionProjectAssigned},
 };
 use verona_permissions::rule::RuleSet;
@@ -75,12 +75,13 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 use verona_tools_patch::selection::EditPolicy;
-use verona_types::{AbsolutePath, BuiltinTool, RoleId, time::Timestamp};
+use verona_types::{AbsolutePath, BuiltinTool, ModelId, RoleId, time::Timestamp};
 
 #[derive(Clone, Copy)]
 enum Launch {
     Headless,
     Server,
+    Terminal,
 }
 
 /// The engine that `verona serve` opens writers with, and which sessions it
@@ -196,7 +197,8 @@ impl ServerEngine {
     ) -> Result<Result<Self>> {
         let (args, logging) = (args.clone(), logging.clone());
         let selected = blocking(move || {
-            let mut loaded = Checkout::load(args, logging, None, Launch::Server)?.providers()?;
+            let mut loaded =
+                Checkout::load(args, logging, None, Launch::Server)?.providers(None)?;
             let (selection, resumes) = match loaded.server_model(session) {
                 Ok(selected) => selected,
                 Err(error) => return Ok(Err(error)),
@@ -208,8 +210,7 @@ impl ServerEngine {
             Ok(selected) => selected,
             Err(error) => return Ok(Err(error)),
         };
-        let (builder, _, _) = builder(configured).await?;
-        let builder = builder.interactive_approvals();
+        let (builder, _) = interactive(configured).await?;
         let engine = match previous {
             Some(previous) => {
                 blocking(move || Ok(builder.build_replacing(&previous.engine))).await?
@@ -243,6 +244,66 @@ impl ServerEngine {
         })
         .await
         .unwrap_or(false)
+    }
+}
+
+/// Both interactive hosts install the engine's decision channel, with the
+/// approval configuration assembled for this checkout.
+async fn interactive(configured: Configured) -> Result<(EngineBuilder, super::Opening)> {
+    let (builder, opening, _) = builder(configured).await?;
+    Ok((builder.interactive_approvals(), opening))
+}
+
+/// Setup for a single terminal writer. Load this under `Interrupt::resolving`,
+/// only after the user has requested a live session.
+pub(crate) struct TerminalSetup(Configured, ModelId);
+
+pub(crate) struct TerminalEngine {
+    pub(crate) engine: Engine,
+    pub(crate) opening: super::Opening,
+    pub(crate) project: ProjectId,
+    pub(crate) requested: ModelId,
+    pub(crate) trusted: bool,
+}
+
+impl TerminalSetup {
+    pub(crate) fn load(
+        args: RunArgs,
+        logging: LoggingArgs,
+        resume: Option<(SessionId, ProjectId)>,
+    ) -> Result<Self> {
+        // As in serve, no prompt is passed on stdin. Only a prior explicit
+        // trust decision can enable execution settings from the checkout.
+        let (existing, expected) = resume.unzip();
+        let checkout = Checkout::load(args, logging, existing, Launch::Terminal)?;
+        let (configured, requested) = checkout.configure_for(expected.as_ref())?;
+        Ok(Self(configured, requested))
+    }
+
+    /// Project and recording errors have typed causes. Never expose a
+    /// private path or a decoder diagnostic on the terminal (#1647).
+    pub(crate) fn refusal(error: &anyhow::Error) -> Option<&'static str> {
+        Some(match error.downcast_ref::<Unusable>()? {
+            Unusable::NotFound(_) => "Session not found in this project.",
+            Unusable::NoEvents(_) => "Unfinished recording. No committed events.",
+            Unusable::Unreadable { .. } => "Damaged or unreadable session history.",
+            Unusable::Sealed(_) => "Sealed session. History is read only.",
+            Unusable::OtherProject(_) => "Different project. Check the selected checkout.",
+        })
+    }
+
+    pub(crate) async fn build(self) -> Result<TerminalEngine> {
+        let trusted = self.0.checkout.config.workspace_trusted();
+        let project = self.0.paths.id().clone();
+        let requested = self.1;
+        let (builder, opening) = interactive(self.0).await?;
+        Ok(TerminalEngine {
+            engine: builder.build(),
+            opening,
+            project,
+            requested,
+            trusted,
+        })
     }
 }
 
@@ -345,14 +406,21 @@ impl Checkout {
     /// installs logging before it returns (#1064). Start no other work on the
     /// runtime until then.
     pub(super) fn configure(self) -> Result<Configured> {
-        let loaded = self.providers()?;
-        let selection = loaded.startup_model(&loaded.providers)?;
-        loaded.configured(selection)
+        self.configure_for(None).map(|(configured, _)| configured)
     }
 
-    fn providers(self) -> Result<Loaded> {
+    fn configure_for(self, expected: Option<&ProjectId>) -> Result<(Configured, ModelId)> {
+        let loaded = self.providers(expected)?;
+        let (selection, requested) = loaded.startup_model(&loaded.providers)?;
+        Ok((loaded.configured(selection)?, requested))
+    }
+
+    fn providers(self, expected: Option<&ProjectId>) -> Result<Loaded> {
         let source = ProjectSource::infer(&self.project)?;
         let paths = self.layout.project_data_for(&source);
+        if let (Some(id), Some(project)) = (self.existing, expected) {
+            anyhow::ensure!(paths.id() == project, Unusable::OtherProject(id));
+        }
         let recorded = self
             .existing
             .map(|id| Recorded::open(id, &paths, self.launch))
@@ -366,7 +434,7 @@ impl Checkout {
         let current = match self.launch {
             Launch::Headless => current.map_err(LoadError::with_file)?,
             // A client gets this error, so it has no path.
-            Launch::Server => current?,
+            Launch::Server | Launch::Terminal => current?,
         };
         let aliases = super::profiles::aliases(&current.catalog);
         let providers = settings::providers::HeadlessProviders::load(&self.host, current, &chat)?;
@@ -406,21 +474,25 @@ impl Loaded {
     /// Selects the model that the engine is set up for, which is the one that a
     /// new session starts on. A resumed session keeps the model that it
     /// recorded, and this only checks that a provider can serve that one. The
-    /// children that it starts are new sessions (#1282).
+    /// children that it starts are new sessions (#1282). Return the model
+    /// requested for the session separately for the terminal (#1647).
     fn startup_model(
         &self,
         providers: &settings::providers::HeadlessProviders,
-    ) -> Result<Resolution> {
+    ) -> Result<(Resolution, ModelId)> {
         let new = self.new_model(providers);
         let recorded = self.recorded.as_ref();
         let Some(resumed) = recorded.and_then(|r| r.model(providers)) else {
-            return new;
+            let selection = new?;
+            let requested = selection.model.clone();
+            return Ok((selection, requested));
         };
         let resumed = resumed?;
+        let requested = resumed.model.clone();
         // The session can still run when the current settings have no usable
         // model. A child reports the problem to its parent if it cannot start
         // or run.
-        Ok(new.unwrap_or(resumed))
+        Ok((new.unwrap_or(resumed), requested))
     }
 
     /// Selects a model for `verona serve`, which opens many sessions with one
@@ -440,7 +512,7 @@ impl Loaded {
             return Err(error);
         };
         self.recorded = Some(Recorded::open(id, &self.paths, Launch::Server)?);
-        let selection = self.startup_model(&providers)?;
+        let (selection, _) = self.startup_model(&providers)?;
         let resumes = Resumes {
             providers: self.providers.clone(),
             paths: self.paths.clone(),
@@ -995,7 +1067,7 @@ fn open_store(paths: &ProjectDataPaths, launch: Launch) -> Result<Arc<ProjectSto
     };
     let error = anyhow::Error::from(error);
     Err(match launch {
-        Launch::Server => error,
+        Launch::Server | Launch::Terminal => error,
         Launch::Headless => error.context(format!("opening {}", path.display())),
     })
 }
@@ -1111,7 +1183,9 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>, launch: Launch)
     }
     let config = LogConfig {
         filter,
-        stderr: args.log_file.is_none().then_some(format),
+        // Standard error can be the very terminal drawing the live session.
+        // Keep an explicit file sink and the normal process scrubber.
+        stderr: (args.log_file.is_none() && !matches!(launch, Launch::Terminal)).then_some(format),
         file: args.log_file.as_ref().map(|path| FileSink {
             path: path.clone(),
             format,
@@ -1121,7 +1195,7 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>, launch: Launch)
     };
     match launch {
         Launch::Headless => init::init_strict(&config)?,
-        Launch::Server => init::init(&config)?,
+        Launch::Server | Launch::Terminal => init::init(&config)?,
     }
     Ok(())
 }

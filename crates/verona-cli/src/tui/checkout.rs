@@ -79,8 +79,13 @@ impl Checkout {
         });
     }
 
-    pub(super) fn loading(&self) -> bool {
-        matches!(self.view, View::Loading)
+    pub(super) fn complete(&mut self, mut panel: Self) {
+        if matches!(self.view, View::Loading) {
+            // A filter can start before the project opens. Keep its text,
+            // focus and Esc target even if the reader returns an error row.
+            panel.settings.inherit_filter(&self.settings);
+            *self = panel;
+        }
     }
 
     fn read(cwd: &AbsolutePath) -> Result<Self> {
@@ -216,20 +221,33 @@ impl Checkout {
         }
     }
 
+    pub(super) fn link_button(&self, ui: &mut Ui<'_, '_>, area: Rect) -> bool {
+        let Some(Item::Diagnostic(Some(key))) = self.browser().selected().map(|row| &row.id) else {
+            return false;
+        };
+        let [open, hint] =
+            Layout::horizontal([Constraint::Length(21), Constraint::Fill(1)]).areas(area);
+        ui.button(
+            Id::Window,
+            Id::OpenSetting(key.clone()),
+            " Enter Open setting",
+            open,
+            false,
+        );
+        ui.text(hint, "  ↑↓ Move   Tab Focus   / Filter", ui.palette.bar);
+        true
+    }
+
     pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
         let [bar, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         let [heading, button] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(24)]).areas(bar);
-        let waiting = matches!(self.view, View::New | View::Loading);
         ui.text(heading, &self.heading, ui.palette.accent);
         ui.tree.add(
             Id::Window,
-            Node::new(Id::CheckoutInfo, Role::Status, &self.heading, heading).bind(&[], waiting),
+            Node::new(Id::CheckoutInfo, Role::Status, &self.heading, heading),
         );
-        if waiting {
-            return;
-        }
         if self.can_go_back() {
             ui.button(
                 Id::Window,
@@ -356,9 +374,15 @@ fn setting_row(
         ));
         detail.push(format!("Applied    {applied}"));
     }
+    // The readers in settings::offline take decision points, shadow
+    // settings and backend configuration from the host. The rules reader
+    // also accepts project settings.
+    let host_decision = matches!(key.segments(), [section, setting, ..]
+        if section == DECISION.name
+            && matches!(setting.as_str(), "points" | "shadow" | "local" | "subq" | "jev"));
     let scope = if key == LSP.key(["tools"])
         || key == INSTRUCTIONS.key(["external_imports"])
-        || key.starts_with(&DECISION.key(["shadow"]))
+        || host_decision
     {
         Some(SectionScope::HostOnly)
     } else {

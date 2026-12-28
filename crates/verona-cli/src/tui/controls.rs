@@ -27,6 +27,30 @@ pub(super) fn safe(text: &str) -> String {
     shown
 }
 
+/// Keep the newest input visible without splitting a displayed grapheme.
+/// Bound the work before escaping, even for a large paste.
+pub(super) fn trailing_text(input: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let start = input.ceil_char_boundary(input.len().saturating_sub(1024));
+    let text = Escaped::line(&input[start..]).to_string();
+    let span = Span::raw(text.as_str());
+    let mut cells = span.width();
+    if start == 0 && cells <= width {
+        return text;
+    }
+    let mut tail = text.as_str();
+    for glyph in span.styled_graphemes(Style::new()) {
+        if cells < width {
+            break;
+        }
+        cells = cells.saturating_sub(Span::raw(glyph.symbol).width());
+        tail = &tail[glyph.symbol.len()..];
+    }
+    format!("…{tail}")
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
     pub body: Style,
@@ -134,10 +158,59 @@ pub(super) enum Focus {
     Filter,
 }
 
+/// A bookmark in the source text. End follows the last page as it changes.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
-struct Anchor {
-    line: usize,
-    byte: usize,
+pub(super) enum Anchor {
+    #[default]
+    Start,
+    Text {
+        line: usize,
+        byte: usize,
+    },
+    End,
+}
+
+/// Map a bookmark to the current wrapping. Only navigation changes it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Viewport {
+    rows: Vec<Anchor>,
+    page: usize,
+}
+
+impl Viewport {
+    /// Supply the source line and byte of each display row in order.
+    pub(super) fn reflow(
+        &mut self,
+        anchor: Anchor,
+        height: u16,
+        starts: impl Iterator<Item = (usize, usize)>,
+    ) -> usize {
+        self.page = usize::from(height).max(1);
+        self.rows.clear();
+        self.rows
+            .extend(starts.map(|(line, byte)| Anchor::Text { line, byte }));
+        self.top(anchor)
+    }
+
+    fn top(&self, anchor: Anchor) -> usize {
+        self.rows
+            .partition_point(|&row| row <= anchor)
+            .saturating_sub(1)
+            .min(self.rows.len().saturating_sub(self.page))
+    }
+
+    pub(super) fn scroll(&self, anchor: &mut Anchor, action: Action) {
+        let last = self.rows.len().saturating_sub(self.page);
+        let top = self.top(*anchor);
+        let next = moved(top, action, self.page, last + 1);
+        if action == Action::Home {
+            *anchor = Anchor::Start;
+        } else if action == Action::End || (next != top && next == last) {
+            *anchor = Anchor::End;
+        } else if next != top {
+            *anchor = self.rows[next];
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -157,8 +230,7 @@ pub(super) struct Browser {
     query: String,
     editing: Option<(String, Cursor)>,
     capacity: usize,
-    detail_height: usize,
-    anchors: Vec<Anchor>,
+    viewport: Viewport,
 }
 
 impl Browser {
@@ -171,13 +243,100 @@ impl Browser {
             query: String::new(),
             editing: None,
             capacity: 1,
-            detail_height: 1,
-            anchors: Vec::new(),
+            viewport: Viewport::default(),
         }
     }
 
     pub(super) fn selected(&self) -> Option<&Row> {
         self.visible.get(self.cursor.index).map(|&i| &self.rows[i])
+    }
+
+    /// Walk the old path before a fold removes entries. The live filter
+    /// and its Esc target can have different surviving predecessors.
+    pub(super) fn retain_predecessors(&mut self, survives: impl Fn(&Item) -> bool) {
+        let retain = |cursor: &mut Cursor, visible: &[usize]| {
+            let prior = visible
+                .iter()
+                .take(cursor.index + 1)
+                .rposition(|&i| survives(&self.rows[i].id));
+            if prior != Some(cursor.index) {
+                cursor.index = prior.unwrap_or(0);
+                cursor.detail = Anchor::default();
+                if cursor.focus == Focus::Detail {
+                    cursor.focus = Focus::List;
+                }
+            }
+        };
+        if let Some((query, mut cursor)) = self.editing.take() {
+            let visible: Vec<_> = self.matching_rows(&query).collect();
+            retain(&mut cursor, &visible);
+            self.editing = Some((query, cursor));
+        }
+        retain(&mut self.cursor, &self.visible);
+    }
+
+    pub(super) fn detail(&mut self, item: &Item, lines: Vec<String>) {
+        if let Some(row) = self.rows.iter_mut().find(|r| &r.id == item) {
+            row.detail = lines
+                .into_iter()
+                .take(256)
+                .map(|line| safe(&line))
+                .collect();
+            if self.selected().is_some_and(|r| &r.id == item) {
+                self.cursor.detail = Anchor::default();
+            }
+        }
+    }
+
+    /// Keep both the current selection and the one Esc can restore by ID.
+    /// A refresh may reorder or remove rows during a filter edit.
+    pub(super) fn replace(&mut self, rows: Vec<Row>, empty: &str) {
+        self.replace_at(rows, empty, None);
+    }
+
+    /// A page read can pass through an empty loading view. Use its target
+    /// for the selection and for Esc when no row survived that view.
+    pub(super) fn replace_at(&mut self, rows: Vec<Row>, empty: &str, target: Option<&Item>) {
+        let selected = self.selected().map(|r| r.id.clone());
+        let current = self.cursor.clone();
+        let query = self.query.clone();
+        let saved = self.filter_anchor().cloned();
+        self.rows = rows;
+        self.empty = safe(empty);
+        if let Some((before, cursor)) = self.editing.take() {
+            self.restore(&before, cursor, saved.as_ref().or(target));
+            self.editing = Some((before, self.cursor.clone()));
+        }
+        self.restore(&query, current, selected.as_ref().or(target));
+    }
+
+    pub(super) fn filter_anchor(&self) -> Option<&Item> {
+        let (query, cursor) = self.editing.as_ref()?;
+        let index = self.matching_rows(query).nth(cursor.index)?;
+        Some(&self.rows[index].id)
+    }
+
+    fn restore(&mut self, query: &str, mut cursor: Cursor, id: Option<&Item>) {
+        self.visible.clear();
+        query.clone_into(&mut self.query);
+        self.filter();
+        if let Some(index) = self
+            .visible
+            .iter()
+            .position(|&i| Some(&self.rows[i].id) == id)
+        {
+            // A new page can start at a different event. Keep a scrolled
+            // selection on its previous screen row whenever space permits.
+            if cursor.first > 0 {
+                cursor.first = index.saturating_sub(cursor.index.saturating_sub(cursor.first));
+            }
+            cursor.index = index;
+        } else {
+            cursor.index = 0;
+            cursor.detail = Anchor::default();
+        }
+        self.cursor = cursor;
+        self.reveal();
     }
 
     /// A link may lead to a row hidden by this browser's current filter.
@@ -189,6 +348,11 @@ impl Browser {
         self.cursor.focus
     }
 
+    pub(super) fn page_size(&self) -> u64 {
+        // The viewport comes from a u16 terminal height.
+        u64::try_from(self.capacity).unwrap_or(u64::from(u16::MAX))
+    }
+
     pub(super) fn filtered(&self) -> bool {
         !self.query.is_empty()
     }
@@ -198,16 +362,42 @@ impl Browser {
         self.filter();
     }
 
-    fn filter(&mut self) {
-        let before = self.visible.get(self.cursor.index).copied();
-        let needle = self.query.to_lowercase();
-        self.visible = self
-            .rows
+    fn cancel_filter(&mut self) {
+        if let Some((query, cursor)) = self.editing.take() {
+            self.query = query;
+            self.filter();
+            self.cursor = cursor;
+            self.reveal();
+        }
+    }
+
+    /// Transfer the filter to or from a loading view. Reapply the text
+    /// against this list so Esc restores a real row, never a placeholder.
+    pub(super) fn inherit_filter(&mut self, other: &Self) {
+        self.cancel_filter();
+        if let Some((query, cursor)) = &other.editing {
+            self.query.clone_from(query);
+            self.filter();
+            self.cursor.focus = cursor.focus;
+            self.editing = Some((query.clone(), self.cursor.clone()));
+        }
+        self.query.clone_from(&other.query);
+        self.filter();
+        self.cursor.focus = other.focus();
+    }
+
+    fn matching_rows(&self, query: &str) -> impl Iterator<Item = usize> {
+        let needle = query.to_lowercase();
+        self.rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| needle.is_empty() || row.label.to_lowercase().contains(&needle))
+            .filter(move |(_, row)| needle.is_empty() || row.label.to_lowercase().contains(&needle))
             .map(|(i, _)| i)
-            .collect();
+    }
+
+    fn filter(&mut self) {
+        let before = self.visible.get(self.cursor.index).copied();
+        self.visible = self.matching_rows(&self.query).collect();
         let new = before.map_or(0, |prior| {
             self.visible
                 .partition_point(|&i| i <= prior)
@@ -226,12 +416,7 @@ impl Browser {
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Esc => {
-                    if let Some((query, cursor)) = self.editing.take() {
-                        self.query = query;
-                        self.filter();
-                        self.cursor = cursor;
-                        self.reveal();
-                    }
+                    self.cancel_filter();
                     return;
                 }
                 KeyCode::Enter => {
@@ -284,19 +469,27 @@ impl Browser {
             Id::Detail => {
                 self.editing = None;
                 self.cursor.focus = Focus::Detail;
-                let index = moved(self.top(), action, self.detail_height, self.last_top() + 1);
-                if let Some(&anchor) = self.anchors.get(index) {
-                    self.cursor.detail = anchor;
-                }
+                self.viewport.scroll(&mut self.cursor.detail, action);
             }
             Id::Window
             | Id::Diagnostics
             | Id::CheckoutInfo
             | Id::CheckoutBack
+            | Id::OpenSetting(_)
             | Id::Tab(_)
             | Id::Theme
             | Id::Help
             | Id::Quit
+            | Id::Open
+            | Id::Refresh
+            | Id::Journal(_)
+            | Id::Host(_)
+            | Id::Live(_)
+            | Id::Decision(..)
+            | Id::Resolved(_)
+            | Id::Invocation(_)
+            | Id::Recorded(_)
+            | Id::Back
             | Id::Dialog
             | Id::Close
             | Id::Status
@@ -326,17 +519,6 @@ impl Browser {
             .max((self.cursor.index + 1).saturating_sub(capacity));
     }
 
-    fn top(&self) -> usize {
-        self.anchors
-            .partition_point(|&anchor| anchor <= self.cursor.detail)
-            .saturating_sub(1)
-            .min(self.last_top())
-    }
-
-    fn last_top(&self) -> usize {
-        self.anchors.len().saturating_sub(self.detail_height)
-    }
-
     pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect, title: &str) {
         let [filter, content] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
@@ -351,13 +533,15 @@ impl Browser {
     }
 
     fn draw_filter(&self, ui: &mut Ui<'_, '_>, area: Rect) {
+        const PROMPT: &str = " / Filter  ";
         let focused = self.focus() == Focus::Filter;
-        let label = if focused {
-            format!(" / Filter  {}▏", safe(&self.query))
-        } else if self.filtered() {
-            format!(" / Filter  {}", safe(&self.query))
+        let label = if focused || self.filtered() {
+            let width = usize::from(area.width).saturating_sub(PROMPT.len() + usize::from(focused));
+            let text = trailing_text(&self.query, width);
+            let caret = if focused { "▏" } else { "" };
+            format!("{PROMPT}{text}{caret}")
         } else {
-            " / Filter  All".into()
+            format!("{PROMPT}All")
         };
         ui.text(
             area,
@@ -369,7 +553,7 @@ impl Browser {
             },
         );
         ui.tree.add(
-            Id::Window,
+            ui.tree.surface(),
             Node::new(Id::Filter, Role::TextInput, &label, area)
                 .bind(&[Action::Focus, Action::Activate], focused),
         );
@@ -383,7 +567,7 @@ impl Browser {
         self.capacity = usize::from(inner.height);
         self.reveal();
         ui.tree.add(
-            Id::Window,
+            ui.tree.surface(),
             Node::new(Id::List, Role::List, &heading, inner)
                 .bind(NAVIGATION, focused && count == 0),
         );
@@ -416,26 +600,29 @@ impl Browser {
     fn draw_detail(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
         let focused = self.focus() == Focus::Detail;
         let inner = ui.pane(area, "Details", focused).inner(Margin::new(1, 0));
-        self.detail_height = usize::from(inner.height);
         let selected = self.visible.get(self.cursor.index).map(|&i| &self.rows[i]);
         let name = selected.map_or("No selection", |r| r.label.as_str());
         ui.tree.add(
-            Id::Window,
+            ui.tree.surface(),
             Node::new(Id::Detail, Role::Document, name, inner).bind(NAVIGATION, focused),
         );
-        self.anchors.clear();
         let Some(row) = selected else {
+            self.viewport = Viewport::default();
             ui.text(inner, name, ui.palette.muted);
             return;
         };
         let mut lines = Vec::new();
         for (line, text) in std::iter::once(&row.label).chain(&row.detail).enumerate() {
             for (byte, part) in wrap(text, inner.width) {
-                self.anchors.push(Anchor { line, byte });
-                lines.push((line, part));
+                lines.push(((line, byte), part));
             }
         }
-        for ((line, part), rect) in lines.into_iter().skip(self.top()).zip(inner.rows()) {
+        let top = self.viewport.reflow(
+            self.cursor.detail,
+            inner.height,
+            lines.iter().map(|&(start, _)| start),
+        );
+        for (((line, _), part), rect) in lines.into_iter().skip(top).zip(inner.rows()) {
             ui.text(
                 rect,
                 part,
@@ -449,7 +636,7 @@ impl Browser {
     }
 }
 
-fn moved(index: usize, action: Action, page: usize, len: usize) -> usize {
+pub(super) fn moved(index: usize, action: Action, page: usize, len: usize) -> usize {
     let last = len.saturating_sub(1);
     match action {
         Action::Home => 0,
@@ -458,13 +645,13 @@ fn moved(index: usize, action: Action, page: usize, len: usize) -> usize {
         Action::Down => (index + 1).min(last),
         Action::PageUp => index.saturating_sub(page),
         Action::PageDown => (index + page).min(last),
-        Action::Focus | Action::Activate => index,
+        Action::Focus | Action::Activate | Action::Toggle => index,
     }
 }
 
 /// Wrap words when possible, long words at grapheme boundaries. Keep
 /// byte offsets in the source line so a resize preserves the bookmark.
-fn wrap(text: &str, width: u16) -> Vec<(usize, &str)> {
+pub(super) fn wrap(text: &str, width: u16) -> Vec<(usize, &str)> {
     let mut fragments = Vec::new();
     let mut start = 0;
     loop {

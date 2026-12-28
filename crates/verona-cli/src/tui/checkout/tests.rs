@@ -23,7 +23,7 @@ fn config(user: &str, project: &str, trusted: bool) -> Config {
 }
 
 fn inspect(config: &Config) -> Client {
-    // Exercise the two typed readers without discovering anything in the
+    // Exercise the relevant readers without discovering anything in the
     // developer's environment. The PTY runs the whole list in a private home.
     let root = tempfile::tempdir().unwrap();
     let cwd = settings::working_directory(Some(root.path())).unwrap();
@@ -37,7 +37,9 @@ fn inspect(config: &Config) -> Client {
     };
     let mut findings = Findings::default();
     for reader in SETTINGS {
-        if (reader.owns(&BUDGETS.path()) || reader.owns(&LSP.path()))
+        if (reader.owns(&BUDGETS.path())
+            || reader.owns(&LSP.path())
+            || reader.owns(&DECISION.path()))
             && let Err(error) = (reader.read)(&views)
         {
             findings.failed(reader, &error);
@@ -122,6 +124,42 @@ fn owners_distinguish_the_merge_host_and_execution_in_both_palettes() {
 }
 
 #[test]
+fn only_the_host_can_supply_decision_points_shadow_and_backend_settings() {
+    let project = r#"
+decision.points."route.east".backend = "VT_PRIVATE_backend"
+decision.shadow.revision = "VT_PRIVATE_revision"
+decision.local.endpoint = "VT_PRIVATE_endpoint"
+decision.jev.timeout_ms = 1000
+decision.subq.max_attempts = 2
+decision.rules = []
+"#;
+    for trusted in [false, true] {
+        let mut client = inspect(&config("", project, trusted));
+        // Invalid backend data in a project never reaches the host reader.
+        assert!(client.app.checkout.diagnostics.selected().is_none());
+        client.resize(140, 42);
+        for key in [
+            r#"decision.points."route.east".backend"#,
+            "decision.shadow.revision",
+            "decision.local.endpoint",
+            "decision.jev.timeout_ms",
+            "decision.subq.max_attempts",
+        ] {
+            filter(&mut client, key);
+            let painted = screen(&client);
+            assert!(painted.contains("Authority  Host only"), "{key}");
+            assert!(painted.contains("Project and local ignored."));
+            assert!(painted.contains("Applied    unknown"));
+            assert_private(&client);
+            client.key(KeyCode::Esc);
+        }
+        filter(&mut client, "decision.rules");
+        assert!(screen(&client).contains("Authority  Per-key rules"));
+        assert!(!screen(&client).contains("Project and local ignored."));
+    }
+}
+
+#[test]
 fn registry_has_empty_sections_and_arrays_are_single_leaves_with_ordered_sources() {
     let key = r#"roles."audit.east".params.entries"#;
     let text = format!("{key}=[{{secret='VT_PRIVATE_hidden'}}]");
@@ -195,7 +233,10 @@ fn a_failed_validation_links_through_a_conflicting_filter_and_back_restores_ever
         assert!(screen(&client).contains("Validation failed"));
         assert_private(&client);
         if pointer {
-            client.action(diagnostic, Action::Activate);
+            let open = client.tree().node(&Id::OpenSetting(key.clone())).unwrap();
+            assert_eq!(open.role, Role::Button);
+            assert!(client.line(open.bounds.y).contains("Open setting"));
+            client.click(open.bounds.x + 1, open.bounds.y);
         } else {
             client.key(KeyCode::Enter);
         }
@@ -204,7 +245,13 @@ fn a_failed_validation_links_through_a_conflicting_filter_and_back_restores_ever
         assert_eq!(client.tree().node(&setting).unwrap().selected, Some(true));
         assert!(screen(&client).contains("Applied    unknown"));
         assert_private(&client);
-        client.key(KeyCode::Esc);
+        assert!(client.tree().node(&Id::OpenSetting(key.clone())).is_none());
+        if pointer {
+            let back = client.tree().node(&Id::CheckoutBack).unwrap().bounds;
+            client.click(back.x + 1, back.y);
+        } else {
+            client.key(KeyCode::Esc);
+        }
         assert_eq!(client.buffer(), &bookmark);
         assert_eq!(client.tree().nodes, nodes);
     }
@@ -256,6 +303,50 @@ lsp.tools = true
 }
 
 #[test]
+fn a_filter_started_before_project_open_survives_a_successful_or_failed_read() {
+    let root = tempfile::tempdir().unwrap();
+    let here = settings::working_directory(Some(root.path())).unwrap();
+    for available in [true, false] {
+        let mut client = Client::new(60, 18);
+        client.key(KeyCode::Char('c'));
+        client.key(KeyCode::Char('/'));
+        client.key(KeyCode::Char('q'));
+        assert!(client.line(4).contains("q▏"));
+
+        // Hold the worker at the loading state without reading the host.
+        client.app.project = Some(here.clone());
+        client.app.checkout.view = View::Loading;
+        client.draw();
+        client.key(KeyCode::Backspace);
+        client.event(&Event::Paste("budgets.session.tokens".into()));
+        let panel = if available {
+            let config = config("budgets.session.tokens=50000", "", false);
+            Checkout::project(
+                &config,
+                &config.host_settings().unwrap(),
+                Findings::default(),
+            )
+            .unwrap()
+        } else {
+            Checkout::failed(&anyhow::anyhow!("VT_PRIVATE_error"))
+        };
+        client
+            .app
+            .complete(Completion::Checkout(here.clone(), Box::new(panel)));
+        client.draw();
+        assert_eq!(client.focus(), &Id::Filter);
+        assert!(client.line(4).contains("budgets.session.tokens▏"));
+        assert_eq!(screen(&client).contains("50000"), available);
+        assert_eq!(client.app.browser().selected().is_some(), available);
+        client.key(KeyCode::Char('q'));
+        client.key(KeyCode::Esc);
+        assert!(!client.app.browser().filtered());
+        assert!(client.app.browser().selected().is_some());
+        assert_private(&client);
+    }
+}
+
+#[test]
 fn stale_or_duplicate_checkout_completions_cannot_replace_the_panel() {
     let root = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
@@ -263,7 +354,8 @@ fn stale_or_duplicate_checkout_completions_cannot_replace_the_panel() {
     let elsewhere = settings::working_directory(Some(other.path())).unwrap();
     let mut client = Client::new(60, 18);
     client.key(KeyCode::Char('c'));
-    assert_eq!(client.focus(), &Id::CheckoutInfo);
+    assert_eq!(client.focus(), &Id::List);
+    assert!(client.line(3).contains("Reading checkout"));
     // Model an in-flight worker without opening any host files.
     client.app.project = Some(here.clone());
     client.app.checkout.view = View::Loading;
@@ -272,7 +364,8 @@ fn stale_or_duplicate_checkout_completions_cannot_replace_the_panel() {
         .app
         .complete(Completion::Checkout(elsewhere, result()));
     client.draw();
-    assert_eq!(client.focus(), &Id::CheckoutInfo);
+    assert_eq!(client.focus(), &Id::List);
+    assert!(client.line(3).contains("Reading checkout"));
     client.key(KeyCode::Char('g'));
     client
         .app

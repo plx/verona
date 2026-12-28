@@ -4,8 +4,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
-- Owns the `verona` binary: arguments (`crates/verona-cli/src/args.rs`),
-  exit codes (`Exit`), settings loading and the commands.
+- Own the `verona` binary, arguments, exit codes, settings and commands.
 - Only this crate may print to stdout or, with `output::tell`, to stderr.
 - Share `settings::offline::SETTINGS` readers across `doctor` and
   `config validate`. Inspect servers once with `settings::inspect_mcp_servers`.
@@ -45,6 +44,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
   `provider_logging` on the one `SecretList` even after a socket warning.
   Start `serve` workers strict. Only `run` and `sessions resume` may call
   `init_cli_stderr`.
+- Keep `tui` offline until explicit live setup. Keep diagnostics off screen.
 
 ## Types
 

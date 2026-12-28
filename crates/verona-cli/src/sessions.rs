@@ -87,9 +87,13 @@ fn record(row: &SessionRecord) -> Value {
     })
 }
 
+pub(crate) fn project_paths(cwd: &verona_types::AbsolutePath) -> Result<ProjectDataPaths> {
+    Ok(StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?)?)
+}
+
 pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = crate::settings::working_directory(args.cwd.as_deref())?;
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
+    let project = project_paths(&cwd)?;
     match &args.command {
         Some(Action::Show { id }) => {
             show(&project, *id, args.json, &mut std::io::stdout().lock())?;
@@ -158,9 +162,11 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
 /// A project's sessions as their journals stand.
 pub(crate) struct CurrentSessions {
     /// The sessions with events, the most recently used first.
-    rows: Vec<SessionRecord>,
+    pub(crate) rows: Vec<SessionRecord>,
     /// The sessions that could not be read, so their last use is unknown.
-    unreadable: Vec<(SessionId, anyhow::Error)>,
+    pub(crate) unreadable: Vec<(SessionId, anyhow::Error)>,
+    /// Journal files with no committed events. Excluded from command searches.
+    pub(crate) unfinished: Vec<SessionId>,
 }
 
 impl CurrentSessions {
@@ -192,6 +198,7 @@ pub(crate) fn find_current(project: &ProjectDataPaths) -> Result<CurrentSessions
     let mut found = CurrentSessions {
         rows: Vec::new(),
         unreadable: Vec::new(),
+        unfinished: Vec::new(),
     };
     let sessions = sessions_dir(project.dir());
     let reading_sessions = || format!("reading {}", sessions.display());
@@ -214,7 +221,8 @@ pub(crate) fn find_current(project: &ProjectDataPaths) -> Result<CurrentSessions
     }
     for id in ProjectStore::session_ids_in(project.dir()).with_context(reading_sessions)? {
         match read_current(project, id, cached.remove(&id), &options) {
-            Ok(row) => found.rows.extend(row),
+            Ok(Some(row)) => found.rows.push(row),
+            Ok(None) => found.unfinished.push(id),
             Err(error) => found.unreadable.push((id, error)),
         }
     }

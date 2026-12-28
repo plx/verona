@@ -26,11 +26,12 @@ use crate::{
     runtime::Interrupt,
 };
 mod client_error;
+pub(crate) mod foreground;
 pub(crate) mod profiles;
 mod setup;
 #[cfg(unix)]
 pub(crate) use setup::server_logging;
-pub(crate) use setup::{ServerEngine, ServerError};
+pub(crate) use setup::{ServerEngine, ServerError, TerminalEngine, TerminalSetup};
 
 /// Automatic discovery diagnostics share only these causes (#1071, #1234, #1372).
 /// A parser error can contain the entire rejected document.
@@ -232,7 +233,19 @@ async fn open(engine: &Engine, opening: Opening) -> Result<(SessionHandle, Seq)>
             let handle = engine
                 .open(command(Command::ResumeSession { session }))
                 .await
-                .map_err(|e| rejection(&e))?;
+                .map_err(|e| {
+                    // The engine maps lease contention to InvalidCommand.
+                    // Recover just that canonical refusal without testing
+                    // or acquiring the lease a second time (#1647).
+                    let active = verona_store::sessions::SessionError::ActiveWriter(session);
+                    if e.error.kind == ErrorKind::InvalidCommand
+                        && e.error.message == active.to_string()
+                    {
+                        anyhow::Error::new(active).context(e.command)
+                    } else {
+                        rejection(&e)
+                    }
+                })?;
             let head = handle.reader().offload(SessionReader::head).await?;
             (handle, head)
         }
@@ -540,21 +553,30 @@ impl Reply {
     // replies belong to their invocation alone. Tool summaries and pressure
     // handoffs additionally name their owning operation or policy.
     fn visible_text(self, reader: &SessionReader) -> Result<String> {
-        let after = Seq::new(self.seq.get().saturating_sub(1));
-        let rows = reader.events(after, self.seq)?;
-        let owner = rows
-            .first()
-            .filter(|row| row.id == self.id)
-            .and_then(|row| row.attribution.as_ref())
-            .filter(|owner| owner.invocation_id == Some(self.invocation))
-            .context("missing final invocation receipt")?;
-        if owner.operation_id.is_some()
-            || owner.policy_id == Some(verona_context::compaction::policy())
-        {
-            return Ok(String::new());
+        if visible_invocation(reader, self.seq, self.id, self.invocation)? {
+            Ok(self.text)
+        } else {
+            Ok(String::new())
         }
-        Ok(self.text)
     }
+}
+
+fn visible_invocation(
+    reader: &SessionReader,
+    seq: Seq,
+    id: EventId,
+    invocation: InvocationId,
+) -> Result<bool> {
+    let after = Seq::new(seq.get().saturating_sub(1));
+    let rows = reader.events(after, seq)?;
+    let owner = rows
+        .first()
+        .filter(|row| row.id == id)
+        .and_then(|row| row.attribution.as_ref())
+        .filter(|owner| owner.invocation_id == Some(invocation))
+        .context("missing final invocation receipt")?;
+    Ok(owner.operation_id.is_none()
+        && owner.policy_id != Some(verona_context::compaction::policy()))
 }
 
 fn reply_text(output: &[OutputPart]) -> Option<String> {
@@ -667,7 +689,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let paths = project_paths(root.path());
         let provider = Arc::new(ScriptedProvider::new(script));
-        let engine = scripted_engine(&paths, &provider, limit).build();
+        let engine = scripted_engine(&paths, &provider, limit, ToolRegistry::new()).build();
         let mut bytes = vec![];
         let driven = drive(
             &engine,
@@ -689,16 +711,17 @@ mod tests {
         (driven.exit.unwrap(), bytes)
     }
 
-    fn project_paths(root: &std::path::Path) -> ProjectDataPaths {
+    pub(super) fn project_paths(root: &std::path::Path) -> ProjectDataPaths {
         StorageLayout::under_home(root)
             .project_data_by_id("test".into())
             .unwrap()
     }
 
-    fn scripted_engine(
+    pub(super) fn scripted_engine(
         paths: &ProjectDataPaths,
         provider: &Arc<ScriptedProvider>,
         limit: usize,
+        tools: ToolRegistry,
     ) -> EngineBuilder {
         let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer)).unwrap());
         let project = SessionProjectAssigned {
@@ -710,8 +733,11 @@ mod tests {
         let setup = LoopSetup {
             adapter: Arc::<ScriptedProvider>::clone(provider),
             credentials: Credentials::None,
-            tools: Arc::new(ToolRegistry::new()),
-            preamble: RequestPreamble::default(),
+            preamble: RequestPreamble::assemble(
+                &verona_prompt::system::SystemPrompt { blocks: vec![] },
+                &tools,
+            ),
+            tools: Arc::new(tools),
             environment: None,
             config: LoopConfig::new(ModelConfig::new("script"))
                 .with_max_iterations(std::num::NonZeroUsize::new(limit).unwrap()),
@@ -765,7 +791,7 @@ mod tests {
             .unwrap();
         let root = tempfile::tempdir().unwrap();
         let paths = project_paths(root.path());
-        let engine = scripted_engine(&paths, &provider, 1)
+        let engine = scripted_engine(&paths, &provider, 1, ToolRegistry::new())
             .with_commands(commands)
             .build();
         let start = Command::StartSession {

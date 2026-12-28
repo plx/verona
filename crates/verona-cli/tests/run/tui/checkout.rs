@@ -48,8 +48,8 @@ profiles.careful.budgets.session.tokens = 50000
         &json!({
             "size": [140, 42],
             "steps": [
-                ["see", "Inspector"], ["key", "c"], ["see", "careful"],
-                ["key", "/budgets.session.tokens\r"], ["see", "50000"],
+                ["see", "Inspector"], ["key", "c/budgets.session.tokens\r"],
+                ["see", "careful"], ["see", "50000"],
                 ["key", "d"], ["see", "Back"], ["key", "/denny\r"],
                 ["see", "Validation"], ["key", "\r"], ["see", "redacted"],
                 ["key", "\u{1b}"], ["see", "50000"],
