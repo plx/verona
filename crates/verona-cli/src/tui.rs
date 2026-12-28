@@ -10,6 +10,8 @@
 #[cfg(test)]
 mod composer;
 mod controls;
+#[cfg(test)]
+mod decisions;
 mod history;
 mod journal;
 #[cfg(test)]
@@ -199,8 +201,8 @@ impl App {
             && live.editing()
             && matches!(event, Event::Key(_) | Event::Paste(_))
         {
-            if let Some((control, action)) = live.input(event) {
-                return self.act(&tree.request(Id::Live(control), action));
+            if let Some((id, action)) = live.input(event) {
+                return self.act(&tree.request(id, action));
             }
             self.published = None;
             return None;
@@ -319,6 +321,12 @@ impl App {
                     live.act(*control, request.action, &mut self.jobs);
                 }
             }
+            #[cfg(test)]
+            Id::Decision(target, button) => {
+                if let Some(live) = &mut self.live {
+                    live.decide(target, *button, request.action);
+                }
+            }
             Id::Tab(Panel::Journal) => {
                 if self.panel != Panel::Journal
                     && let Some(position) = self.history.position()
@@ -376,7 +384,7 @@ impl App {
             let text = "Resize to 60 x 18 or larger.  q Quit";
             #[cfg(test)]
             let text = if self.live.as_ref().is_some_and(live::Live::editing) {
-                "Resize to 60 x 18 to return to your draft"
+                "Resize to 60 x 18 to return to the live session"
             } else {
                 text
             };

@@ -1,0 +1,370 @@
+//! Decision identity, input and expiry with a real foreground writer (#1644).
+
+use serde_json::{Value, json};
+use verona_model::id::SessionId;
+use verona_protocol::{
+    command::{ApprovalAnswer, Command, RememberScope},
+    event::ApprovalId,
+};
+
+use super::*;
+
+fn ctrl(ch: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+}
+
+fn ask(call: &str, free: bool) -> Turn {
+    Turn::new().tool_call(
+        call,
+        "ask_user",
+        json!({
+            "question": "Which color?",
+            "options": ["Ocean", "Forest"],
+            "allow_free_text": free
+        }),
+    )
+}
+
+fn supplied(rows: &[DurableEvent]) -> Vec<&Value> {
+    rows.iter()
+        .filter_map(|row| {
+            if let Durable::ToolCallFinished { result, .. } = &row.event {
+                result.structured.as_ref()
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+impl Host {
+    fn prompt(&mut self) {
+        self.client.key(KeyCode::Char('l'));
+        self.client.event(&Event::Paste("Please check.".into()));
+        self.client.event(&send());
+        self.client.event(&Event::Paste("Unsent draft".into()));
+    }
+
+    async fn until(&mut self, condition: impl Fn(&Self) -> bool + Send + Sync) {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while !condition(self) {
+                self.next().await;
+            }
+        })
+        .await
+        .expect("writer update");
+    }
+
+    async fn decision(&mut self, previous: Option<&Target>) -> Target {
+        self.until(|host| matches!(
+            host.client.focus(), Id::Decision(target, Button::Details) if Some(target) != previous
+        )).await;
+        let Id::Decision(target, _) = self.client.focus() else {
+            panic!("a decision should have focus");
+        };
+        assert!(self.screen().contains(&format!(
+            "Active session {}",
+            self.live().view.cursor.session()
+        )));
+        assert!(self.client.tree().node(&Id::Quit).is_none());
+        assert!(self.client.tree().node(&draft()).is_none());
+        assert!(self.live().writer.is_none());
+        target.clone()
+    }
+
+    fn click(&mut self, target: &Target, button: Button) {
+        let id = Id::Decision(target.clone(), button);
+        let bounds = self.client.tree().node(&id).unwrap().bounds;
+        self.client.click(bounds.x, bounds.y);
+    }
+}
+
+#[tokio::test]
+async fn a_late_answer_cannot_authorize_the_next_step_of_the_same_operation() {
+    let script = Script::new()
+        .turn(Turn::new().tool_call("open", "scope_enter", json!({"goal":"Check report"})))
+        .turn(Turn::new().text("Done."));
+    let mut host = Host::open(script).await;
+    host.prompt();
+    let first = host.decision(None).await;
+    let Target::Approval(session, permission) = first.clone() else {
+        panic!("expected tool permission");
+    };
+    assert!(host.screen().contains("scope_enter"));
+    host.client.key(KeyCode::Enter);
+    host.client.event(&Event::Paste("yes\n".into()));
+    let allow = Id::Decision(first.clone(), Button::AllowOnce);
+    let stale = host.client.tree().request(allow.clone(), Action::Activate);
+    assert!(host.client.tree().accepts(&stale));
+    host.click(&first, Button::AllowOnce);
+    assert!(host.client.tree().node(&allow).is_none());
+
+    // Coalesce the withdrawal and replacement before the very next draw.
+    let Completion::Live(Some(mut delivery)) = host.job().await else {
+        panic!("expected an update from the active turn");
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        drop(
+            delivery
+                .updates
+                .wait_for(|view| view.approvals.iter().any(|a| a.id != permission))
+                .await
+                .unwrap(),
+        );
+    })
+    .await
+    .unwrap();
+    host.client.app.complete(Completion::Live(Some(delivery)));
+    host.client.draw();
+    let second = host.decision(Some(&first)).await;
+    let Target::Approval(same, change) = &second else {
+        panic!("expected approval for the change");
+    };
+    assert_eq!(*same, session);
+    assert_ne!(permission, *change);
+    assert_eq!(
+        OperationId::of_approval(&permission).unwrap(),
+        OperationId::of_approval(change).unwrap()
+    );
+    assert!(!host.client.tree().accepts(&stale));
+    assert_eq!(host.client.app.act(&stale), None);
+    let replayed = host.client.tree().request(allow, Action::Activate);
+    assert!(!host.client.tree().accepts(&replayed));
+
+    let late = late_answer(
+        host.live().controls.as_ref().unwrap(),
+        session,
+        permission,
+        change,
+    );
+    host.until(|host| {
+        host.live()
+            .view
+            .response
+            .as_ref()
+            .is_some_and(|(id, outcome)| *id == late && *outcome == Err(ErrorKind::UnknownApproval))
+    })
+    .await;
+    assert_eq!(host.client.focus(), &Id::Decision(second, Button::Details));
+    host.client.event(&ctrl('n'));
+    host.client.settle().await;
+    assert_eq!(host.client.focus(), &draft());
+    assert!(host.screen().contains("Unsent draft"));
+    assert!(host.screen().contains("Done."));
+    let rows = host.finish(2).await;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| matches!(row.event, Durable::ScopeEntered { .. }))
+    );
+}
+
+fn late_answer(
+    controls: &Controls,
+    session: SessionId,
+    permission: ApprovalId,
+    change: &ApprovalId,
+) -> ClientCommandId {
+    let approval = |session, id, answer| Command::AnswerApproval {
+        session,
+        approval: id,
+        answer,
+    };
+    let foreign = SequentialIdGen::new().next_id();
+    assert!(
+        controls
+            .answer(approval(foreign, change.clone(), ApprovalAnswer::AllowOnce))
+            .is_err()
+    );
+    assert!(
+        controls
+            .answer(approval(
+                session,
+                change.clone(),
+                ApprovalAnswer::AllowAndRemember {
+                    scope: RememberScope::Session
+                }
+            ))
+            .is_err()
+    );
+    controls
+        .answer(approval(session, permission, ApprovalAnswer::AllowOnce))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn approval_requires_a_full_reviewable_summary_and_a_deliberate_press() {
+    let script = Script::new()
+        .turn(Turn::new().tool_call("open", "scope_enter", json!({"goal":"Check report"})))
+        .turn(Turn::new().text("Done."));
+    let mut host = Host::open(script).await;
+    host.prompt();
+    let first = host.decision(None).await;
+    let allow = Id::Decision(first, Button::AllowOnce);
+    host.client.event(&Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Char('y'),
+        KeyModifiers::CONTROL,
+        KeyEventKind::Repeat,
+    )));
+    let stale = host.client.tree().request(allow.clone(), Action::Activate);
+    assert!(host.client.tree().accepts(&stale));
+    let live = host.client.app.live.as_mut().unwrap();
+    let mut request = live.view.approvals[0].clone();
+    request.summary = "x".repeat(16 * 1024 + 1);
+    Dialog::sync(
+        &mut live.dialog,
+        live.view.cursor.session(),
+        &[request],
+        &[],
+        None,
+    );
+    host.client.draw();
+    assert!(host.screen().contains("Request too long"));
+    assert!(host.client.tree().node(&allow).is_none());
+    assert!(!host.client.tree().accepts(&stale));
+    host.client.event(&ctrl('y'));
+    host.client.event(&ctrl('n'));
+    host.client.settle().await;
+    let rows = host.finish(2).await;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| matches!(row.event, Durable::ScopeEntered { .. }))
+    );
+}
+
+#[tokio::test]
+async fn choices_and_written_answers_are_explicit_and_have_distinct_receipts() {
+    let script = Script::new()
+        .turn(ask("pick", false))
+        .turn(ask("alternative", true))
+        .turn(Turn::new().text("Chosen."));
+    let mut host = Host::open(script).await;
+    host.prompt();
+    let first = host.decision(None).await;
+    assert!(host.screen().contains("1. Ocean"));
+    assert!(host.screen().contains("2. Forest"));
+    host.client.key(KeyCode::Char('t'));
+    host.client.key(KeyCode::Char('3'));
+    host.client.event(&Event::Paste("1".into()));
+    assert!(
+        host.client
+            .tree()
+            .node(&Id::Decision(first.clone(), Button::Write))
+            .is_none()
+    );
+    host.client.action(
+        Id::Decision(first.clone(), Button::Option(2)),
+        Action::Activate,
+    );
+    let second = host.decision(Some(&first)).await;
+    assert_ne!(first, second);
+    host.until(|h| h.live().view.response.is_some()).await;
+    let (first_id, result) = host.live().view.response.clone().unwrap();
+    result.unwrap();
+
+    host.client.key(KeyCode::Char('t'));
+    assert_eq!(
+        host.client.focus(),
+        &Id::Decision(second.clone(), Button::Field)
+    );
+    host.client.event(&Event::Paste("Violet".into()));
+    host.click(&second, Button::Send);
+    host.client.settle().await;
+    let (second_id, result) = host.live().view.response.clone().unwrap();
+    result.unwrap();
+    assert_ne!(first_id, second_id);
+    assert_eq!(host.client.focus(), &draft());
+    assert!(host.screen().contains("Unsent draft"));
+    let rows = host.finish(3).await;
+    let answers = supplied(&rows);
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0]["text"], "Forest");
+    assert_eq!(answers[1]["text"], "Violet");
+    assert!(answers.iter().all(|a| a["source"] == "client"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn expiry_during_text_entry_withdraws_the_form_and_preserves_the_old_pin() {
+    let script = Script::new()
+        .turn(ask("expires", true))
+        .turn(Turn::new().text("Done."));
+    let mut host = Host::open(script).await;
+    host.client.key(KeyCode::Char('j'));
+    host.client.settle().await;
+    host.client.key(KeyCode::Home);
+    host.client.key(KeyCode::Char('a'));
+    let pinned = host.client.app.history.position().unwrap().applied;
+    host.prompt();
+    host.client.key(KeyCode::Tab);
+    let target = host.decision(None).await;
+    host.click(&target, Button::Write);
+    host.client.event(&Event::Paste("stale answer".into()));
+    let old = host
+        .client
+        .tree()
+        .request(Id::Decision(target, Button::Send), Action::Activate);
+    assert!(host.client.tree().accepts(&old));
+    tokio::time::advance(Duration::from_secs(31)).await;
+    host.client.settle().await;
+    assert!(!host.client.tree().accepts(&old));
+    assert_eq!(host.client.app.act(&old), None);
+    assert_eq!(host.client.app.history.position().unwrap().applied, pinned);
+    assert!(host.screen().contains("Pinned"));
+    assert!(host.screen().contains("Unread"));
+    assert!(!matches!(host.client.focus(), Id::Decision(..)));
+    host.client.key(KeyCode::Char('l'));
+    assert!(host.screen().contains("Unsent draft"));
+    assert!(!host.screen().contains("stale answer"));
+    let rows = host.finish(2).await;
+    let answers = supplied(&rows);
+    assert_eq!(answers[0]["source"], "timeout_default");
+    assert_eq!(answers[0]["text"], "Ocean");
+}
+
+#[tokio::test]
+async fn a_rejected_answer_can_be_corrected_and_cannot_leak_to_another_question() {
+    let script = Script::new()
+        .turn(ask("first", true))
+        .turn(ask("next", true))
+        .turn(Turn::new().text("Done."));
+    let mut host = Host::open(script).await;
+    host.prompt();
+    let first = host.decision(None).await;
+    host.client.key(KeyCode::Char('t'));
+    // The writer validates a maximum of 4096 characters for a text answer.
+    host.client.event(&Event::Paste("x".repeat(4097)));
+    let old = host
+        .client
+        .tree()
+        .request(Id::Decision(first.clone(), Button::Send), Action::Activate);
+    host.client.event(&send());
+    host.until(|h| h.screen().contains("Answer rejected")).await;
+    let (rejected, result) = host.live().view.response.clone().unwrap();
+    assert_eq!(result, Err(ErrorKind::InvalidCommand));
+    assert_eq!(
+        host.client.focus(),
+        &Id::Decision(first.clone(), Button::Field)
+    );
+    host.client.key(KeyCode::Esc);
+    host.client.key(KeyCode::Char('1'));
+    let second = host.decision(Some(&first)).await;
+    assert_eq!(host.client.app.act(&old), None);
+    host.click(&second, Button::Write);
+    assert!(
+        host.client
+            .tree()
+            .node(&Id::Decision(second.clone(), Button::Send))
+            .is_none()
+    );
+    assert!(!host.screen().contains("Answer rejected"));
+    host.client.key(KeyCode::Esc);
+    host.click(&second, Button::Option(2));
+    host.client.settle().await;
+    let rows = host.finish(3).await;
+    assert!(!rows.iter().any(|r| r.command.as_ref() == Some(&rejected)));
+    let answers = supplied(&rows);
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0]["text"], "Ocean");
+    assert_eq!(answers[1]["text"], "Forest");
+}

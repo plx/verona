@@ -102,13 +102,15 @@ impl Composer {
         None
     }
 
-    pub(super) fn draw(&self, ui: &mut Ui<'_, '_>, area: Rect, enabled: bool) {
-        let [editor, actions] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+    pub(super) fn text(&self) -> &str {
+        &self.draft
+    }
+
+    pub(super) fn field(&self, ui: &mut Ui<'_, '_>, editor: Rect, id: Id, hint: &str) {
         let hint = if self.refused {
             " Edit ignored · 16 KiB limit · edit again to send "
         } else {
-            " Draft · Enter inserts a newline "
+            hint
         };
         let border = Block::bordered().title(hint).style(ui.palette.accent);
         let inner = border.inner(editor);
@@ -122,15 +124,20 @@ impl Composer {
         paint(ui, inner, &rows[first..]);
         ui.tree.add(
             Id::Dialog,
-            Node::new(
-                Id::Live(Control::Draft),
-                Role::TextInput,
-                &format!("{hint}{}", self.draft),
-                inner,
-            )
-            .bind(&[Action::Focus], true),
+            Node::new(id, Role::TextInput, &format!("{hint}{}", self.draft), inner)
+                .bind(&[Action::Focus], true),
         );
+    }
 
+    pub(super) fn draw(&self, ui: &mut Ui<'_, '_>, area: Rect, enabled: bool) {
+        let [editor, actions] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+        self.field(
+            ui,
+            editor,
+            Id::Live(Control::Draft),
+            " Draft · Enter inserts a newline ",
+        );
         let [send, browse, cancel] = Layout::horizontal([
             Constraint::Length(16),
             Constraint::Length(17),

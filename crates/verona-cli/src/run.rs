@@ -669,7 +669,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let paths = project_paths(root.path());
         let provider = Arc::new(ScriptedProvider::new(script));
-        let engine = scripted_engine(&paths, &provider, limit).build();
+        let engine = scripted_engine(&paths, &provider, limit, ToolRegistry::new()).build();
         let mut bytes = vec![];
         let driven = drive(
             &engine,
@@ -701,6 +701,7 @@ mod tests {
         paths: &ProjectDataPaths,
         provider: &Arc<ScriptedProvider>,
         limit: usize,
+        tools: ToolRegistry,
     ) -> EngineBuilder {
         let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer)).unwrap());
         let project = SessionProjectAssigned {
@@ -712,8 +713,11 @@ mod tests {
         let setup = LoopSetup {
             adapter: Arc::<ScriptedProvider>::clone(provider),
             credentials: Credentials::None,
-            tools: Arc::new(ToolRegistry::new()),
-            preamble: RequestPreamble::default(),
+            preamble: RequestPreamble::assemble(
+                &verona_prompt::system::SystemPrompt { blocks: vec![] },
+                &tools,
+            ),
+            tools: Arc::new(tools),
             environment: None,
             config: LoopConfig::new(ModelConfig::new("script"))
                 .with_max_iterations(std::num::NonZeroUsize::new(limit).unwrap()),
@@ -767,7 +771,7 @@ mod tests {
             .unwrap();
         let root = tempfile::tempdir().unwrap();
         let paths = project_paths(root.path());
-        let engine = scripted_engine(&paths, &provider, 1)
+        let engine = scripted_engine(&paths, &provider, 1, ToolRegistry::new())
             .with_commands(commands)
             .build();
         let start = Command::StartSession {

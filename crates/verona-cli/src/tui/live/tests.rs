@@ -1,12 +1,14 @@
 //! Persistent terminal journeys with the scripted writer and a cold store (#1643).
 
+mod decisions;
+
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use verona_model::id::{Seq, SequentialIdGen};
 use verona_protocol::{
     command::InputPart,
-    event::{DurableEvent, EphemeralEvent, ErrorKind, ToolOutput},
+    event::{DurableEvent, EphemeralEvent, ToolOutput},
 };
 use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_testkit::scripted::{Chunking, Matcher, Script, Turn};
