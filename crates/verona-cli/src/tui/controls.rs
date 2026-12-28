@@ -219,6 +219,9 @@ struct Cursor {
     first: usize,
     detail: Anchor,
     focus: Focus,
+    // A source link can outlive the filter that matched its row. Store
+    // this on the cursor so Esc can restore it during a pending read.
+    prefer_target: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -357,6 +360,15 @@ impl Browser {
         self.filter();
     }
 
+    /// On return from a source, keep the linked row if its label changed.
+    pub(super) fn prefer_target(&mut self) {
+        if let Some((_, cursor)) = &mut self.editing {
+            cursor.prefer_target = true;
+        } else {
+            self.cursor.prefer_target = true;
+        }
+    }
+
     fn cancel_filter(&mut self) {
         if let Some((query, cursor)) = self.editing.take() {
             self.query = query;
@@ -371,14 +383,27 @@ impl Browser {
     pub(super) fn inherit_filter(&mut self, other: &Self) {
         self.cancel_filter();
         if let Some((query, cursor)) = &other.editing {
-            self.query.clone_from(query);
-            self.filter();
-            self.cursor.focus = cursor.focus;
-            self.editing = Some((query.clone(), self.cursor.clone()));
+            self.inherit_query(query, cursor);
+            self.editing = Some((self.query.clone(), self.cursor.clone()));
         }
-        self.query.clone_from(&other.query);
+        self.inherit_query(&other.query, &other.cursor);
+    }
+
+    fn inherit_query(&mut self, query: &str, cursor: &Cursor) {
+        // An empty loading view can itself be replaced by another one.
+        // Apply the preference only once the target is available.
+        let target = self.visible.get(self.cursor.index).copied();
+        self.cursor.prefer_target = cursor.prefer_target && target.is_none();
+        if cursor.prefer_target
+            && let Some(target) = target
+            && !self.matching_rows(query).any(|index| index == target)
+        {
+            self.query.clear();
+        } else {
+            query.clone_into(&mut self.query);
+        }
         self.filter();
-        self.cursor.focus = other.focus();
+        self.cursor.focus = cursor.focus;
     }
 
     fn matching_rows(&self, query: &str) -> impl Iterator<Item = usize> {
@@ -447,6 +472,7 @@ impl Browser {
                 if self.editing.is_none() {
                     self.editing = Some((self.query.clone(), self.cursor.clone()));
                     self.cursor.focus = Focus::Filter;
+                    self.cursor.prefer_target = false;
                 }
             }
             Id::Row(item) => {

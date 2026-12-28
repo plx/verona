@@ -171,8 +171,9 @@ the choices. If time runs out, `ask_user` uses the
 [configured default](configuration.md#structured-question-defaults),
 normally option 1 after 30 seconds. A withdrawn request can no longer
 be answered. If a decision covered an unsent draft, press Tab or click
-the draft to resume editing it. If the question expired while you were
-typing, return to the composer or inspector with Tab or a click.
+the draft to resume editing it. After opening a written answer, use
+Tab or click to return to the composer or inspector when the question
+closes. This also applies after a timeout or an interrupt.
 This keeps a late Ctrl-S from sending a draft and a late `v` from
 revealing a private request.
 

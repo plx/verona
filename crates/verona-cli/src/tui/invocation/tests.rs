@@ -288,6 +288,39 @@ async fn dispatch_during_a_revision_jump_keeps_the_origin_until_back() {
 }
 
 #[tokio::test]
+async fn cancelling_a_filter_on_either_side_of_the_return_read_restores_the_link() {
+    let f = recording().await;
+    for cancel_before_reply in [true, false] {
+        let mut client = following_preparation(&f).await;
+        client.key(KeyCode::Char('/'));
+        client.event(&Event::Paste("Prepared".into()));
+        client.key(KeyCode::Enter);
+        client.key(KeyCode::Char('o'));
+        client.app.observe_head(f.reader.id(), f.completed);
+        client.settle().await;
+        client.key(KeyCode::Esc);
+        client.key(KeyCode::Char('/'));
+        // A replacement read finds another row that now fits the filter.
+        client.app.observe_head(f.reader.id(), f.head);
+        if cancel_before_reply {
+            client.draw();
+        } else {
+            client.settle().await;
+            assert_eq!(client.focus(), &Id::Filter);
+            assert_eq!(
+                client.app.browser().selected().unwrap().id,
+                Item::Invocation(f.broken)
+            );
+        }
+        client.key(KeyCode::Esc);
+        client.settle().await;
+        assert_eq!(client.focus(), &Id::Row(Item::Invocation(f.id)));
+        assert_eq!(evidence(&client).trim(), "Completed · receipt confirmed");
+        assert!(!client.app.browser().filtered());
+    }
+}
+
+#[tokio::test]
 async fn a_fresh_filter_while_returning_takes_precedence_over_the_link() {
     let f = recording().await;
     let mut client = following_preparation(&f).await;
