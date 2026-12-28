@@ -200,24 +200,16 @@ impl Viewport {
     }
 
     pub(super) fn scroll(&self, anchor: &mut Anchor, action: Action) {
-        *anchor = match action {
-            Action::Home => Anchor::Start,
-            Action::End => Anchor::End,
-            Action::Focus | Action::Toggle | Action::Activate => return,
-            Action::Up | Action::Down | Action::PageUp | Action::PageDown => {
-                let last = self.rows.len().saturating_sub(self.page);
-                let top = self.top(*anchor);
-                let next = moved(top, action, self.page, last + 1);
-                if next == top {
-                    return;
-                }
-                if next == last {
-                    Anchor::End
-                } else {
-                    self.rows[next]
-                }
-            }
-        };
+        let last = self.rows.len().saturating_sub(self.page);
+        let top = self.top(*anchor);
+        let next = moved(top, action, self.page, last + 1);
+        if action == Action::Home {
+            *anchor = Anchor::Start;
+        } else if action == Action::End || (next != top && next == last) {
+            *anchor = Anchor::End;
+        } else if next != top {
+            *anchor = self.rows[next];
+        }
     }
 }
 
