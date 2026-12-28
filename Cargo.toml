@@ -427,7 +427,7 @@ keyring-core = "1.1.0"
 # Service from one whose service failed (#791). A downcast needs the versions
 # that keyring uses.
 secret-service = { version = "5.2.0", default-features = false }
-zbus = { version = "5.19.0", default-features = false }
+zbus = { version = "5.19.1", default-features = false }
 rpassword = "7.5.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 
