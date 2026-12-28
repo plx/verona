@@ -97,11 +97,13 @@ or unknown outcome can still have confirmed receipt. The details show the
 saved model, the last event available during preparation and recorded
 sources. The first 12 sources are shown. Entry and event references name
 their session, which can be an earlier recording. Press `o` to highlight
-the event that defined the input revision
-in Journal. N stays put. Esc returns to the same invocation.
+the event that defined the input revision in Journal. This leaves N unchanged.
+Esc returns to the same invocation. If its status changed while you were
+in Journal, Requests clears a filter that would hide it.
 
-Use **Private input** (`v`) only where you can safely display prompts,
-tool results and other session data. This reads the original stored body,
+Use **Private input** (plain `v`) only where you can safely display prompts,
+tool results and other session data. Ctrl-V and Alt-V do not reveal text
+in Requests or Resolved. This view reads the original stored body,
 starting with the last 4 KiB page. Press End for the final lines. Use
 `[` and `]` for adjacent pages. UTF-8 text keeps its original spelling with
 terminal controls escaped. Binary input has no text view. Press `v` again

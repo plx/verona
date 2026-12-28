@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::Context;
+use crossterm::event::{KeyEvent, KeyModifiers};
 use verona_content::item::{Item as Message, Role as Author};
 use verona_core::{
     prepare::{ModelConfig, RequestPreamble},
@@ -240,9 +241,7 @@ async fn a_new_request_cannot_take_the_place_of_one_hidden_by_a_temporary_filter
     assert_eq!(evidence(&client).trim(), "Completed · receipt confirmed");
 }
 
-#[tokio::test]
-async fn dispatch_during_a_revision_jump_keeps_the_origin_until_back() {
-    let f = recording().await;
+async fn following_preparation(f: &Fixture) -> Client {
     let mut client = Client::new(60, 18);
     client
         .app
@@ -254,17 +253,58 @@ async fn dispatch_during_a_revision_jump_keeps_the_origin_until_back() {
     client.key(KeyCode::Char('i'));
     client.settle().await;
     assert_eq!(client.focus(), &Id::Row(Item::Invocation(f.id)));
-    client.key(KeyCode::Char('o'));
-    for head in [f.attempted, f.completed] {
-        client.app.observe_head(f.reader.id(), head);
+    client
+}
+
+#[tokio::test]
+async fn dispatch_during_a_revision_jump_keeps_the_origin_until_back() {
+    let f = recording().await;
+    for (filter, keep, another_append) in [
+        ("Prepared".to_owned(), false, false),
+        ("Prepared".to_owned(), false, true),
+        (f.id.to_string(), true, true),
+    ] {
+        let mut client = following_preparation(&f).await;
+        client.key(KeyCode::Char('/'));
+        client.event(&Event::Paste(filter));
+        client.key(KeyCode::Enter);
+        client.key(KeyCode::Char('o'));
+        for head in [f.attempted, f.completed] {
+            client.app.observe_head(f.reader.id(), head);
+            client.settle().await;
+            assert_eq!(client.focus(), &Id::Row(Item::Event(f.revision)));
+            assert_eq!(client.app.history.position().unwrap().applied, head);
+        }
+        client.key(KeyCode::Esc);
+        if another_append {
+            // A new prepared request can arrive before the return read.
+            client.app.observe_head(f.reader.id(), f.head);
+        }
         client.settle().await;
-        assert_eq!(client.focus(), &Id::Row(Item::Event(f.revision)));
-        assert_eq!(client.app.history.position().unwrap().applied, head);
+        assert_eq!(client.focus(), &Id::Row(Item::Invocation(f.id)));
+        assert_eq!(evidence(&client).trim(), "Completed · receipt confirmed");
+        assert_eq!(client.app.browser().filtered(), keep);
     }
-    client.key(KeyCode::Esc);
+}
+
+#[tokio::test]
+async fn a_fresh_filter_while_returning_takes_precedence_over_the_link() {
+    let f = recording().await;
+    let mut client = following_preparation(&f).await;
+    client.key(KeyCode::Char('o'));
+    client.app.observe_head(f.reader.id(), f.completed);
     client.settle().await;
-    assert_eq!(client.focus(), &Id::Row(Item::Invocation(f.id)));
-    assert_eq!(evidence(&client).trim(), "Completed · receipt confirmed");
+    client.key(KeyCode::Esc);
+    client.key(KeyCode::Char('/'));
+    client.event(&Event::Paste("Prepared".into()));
+    client.key(KeyCode::Enter);
+    client.settle().await;
+    assert!(client.app.browser().selected().is_none());
+    assert_eq!(evidence(&client).trim(), "No selection");
+    client.app.observe_head(f.reader.id(), f.head);
+    client.settle().await;
+    assert_eq!(client.focus(), &Id::Row(Item::Invocation(f.broken)));
+    assert!(client.app.browser().filtered());
 }
 
 #[tokio::test]
@@ -340,6 +380,32 @@ async fn preparation_attempt_and_completion_are_visible_only_at_their_own_bounda
         );
     }
     assert_eq!(f.reader.head().unwrap(), f.head);
+}
+
+#[tokio::test]
+async fn only_plain_v_reveals_private_text_in_requests_and_resolved() {
+    let f = recording().await;
+    let mut client = pinned(&f, f.completed).await;
+    for text in ["secret-body", "Private prompt"] {
+        client.key(KeyCode::Char('/'));
+        client.key(KeyCode::Char('v'));
+        assert_eq!(client.focus(), &Id::Filter);
+        assert!(client.app.browser().filtered());
+        client.key(KeyCode::Esc);
+        client.settle().await;
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            client.event(&Event::Key(KeyEvent::new(KeyCode::Char('v'), modifiers)));
+            assert!(client.app.jobs.is_empty());
+            assert!((0..28).all(|y| !client.line(y).contains(text)));
+        }
+        client.key(KeyCode::Char('v'));
+        client.settle().await;
+        assert!((0..28).any(|y| client.line(y).contains(text)));
+        client.key(KeyCode::Char('v'));
+        assert!((0..28).all(|y| !client.line(y).contains(text)));
+        // Return from Requests to the input entry in Resolved.
+        client.key(KeyCode::Char('e'));
+    }
 }
 
 #[tokio::test]
