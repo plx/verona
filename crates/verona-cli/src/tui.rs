@@ -9,6 +9,7 @@
 
 mod controls;
 mod semantic;
+mod sessions;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -34,14 +35,16 @@ pub(crate) use terminal::run;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Panel {
     #[default]
+    Sessions,
     Guide,
 }
 
 impl Panel {
-    const ALL: &[Self] = &[Self::Guide];
+    const ALL: &[Self] = &[Self::Sessions, Self::Guide];
 
     fn label(self) -> &'static str {
         match self {
+            Self::Sessions => "Sessions",
             Self::Guide => "Guide",
         }
     }
@@ -49,6 +52,7 @@ impl Panel {
 
 enum Completion {
     Project(AbsolutePath),
+    Sessions(Box<sessions::Reply>),
 }
 
 async fn drive(
@@ -58,7 +62,7 @@ async fn drive(
     interrupt: &mut Interrupt,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<Exit> {
-    let mut app = App::new();
+    let mut app = App::new(args.session);
     let directory = args.cwd.clone();
     app.jobs.spawn_blocking(move || {
         settings::working_directory(directory.as_deref()).map(Completion::Project)
@@ -87,6 +91,7 @@ struct App {
     project: Option<AbsolutePath>,
     jobs: JoinSet<Result<Completion>>,
     panel: Panel,
+    sessions: sessions::Sessions,
     guide: Browser,
     help: bool,
     light: bool,
@@ -96,11 +101,12 @@ struct App {
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(session: Option<verona_model::id::SessionId>) -> Self {
         Self {
             project: None,
             jobs: JoinSet::new(),
             panel: Panel::default(),
+            sessions: sessions::Sessions::new(session),
             guide: guide(),
             help: false,
             light: false,
@@ -113,18 +119,30 @@ impl App {
     fn complete(&mut self, completion: Completion) {
         self.published = None;
         match completion {
-            Completion::Project(cwd) => self.project = Some(cwd),
+            Completion::Project(cwd) => {
+                self.sessions.refresh(&cwd, &mut self.jobs);
+                self.project = Some(cwd);
+            }
+            Completion::Sessions(reply) => {
+                if !self.sessions.complete(*reply)
+                    && let Some(cwd) = &self.project
+                {
+                    self.sessions.refresh(cwd, &mut self.jobs);
+                }
+            }
         }
     }
 
     fn browser(&self) -> &Browser {
         match self.panel {
+            Panel::Sessions => self.sessions.browser(),
             Panel::Guide => &self.guide,
         }
     }
 
     fn browser_mut(&mut self) -> &mut Browser {
         match self.panel {
+            Panel::Sessions => self.sessions.browser_mut(),
             Panel::Guide => &mut self.guide,
         }
     }
@@ -191,12 +209,20 @@ impl App {
             KeyCode::Char('q') => (Id::Quit, Action::Activate),
             KeyCode::Char('?') | KeyCode::F(1) => (Id::Help, Action::Activate),
             KeyCode::Char('g') => (Id::Tab(Panel::Guide), Action::Activate),
+            KeyCode::Char('s') => (Id::Tab(Panel::Sessions), Action::Activate),
+            KeyCode::Char('r') => (Id::Refresh, Action::Activate),
             KeyCode::Char('t') => (Id::Theme, Action::Activate),
             KeyCode::Char('/') => (Id::Filter, Action::Focus),
             KeyCode::Esc if browser.filtered() => (Id::Filter, Action::Activate),
+            KeyCode::Esc if self.panel == Panel::Sessions && self.sessions.in_summary() => {
+                (Id::Back, Action::Activate)
+            }
             KeyCode::Esc if detail => (Id::List, Action::Focus),
             KeyCode::Tab | KeyCode::BackTab => {
                 (if detail { Id::List } else { Id::Detail }, Action::Focus)
+            }
+            KeyCode::Enter if self.panel == Panel::Sessions && !self.sessions.in_summary() => {
+                (Id::Open, Action::Activate)
             }
             KeyCode::Enter => (Id::Row(browser.selected()?.id.clone()), Action::Activate),
             KeyCode::Up => (target, Action::Up),
@@ -223,6 +249,11 @@ impl App {
             Id::Close => self.help = false,
             Id::Theme => self.light = !self.light,
             Id::Tab(panel) => self.panel = *panel,
+            Id::Open | Id::Back | Id::Refresh => {
+                if let Some(cwd) = &self.project {
+                    self.sessions.act(&request.id, cwd, &mut self.jobs);
+                }
+            }
             Id::Filter if request.action == Action::Activate => self.browser_mut().clear_filter(),
             Id::List | Id::Detail | Id::Filter | Id::Row(_) => {
                 self.browser_mut().act(&request.id, request.action);
@@ -294,20 +325,28 @@ impl App {
             Node::new(Id::Project, Role::Status, &name, project),
         );
         self.tabs(ui, tabs);
-        let title = self.panel.label();
-        self.browser_mut().draw(ui, body, title);
-        let message = if self.paste {
-            "  Paste ignored outside an editor"
-        } else if self.browser().focus() == Focus::Filter {
-            "  Enter Apply   Esc Cancel"
-        } else {
-            "  ↑↓ Move   Tab Focus   / Filter   Enter Details"
+        let title = match self.panel {
+            Panel::Sessions => self.sessions.title(),
+            Panel::Guide => self.panel.label(),
         };
-        ui.text(status, message, ui.palette.bar);
-        ui.tree.add(
-            Id::Window,
-            Node::new(Id::Status, Role::Status, message, status),
-        );
+        self.browser_mut().draw(ui, body, title);
+        let message = if self.panel == Panel::Sessions && self.browser().focus() != Focus::Filter {
+            self.sessions.footer(ui, status, self.paste);
+            None
+        } else if self.paste {
+            Some("  Paste ignored outside an editor")
+        } else if self.browser().focus() == Focus::Filter {
+            Some("  Enter Apply   Esc Cancel")
+        } else {
+            Some("  ↑↓ Move   Tab Focus   / Filter   Enter Details")
+        };
+        if let Some(message) = message {
+            ui.text(status, message, ui.palette.bar);
+            ui.tree.add(
+                Id::Window,
+                Node::new(Id::Status, Role::Status, message, status),
+            );
+        }
         if self.help {
             help(ui, body);
         }
@@ -389,7 +428,7 @@ fn help(ui: &mut Ui<'_, '_>, body: Rect) {
         "  /            Filter the list",
         "  Enter        Apply filter or read details",
         "  Esc          Cancel or clear filter",
-        "  g  Guide     t  Switch theme",
+        "  s  Sessions  g  Guide   t  Switch theme",
         "  q            Quit from the main screen",
     ] {
         if let Some(line) = rows.next() {

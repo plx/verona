@@ -22,6 +22,7 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use verona_commands::command::CommandName;
 use verona_config::layer::Override;
+use verona_model::id::SessionId;
 use verona_telemetry::export::OtlpEndpoint;
 use verona_types::{
     HttpEndpoint, InvalidEndpoint, ModelId, RoleId,
@@ -444,6 +445,9 @@ pub(crate) struct TuiArgs {
     /// Inspect this working directory (defaults to the current one).
     #[arg(short = 'C', long = "cwd", value_name = "DIR")]
     pub(crate) cwd: Option<PathBuf>,
+    /// Open a recorded session for read-only inspection.
+    #[arg(long, value_name = "ID")]
+    pub(crate) session: Option<SessionId>,
 }
 
 /// Arguments for `verona doctor`.

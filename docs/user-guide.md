@@ -94,7 +94,8 @@ session and makes no change to project trust. Press `?` or `F1` for help,
 Pasting text outside an editor runs nothing. Use `verona sessions -C DIR`
 to list recordings from the command line.
 
-The [terminal guide](tui.md) covers navigation, filtering and themes.
+Use `verona tui --session ID` to open a recorded summary directly.
+The [terminal guide](tui.md) covers session selection, filtering and themes.
 
 ## List and invoke slash commands
 
