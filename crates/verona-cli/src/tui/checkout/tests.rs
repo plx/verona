@@ -1,0 +1,289 @@
+//! Checkout through the inspector's production input and paint paths (#1640).
+
+use crossterm::event::{Event, KeyCode};
+use verona_config::{
+    layer::{Layer, LayerData},
+    schema::Schema,
+};
+
+use super::*;
+use crate::tui::{Panel, tests::Client};
+
+fn config(user: &str, project: &str, trusted: bool) -> Config {
+    let mut config = Config::from_layers(
+        Schema::builtin(),
+        vec![
+            LayerData::from_toml(Layer::User, "VT_PRIVATE_user", user).unwrap(),
+            LayerData::from_toml(Layer::Project, "VT_PRIVATE_project", project).unwrap(),
+        ],
+    )
+    .unwrap();
+    config.set_workspace_trusted(trusted);
+    config
+}
+
+fn inspect(config: &Config) -> Client {
+    // Exercise the two typed readers without discovering anything in the
+    // developer's environment. The PTY runs the whole list in a private home.
+    let root = tempfile::tempdir().unwrap();
+    let cwd = settings::working_directory(Some(root.path())).unwrap();
+    let layout = StorageLayout::under_home(root.path());
+    let host = config.host_settings().unwrap();
+    let views = Views {
+        config,
+        host: &host,
+        layout: &layout,
+        cwd: &cwd,
+    };
+    let mut findings = Findings::default();
+    for reader in SETTINGS {
+        if (reader.owns(&BUDGETS.path()) || reader.owns(&LSP.path()))
+            && let Err(error) = (reader.read)(&views)
+        {
+            findings.failed(reader, &error);
+        }
+    }
+    let mut client = Client::new(60, 18);
+    client.app.checkout = Checkout::project(config, &host, findings).unwrap();
+    client.key(KeyCode::Char('c'));
+    client
+}
+
+fn filter(client: &mut Client, text: &str) {
+    client.key(KeyCode::Char('/'));
+    client.event(&Event::Paste(text.into()));
+    client.key(KeyCode::Enter);
+}
+
+fn screen(client: &Client) -> String {
+    (0..client.buffer().area.height)
+        .map(|row| client.line(row))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn assert_private(client: &Client) {
+    assert!(!screen(client).contains("VT_PRIVATE"));
+    assert!(!format!("{:?}", client.tree()).contains("VT_PRIVATE"));
+    let checkout = &client.app.checkout;
+    assert!(!format!("{:?}", checkout.settings).contains("VT_PRIVATE"));
+    assert!(!format!("{:?}", checkout.diagnostics).contains("VT_PRIVATE"));
+}
+
+#[test]
+fn owners_distinguish_the_merge_host_and_execution_in_both_palettes() {
+    for trusted in [false, true] {
+        let config = config(
+            "budgets.session.tokens=50000\nlsp.tools=false\nlsp.diagnostics.limit=12",
+            "budgets.session.tokens=5\nlsp.tools=true\nlsp.diagnostics.limit=42",
+            trusted,
+        );
+        let mut client = inspect(&config);
+        let heading = if trusted { "Trusted" } else { "Untrusted" };
+        for (width, height) in [(60, 18), (96, 28), (140, 42)] {
+            client.resize(width, height);
+            for _ in 0..2 {
+                assert!(client.line(3).contains(heading));
+                assert!(client.line(3).contains("d Diagnostics"));
+                assert!(client.line(4).contains("/ Filter"));
+                filter(&mut client, "budgets.session.tokens");
+                let painted = screen(&client);
+                for fact in [
+                    "Merged     5 · project",
+                    "Applied    50000 · user",
+                    "Authority  Host only",
+                    "Project and local ignored.",
+                    "Earlier sources",
+                    "Owner      verona-core",
+                ] {
+                    assert!(painted.contains(fact), "missing {fact}");
+                }
+                assert_private(&client);
+                client.key(KeyCode::Esc);
+                filter(&mut client, "lsp.tools");
+                let painted = screen(&client);
+                assert!(painted.contains("Merged     true · project"));
+                assert!(painted.contains("Applied    false · user"));
+                assert!(painted.contains("Authority  Host only"));
+                client.key(KeyCode::Esc);
+                filter(&mut client, "lsp.diagnostics.limit");
+                let painted = screen(&client);
+                if trusted {
+                    assert!(painted.contains("Applied    42 · project"));
+                } else {
+                    assert!(painted.contains("Applied    12 · user"));
+                    assert!(painted.contains("ignored until trusted"));
+                }
+                client.key(KeyCode::Esc);
+                client.key(KeyCode::Char('t'));
+            }
+        }
+    }
+}
+
+#[test]
+fn registry_has_empty_sections_and_arrays_are_single_leaves_with_ordered_sources() {
+    let key = r#"roles."audit.east".params.entries"#;
+    let text = format!("{key}=[{{secret='VT_PRIVATE_hidden'}}]");
+    let mut layers: Vec<_> = [Layer::User, Layer::Project, Layer::Personal, Layer::Local]
+        .into_iter()
+        .map(|layer| LayerData::from_toml(layer, "VT_PRIVATE_file", &text).unwrap())
+        .collect();
+    layers.push(LayerData::from_flags([&text]).unwrap());
+    let config = Config::from_layers(Schema::builtin(), layers).unwrap();
+    let mut client = inspect(&config);
+    for section in config.schema().sections() {
+        let row = client
+            .app
+            .checkout
+            .settings
+            .row(&Item::Setting(section.path()))
+            .unwrap();
+        assert_eq!(row.label, format!("[{}]", section.name));
+        assert_eq!(
+            row.detail.iter().any(|s| s == "No settings supplied"),
+            section.name != "roles"
+        );
+    }
+    filter(&mut client, "audit.east");
+    let id = Id::Row(Item::Setting(KeyPath::new([
+        "roles",
+        "audit.east",
+        "params",
+        "entries",
+    ])));
+    assert_eq!(client.focus(), &id);
+    let node = client.tree().node(&id).unwrap();
+    assert_eq!(node.name, key);
+    assert_eq!(node.position, Some((1, 1)));
+    client.resize(140, 42);
+    let painted = screen(&client);
+    assert!(painted.contains("Merged     redacted · flags"));
+    assert!(painted.contains("Applied    unknown"));
+    assert!(painted.contains("Type       array"));
+    let mut earlier = painted.split_once("Earlier sources").unwrap().1;
+    for place in ["user ", "project ", "personal ", "local "] {
+        earlier = earlier.split_once(place).unwrap().1;
+    }
+    assert_private(&client);
+    client.key(KeyCode::Esc);
+    filter(&mut client, "VT_PRIVATE");
+    assert!(client.app.browser().selected().is_none());
+    assert!(screen(&client).contains("No matches"));
+}
+
+#[test]
+fn a_failed_validation_links_through_a_conflicting_filter_and_back_restores_every_cell() {
+    let mut user = "budgets.session.tokens='VT_PRIVATE_invalid'\n".to_owned();
+    user.extend((0..32).map(|n| format!("roles.\"audit.east\".params.key{n}=false\n")));
+    let mut client = inspect(&config(&user, "", false));
+    filter(&mut client, "audit.east");
+    client.key(KeyCode::End);
+    client.key(KeyCode::Up);
+    let bookmark = client.buffer().clone();
+    let nodes = client.tree().nodes.clone();
+    let button = client.tree().node(&Id::Diagnostics).unwrap().bounds;
+    let key = BUDGETS.key(["session", "tokens"]);
+    for pointer in [false, true] {
+        if pointer {
+            client.click(button.x + 1, button.y);
+        } else {
+            client.key(KeyCode::Char('d'));
+        }
+        let diagnostic = Id::Row(Item::Diagnostic(Some(key.clone())));
+        assert_eq!(client.focus(), &diagnostic);
+        assert!(screen(&client).contains("Validation failed"));
+        assert_private(&client);
+        if pointer {
+            client.action(diagnostic, Action::Activate);
+        } else {
+            client.key(KeyCode::Enter);
+        }
+        assert_eq!(client.focus(), &Id::Detail);
+        let setting = Id::Row(Item::Setting(key.clone()));
+        assert_eq!(client.tree().node(&setting).unwrap().selected, Some(true));
+        assert!(screen(&client).contains("Applied    unknown"));
+        assert_private(&client);
+        client.key(KeyCode::Esc);
+        assert_eq!(client.buffer(), &bookmark);
+        assert_eq!(client.tree().nodes, nodes);
+    }
+}
+
+#[test]
+fn a_broken_checkout_does_not_end_inspection_or_expose_its_parse_error() {
+    let mut client = Client::new(60, 18);
+    let error = LayerData::from_toml(Layer::Project, "VT_PRIVATE_file", "bad=VT_PRIVATE_value")
+        .unwrap_err();
+    client.app.checkout = Checkout::failed(&error.into());
+    client.key(KeyCode::Char('c'));
+    assert!(screen(&client).contains("Invalid TOML · project"));
+    assert_private(&client);
+    client.key(KeyCode::Char('g'));
+    assert_eq!(client.app.panel, Panel::Guide);
+    assert!(screen(&client).contains("Find recordings"));
+}
+
+#[test]
+fn hostile_key_names_are_escaped_and_credentials_and_commands_stay_private() {
+    let project = r#"
+checks.after_edit = 'VT_PRIVATE_command'
+lab."release.notes"."title\u001B\u202E" = 'VT_PRIVATE_note'
+lsp.tools = true
+"#;
+    let host = "credentials.openai.env=['VT_PRIVATE_key']";
+    let mut client = inspect(&config(host, project, false));
+    client.resize(140, 42);
+    filter(&mut client, "release.notes");
+    let row = client.tree().node(client.focus()).unwrap();
+    assert_eq!(row.name, r#"lab."release.notes"."title\u001B\u202E""#);
+    assert!(screen(&client).contains(&row.name));
+    assert_private(&client);
+    for key in ["checks.after_edit", "credentials.openai.env"] {
+        client.key(KeyCode::Esc);
+        filter(&mut client, key);
+        let painted = screen(&client);
+        assert!(painted.contains("Merged     redacted"));
+        assert!(painted.contains("Applied    unknown"));
+        if key == "checks.after_edit" {
+            assert!(painted.contains("Checkout ignored until trusted"));
+        }
+        assert_private(&client);
+    }
+    client.key(KeyCode::Esc);
+    filter(&mut client, "lsp.tools");
+    assert!(screen(&client).contains("Applied    false · default"));
+}
+
+#[test]
+fn stale_or_duplicate_checkout_completions_cannot_replace_the_panel() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let here = settings::working_directory(Some(root.path())).unwrap();
+    let elsewhere = settings::working_directory(Some(other.path())).unwrap();
+    let mut client = Client::new(60, 18);
+    client.key(KeyCode::Char('c'));
+    assert_eq!(client.focus(), &Id::CheckoutInfo);
+    // Model an in-flight worker without opening any host files.
+    client.app.project = Some(here.clone());
+    client.app.checkout.view = View::Loading;
+    let result = || Box::new(Checkout::failed(&anyhow::anyhow!("VT_PRIVATE_error")));
+    client
+        .app
+        .complete(Completion::Checkout(elsewhere, result()));
+    client.draw();
+    assert_eq!(client.focus(), &Id::CheckoutInfo);
+    client.key(KeyCode::Char('g'));
+    client
+        .app
+        .complete(Completion::Checkout(here.clone(), result()));
+    client.draw();
+    assert!(screen(&client).contains("Find recordings"));
+    client
+        .app
+        .complete(Completion::Checkout(here, Box::new(Checkout::new())));
+    client.draw();
+    client.key(KeyCode::Char('c'));
+    assert!(screen(&client).contains("Checkout unavailable"));
+    assert_private(&client);
+}

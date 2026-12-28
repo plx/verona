@@ -180,6 +180,11 @@ impl Browser {
         self.visible.get(self.cursor.index).map(|&i| &self.rows[i])
     }
 
+    /// A link may lead to a row hidden by this browser's current filter.
+    pub(super) fn row(&self, item: &Item) -> Option<&Row> {
+        self.rows.iter().find(|row| &row.id == item)
+    }
+
     pub(super) fn focus(&self) -> Focus {
         self.cursor.focus
     }
@@ -285,6 +290,9 @@ impl Browser {
                 }
             }
             Id::Window
+            | Id::Diagnostics
+            | Id::CheckoutInfo
+            | Id::CheckoutBack
             | Id::Tab(_)
             | Id::Theme
             | Id::Help

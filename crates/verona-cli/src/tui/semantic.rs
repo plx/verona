@@ -5,6 +5,7 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use verona_config::layer::KeyPath;
 
 use super::{Panel, controls::safe};
 
@@ -12,6 +13,9 @@ use super::{Panel, controls::safe};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Item {
     Guide(&'static str),
+    Setting(KeyPath),
+    Diagnostic(Option<KeyPath>),
+    CheckoutError,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +33,9 @@ pub(super) enum Id {
     Dialog,
     Close,
     Status,
+    Diagnostics,
+    CheckoutInfo,
+    CheckoutBack,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

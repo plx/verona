@@ -64,3 +64,34 @@ until you dismiss it.
 | 60 × 18 | [Guide](testing/tui/guide-60x18-dark.png) | [Guide](testing/tui/guide-60x18-light.png) |
 | 96 × 28 | [Guide](testing/tui/guide-96x28-dark.png) | [Guide](testing/tui/guide-96x28-light.png) |
 | 140 × 42 | [Guide](testing/tui/guide-140x42-dark.png) | [Guide](testing/tui/guide-140x42-light.png) |
+
+## Explain current checkout settings
+
+Press `c` for **Checkout**, even in a project with no sessions. The first
+visit reads the [configuration layers](configuration.md), selected profile
+and trust decision for this checkout. This view stays fixed until you reopen
+the inspector. To see the settings recorded in a session, use
+`verona inspect settings` instead.
+
+Type `/budgets.session.tokens` and press Enter. If the user file sets 50000
+and the project sets 5, **Merged** shows 5 from the project. **Applied**
+shows 50000 from the user file. Only the host can set a budget, even in a
+trusted checkout. Earlier sources appear in order from lowest precedence
+to highest. File locations use line and column numbers.
+
+The browser shows the owner and authority of each registered section,
+including empty ones. It lists arrays as a single key and keeps quoted
+segments such as `roles."audit.east".model` together. Diagnostics indicate
+when the list reaches 4096 rows or a key exceeds 1024 bytes.
+
+Three settings show values when their types match. In addition to the
+token budget, `lsp.tools` always comes from the host, while
+`lsp.diagnostics.limit` can come from a trusted checkout. Other merged
+values stay redacted. **Applied** is **unknown** for other keys or when
+the owning reader fails.
+
+Press `d` for **Diagnostics**. Select a warning or failed check and press
+Enter to open its setting, even if the current filter hides it. Esc returns
+to the same settings list, filter and selection. The checks run offline and
+leave trust unchanged. A configuration that cannot load leaves the other
+tabs available. Run `verona config validate` separately for more detail.

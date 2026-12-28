@@ -7,6 +7,7 @@
 //! Keep panel tests beside their module using `tests::Client`. The external
 //! terminal harness lives in tests/run/tui.
 
+mod checkout;
 mod controls;
 mod semantic;
 mod terminal;
@@ -35,20 +36,23 @@ pub(crate) use terminal::run;
 enum Panel {
     #[default]
     Guide,
+    Checkout,
 }
 
 impl Panel {
-    const ALL: &[Self] = &[Self::Guide];
+    const ALL: &[Self] = &[Self::Guide, Self::Checkout];
 
     fn label(self) -> &'static str {
         match self {
             Self::Guide => "Guide",
+            Self::Checkout => "Checkout",
         }
     }
 }
 
 enum Completion {
     Project(AbsolutePath),
+    Checkout(AbsolutePath, Box<checkout::Checkout>),
 }
 
 async fn drive(
@@ -88,6 +92,7 @@ struct App {
     jobs: JoinSet<Result<Completion>>,
     panel: Panel,
     guide: Browser,
+    checkout: checkout::Checkout,
     help: bool,
     light: bool,
     paste: bool,
@@ -102,6 +107,7 @@ impl App {
             jobs: JoinSet::new(),
             panel: Panel::default(),
             guide: guide(),
+            checkout: checkout::Checkout::new(),
             help: false,
             light: false,
             paste: false,
@@ -113,19 +119,37 @@ impl App {
     fn complete(&mut self, completion: Completion) {
         self.published = None;
         match completion {
-            Completion::Project(cwd) => self.project = Some(cwd),
+            Completion::Project(cwd) => {
+                self.project = Some(cwd);
+                self.open_checkout();
+            }
+            Completion::Checkout(cwd, checkout) => {
+                if self.project.as_ref() == Some(&cwd) && self.checkout.loading() {
+                    self.checkout = *checkout;
+                }
+            }
+        }
+    }
+
+    fn open_checkout(&mut self) {
+        if self.panel == Panel::Checkout
+            && let Some(cwd) = &self.project
+        {
+            self.checkout.open(cwd, &mut self.jobs);
         }
     }
 
     fn browser(&self) -> &Browser {
         match self.panel {
             Panel::Guide => &self.guide,
+            Panel::Checkout => self.checkout.browser(),
         }
     }
 
     fn browser_mut(&mut self) -> &mut Browser {
         match self.panel {
             Panel::Guide => &mut self.guide,
+            Panel::Checkout => self.checkout.browser_mut(),
         }
     }
 
@@ -191,6 +215,13 @@ impl App {
             KeyCode::Char('q') => (Id::Quit, Action::Activate),
             KeyCode::Char('?') | KeyCode::F(1) => (Id::Help, Action::Activate),
             KeyCode::Char('g') => (Id::Tab(Panel::Guide), Action::Activate),
+            KeyCode::Char('c') => (Id::Tab(Panel::Checkout), Action::Activate),
+            KeyCode::Char('d') if self.panel == Panel::Checkout => {
+                (Id::Diagnostics, Action::Activate)
+            }
+            KeyCode::Esc if self.panel == Panel::Checkout && self.checkout.can_go_back() => {
+                (Id::CheckoutBack, Action::Activate)
+            }
             KeyCode::Char('t') => (Id::Theme, Action::Activate),
             KeyCode::Char('/') => (Id::Filter, Action::Focus),
             KeyCode::Esc if browser.filtered() => (Id::Filter, Action::Activate),
@@ -222,12 +253,20 @@ impl App {
             Id::Help => self.help = true,
             Id::Close => self.help = false,
             Id::Theme => self.light = !self.light,
-            Id::Tab(panel) => self.panel = *panel,
+            Id::Tab(panel) => {
+                self.panel = *panel;
+                self.open_checkout();
+            }
+            Id::Diagnostics => self.checkout.diagnostics(),
+            Id::CheckoutBack => self.checkout.back(),
+            Id::Row(Item::Diagnostic(Some(key))) if request.action == Action::Activate => {
+                self.checkout.follow(key);
+            }
             Id::Filter if request.action == Action::Activate => self.browser_mut().clear_filter(),
             Id::List | Id::Detail | Id::Filter | Id::Row(_) => {
                 self.browser_mut().act(&request.id, request.action);
             }
-            Id::Dialog | Id::Window | Id::Status | Id::Project => {}
+            Id::Dialog | Id::Window | Id::Status | Id::Project | Id::CheckoutInfo => {}
         }
         None
     }
@@ -294,8 +333,12 @@ impl App {
             Node::new(Id::Project, Role::Status, &name, project),
         );
         self.tabs(ui, tabs);
-        let title = self.panel.label();
-        self.browser_mut().draw(ui, body, title);
+        if self.panel == Panel::Checkout {
+            self.checkout.draw(ui, body);
+        } else {
+            let title = self.panel.label();
+            self.browser_mut().draw(ui, body, title);
+        }
         let message = if self.paste {
             "  Paste ignored outside an editor"
         } else if self.browser().focus() == Focus::Filter {
@@ -389,7 +432,7 @@ fn help(ui: &mut Ui<'_, '_>, body: Rect) {
         "  /            Filter the list",
         "  Enter        Apply filter or read details",
         "  Esc          Cancel or clear filter",
-        "  g  Guide     t  Switch theme",
+        "  g Guide   c Checkout   t Switch theme",
         "  q            Quit from the main screen",
     ] {
         if let Some(line) = rows.next() {

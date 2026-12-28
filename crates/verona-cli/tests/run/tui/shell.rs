@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 
 use super::{Fixture, hostile};
 
+#[path = "checkout.rs"]
+mod checkout;
+
 /// A private PTY. Set any loopback server and fixture credentials explicitly.
 /// Each "see" waits for new bytes, never an earlier occurrence. The Python
 /// driver checks the direct child's exit status and terminal modes.
