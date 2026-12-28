@@ -12,6 +12,7 @@ mod controls;
 mod decisions;
 mod history;
 mod host;
+mod invocation;
 mod journal;
 mod live;
 mod resolved;
@@ -72,6 +73,7 @@ enum Completion {
     Journal(Box<journal::Reply>),
     Resolved(Box<resolved::Reply>),
     Live(Option<Box<live::Delivery>>),
+    Invocation(Box<invocation::Reply>),
 }
 
 async fn drive(
@@ -160,6 +162,7 @@ impl App {
                     self.complete_live(*delivery, false);
                 }
             }
+            Completion::Invocation(reply) => self.complete_invocation(*reply),
         }
     }
 
@@ -230,7 +233,7 @@ impl App {
             self.published = None;
             self.browser_mut().edit(event);
             if self.panel == Panel::Resolved {
-                self.resolved.selection_changed();
+                self.resolved_selection_changed();
             }
             return None;
         }
@@ -397,10 +400,11 @@ impl App {
             | Id::Status
             | Id::Project
             | Id::Journal(_)
+            | Id::Invocation(_)
             | Id::Resolved(_) => {}
         }
         if self.panel == Panel::Resolved {
-            self.resolved.selection_changed();
+            self.resolved_selection_changed();
         }
         None
     }
@@ -516,6 +520,7 @@ impl App {
         };
         let title = match self.panel {
             Panel::Sessions => self.sessions.title(),
+            Panel::Resolved if self.resolved.requests.visible() => "Invocations",
             Panel::Journal | Panel::Resolved | Panel::Guide => self.panel.label(),
         };
         self.browser_mut().draw(ui, body, title);

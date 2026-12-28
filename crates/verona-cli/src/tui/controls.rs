@@ -478,6 +478,7 @@ impl Browser {
             | Id::Live(_)
             | Id::Decision(..)
             | Id::Resolved(_)
+            | Id::Invocation(_)
             | Id::Back
             | Id::Dialog
             | Id::Close

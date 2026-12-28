@@ -80,6 +80,40 @@ without replacing the detail you are reading. When the path changes, a
 surviving selection stays selected. Otherwise the nearest surviving
 predecessor takes its place, or the first available entry if none survived.
 
+## Inspect a recorded request
+
+In **Resolved**, press `i` for **Requests**. The list includes invocations
+from work that has since folded into a scope result. It opens on the
+selected entry's invocation when linked. Otherwise it starts on the last
+request by preparation position. Use `/` to find an invocation ID.
+With N pinned, a new dispatch leaves the inspected request unchanged.
+When following the head, the list refreshes and keeps your filter.
+Press `r` to reload the selected request.
+
+The header shows the evidence recorded through **N**. Preparation, intent
+to dispatch and a dispatch attempt each leave receipt unconfirmed. A
+provider acknowledgment or a response confirms receipt. A later failure
+or unknown outcome can still have confirmed receipt. The details show the
+saved model, the last event available during preparation and recorded
+sources. The first 12 sources are shown. Entry and event references name
+their session, which can be an earlier recording. Press `o` to highlight
+the event that defined the input revision
+in Journal. N stays put. Esc returns to the same invocation.
+
+Use **Private input** (`v`) only where you can safely display prompts,
+tool results and other session data. This reads the original stored body,
+starting with the last 4 KiB page. Press End for the final lines. Use
+`[` and `]` for adjacent pages. UTF-8 text keeps its original spelling with
+terminal controls escaped. Binary input has no text view. Press `v` again
+to hide the input. The filter searches only the labels. Private source
+maps and retained execution results stay out of this view.
+
+For example, in the [meeting-note recording](user-guide.md#try-a-session-without-a-provider-key),
+filter for the invocation ID printed with the example and open its private
+input. The saved observation still says north gate after the file changes
+to west gate. A context preview estimates a possible next request at the
+head. It cannot reconstruct this earlier input.
+
 ## Start a live session
 
 Press `n` or click **Start**, then read the confirmation. Esc returns to
