@@ -94,7 +94,7 @@ fn owners_distinguish_the_merge_host_and_execution_in_both_palettes() {
                     "Merged     5 · project",
                     "Applied    50000 · user",
                     "Authority  Host only",
-                    "Project and local ignored.",
+                    "Project and local cannot set it.",
                     "Earlier sources",
                     "Owner      verona-core",
                 ] {
@@ -153,6 +153,30 @@ fn ignored_replacements_keep_the_owners_leaves_and_their_sources_searchable() {
     filter(&mut client, "lsp.diagnostics.limit");
     assert!(client.app.browser().selected().is_none());
     assert_private(&client);
+}
+
+#[test]
+fn a_table_cannot_extend_checkout_authority_at_a_host_key() {
+    let project = r#"
+lsp.tools.flag = "VT_PRIVATE_tool"
+lsp."tools.flag" = "VT_PRIVATE_dot"
+instructions.external_imports.path = "VT_PRIVATE_import"
+"#;
+    for trusted in [false, true] {
+        let mut client = inspect(&config("", project, trusted));
+        client.resize(140, 42);
+        for key in ["lsp.tools.flag", "instructions.external_imports.path"] {
+            filter(&mut client, key);
+            let painted = screen(&client);
+            assert!(painted.contains("Authority  Host only"), "{key}");
+            assert!(painted.contains("Applied    unknown"));
+            assert_private(&client);
+            client.key(KeyCode::Esc);
+        }
+        filter(&mut client, r#"lsp."tools.flag""#);
+        assert!(screen(&client).contains("Authority  Host + trusted checkout"));
+        assert_private(&client);
+    }
 }
 
 #[test]
@@ -269,14 +293,14 @@ decision.rules = []
             filter(&mut client, key);
             let painted = screen(&client);
             assert!(painted.contains("Authority  Host only"), "{key}");
-            assert!(painted.contains("Project and local ignored."));
+            assert!(painted.contains("Project and local cannot set it."));
             assert!(painted.contains("Applied    unknown"));
             assert_private(&client);
             client.key(KeyCode::Esc);
         }
         filter(&mut client, "decision.rules");
         assert!(screen(&client).contains("Authority  Per-key rules"));
-        assert!(!screen(&client).contains("Project and local ignored."));
+        assert!(!screen(&client).contains("Project and local cannot set it."));
     }
 }
 
