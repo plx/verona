@@ -11,7 +11,7 @@ use verona_model::{
 };
 use verona_types::AbsolutePath;
 
-use super::{Action, Browser, Completion, Id, Item, Row, Ui, safe};
+use super::{Action, Browser, Completion, Focus, Id, Item, Row, Ui, safe};
 use crate::{
     inspect,
     sessions::{find_current, project_paths},
@@ -248,7 +248,10 @@ impl Sessions {
                 self.listed = true;
                 self.incomplete = listing.incomplete;
                 self.list.replace(listing.rows, "No sessions yet");
-                if let Some(id) = self.back_to.take() {
+                if let Some(id) = self.back_to.take()
+                    && self.list.focus() == Focus::List
+                    && !self.list.filtered()
+                {
                     self.list.act(&Id::Row(Item::Session(id)), Action::Focus);
                 }
             }
@@ -280,7 +283,7 @@ impl Sessions {
                     );
                 } else {
                     self.incomplete = false;
-                    self.list = Browser::new(Vec::new(), "Cannot list sessions");
+                    self.list.replace(Vec::new(), "Cannot list sessions");
                 }
             }
         }
@@ -329,6 +332,38 @@ mod tests {
             Row::new(Item::Session(x), "Alpha", ["first"]),
             Row::new(Item::Session(y), "Beta", ["second"]),
         ]
+    }
+
+    #[test]
+    fn a_list_reply_cannot_end_an_in_progress_filter_edit() {
+        let (x, y) = (SystemIdGen.next_id(), SystemIdGen.next_id());
+        for result in [
+            Ok(Data::List(Listing {
+                rows: listing(x, y),
+                incomplete: false,
+            })),
+            Err(anyhow::anyhow!("private details")),
+        ] {
+            let mut client = Client::new(60, 18);
+            client.key(KeyCode::Char('s'));
+            // Back from an explicit --session ID has a preferred row,
+            // but the user can start searching before that list arrives.
+            client.app.sessions.back_to = Some(y);
+            client.key(KeyCode::Char('/'));
+            client.key(KeyCode::Char('a'));
+            let generation = client.app.sessions.generation;
+            assert!(client.app.sessions.complete(Reply {
+                generation,
+                id: None,
+                result,
+            }));
+            client.draw();
+            assert_eq!(client.focus(), &Id::Filter);
+            client.key(KeyCode::Char('q'));
+            assert!(client.app.browser().selected().is_none());
+            client.key(KeyCode::Esc);
+            assert!(!client.app.browser().filtered());
+        }
     }
 
     #[test]
