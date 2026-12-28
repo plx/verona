@@ -5,7 +5,7 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
-use verona_model::id::{Seq, SessionId};
+use verona_model::id::{EntryId, Seq, SessionId};
 
 use super::{Panel, controls::safe};
 
@@ -15,6 +15,7 @@ pub(super) enum Item {
     Guide(&'static str),
     Session(SessionId),
     Event(Seq),
+    Entry(EntryId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +30,7 @@ pub(super) enum Id {
     Back,
     Refresh,
     Journal(super::journal::Control),
+    Resolved(super::resolved::Control),
     #[cfg(test)]
     Live(super::composer::Control),
     #[cfg(test)]

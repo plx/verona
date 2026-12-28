@@ -4,7 +4,7 @@
 mod cache;
 mod decisions;
 mod diff;
-mod labels;
+pub(crate) mod labels;
 mod settings;
 mod transitions;
 
@@ -391,7 +391,7 @@ impl ScopeText {
     }
 }
 
-fn decoded_scope_text(raw: &str) -> Option<String> {
+pub(crate) fn decoded_scope_text(raw: &str) -> Option<String> {
     let value: Value = serde_json::from_str(raw).ok()?;
     if let Value::String(text) = value {
         return Some(text);

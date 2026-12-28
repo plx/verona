@@ -16,6 +16,7 @@ mod history;
 mod journal;
 #[cfg(test)]
 mod live;
+mod resolved;
 mod semantic;
 mod sessions;
 mod shutdown;
@@ -45,16 +46,18 @@ enum Panel {
     #[default]
     Sessions,
     Journal,
+    Resolved,
     Guide,
 }
 
 impl Panel {
-    const ALL: &[Self] = &[Self::Sessions, Self::Journal, Self::Guide];
+    const ALL: &[Self] = &[Self::Sessions, Self::Journal, Self::Resolved, Self::Guide];
 
     fn label(self) -> &'static str {
         match self {
             Self::Sessions => "Sessions",
             Self::Journal => "Journal",
+            Self::Resolved => "Resolved",
             Self::Guide => "Guide",
         }
     }
@@ -64,6 +67,7 @@ enum Completion {
     Project(AbsolutePath),
     Sessions(Box<sessions::Reply>),
     Journal(Box<journal::Reply>),
+    Resolved(Box<resolved::Reply>),
     #[cfg(test)]
     Live(Option<Box<live::Delivery>>),
 }
@@ -75,7 +79,7 @@ async fn drive(
     interrupt: &mut Interrupt,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<Exit> {
-    let mut app = App::new(args.session);
+    let mut app = Box::new(App::new(args.session));
     let directory = args.cwd.clone();
     app.jobs.spawn_blocking(move || {
         settings::working_directory(directory.as_deref()).map(Completion::Project)
@@ -91,6 +95,7 @@ struct App {
     sessions: sessions::Sessions,
     history: history::History,
     journal: journal::Journal,
+    resolved: resolved::Resolved,
     #[cfg(test)]
     live: Option<live::Live>,
     guide: Browser,
@@ -110,6 +115,7 @@ impl App {
             sessions: sessions::Sessions::new(session),
             history: history::History::default(),
             journal: journal::Journal::default(),
+            resolved: resolved::Resolved::default(),
             #[cfg(test)]
             live: None,
             guide: guide(),
@@ -136,6 +142,7 @@ impl App {
                 }
             }
             Completion::Journal(reply) => self.complete_journal(*reply),
+            Completion::Resolved(reply) => self.complete_resolved(*reply),
             #[cfg(test)]
             Completion::Live(delivery) => {
                 if let Some(delivery) = delivery {
@@ -149,6 +156,7 @@ impl App {
         match self.panel {
             Panel::Sessions => self.sessions.browser(),
             Panel::Journal => self.journal.browser(),
+            Panel::Resolved => self.resolved.browser(),
             Panel::Guide => &self.guide,
         }
     }
@@ -157,6 +165,7 @@ impl App {
         match self.panel {
             Panel::Sessions => self.sessions.browser_mut(),
             Panel::Journal => self.journal.browser_mut(),
+            Panel::Resolved => self.resolved.browser_mut(),
             Panel::Guide => &mut self.guide,
         }
     }
@@ -209,6 +218,9 @@ impl App {
         {
             self.published = None;
             self.browser_mut().edit(event);
+            if self.panel == Panel::Resolved {
+                self.resolved.selection_changed();
+            }
             return None;
         }
         let request = match event {
@@ -250,6 +262,11 @@ impl App {
         {
             return Some((id, Action::Activate));
         }
+        if self.panel == Panel::Resolved
+            && let Some(id) = self.resolved.key(key)
+        {
+            return Some((id, Action::Activate));
+        }
         let browser = self.browser();
         let detail = browser.focus() == Focus::Detail;
         let target = if detail { Id::Detail } else { Id::List };
@@ -259,6 +276,7 @@ impl App {
             KeyCode::Char('g') => (Id::Tab(Panel::Guide), Action::Activate),
             KeyCode::Char('s') => (Id::Tab(Panel::Sessions), Action::Activate),
             KeyCode::Char('j') => (Id::Tab(Panel::Journal), Action::Activate),
+            KeyCode::Char('e') => (Id::Tab(Panel::Resolved), Action::Activate),
             #[cfg(test)]
             KeyCode::Char('l') => (Id::Live(composer::Control::Open), Action::Activate),
             KeyCode::Char('r') => (Id::Refresh, Action::Activate),
@@ -297,6 +315,9 @@ impl App {
         if self.panel == Panel::Journal && self.journal_action(request) {
             return None;
         }
+        if self.panel == Panel::Resolved && self.resolved_action(request) {
+            return None;
+        }
         match &request.id {
             Id::Quit => return (!self.defer_quit()).then_some(Exit::Success),
             Id::Help => self.help = true,
@@ -321,6 +342,7 @@ impl App {
                     self.open_journal(position.applied, self.panel);
                 }
             }
+            Id::Tab(Panel::Resolved) => self.open_resolved(),
             Id::Tab(panel) => self.panel = *panel,
             Id::Open | Id::Back | Id::Refresh => {
                 if let Some(cwd) = &self.project {
@@ -334,7 +356,15 @@ impl App {
             Id::List | Id::Detail | Id::Filter | Id::Row(_) => {
                 self.browser_mut().act(&request.id, request.action);
             }
-            Id::Dialog | Id::Window | Id::Status | Id::Project | Id::Journal(_) => {}
+            Id::Dialog
+            | Id::Window
+            | Id::Status
+            | Id::Project
+            | Id::Journal(_)
+            | Id::Resolved(_) => {}
+        }
+        if self.panel == Panel::Resolved {
+            self.resolved.selection_changed();
         }
         None
     }
@@ -418,17 +448,24 @@ impl App {
             Node::new(Id::Project, Role::Status, &name, project),
         );
         self.tabs(ui, tabs);
+        // At 60×18 the header can leave too little space for the last
+        // row of Help, which owns its only focus and dismissal action.
+        let overlay = body;
         let body = if self.panel == Panel::Journal
             && let Some(position) = self.history.position()
         {
             self.journal
                 .header(ui, body, position, self.history.following())
+        } else if self.panel == Panel::Resolved
+            && let Some(position) = self.history.position()
+        {
+            self.resolved.header(ui, body, position)
         } else {
             body
         };
         let title = match self.panel {
             Panel::Sessions => self.sessions.title(),
-            Panel::Journal | Panel::Guide => self.panel.label(),
+            Panel::Journal | Panel::Resolved | Panel::Guide => self.panel.label(),
         };
         self.browser_mut().draw(ui, body, title);
         // Unfiltered journal rows belong to the full recording, even when
@@ -452,6 +489,9 @@ impl App {
         } else if self.panel == Panel::Journal && self.browser().focus() != Focus::Filter {
             self.journal.footer(ui, status, self.history.following());
             None
+        } else if self.panel == Panel::Resolved && self.browser().focus() != Focus::Filter {
+            self.resolved.footer(ui, status);
+            None
         } else if self.paste {
             Some("  Paste ignored outside an editor")
         } else if self.browser().focus() == Focus::Filter {
@@ -467,7 +507,7 @@ impl App {
             );
         }
         if self.help {
-            help(ui, body);
+            help(ui, overlay);
         } else if self.journal.editing() {
             self.journal.dialog(ui, body);
         }
@@ -504,7 +544,9 @@ impl App {
 
     fn tabs(&self, ui: &mut Ui<'_, '_>, mut area: Rect) {
         for &panel in Panel::ALL {
-            if panel == Panel::Journal && self.history.position().is_none() {
+            if matches!(panel, Panel::Journal | Panel::Resolved)
+                && self.history.position().is_none()
+            {
                 continue;
             }
             let name = panel.label();
@@ -557,7 +599,7 @@ fn help(ui: &mut Ui<'_, '_>, body: Rect) {
         "  /            Filter the list",
         "  Enter        Apply filter or read details",
         "  Esc          Cancel or clear filter",
-        "  s Sessions   j Journal   g Guide   t Theme",
+        "  s Sessions   j Journal   e Resolved   g Guide",
         "  q            Quit from the main screen",
     ] {
         if let Some(line) = rows.next() {

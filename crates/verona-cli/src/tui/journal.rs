@@ -122,6 +122,7 @@ pub(super) struct Journal {
     notice: Option<&'static str>,
     jump: Option<String>,
     back: Panel,
+    visiting_origin: bool,
 }
 
 impl Default for Journal {
@@ -135,6 +136,7 @@ impl Default for Journal {
             notice: None,
             jump: None,
             back: Panel::Sessions,
+            visiting_origin: false,
         }
     }
 }
@@ -150,6 +152,7 @@ impl Journal {
         self.notice = None;
         self.jump = None;
         self.back = Panel::Sessions;
+        self.visiting_origin = false;
     }
 
     pub(super) fn browser(&self) -> &Browser {
@@ -383,13 +386,16 @@ impl App {
     pub(super) fn attach_history(&mut self, project: ProjectId, reader: SessionReader, head: Seq) {
         self.published = None;
         self.journal.clear();
+        self.resolved.clear();
         self.history.attach(project, reader, head);
     }
 
     pub(super) fn observe_head(&mut self, session: SessionId, head: Seq) {
         if self.history.observe_head(session, head) {
             self.published = None;
-            let highlight = if self.history.following() {
+            // Following can advance N while the user is inspecting the
+            // event behind a link, even before that page has finished loading.
+            let highlight = if self.history.following() && !self.journal.visiting_origin {
                 head
             } else {
                 self.journal.anchor().unwrap_or(head)
@@ -398,6 +404,9 @@ impl App {
                 self.request_page(highlight);
             } else {
                 self.journal.reads.cancel();
+                if self.panel == Panel::Resolved {
+                    self.open_resolved();
+                }
             }
         }
     }
@@ -418,7 +427,8 @@ impl App {
         } else {
             self.history.clear();
             self.journal.clear();
-            if self.panel == Panel::Journal {
+            self.resolved.clear();
+            if matches!(self.panel, Panel::Journal | Panel::Resolved) {
                 self.panel = Panel::Sessions;
             }
         }
@@ -434,9 +444,15 @@ impl App {
         }
         self.panel = Panel::Journal;
         self.journal.back = from;
+        self.journal.visiting_origin = false;
         self.journal.browser.clear_filter();
         self.journal.browser.act(&Id::List, Action::Focus);
         self.request_page(at);
+    }
+
+    pub(super) fn open_origin(&mut self, at: Seq) {
+        self.open_journal(at, Panel::Resolved);
+        self.journal.visiting_origin = true;
     }
 
     fn request_page(&mut self, at: Seq) {
@@ -590,6 +606,7 @@ impl App {
                 let head = position.head;
                 self.history.toggle_follow();
                 if self.history.following() {
+                    self.journal.visiting_origin = false;
                     self.journal.browser.clear_filter();
                     self.highlight(head);
                 }
@@ -603,6 +620,7 @@ impl App {
         match request.id {
             Id::Journal(control) => self.activate_journal(control),
             Id::List => self.move_journal(request.action),
+            Id::Back if self.journal.back == Panel::Resolved => self.open_resolved(),
             Id::Back => self.panel = self.journal.back,
             Id::Refresh => {
                 if let Some(position) = self.history.position() {
