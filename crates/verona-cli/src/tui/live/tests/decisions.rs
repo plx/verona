@@ -71,7 +71,10 @@ impl Host {
                 .name
                 .contains(&format!("Active session {session}"))
         );
-        assert!(self.client.tree().node(&Id::Quit).is_none());
+        assert_eq!(
+            self.client.tree().node(&Id::Quit).unwrap().parent,
+            Some(Id::Dialog)
+        );
         assert!(self.client.tree().node(&draft()).is_none());
         assert!(self.live().writer.is_none());
         target.clone()

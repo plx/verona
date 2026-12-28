@@ -150,16 +150,22 @@ async fn wait(handle: &SessionHandle, interrupt: &CancellationToken) -> Result<O
     })
 }
 
+/// A failed suspend prevents another live open. Only its kind may reach
+/// the terminal, even if the earlier open also had a private cause (#1646).
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("could not suspend foreground sessions ({0:?})")]
+pub(crate) struct SuspendFailure(ErrorKind);
+
 /// Preserve an earlier failure and report a failed suspend as well. Its
 /// raw message can contain private paths or output from a child session.
 pub(crate) fn after_close<T>(result: Result<T>, closed: Result<(), ErrorInfo>) -> Result<T> {
     let Err(error) = closed else {
         return result;
     };
-    let message = format!("could not suspend foreground sessions ({:?})", error.kind);
+    let failure = SuspendFailure(error.kind);
     Err(match result {
-        Ok(_) => anyhow::anyhow!(message),
-        Err(earlier) => earlier.context(message),
+        Ok(_) => failure.into(),
+        Err(earlier) => earlier.context(failure),
     })
 }
 
@@ -265,7 +271,7 @@ impl Foreground {
                         Some(reply) = replies.next() => publish(reply),
                         item = feed.next() => {
                             let event = item.context("foreground subscription closed")??;
-                            deliver(&mut self.cursor, event, &mut publish)?;
+                            deliver(&reader, &mut self.cursor, event, &mut publish).await?;
                         }
                         changed = self.approvals.changed() => {
                             changed?;
@@ -303,7 +309,7 @@ impl Foreground {
             })
             .await?;
         for event in tail {
-            deliver(&mut self.cursor, event, &mut publish)?;
+            deliver(&reader, &mut self.cursor, event, &mut publish).await?;
         }
         // Do not leave a stale prompt if idle beat its withdrawal.
         self.decisions(&mut publish);
@@ -337,16 +343,40 @@ fn snapshot<T: Clone>(receiver: &mut watch::Receiver<Vec<T>>) -> Vec<T> {
     receiver.borrow_and_update().clone()
 }
 
-fn deliver(
+async fn deliver(
+    reader: &SessionReader,
     cursor: &mut Cursor,
     event: ClientEvent,
     publish: &mut impl FnMut(Update),
 ) -> Result<()> {
+    use verona_protocol::event::OutputPart;
+
     if !cursor.observe(&event) {
         return Ok(());
     }
     match event {
         ClientEvent::Durable(mut row) => {
+            if let Durable::InvocationFinished {
+                invocation, output, ..
+            } = &mut row.event
+                && output
+                    .iter()
+                    .any(|part| matches!(part, OutputPart::Text { .. }))
+            {
+                let (seq, id, invocation) = (row.seq, row.id, *invocation);
+                // As in run, a local tool request is intermediate. An
+                // internal handoff can look exactly like a final answer.
+                // Filter only this presentation copy, never the journal.
+                if output
+                    .iter()
+                    .any(|part| matches!(part, OutputPart::ToolCall { .. }))
+                    || !reader
+                        .offload(move |r| super::visible_invocation(r, seq, id, invocation))
+                        .await?
+                {
+                    output.retain(|part| !matches!(part, OutputPart::Text { .. }));
+                }
+            }
             if let Durable::InvocationFinished {
                 outcome: InvocationOutcome::Failed { error },
                 ..

@@ -90,12 +90,16 @@ it to continue.
 
 The inspector opens offline. Opening it starts no provider, helper or
 session and makes no change to project trust. Press `?` or `F1` for help,
-`Esc` to return, `q` to quit, or Ctrl-C to exit with status 130.
+`Esc` to return or `q` to quit while browsing. During a turn, Ctrl-C
+requests an interrupt. An idle Ctrl-C exits with status 130.
 Pasting text outside an editor runs nothing. Use `verona sessions -C DIR`
 to list recordings from the command line.
 
 Use `verona tui --session ID` to open a recorded summary directly.
-The [terminal guide](tui.md) covers session selection, filtering and themes.
+Press `n` and confirm **Start** only to create a new session. Live setup
+can run credential helpers and start services. Review the project, trust,
+model, mode and budget before sending. The [terminal guide](tui.md)
+covers inspection and a [disposable live trial](tui.md#try-one-read-only-task).
 
 ## List and invoke slash commands
 

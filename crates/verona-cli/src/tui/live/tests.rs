@@ -6,7 +6,8 @@ mod shutdown;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use verona_model::id::{Seq, SequentialIdGen};
+use verona_core::api::SessionReader;
+use verona_model::id::SequentialIdGen;
 use verona_protocol::{
     command::InputPart,
     event::{DurableEvent, EphemeralEvent, ToolOutput},
@@ -102,7 +103,10 @@ async fn editing_and_discard_are_local_even_for_control_characters_and_overlong_
     host.client.click(open.x, open.y);
     assert_eq!(host.client.focus(), &draft());
     assert!(host.screen().contains("Editing"));
-    assert!(host.client.tree().node(&Id::Quit).is_none());
+    assert_eq!(
+        host.client.tree().node(&Id::Quit).unwrap().parent,
+        Some(Id::Dialog)
+    );
     host.client
         .event(&Event::Paste("q\n\u{1b}[2J\u{202e}🌏".into()));
     host.client.key(KeyCode::Left);
@@ -125,6 +129,25 @@ async fn editing_and_discard_are_local_even_for_control_characters_and_overlong_
             .iter()
             .any(|row| matches!(row.event, Durable::MessageReceived { .. }))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_project_with_the_same_session_id_never_follows_this_writer() {
+    let mut host = Host::open(Script::new().turn(Turn::new().text("Done."))).await;
+    let reader = host.live().writer.as_ref().unwrap().reader();
+    let head = host.live().head;
+    // Simulate a bundle in a different project, with the same session ID.
+    host.client.app.attach_history("other".into(), reader, head);
+    host.client.app.history.toggle_follow();
+    host.client.draw();
+    let other = host.client.app.history.position().unwrap().clone();
+    assert!(host.client.app.history.following());
+    host.prompt();
+    assert!(host.live().writer.is_none());
+    host.client.settle().await;
+    assert!(host.live().head > other.head);
+    assert_eq!(host.client.app.history.position(), Some(&other));
+    host.finish(1).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -249,7 +272,7 @@ fn check_recording(
     );
 
     // A replay with every preview lost still replaces the answer exactly once.
-    let mut replay = TurnView::new(Cursor::new(final_pin.session), None);
+    let mut replay = TurnView::new(Cursor::new(final_pin.session), None, RoleId::new("main"));
     for _ in 0..2 {
         for row in rows {
             replay.apply(Update::Committed(Box::new(row.clone())));
@@ -424,7 +447,7 @@ fn concurrent_operations_and_late_previews_keep_their_own_identity() {
     let session = ids.next_id();
     let invocation = ids.next_id();
     let [first, second] = [ids.next_id(), ids.next_id()];
-    let mut view = TurnView::new(Cursor::new(session), None);
+    let mut view = TurnView::new(Cursor::new(session), None, RoleId::new("main"));
     let row = |seq, event| {
         Update::Committed(Box::new(DurableEvent::new(
             session,

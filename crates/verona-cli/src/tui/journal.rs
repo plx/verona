@@ -412,17 +412,19 @@ impl App {
     }
 
     pub(super) fn sync_session(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.remember_pin(&self.history);
+        }
         if let Some(opened) = self.sessions.opened() {
             if self.history.position().is_some_and(|position| {
-                position.session == opened.reader.id() && &position.project == opened.project.id()
+                position.session == opened.reader.id() && position.project == opened.project
             }) {
                 self.observe_head(opened.reader.id(), opened.head);
             } else {
-                self.attach_history(
-                    opened.project.id().clone(),
-                    opened.reader.clone(),
-                    opened.head,
-                );
+                self.attach_history(opened.project.clone(), opened.reader.clone(), opened.head);
+                if let Some(live) = &self.live {
+                    live.restore_pin(&mut self.history);
+                }
             }
         } else {
             self.history.clear();

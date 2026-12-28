@@ -95,7 +95,7 @@ pub(crate) async fn json(cmd: &mut Command) -> Value {
     serde_json::from_slice(&output.stdout).expect("CLI JSON")
 }
 
-fn call(id: &str, name: &str, args: &Value) -> String {
+pub(crate) fn call(id: &str, name: &str, args: &Value) -> String {
     response_with(
         &json!({"type":"tool_use","id":id,"name":name,"input":{}}),
         &json!({"type":"input_json_delta","partial_json":args.to_string()}),

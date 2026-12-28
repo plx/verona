@@ -1,4 +1,4 @@
-//! Project configuration, tools and provider setup for headless sessions (#118, #1071, #1283, #1294, #1328, #1329, #1330, #1353).
+//! Project configuration, tools and provider setup for CLI hosts (#118, #1071, #1283, #1294, #1328, #1329, #1330, #1353, #1646).
 
 use super::client_error::{Described, Hidden, describe};
 use crate::{
@@ -34,7 +34,7 @@ use verona_core::{
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
 use verona_instructions::{InstructionLoad, InstructionLoader};
 use verona_model::{
-    id::SessionId,
+    id::{ProjectId, SessionId},
     session::{ProjectBasis, SessionProjectAssigned},
 };
 use verona_permissions::rule::RuleSet;
@@ -75,12 +75,13 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 use verona_tools_patch::selection::EditPolicy;
-use verona_types::{AbsolutePath, BuiltinTool, RoleId, time::Timestamp};
+use verona_types::{AbsolutePath, BuiltinTool, ModelId, RoleId, time::Timestamp};
 
 #[derive(Clone, Copy)]
 enum Launch {
     Headless,
     Server,
+    Terminal,
 }
 
 /// The engine that `verona serve` opens writers with, and which sessions it
@@ -208,8 +209,7 @@ impl ServerEngine {
             Ok(selected) => selected,
             Err(error) => return Ok(Err(error)),
         };
-        let (builder, _, _) = builder(configured).await?;
-        let builder = builder.interactive_approvals();
+        let (builder, _) = interactive(configured).await?;
         let engine = match previous {
             Some(previous) => {
                 blocking(move || Ok(builder.build_replacing(&previous.engine))).await?
@@ -243,6 +243,48 @@ impl ServerEngine {
         })
         .await
         .unwrap_or(false)
+    }
+}
+
+/// Both interactive hosts install the engine's decision channel, with the
+/// approval configuration assembled for this checkout.
+async fn interactive(configured: Configured) -> Result<(EngineBuilder, super::Opening)> {
+    let (builder, opening, _) = builder(configured).await?;
+    Ok((builder.interactive_approvals(), opening))
+}
+
+/// Setup for a single terminal writer. Load this under `Interrupt::resolving`,
+/// only after the user has requested a live session.
+pub(crate) struct TerminalSetup(Configured);
+
+pub(crate) struct TerminalEngine {
+    pub(crate) engine: Engine,
+    pub(crate) opening: super::Opening,
+    pub(crate) project: ProjectId,
+    pub(crate) requested: ModelId,
+    pub(crate) trusted: bool,
+}
+
+impl TerminalSetup {
+    pub(crate) fn load(args: RunArgs, logging: LoggingArgs) -> Result<Self> {
+        // As in serve, no prompt is passed on stdin. Only a prior explicit
+        // trust decision can enable execution settings from the checkout.
+        let checkout = Checkout::load(args, logging, None, Launch::Terminal)?;
+        checkout.configure().map(Self)
+    }
+
+    pub(crate) async fn build(self) -> Result<TerminalEngine> {
+        let trusted = self.0.checkout.config.workspace_trusted();
+        let project = self.0.paths.id().clone();
+        let requested = self.0.selection.model.clone();
+        let (builder, opening) = interactive(self.0).await?;
+        Ok(TerminalEngine {
+            engine: builder.build(),
+            opening,
+            project,
+            requested,
+            trusted,
+        })
     }
 }
 
@@ -366,7 +408,7 @@ impl Checkout {
         let current = match self.launch {
             Launch::Headless => current.map_err(LoadError::with_file)?,
             // A client gets this error, so it has no path.
-            Launch::Server => current?,
+            Launch::Server | Launch::Terminal => current?,
         };
         let aliases = super::profiles::aliases(&current.catalog);
         let providers = settings::providers::HeadlessProviders::load(&self.host, current, &chat)?;
@@ -995,7 +1037,7 @@ fn open_store(paths: &ProjectDataPaths, launch: Launch) -> Result<Arc<ProjectSto
     };
     let error = anyhow::Error::from(error);
     Err(match launch {
-        Launch::Server => error,
+        Launch::Server | Launch::Terminal => error,
         Launch::Headless => error.context(format!("opening {}", path.display())),
     })
 }
@@ -1111,7 +1153,9 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>, launch: Launch)
     }
     let config = LogConfig {
         filter,
-        stderr: args.log_file.is_none().then_some(format),
+        // Standard error can be the very terminal drawing the live session.
+        // Keep an explicit file sink and the normal process scrubber.
+        stderr: (args.log_file.is_none() && !matches!(launch, Launch::Terminal)).then_some(format),
         file: args.log_file.as_ref().map(|path| FileSink {
             path: path.clone(),
             format,
@@ -1121,7 +1165,7 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>, launch: Launch)
     };
     match launch {
         Launch::Headless => init::init_strict(&config)?,
-        Launch::Server => init::init(&config)?,
+        Launch::Server | Launch::Terminal => init::init(&config)?,
     }
     Ok(())
 }

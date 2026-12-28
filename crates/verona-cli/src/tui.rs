@@ -1,4 +1,4 @@
-//! Offline terminal inspector (#1633, #1635).
+//! Terminal inspector and explicit live sessions (#1633, #1635, #1646).
 //!
 //! Register a panel in `Panel::ALL` and `App::browser[_mut]`, giving it a
 //! Browser with its own domain Item keys. Handle its activation in `App::act`.
@@ -7,14 +7,12 @@
 //! Keep panel tests beside their module using `tests::Client`. The external
 //! terminal harness lives in tests/run/tui.
 
-#[cfg(test)]
 mod composer;
 mod controls;
-#[cfg(test)]
 mod decisions;
 mod history;
+mod host;
 mod journal;
-#[cfg(test)]
 mod live;
 mod resolved;
 mod semantic;
@@ -37,7 +35,12 @@ use semantic::{Action, Id, Item, Node, Noop, Request, Role, Sink, Tree};
 use tokio::task::JoinSet;
 use verona_types::AbsolutePath;
 
-use crate::{Exit, args::TuiArgs, runtime::Interrupt, settings};
+use crate::{
+    Exit,
+    args::{LoggingArgs, TuiArgs},
+    runtime::Interrupt,
+    settings,
+};
 
 pub(crate) use terminal::run;
 
@@ -68,27 +71,37 @@ enum Completion {
     Sessions(Box<sessions::Reply>),
     Journal(Box<journal::Reply>),
     Resolved(Box<resolved::Reply>),
-    #[cfg(test)]
     Live(Option<Box<live::Delivery>>),
 }
 
 async fn drive(
     args: &TuiArgs,
+    logging: &LoggingArgs,
     screen: &mut terminal::Screen,
     events: EventStream,
     interrupt: &mut Interrupt,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<Exit> {
     let mut app = Box::new(App::new(args.session));
+    app.host.configure(args, logging);
     let directory = args.cwd.clone();
     app.jobs.spawn_blocking(move || {
         settings::working_directory(directory.as_deref()).map(Completion::Project)
     });
     let result = app.run_loop(screen, events, interrupt, stop).await;
+    // A setup error must not prevent draining other owned jobs.
+    let result = match app.host.shutdown(interrupt).await {
+        Ok(()) => result,
+        Err(error) => Err(match result {
+            Ok(_) => error,
+            Err(first) => first.context(error),
+        }),
+    };
     app.shutdown(result).await
 }
 
 struct App {
+    host: host::Host,
     project: Option<AbsolutePath>,
     jobs: JoinSet<Result<Completion>>,
     panel: Panel,
@@ -96,7 +109,6 @@ struct App {
     history: history::History,
     journal: journal::Journal,
     resolved: resolved::Resolved,
-    #[cfg(test)]
     live: Option<live::Live>,
     guide: Browser,
     help: bool,
@@ -109,6 +121,7 @@ struct App {
 impl App {
     fn new(session: Option<verona_model::id::SessionId>) -> Self {
         Self {
+            host: host::Host::default(),
             project: None,
             jobs: JoinSet::new(),
             panel: Panel::default(),
@@ -116,7 +129,6 @@ impl App {
             history: history::History::default(),
             journal: journal::Journal::default(),
             resolved: resolved::Resolved::default(),
-            #[cfg(test)]
             live: None,
             guide: guide(),
             help: false,
@@ -143,7 +155,6 @@ impl App {
             }
             Completion::Journal(reply) => self.complete_journal(*reply),
             Completion::Resolved(reply) => self.complete_resolved(*reply),
-            #[cfg(test)]
             Completion::Live(delivery) => {
                 if let Some(delivery) = delivery {
                     self.complete_live(*delivery, false);
@@ -180,7 +191,6 @@ impl App {
         if tree.nodes[0].focused {
             // Below the minimum size there is no clickable surface. Preserve
             // the panel, filter and modal until the window grows again.
-            #[cfg(test)]
             if self.live.as_ref().is_some_and(live::Live::editing) {
                 // A character meant for a temporarily hidden draft must
                 // never turn into a global shortcut.
@@ -192,7 +202,6 @@ impl App {
             }
             return None;
         }
-        #[cfg(test)]
         if let Some(live) = &mut self.live
             && live.editing()
             && matches!(event, Event::Key(_) | Event::Paste(_))
@@ -203,7 +212,8 @@ impl App {
             self.published = None;
             return None;
         }
-        if self.journal.editing()
+        if !self.host.modal()
+            && self.journal.editing()
             && (matches!(event, Event::Paste(_))
                 || matches!(event, Event::Key(k) if !matches!(k.code, KeyCode::Enter | KeyCode::Esc)))
         {
@@ -211,7 +221,8 @@ impl App {
             self.journal.edit(event);
             return None;
         }
-        if !self.help
+        if !self.host.modal()
+            && !self.help
             && !self.journal.editing()
             && self.browser().focus() == Focus::Filter
             && matches!(event, Event::Key(_) | Event::Paste(_))
@@ -257,6 +268,24 @@ impl App {
             )
             .then_some((Id::Close, Action::Activate));
         }
+        let navigation = match key {
+            KeyCode::Up => Some(Action::Up),
+            KeyCode::Down => Some(Action::Down),
+            KeyCode::Home => Some(Action::Home),
+            KeyCode::End => Some(Action::End),
+            KeyCode::PageUp => Some(Action::PageUp),
+            KeyCode::PageDown => Some(Action::PageDown),
+            _ => None,
+        };
+        if self.host.modal() {
+            if let Some(action) = navigation {
+                return Some((Id::Host(host::Control::Details), action));
+            }
+            return self.host.key(key).map(|id| (id, Action::Activate));
+        }
+        if let Some(id) = self.host.key(key) {
+            return Some((id, Action::Activate));
+        }
         if self.panel == Panel::Journal
             && let Some(id) = self.journal.key(key)
         {
@@ -277,7 +306,6 @@ impl App {
             KeyCode::Char('s') => (Id::Tab(Panel::Sessions), Action::Activate),
             KeyCode::Char('j') => (Id::Tab(Panel::Journal), Action::Activate),
             KeyCode::Char('e') => (Id::Tab(Panel::Resolved), Action::Activate),
-            #[cfg(test)]
             KeyCode::Char('l') => (Id::Live(composer::Control::Open), Action::Activate),
             KeyCode::Char('r') => (Id::Refresh, Action::Activate),
             KeyCode::Char('t') => (Id::Theme, Action::Activate),
@@ -294,13 +322,7 @@ impl App {
                 (Id::Open, Action::Activate)
             }
             KeyCode::Enter => (Id::Row(browser.selected()?.id.clone()), Action::Activate),
-            KeyCode::Up => (target, Action::Up),
-            KeyCode::Down => (target, Action::Down),
-            KeyCode::Home => (target, Action::Home),
-            KeyCode::End => (target, Action::End),
-            KeyCode::PageUp => (target, Action::PageUp),
-            KeyCode::PageDown => (target, Action::PageDown),
-            _ => return None,
+            _ => (target, navigation?),
         })
     }
 
@@ -323,13 +345,21 @@ impl App {
             Id::Help => self.help = true,
             Id::Close => self.help = false,
             Id::Theme => self.light = !self.light,
-            #[cfg(test)]
+            Id::Host(control) => {
+                if let Some(cwd) = &self.project {
+                    self.host.act(*control, request.action, cwd);
+                    if *control == host::Control::Compose
+                        && let Some(live) = &mut self.live
+                    {
+                        live.act(composer::Control::Open, Action::Activate, &mut self.jobs);
+                    }
+                }
+            }
             Id::Live(control) => {
                 if let Some(live) = &mut self.live {
                     live.act(*control, request.action, &mut self.jobs);
                 }
             }
-            #[cfg(test)]
             Id::Decision(target, button) => {
                 if let Some(live) = &mut self.live {
                     live.decide(target, *button, request.action);
@@ -399,7 +429,6 @@ impl App {
             .render_widget(Block::new().style(ui.palette.body), area);
         if area.width < 60 || area.height < 18 {
             let text = "Resize to 60 x 18 or larger.  q Quit";
-            #[cfg(test)]
             let text = if self.live.as_ref().is_some_and(live::Live::editing) {
                 "Resize to 60 x 18 to return to the live session"
             } else {
@@ -410,14 +439,32 @@ impl App {
             ui.tree.nodes[0].name = text.into();
             return;
         }
-        #[cfg(test)]
         if let Some(live) = &mut self.live
             && live.editing()
         {
             live.draw(ui, area);
             return;
         }
+        if self.host.modal() {
+            self.host.draw(ui, area, &self.project_name());
+            return;
+        }
         self.draw_inspector(ui, area);
+    }
+
+    fn project_name(&self) -> String {
+        self.project.as_ref().map_or_else(
+            || "Opening project…".into(),
+            |cwd| {
+                let path = cwd.as_path();
+                safe(
+                    &path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy(),
+                )
+            },
+        )
     }
 
     fn draw_inspector(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
@@ -430,18 +477,12 @@ impl App {
         ])
         .areas(area);
         self.toolbar(ui, bar);
-        let name = self.project.as_ref().map_or_else(
-            || "Opening project…".into(),
-            |cwd| {
-                let path = cwd.as_path();
-                safe(
-                    &path
-                        .file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy(),
-                )
-            },
-        );
+        let name = self.project_name();
+        let project = if self.project.is_some() && !self.sessions.busy() {
+            self.host.button(ui, project)
+        } else {
+            project
+        };
         ui.text(project, &format!("  {name}"), ui.palette.body.bold());
         ui.tree.add(
             Id::Window,
@@ -530,7 +571,6 @@ impl App {
         );
         ui.button(Id::Window, Id::Help, " ? Help", help, false);
         ui.button(Id::Window, Id::Quit, " q Quit", quit, false);
-        #[cfg(test)]
         if let Some(live) = &self.live {
             live.button(ui, title, self.history.position());
             return;
