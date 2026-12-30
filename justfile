@@ -96,7 +96,7 @@ msrv:
 # Check the error codes of compile_fail examples, which only nightly does.
 [group("configurations")]
 compile-fail:
-    python3 bazel/ci/compile_fail.py
+    bazel run --run_in_cwd //bazel/python:interpreter -- bazel/ci/compile_fail.py
 
 # Test the file and shell tools in a Docker guest. Run it as a non-root user.
 [group("configurations")]
@@ -125,7 +125,7 @@ owners term *options:
 [group("coherence")]
 [positional-arguments]
 review-issue number:
-    @python3 .github/scripts/review-issue.py "$1"
+    bazel run --run_in_cwd //bazel/python:interpreter -- .github/scripts/review-issue.py "$1"
 
 # Check conventions, workspace layout and duplicate-code markers.
 [group("coherence")]

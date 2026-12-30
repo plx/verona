@@ -59,6 +59,12 @@ jobs:
       - name: Choose the targets that this change affects
         id: select
         run: bash bazel/ci/select.sh "$RUNNER_TEMP/targets.txt"
+      - name: Review remaining references to closing issues
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          bazel run --run_in_cwd //bazel/python:interpreter -- \
+            .github/scripts/review-issue.py --event < "$GITHUB_EVENT_PATH" >> "$GITHUB_STEP_SUMMARY"
       - name: Build, test, lint and document
         id: test
         if: steps.select.outputs.mode != 'none'
@@ -119,7 +125,7 @@ jobs:
       # Stable rustdoc ignores the error code after `compile_fail`, so an
       # example that fails for another reason still passes there.
       - name: Check the error codes of compile_fail examples
-        run: python3 bazel/ci/compile_fail.py
+        run: bazel run --run_in_cwd //bazel/python:interpreter -- bazel/ci/compile_fail.py
       - name: Save the caches
         if: ${{ !cancelled() && env.SAVE == 'true' }}
         uses: ./.github/actions/save-bazel
@@ -192,7 +198,3 @@ jobs:
         run: cargo deny --config ../../../deny.toml --locked check advisories bans licenses
       - name: Verify policy rejects a disallowed license and a known advisory
         run: python3 .github/scripts/test-dependency-audit.py
-      - name: Review remaining references to closing issues
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        run: python3 .github/scripts/review-issue.py --event < "$GITHUB_EVENT_PATH" >> "$GITHUB_STEP_SUMMARY"
