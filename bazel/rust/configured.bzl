@@ -1,14 +1,16 @@
 """Builds the same first-party crates with other features or optimization.
 
-Two flags choose the features of first-party crates:
+Three flags choose how first-party crates are compiled:
 
 - `dev_features` is on by default, as in `cargo test --workspace`, where
   `[dev-dependencies]` turn on `test-support` and the like. A shipped binary
   turns it off.
 - `dev_disclosure` is off by default. It turns on the feature of the same name.
+- `debug_assertions` is on by default. Without it, code that tests
+  `cfg(debug_assertions)` is compiled as in a release, but as fast as ever.
 
-Third-party crates never depend on either flag, so `third_party` resets both on
-the way to them. A variant then rebuilds only first-party crates.
+Third-party crates never depend on these flags, so `third_party` resets them on
+the way. A variant then rebuilds only first-party crates.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -17,15 +19,16 @@ load("@rules_rust//rust:defs.bzl", "rust_clippy_aspect", "rust_common")
 
 _DEV_FEATURES = "//bazel/rust:dev_features"
 _DEV_DISCLOSURE = "//bazel/rust:dev_disclosure"
+_DEBUG_ASSERTIONS = "//bazel/rust:debug_assertions"
 _MODE = "//command_line_option:compilation_mode"
 
 def _reset_impl(_settings, _attr):
-    return {_DEV_DISCLOSURE: False, _DEV_FEATURES: True}
+    return {_DEBUG_ASSERTIONS: True, _DEV_DISCLOSURE: False, _DEV_FEATURES: True}
 
 _reset = transition(
     implementation = _reset_impl,
     inputs = [],
-    outputs = [_DEV_DISCLOSURE, _DEV_FEATURES],
+    outputs = [_DEBUG_ASSERTIONS, _DEV_DISCLOSURE, _DEV_FEATURES],
 )
 
 def _third_party_impl(ctx):
@@ -61,6 +64,7 @@ third_party = rule(
 
 def _variant_impl(settings, attr):
     return {
+        _DEBUG_ASSERTIONS: attr.debug_assertions,
         _DEV_DISCLOSURE: attr.dev_disclosure,
         _DEV_FEATURES: attr.dev_features,
         _MODE: attr.compilation_mode or settings[_MODE],
@@ -69,7 +73,7 @@ def _variant_impl(settings, attr):
 variant = transition(
     implementation = _variant_impl,
     inputs = [_MODE],
-    outputs = [_DEV_DISCLOSURE, _DEV_FEATURES, _MODE],
+    outputs = [_DEBUG_ASSERTIONS, _DEV_DISCLOSURE, _DEV_FEATURES, _MODE],
 )
 
 VARIANT_ATTRS = {
@@ -77,6 +81,7 @@ VARIANT_ATTRS = {
         doc = "`fastbuild`, `dbg` or `opt`. The default keeps the caller's.",
         values = ["", "dbg", "fastbuild", "opt"],
     ),
+    "debug_assertions": attr.bool(default = True),
     "dev_disclosure": attr.bool(default = False),
     "dev_features": attr.bool(default = True),
 }

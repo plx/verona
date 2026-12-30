@@ -91,14 +91,16 @@ look for flakiness.
 
 One Cargo workspace build unifies features, and so does Bazel's: each
 third-party crate is built once with every feature that any member asks for.
-First-party crates have two flags:
+First-party crates have three flags:
 
 - `dev_features` is on by default. It adds what only `[dev-dependencies]` turn
   on, such as `test-support`.
 - `dev_disclosure` is off by default. It adds the feature of that name.
+- `debug_assertions` is on by default. Turning it off compiles
+  `cfg(debug_assertions)` as a release does, without optimizing.
 
 Set them through the rules in `configured.bzl`, never on the command line. The
-rules reset both flags for third-party crates, so a variant rebuilds only
+rules reset the flags for third-party crates, so a variant rebuilds only
 first-party code. Bazel cannot do that for a flag on the command line.
 
 `variants` in a BUILD file covers feature sets that no workspace build
@@ -115,7 +117,8 @@ that, and `//bazel/tests:shipped_features_test` fails if it comes back.
 `//containers:verona_binary` is optimized, without development features. Its
 first-party crates match a release, and two tests hold them to it:
 `//bazel/tests:shipped_features_test` reads the features of every crate below
-it, and `//bazel/tests:logging_profiles_test` runs it and checks its log.
+it, and `//bazel/tests:logging_profiles_test` runs an unoptimized build of the
+same crates, with and without `dev-disclosure`, and checks its log.
 
 Release archives still come from cargo-dist. In Bazel's build, third-party
 crates also have the features that only Verona's tests ask for, such as

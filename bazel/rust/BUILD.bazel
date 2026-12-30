@@ -28,3 +28,14 @@ config_setting(
     name = "with_dev_disclosure",
     flag_values = {":dev_disclosure": "true"},
 )
+
+bool_flag(
+    name = "debug_assertions",
+    build_setting_default = True,
+    scope = "target",
+)
+
+config_setting(
+    name = "without_debug_assertions",
+    flag_values = {":debug_assertions": "false"},
+)

@@ -2,7 +2,7 @@
 
 load("@crates//:packages.bzl", "PACKAGES")
 load("@rules_python//python:py_test.bzl", "py_test")
-load("//bazel/rust:configured.bzl", "variant_binary")
+load("//bazel/rust:configured.bzl", "variant_binary", "variant_clippy")
 load("//bazel/rust:feature_audit.bzl", "feature_audit_test")
 
 _SOURCES = ["//{}:sources".format(package) for package in PACKAGES]
@@ -83,22 +83,26 @@ feature_audit_test(
     required = _REQUIRED,
 )
 
+# Third-party code has no part in the gate, so these skip its optimized build.
+variant_binary(
+    name = "verona_development",
+    testonly = True,
+    binary = "//crates/verona-cli:verona",
+    dev_disclosure = True,
+)
+
 [
     variant_binary(
-        name = "verona_{}_{}".format(mode, "disclosure" if disclosure else "plain"),
+        name = name,
         testonly = True,
         binary = "//crates/verona-cli:verona",
-        compilation_mode = mode,
+        debug_assertions = False,
         dev_disclosure = disclosure,
-        dev_features = mode != "opt",
+        dev_features = False,
     )
-    for mode in [
-        "fastbuild",
-        "opt",
-    ]
-    for disclosure in [
-        False,
-        True,
+    for name, disclosure in [
+        ("verona_shipped", False),
+        ("verona_shipped_with_disclosure", True),
     ]
 ]
 
@@ -107,15 +111,33 @@ py_test(
     size = "medium",
     srcs = ["logging_profiles_test.py"],
     args = [
-        "$(rootpath :verona_fastbuild_disclosure)=discloses",
-        "$(rootpath :verona_fastbuild_plain)=private",
-        "$(rootpath :verona_opt_disclosure)=private",
-        "$(rootpath :verona_opt_plain)=private",
+        "$(rootpath :verona_development)=discloses",
+        "$(rootpath //crates/verona-cli:verona)=private",
+        "$(rootpath :verona_shipped)=private",
+        "$(rootpath :verona_shipped_with_disclosure)=private",
     ],
     data = [
-        ":verona_fastbuild_disclosure",
-        ":verona_fastbuild_plain",
-        ":verona_opt_disclosure",
-        ":verona_opt_plain",
+        ":verona_development",
+        ":verona_shipped",
+        ":verona_shipped_with_disclosure",
+        "//crates/verona-cli:verona",
+    ],
+)
+
+# Code that only a test helper uses is dead without the development features,
+# which every other target has (#1437).
+variant_clippy(
+    name = "shipped_clippy",
+    debug_assertions = False,
+    dev_features = False,
+    deps = ["//crates/verona-cli:verona"] + [
+        "//" + package
+        for package in PACKAGES
+        # The binary does not contain these.
+        if package not in [
+            "crates/verona-cli",
+            "crates/verona-provider-cloud",
+            "crates/verona-testkit",
+        ]
     ],
 )

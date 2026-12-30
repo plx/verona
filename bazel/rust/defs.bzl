@@ -45,6 +45,11 @@ def _rustc_env(package):
 # The hermetic linker driver warns that it ignores a flag of its own toolchain.
 _LINKED = ["-Alinker_messages"]
 
+_PROFILE = select({
+    "//bazel/rust:without_debug_assertions": ["-Cdebug-assertions=off"],
+    "//conditions:default": [],
+})
+
 def _is_proc_macro(label):
     return any([label.startswith("@crates//{}-".format(name)) for name in PROC_MACROS])
 
@@ -209,7 +214,7 @@ def verona_crate(
             deps = dev + libs,
             edition = cargo["edition"],
             rustc_env = _rustc_env(native.package_name()),
-            rustc_flags = _LINKED,
+            rustc_flags = _LINKED + _PROFILE,
             **_common(crate, features)
         )
 
@@ -254,11 +259,7 @@ def _common(crate, features):
     }
 
 def _library(crate, suffix, features, deps, test_deps, proc_macro):
-    kwargs = _common(crate, features)
-    rule = rust_library
-    if proc_macro:
-        rule = rust_proc_macro
-        kwargs["rustc_flags"] = _LINKED
+    rule = rust_proc_macro if proc_macro else rust_library
     rule(
         name = crate.name + suffix,
         srcs = crate.srcs,
@@ -267,8 +268,9 @@ def _library(crate, suffix, features, deps, test_deps, proc_macro):
         deps = deps,
         edition = crate.cargo["edition"],
         rustc_env = _rustc_env(native.package_name()),
+        rustc_flags = _PROFILE + (_LINKED if proc_macro else []),
         visibility = crate.visibility,
-        **kwargs
+        **_common(crate, features)
     )
     _test(
         name = "unit_tests" + suffix,
@@ -299,7 +301,7 @@ def _binary(crate, bin, features, deps, test_deps, overrides):
         deps = deps,
         edition = crate.cargo["edition"],
         rustc_env = _rustc_env(native.package_name()),
-        rustc_flags = _LINKED,
+        rustc_flags = _LINKED + _PROFILE,
         visibility = crate.visibility,
         **_common(crate, features)
     )
@@ -398,7 +400,7 @@ def _test(name, overrides, data, compile_data, deps, env, tags, **kwargs):
         compile_data = _unique(compile_data + overrides.pop("compile_data", [])),
         data = _unique(data + overrides.pop("data", [])),
         deps = deps + overrides.pop("deps", []),
-        rustc_flags = _LINKED,
+        rustc_flags = _LINKED + _PROFILE,
         env = {
             # A check must never rewrite its own snapshots.
             "INSTA_UPDATE": "no",
