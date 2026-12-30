@@ -27,3 +27,4 @@ rustc-ice-*.txt
 /bazel-*
 /user.bazelrc
 /limits.bazelrc
+/.venv/

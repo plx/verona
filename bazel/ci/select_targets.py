@@ -19,11 +19,12 @@ import time
 
 
 # These choose how Bazel runs, how it lints or what the hashes mean. No target
-# names them. MODULE.bazel registers the toolchains, which bazel-diff can see
-# only from Bazel 9.4 on. A new crate version changes just its lockfile.
+# names them, and the hashes leave out the Python packages that uv.lock pins.
+# MODULE.bazel registers the toolchains, which bazel-diff can see only from
+# Bazel 9.4 on. A new crate version changes just its lockfile.
 EVERYTHING = re.compile(
-    r"^(\.bazelrc|\.bazelversion|\.bazelignore|MODULE\.bazel|clippy\.toml|rustfmt\.toml|bazel/ci/.*"
-    r"|\.github/actions/.*|\.github/workflows/ci\.yml)$"
+    r"^(\.bazelrc|\.bazelversion|\.bazelignore|MODULE\.bazel|clippy\.toml|rustfmt\.toml"
+    r"|pyproject\.toml|uv\.lock|bazel/ci/.*|\.github/actions/.*|\.github/workflows/ci\.yml)$"
 )
 
 # Third-party crates count one by one. The hub's extension is used only

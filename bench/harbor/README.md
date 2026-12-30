@@ -15,8 +15,8 @@ binary matching the architecture of the task image. The image needs Bash,
 tar and a compatible C library.
 
 ```sh
-uv venv --python 3.13 .venv
-. .venv/bin/activate
+uv venv --python 3.13 target/harbor-venv
+. target/harbor-venv/bin/activate
 uv pip install -r bench/harbor/requirements.txt
 export HARBOR_TELEMETRY=0 LITELLM_LOCAL_MODEL_COST_MAP=True
 python -m unittest discover -s bench/harbor/tests -v

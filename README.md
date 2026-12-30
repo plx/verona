@@ -57,6 +57,7 @@ Common commands (run `just` for the full list):
 | `just run doctor`   | Run Verona from the checkout                           |
 | `just doc verona-core` | Build one crate's documentation and print where it is |
 | `just deps`         | Record a dependency change in Bazel's lockfile         |
+| `just py-lock`      | Record a change to `pyproject.toml` in `uv.lock`       |
 | `just audit`        | Check dependency licenses, RustSec advisories and bans |
 | `just cargo-checks` | Check what only Cargo can show, such as unused dependencies |
 | `just msrv`         | Type-check on the oldest supported Rust                |

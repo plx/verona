@@ -16,8 +16,6 @@ verona_crate(
     },
 )
 
-exports_files(["tests/reference/requirements.txt"])
-
 # The acceptance corpus against the pinned upstream validator (#208).
 rerun_test(
     name = "reference_test",
