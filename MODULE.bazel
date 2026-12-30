@@ -277,9 +277,6 @@ http_archive(
 
 # Tools ------------------------------------------------------------------------
 
-# Formats and lints BUILD files. `just fmt` runs it.
-bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.2")
-
 # The clone detector (#1040): the prebuilt binary that npm's jscpd starts.
 [
     http_archive(

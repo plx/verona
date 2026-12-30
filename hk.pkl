@@ -17,14 +17,16 @@ local fmt: Step = new {
   fix = "just fmt"
 }
 
+// The pinned buildifier runs without Bazel, so a commit can also repair a file
+// that Bazel cannot load. The fixer fails on a warning that it cannot fix.
 local buildifier: Step = new {
-  glob = List("**/BUILD.bazel", "**/*.bzl", "MODULE.bazel")
-  check = "bazel run @buildifier_prebuilt//:buildifier -- --mode=check --lint=warn -r $PWD"
-  fix = "bazel run @buildifier_prebuilt//:buildifier -- -r $PWD"
+  glob = List("**/*.bazel", "**/*.bzl")
+  check = "bash bazel/buildifier.sh -mode=check -lint=warn {{files}}"
+  fix = "bash bazel/buildifier.sh -lint=fix {{files}} && bash bazel/buildifier.sh -mode=check -lint=warn {{files}}"
 }
 
 local clippy: Step = new {
-  glob = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "clippy.toml", "**/BUILD.bazel", "**/*.bzl", "MODULE.bazel")
+  glob = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "clippy.toml")
   check = "bazel build --config=clippy //..."
   fix = "just clippy-fix && bazel build --config=clippy //..."
 }
@@ -47,10 +49,9 @@ steps {
   ["typos"] = Builtins.typos
   ["actionlint"] = Builtins.actionlint
 
-  // CI's Bazel job runs these three.
   ["buildifier"] = buildifier
 
-  // Rust. Formatting runs first; clippy waits for it so it sees formatted code.
+  // Rust, which CI's Bazel jobs check. Formatting runs first; clippy waits for it so it sees formatted code.
   ["rustfmt"] = fmt
   ["clippy"] = (clippy) {
     depends = List("rustfmt")
