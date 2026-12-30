@@ -430,7 +430,7 @@ zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rus
 # Linux downcasts the store's errors to distinguish a missing Secret
 # Service from a failed one (#791). Keep both versions aligned with it.
 secret-service = { version = "6.0.0", default-features = false }
-zbus = { version = "6.9.0", default-features = false }
+zbus = { version = "6.10.0", default-features = false }
 rpassword = "7.5.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 
