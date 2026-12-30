@@ -10,6 +10,10 @@ on:
   # starts these runs only for the merge_group event.
   merge_group:
   workflow_dispatch:
+    inputs:
+      base:
+        description: Test only what changed since this revision, as a pull request does. HEAD^1 is the previous commit.
+        default: none
 
 permissions:
   contents: read
@@ -49,8 +53,9 @@ jobs:
         id: select
         run: bash bazel/ci/select.sh "$RUNNER_TEMP/targets.txt"
         env:
-          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'none' }}
+          BASE: ${{ inputs.base || (github.event_name == 'pull_request' && 'HEAD^1' || 'none') }}
       - name: Build, test, lint and document
+        id: test
         if: steps.select.outputs.mode != 'none'
         run: bazel test --config=lint --target_pattern_file="$RUNNER_TEMP/targets.txt"
       # Both need the host: a Docker daemon and /dev/kvm. A cached pass is
@@ -78,9 +83,10 @@ jobs:
         env:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
       - name: Save the caches
-        if: env.SAVE == 'true'
+        if: ${{ !cancelled() && env.SAVE == 'true' }}
         uses: ./.github/actions/save-bazel
         with:
+          complete: ${{ job.status == 'success' }}
           disk-key: ${{ steps.bazel.outputs.disk-key }}
           repository-key: ${{ steps.bazel.outputs.repository-key }}
           repository-hit: ${{ steps.bazel.outputs.repository-hit }}
@@ -106,9 +112,10 @@ jobs:
       - name: Check the error codes of compile_fail examples
         run: python3 bazel/ci/compile_fail.py
       - name: Save the caches
-        if: env.SAVE == 'true'
+        if: ${{ !cancelled() && env.SAVE == 'true' }}
         uses: ./.github/actions/save-bazel
         with:
+          complete: ${{ job.status == 'success' }}
           disk-key: ${{ steps.bazel.outputs.disk-key }}
           repository-key: ${{ steps.bazel.outputs.repository-key }}
           repository-hit: ${{ steps.bazel.outputs.repository-hit }}

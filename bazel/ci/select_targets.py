@@ -37,7 +37,7 @@ def git(*args):
 
 def hashes(tool, output, base=None):
     started = time.monotonic()
-    command = [tool, "generate-hashes", "-w", ".", "-b", "bazel", *FLAGS]
+    command = [tool, "generate-hashes", "-w", os.getcwd(), "-b", "bazel", *FLAGS]
     if base:
         command.append(f"--baseHashes={base}")
     partial = output.with_suffix(".partial")
@@ -67,7 +67,7 @@ def select(options):
     if not after.exists():
         hashes(tool, after, before)
     impacted = options.cache / "impacted.txt"
-    subprocess.run([tool, "get-impacted-targets", "-w", ".", "-b", "bazel",
+    subprocess.run([tool, "get-impacted-targets", "-w", os.getcwd(), "-b", "bazel",
                     f"--startingHashes={before}", f"--finalHashes={after}",
                     "--excludeExternalTargets", "-o", impacted], check=True)
     labels = [line for line in impacted.read_text(encoding="utf-8").splitlines()
@@ -92,8 +92,6 @@ def main():
     options = parser.parse_args()
     options.cache = options.cache.absolute()
     options.cache.mkdir(parents=True, exist_ok=True)
-    # `bazel run` starts elsewhere and names the checkout here.
-    os.chdir(os.environ.get("BUILD_WORKSPACE_DIRECTORY", "."))
     if options.base == "none":
         head = options.cache / (git("rev-parse", "HEAD") + ".json")
         if not head.exists():

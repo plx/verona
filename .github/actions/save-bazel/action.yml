@@ -1,9 +1,11 @@
 name: Save Bazel's caches
 description: >-
-  Save what this run used. Call it only after a complete run on main: entries
-  that a partial run did not touch would be dropped.
+  Save what this run used. Call it only on main, after a run of every target.
 
 inputs:
+  complete:
+    description: Whether the run passed. A failed run may not have reached every entry, so it drops none.
+    required: true
   disk-key:
     description: The output of the bazel action.
     required: true
@@ -19,11 +21,15 @@ runs:
   steps:
     - name: Drop entries that this run did not use
       shell: bash
+      env:
+        COMPLETE: ${{ inputs.complete }}
       run: |
         bazel shutdown
         du -sh ~/.cache/bazel-disk ~/.cache/bazel-repository
-        find ~/.cache/bazel-disk -type f ! -newer "$RUNNER_TEMP/bazel-started" -delete
-        du -sh ~/.cache/bazel-disk
+        if [[ $COMPLETE == true ]]; then
+          find ~/.cache/bazel-disk -type f ! -newer "$RUNNER_TEMP/bazel-started" -delete
+          du -sh ~/.cache/bazel-disk
+        fi
     - uses: actions/cache/save@v6
       with:
         path: ~/.cache/bazel-disk
@@ -33,3 +39,10 @@ runs:
       with:
         path: ~/.cache/bazel-repository
         key: ${{ inputs.repository-key }}
+    # Hashes that bazel-diff made of this commit, for pull requests on it.
+    - if: hashFiles('bazel/ci/select_targets.py') != ''
+      uses: actions/cache/save@v6
+      continue-on-error: true
+      with:
+        path: ~/.cache/bazel-diff
+        key: bazel-diff-v1-${{ runner.os }}-${{ github.sha }}

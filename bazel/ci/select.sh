@@ -4,8 +4,11 @@
 set -euo pipefail
 targets=$1
 cache="${BAZEL_DIFF_CACHE:-$HOME/.cache/bazel-diff}"
-tool=$(mktemp)
-bazel run --script_path="$tool" //bazel/ci:bazel-diff
+# A copy, since the tool runs while Bazel builds other revisions.
+mkdir -p "$cache"
+bazel build //bazel/ci:bazel-diff
+tool="$cache/bazel-diff"
+install -m 755 "$(bazel info bazel-bin)/bazel/ci/bin/bazel-diff" "$tool"
 output="${GITHUB_OUTPUT:-/dev/stdout}"
 if [[ $BASE == none ]]; then
     echo '//...' >"$targets"
