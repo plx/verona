@@ -2,10 +2,7 @@
 
 pub(crate) mod chat;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
 use anyhow::Result;
 use verona_catalog::model::Catalog;
@@ -15,7 +12,7 @@ use verona_config::{
 };
 use verona_core::{
     controls::SessionSettings,
-    roles::{RoleError, RoleProviders, resolver_input},
+    roles::{RoleError, RoleProviders, Unserved, resolver_input},
 };
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
@@ -26,17 +23,16 @@ use verona_roles::{
     prefs::SessionOverride,
     resolve::{
         Availability, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
-        SkipReason, TraceStep,
+        SkipReason,
     },
 };
 use verona_types::{
     ModelId, ProviderId, RoleId,
     endpoint::{ApiRoot, TlsOrLoopback},
-    error::ErrorChain,
     escape::Escaped,
 };
 
-use super::catalog::refresh_advice;
+use super::catalog::{Current, Missing};
 
 /// A provider whose transport is built into this binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,9 +209,15 @@ pub(crate) enum SelectModelError {
     #[error("`--model` takes the id alone: pass `{id}` instead of `{model}`")]
     WithProvider { id: ModelId, model: ModelId },
     /// The catalog does not have the model under any provider.
-    #[error("the model catalog does not know `{model}`; `verona models refresh` may add it")]
+    #[error("the model catalog does not know `{model}`; {}", if *.removed {
+        "the user's models.json removes it"
+    } else {
+        "`verona models refresh` may add it"
+    })]
     UnknownModel {
         model: ModelId,
+        /// Whether the user's override file removes it.
+        removed: bool,
         /// Set when every provider is unavailable, whatever the model.
         #[source]
         unavailable: Option<Box<Refused>>,
@@ -256,39 +258,17 @@ pub(crate) enum SelectModelError {
     Refused(#[from] Refused),
     /// Without `--model`, every provider tried for the role or for a role it
     /// falls back to was skipped.
-    #[error(
-        "no provider can serve role `{}` or its fallbacks: {}{}",
-        Escaped::line(role),
-        Escaped::line(skips(role, skipped)),
-        .advice.map_or_default(|advice| format!("; {advice}"))
-    )]
+    #[error("{reasons}{}", .advice.map_or_default(|advice| format!("; {advice}")))]
     Unserved {
-        role: RoleId,
-        /// Each provider with the role it was tried for, in the order tried.
-        skipped: Vec<(RoleId, ProviderId, SkipReason)>,
-        /// From [`refresh_advice`].
+        /// Why each provider was skipped.
+        reasons: Unserved,
+        /// From [`Missing::advice`].
         advice: Option<&'static str>,
     },
     /// The role definitions cannot be resolved for any provider, or a
     /// resumed session pins the role to a provider that cannot serve it.
     #[error(transparent)]
     Resolve(#[from] ResolveError),
-}
-
-/// Lists why providers were skipped for `requested`, and names the role when
-/// it is a fallback.
-fn skips(requested: &RoleId, skipped: &[(RoleId, ProviderId, SkipReason)]) -> String {
-    skipped
-        .iter()
-        .map(|(role, provider, reason)| {
-            if role == requested {
-                format!("{provider}: {reason}")
-            } else {
-                format!("{provider} for role `{role}`: {reason}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 /// The providers refused for a role and model, in priority order.
@@ -309,22 +289,16 @@ pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     catalog: Arc<Catalog>,
-    /// Whether a refresh may add a model to `catalog`, for [`refresh_advice`].
-    pub(crate) refreshable: bool,
-    unavailable: BTreeMap<ProviderId, String>,
+    /// Why `catalog` can lack a model.
+    pub(crate) missing: Missing,
 }
 
 impl HeadlessProviders {
-    /// `catalog` is the one that new sessions use, and `refreshable` is its
-    /// [`Loaded::has_saved`].
-    ///
-    /// [`Loaded::has_saved`]: verona_catalog::refresh::Loaded::has_saved
-    pub(crate) fn load(
-        host: &Config,
-        catalog: Catalog,
-        refreshable: bool,
-        chat: &chat::Clients,
-    ) -> Result<Self> {
+    /// `current` has the catalog that new sessions use.
+    pub(crate) fn load(host: &Config, current: Current, chat: &chat::Clients) -> Result<Self> {
+        let Current {
+            catalog, missing, ..
+        } = current;
         let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
         let secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
@@ -332,7 +306,6 @@ impl HeadlessProviders {
         // Lowering and role resolution must agree on what each model supports.
         let shared = Arc::new(catalog.clone());
         let mut registry = RoleProviders::new(catalog);
-        let mut unavailable = BTreeMap::new();
         let mut rebuilds = Vec::new();
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
             let id = ProviderId::new(provider);
@@ -344,14 +317,14 @@ impl HeadlessProviders {
                         Ok(pair) => pair,
                         Err(error) => {
                             let reason = transport_failure(&id, error);
-                            unavailable.insert(id, reason);
+                            registry.set_unavailable(id, reason);
                             continue;
                         }
                     };
                 rebuilds.push((provider, rebuild));
                 transport
             } else {
-                unavailable.insert(id, format!("invalid {provider} transport settings"));
+                registry.set_unavailable(id, format!("invalid {provider} transport settings"));
                 continue;
             };
             if chat.anonymous(provider) {
@@ -361,7 +334,7 @@ impl HeadlessProviders {
             let key = match resolver.resolve(&id) {
                 Ok(key) => key,
                 Err(error) => {
-                    unavailable.insert(id, ErrorChain::new(&error).to_string());
+                    registry.set_no_key(id, &error);
                     continue;
                 }
             };
@@ -377,8 +350,7 @@ impl HeadlessProviders {
             registry,
             secret_env,
             catalog: shared,
-            refreshable,
-            unavailable,
+            missing,
         })
     }
 
@@ -388,7 +360,15 @@ impl HeadlessProviders {
         let mut providers = self.clone();
         providers.registry.set_catalog(Arc::clone(&catalog));
         providers.catalog = catalog;
-        providers.refreshable = false;
+        providers.missing = Missing::default();
+        providers
+    }
+
+    /// The same providers for an error that a client of `verona serve` reads,
+    /// which must not have the path of a key file or of a credential helper.
+    pub(crate) fn with_client_reasons(&self) -> Self {
+        let mut providers = self.clone();
+        providers.registry = self.registry.with_client_reasons();
         providers
     }
 
@@ -413,8 +393,8 @@ impl HeadlessProviders {
         let role = settings.role();
         match self.registry.candidates(settings, role) {
             Ok(candidates) => Ok(candidates.primary),
-            // The registry cannot say why a provider is not registered, so
-            // resolve again with the reasons that `load` kept.
+            // The resolver's own error leaves out most of the reasons, so
+            // resolve again to give each of them.
             Err(RoleError::Resolve(_)) => Ok(self.resolve(&resolver_input(settings)?, role)?),
             Err(error) => Err(error.into()),
         }
@@ -435,74 +415,15 @@ impl HeadlessProviders {
                 | ResolveError::OverrideRejected { .. }),
             ) => return Err(error.into()),
         };
-        let role = role.clone();
-        let mut skipped: Vec<(RoleId, ProviderId, SkipReason)> = Vec::new();
-        for step in trace.steps() {
-            // A policy that ruled out the preferred model is why its
-            // substitute was tried, so its reason comes first.
-            let (TraceStep::Skip {
-                role: tried,
-                provider,
-                reason,
-            }
-            | TraceStep::Substitute {
-                role: tried,
-                provider,
-                reason,
-                ..
-            }) = step
-            else {
-                continue;
-            };
-            let reason = self
-                .skip_with_credentials(input, &role, tried, provider)
-                .unwrap_or_else(|| reason.clone());
-            // A role and its fallback often share a reason, such as a missing
-            // key, so give it once.
-            if !skipped
-                .iter()
-                .any(|(_, p, seen)| p == provider && *seen == reason)
-            {
-                skipped.push((tried.clone(), provider.clone(), reason));
-            }
-        }
-        Err(if skipped.is_empty() {
-            SelectModelError::NoPriority { role }
+        let reasons = self.registry.unserved(input, role, &trace);
+        Err(if reasons.is_empty() {
+            SelectModelError::NoPriority { role: role.clone() }
         } else {
-            let reasons = skipped.iter().map(|(_, _, reason)| reason);
             SelectModelError::Unserved {
-                advice: refresh_advice(self.refreshable, reasons),
-                role,
-                skipped,
+                advice: self.missing.advice(reasons.reasons()),
+                reasons,
             }
         })
-    }
-
-    /// Why an unavailable `provider` would be skipped for `tried`, which is
-    /// `requested` or one of its fallbacks, even if it were available.
-    ///
-    /// The resolver checks availability first, so a missing key hides a
-    /// missing preference or an unsuitable model, which a key would not fix.
-    fn skip_with_credentials(
-        &self,
-        input: &ResolverInput,
-        requested: &RoleId,
-        tried: &RoleId,
-        provider: &ProviderId,
-    ) -> Option<SkipReason> {
-        if !self.unavailable.contains_key(provider) {
-            return None;
-        }
-        let only = BTreeSet::from([provider.clone()]);
-        let outcome = Resolver::new(input, &only, &self.registry).resolve(requested);
-        let trace = match &outcome {
-            Ok(choice) => &choice.trace,
-            Err(error) => error.trace(),
-        };
-        trace
-            .skipped()
-            .find(|&(role, skipped, _)| role == tried && skipped == provider)
-            .map(|(_, _, reason)| reason.clone())
     }
 
     /// Pin `role` to the first provider in its priority order that can serve
@@ -592,7 +513,11 @@ impl HeadlessProviders {
             // gateways whose own model ids have this form.
             SelectModelError::WithProvider { id, model }
         } else if holders.is_empty() {
-            SelectModelError::UnknownModel { model, unavailable }
+            SelectModelError::UnknownModel {
+                removed: self.missing.removed(&model),
+                model,
+                unavailable,
+            }
         } else {
             SelectModelError::NoTransport { model, unavailable }
         })
@@ -613,7 +538,7 @@ impl HeadlessProviders {
     /// Whether [`load`](Self::load) considered `provider`, even if its
     /// credentials or settings then made it unavailable.
     fn has_transport(&self, provider: &ProviderId) -> bool {
-        self.registry.get(provider).is_some() || self.unavailable.contains_key(provider)
+        self.registry.get(provider).is_some() || self.registry.unavailable(provider).is_some()
     }
 }
 
@@ -624,10 +549,10 @@ impl ProviderAvailability for HeadlessProviders {
         } else {
             Availability::Unavailable {
                 reason: self
-                    .unavailable
-                    .get(provider)
-                    .cloned()
-                    .unwrap_or_else(|| "no headless transport registered for this provider".into()),
+                    .registry
+                    .unavailable(provider)
+                    .unwrap_or("no headless transport registered for this provider")
+                    .into(),
             }
         }
     }

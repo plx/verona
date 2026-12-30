@@ -37,7 +37,9 @@ fn warning(hook: &str, point: &str, failure: &str, failed_runs: u64) -> Value {
 async fn agent_with(hooks: &[(Point, &str, Arc<dyn Handler>)]) -> AgentLoop {
     let mut registry = Registry::default();
     for (point, name, handler) in hooks {
-        registry.register(*point, *name, handler.clone()).unwrap();
+        registry
+            .register(*point, *name, Arc::clone(handler))
+            .unwrap();
     }
     agent_with_hooks(&Arc::new(Trace::default()), Script::new(), registry).await
 }
@@ -128,6 +130,77 @@ async fn a_command_that_times_out_or_ends_early_does_not_show_its_output() {
 }
 
 #[tokio::test]
+async fn a_missing_stop_script_warns_in_its_own_words_without_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join(PRIVATE);
+    let hook = command(CommandSpec::program("python3", [&missing]));
+    let failure = "exited with status 2, probably because its script is missing";
+    let record = "command hook script seems to be missing";
+    assert_warns(hook, failure, record).await;
+}
+
+/// The shell writes the path to its error output (#1417).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_that_the_shell_cannot_run_warns_with_its_status_and_not_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join(PRIVATE);
+    // A new file has no right to run.
+    let file = dir.path().join(format!("{PRIVATE}-file"));
+    std::fs::write(&file, PRIVATE).unwrap();
+    for (path, failure) in [
+        (missing, "exited with status 127"),
+        (file, "exited with status 126"),
+    ] {
+        let line = CommandSpec::shell(format!("'{}'", path.display()));
+        let check = VerifyUntilGreen::new(line.timeout(Duration::from_secs(20))).unwrap();
+        assert_warns(Arc::new(check), failure, "could not run verification").await;
+    }
+}
+
+/// Nothing else tells the person that the program of a hook without `args`
+/// does not exist (#1366).
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exit_status_after_the_fact_warns_once_and_does_not_show_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join(PRIVATE);
+    // A new file has no right to run.
+    let file = dir.path().join(format!("{PRIVATE}-file"));
+    std::fs::write(&file, PRIVATE).unwrap();
+    let shell = |line: String| command(CommandSpec::shell(line));
+    let mut agent = agent_with(&[
+        (
+            Point::Stop,
+            "missing",
+            shell(format!("'{}'", missing.display())),
+        ),
+        (Point::Stop, "file", shell(format!("'{}'", file.display()))),
+        (
+            Point::Stop,
+            "script",
+            shell(format!("echo {PRIVATE}; echo {PRIVATE} >&2; exit 1")),
+        ),
+        (Point::Stop, "reply", shell("echo '{}'; exit 1".into())),
+    ])
+    .await;
+    let check = warnings();
+    for _ in 0..3 {
+        agent.notify(None, &mut stop()).await.unwrap();
+    }
+    check(
+        &[
+            warning("missing", "stop", "exited with status 127", 1),
+            warning("file", "stop", "exited with status 126", 1),
+            warning("script", "stop", "exited with status 1", 1),
+        ],
+        &[PRIVATE],
+    );
+    let record = json!({"error": "command hook exited unsuccessfully"});
+    assert_eq!(recorded(&agent), vec![record; 9]);
+}
+
+#[tokio::test]
 async fn an_endpoint_that_refuses_or_does_not_answer_is_not_shown() {
     let limit = Duration::from_secs(20);
     let down = {
@@ -171,7 +244,8 @@ async fn a_failed_pre_tool_hook_warns_with_its_exit_status_and_the_model_does_no
         verona_config::load::Config::from_layers(verona_config::schema::Schema::builtin(), vec![])
             .unwrap();
     let root = dir.path();
-    let hooks = verona_hooks::config::load(&config, root, root, true, Some(root)).unwrap();
+    let checkout = verona_testkit::checkout::config_root(root);
+    let hooks = verona_hooks::config::load(&config, root, &checkout, true, Some(root)).unwrap();
     let name = "claude.user.PreToolUse.0.0";
     let refusal = format!("probe was not run: Hook {name} failed before dispatch.");
     let script = Script::new().turn(call()).turn(
@@ -208,7 +282,7 @@ async fn a_library_handler_fails_without_showing_its_own_error() {
             "empty hook block reason",
         ),
     ] {
-        let mut agent = agent_with(&[(Point::Stop, name, trace.clone())]).await;
+        let mut agent = agent_with(&[(Point::Stop, name, Arc::<Trace>::clone(&trace))]).await;
         let check = warnings();
         agent.notify(None, &mut stop()).await.unwrap();
         check(
@@ -222,7 +296,7 @@ async fn a_library_handler_fails_without_showing_its_own_error() {
 #[tokio::test]
 async fn the_engine_s_own_limit_has_its_own_words_and_an_interrupt_gives_no_warning() {
     let trace = Arc::new(Trace::default());
-    let mut agent = agent_with(&[(Point::Stop, "timeout", trace.clone())]).await;
+    let mut agent = agent_with(&[(Point::Stop, "timeout", Arc::<Trace>::clone(&trace))]).await;
     agent.scheduler.timeout = Duration::from_millis(50);
     let check = warnings();
     agent.notify(None, &mut stop()).await.unwrap();
@@ -230,7 +304,7 @@ async fn the_engine_s_own_limit_has_its_own_words_and_an_interrupt_gives_no_warn
     check(&[warning("timeout", "stop", failure, 1)], &[]);
     assert_eq!(recorded(&agent), [json!({"error": "handler timed out"})]);
 
-    let mut agent = agent_with(&[(Point::Stop, "timeout", trace.clone())]).await;
+    let mut agent = agent_with(&[(Point::Stop, "timeout", Arc::<Trace>::clone(&trace))]).await;
     let steering = agent.steering();
     let mut event = stop();
     let check = warnings();
@@ -253,8 +327,8 @@ async fn the_engine_s_own_limit_has_its_own_words_and_an_interrupt_gives_no_warn
 async fn a_hook_that_always_fails_warns_once_every_ten_minutes_at_each_point() {
     let trace: Arc<dyn Handler> = Arc::new(Trace::default());
     let mut agent = agent_with(&[
-        (Point::Stop, "failure", trace.clone()),
-        (Point::Stop, "panic", trace.clone()),
+        (Point::Stop, "failure", Arc::clone(&trace)),
+        (Point::Stop, "panic", Arc::clone(&trace)),
         (Point::ScopeEnter, "failure", trace),
     ])
     .await;

@@ -172,7 +172,7 @@ impl TokenStore {
         OAuthAccount {
             store: self.grants.clone(),
             name: key("verona.mcp.grant.v1", &target.issuer, &target.resource),
-            clock: self.clock.clone(),
+            clock: Arc::clone(&self.clock),
         }
     }
 

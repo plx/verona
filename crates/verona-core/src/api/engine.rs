@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1329).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793, #1283, #1287, #1294, #1328, #1329, #1490, #1596).
 
 pub(crate) mod blocking;
 mod child_tools;
@@ -6,18 +6,23 @@ mod children;
 mod client_tools;
 mod order;
 mod preamble;
+#[cfg(test)]
+mod stop_tests;
 mod wire;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
-pub(crate) use children::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
+pub(crate) use children::{
+    apply_child_profile, child_permission_ceiling, child_policy, recorded_child_ceiling,
+};
 pub use preamble::NewSession;
 
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
 use crate::{
+    controls::with_model_id,
     interrupt::{Steering, SteeringError},
     r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome, Starting},
-    prepare::RequestPreamble,
-    roles::RoleProviders,
+    prepare::{RequestPreamble, commands::CommandPreview},
+    roles::{RoleError, RoleProviders},
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
     structured::OutputContract,
@@ -27,25 +32,27 @@ use futures::FutureExt;
 use order::Place;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
 use tokio::sync::{oneshot, watch};
+use verona_catalog::model::Catalog;
+use verona_commands::command::typed::{CommandCaller, CommandPlacement};
 use verona_config::{load::Config, lock::FileLock};
+use verona_context::{archive::ArchiveTools, tool_search};
 use verona_exec::env::Environment;
 use verona_model::{
     apply::Payload,
     id::{IdGen, Seq, SessionId, SystemIdGen},
     refs::ActorRef,
-    session::{SessionCreated, SessionProjectAssigned, SessionResumed},
+    session::{RecordedWorkingDirectory, SessionCreated, SessionProjectAssigned, SessionResumed},
 };
 use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
 use verona_prompt::notices::Notice;
 use verona_protocol::{
-    command::{ClientCommand, Command, CommandId},
+    command::{ClientCommand, ClientCommandId, Command, Control},
     event::{ErrorInfo, ErrorKind, Rejection},
 };
 use verona_store::{
@@ -56,23 +63,105 @@ use verona_store::{
     sessions::SessionLease,
 };
 use verona_telemetry::export::{Exporter, Writer};
-use verona_types::error::ErrorChain;
+use verona_tools::registry::ToolOrigin;
+use verona_types::{BuiltinTool, error::ErrorChain, resource::ResourceName};
 
 type CommandResult = Result<(), ErrorInfo>;
+
+/// Why a turn failed.
+#[derive(Debug, Clone)]
+struct TurnError {
+    /// The whole error, for a caller in the process.
+    info: ErrorInfo,
+    /// The error as the session's clients get it (#1440).
+    client: ErrorInfo,
+    /// Whether the session lost something, so that a stop has to report it: its
+    /// store failed, or its writer is gone. Any other error concerns only the
+    /// turn, and its clients know about it.
+    broken: bool,
+}
+
+impl TurnError {
+    /// The error `info`, which the loop did not return. Clients read `message`.
+    fn broken(info: ErrorInfo, message: &str) -> Self {
+        Self {
+            client: ErrorInfo::new(info.kind, message),
+            info,
+            broken: true,
+        }
+    }
+}
+
+/// Saves what a child's turn returned for its parent. It gives the result of
+/// the turn, and tells the clients if only the saving failed. The loop has told
+/// them about its own error.
+fn finish_turn(
+    agent: &mut AgentLoop,
+    result: Result<RunOutcome, LoopError>,
+) -> Result<Option<RunOutcome>, TurnError> {
+    let (reply, result) = match result {
+        Ok(outcome) => (Ok(Some(outcome.clone())), Ok(Some(outcome))),
+        Err(error) => {
+            let client = agent.client_error(&error);
+            let broken = error.kind() == ErrorKind::Storage;
+            let unserved = if let LoopError::Role(error) = &error {
+                agent.providers.why_unserved(&agent.session, error)
+            } else {
+                None
+            };
+            // The model of the parent gets the error's own message. A caller in
+            // the process also gets the reason for each provider (#1458).
+            let reply = run_error(error);
+            let mut info = reply.clone();
+            if let Some(unserved) = unserved {
+                info.message = unserved.to_string();
+            }
+            let error = TurnError {
+                info,
+                client,
+                broken,
+            };
+            (Err(reply), Err(error))
+        }
+    };
+    if let Err(info) = children::finish_turn(agent.session_mut(), &reply) {
+        let error = TurnError::broken(info, "could not save the child's result");
+        if result.is_ok() {
+            agent.report(error.client.clone());
+        }
+        return Err(error);
+    }
+    result
+}
 
 fn storage(error: impl std::error::Error) -> ErrorInfo {
     ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&error).to_string())
 }
+/// A failure to read a session's file. This adds the session's ID to the cause
+/// and not the file's path, because a client sees the message.
+fn unreadable(session: SessionId, error: &impl std::error::Error) -> ErrorInfo {
+    ErrorInfo::new(
+        ErrorKind::Storage,
+        format!("reading session {session}: {}", ErrorChain::new(error)),
+    )
+}
 fn run_error(error: LoopError) -> ErrorInfo {
     match error {
         LoopError::Invocation { reason, .. } => crate::stream::failure_info(&reason),
-        LoopError::Session(e) => storage(e),
-        other => ErrorInfo::new(ErrorKind::Internal, ErrorChain::new(&other).to_string()),
+        other => ErrorInfo::new(other.kind(), ErrorChain::new(&other).to_string()),
     }
 }
 
 fn invalid(message: impl Into<String>) -> ErrorInfo {
     ErrorInfo::new(ErrorKind::InvalidCommand, message)
+}
+/// Waits until the phase of the session's writer changes.
+async fn phase_change(phase: &mut watch::Receiver<RunState>) -> Result<(), ErrorInfo> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a watch fails only when its sender is gone, which the message says"
+    )]
+    phase.changed().await.map_err(|_| invalid("writer closed"))
 }
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -187,8 +276,14 @@ impl EngineBuilder {
     /// outage, the model is the fallback that can serve the session, or without
     /// one the model that serves it after the outage. A session that no provider
     /// can serve at all gets the preamble of the setup. Return equal preambles
-    /// for sessions on one model, so that they share a cached prefix. If the
-    /// setup has scope tools, call [`RequestPreamble::declare_scope_tools`].
+    /// for sessions on one model with the same [`NewSession::tools`], so that
+    /// they share a cached prefix. If the setup has scope tools, call
+    /// [`RequestPreamble::declare_scope_tools`].
+    ///
+    /// The preamble can defer a tool that a child is limited to. The child loads
+    /// it with `tool_search` and `call_tool`, which reach no tool outside its
+    /// limit (#1330). Defer nothing if [`NewSession::loads_deferred_tools`] is
+    /// false, because the child would lose the tool (#1328).
     ///
     /// `build` runs on a blocking thread. Its error is the reason that the
     /// session could not start.
@@ -291,9 +386,9 @@ impl EngineBuilder {
         }
         Engine {
             builder: Arc::new(self),
-            sessions: previous.sessions.clone(),
-            opening: previous.opening.clone(),
-            stopping: previous.stopping.clone(),
+            sessions: Arc::clone(&previous.sessions),
+            opening: Arc::clone(&previous.opening),
+            stopping: Arc::clone(&previous.stopping),
         }
     }
 }
@@ -312,6 +407,24 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The names of the tools that an engine can add to a session, beyond the
+    /// tools that the host registers in its [`LoopSetup`]. A host that turns a
+    /// deny-list into a list of allowed tools needs both, or it also denies
+    /// these (#1328).
+    ///
+    /// Debug builds check this list each time a session starts.
+    pub const TOOLS: [&'static str; 9] = [
+        BuiltinTool::ChildSpawn.name(),
+        BuiltinTool::ChildSend.name(),
+        BuiltinTool::ChildWait.name(),
+        ArchiveTools::NAMES[0],
+        ArchiveTools::NAMES[1],
+        BuiltinTool::ReadSpill.name(),
+        BuiltinTool::LoadSkill.name(),
+        tool_search::NAMES[0],
+        tool_search::NAMES[1],
+    ];
+
     /// Creates or resumes a session, returning a handle to its single writer.
     /// A repeated start command returns its original session, even after the
     /// engine is restarted. Use `SessionHandle::submit` for other commands.
@@ -370,7 +483,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error if a writer cannot commit the interrupt or finish its turn.
+    /// Returns an error if a writer cannot commit the interrupt or finish its
+    /// turn. An error of the turn itself, such as a failed model request, is
+    /// not such an error, because the session's events report it.
     pub async fn suspend(&self) -> Result<(), ErrorInfo> {
         let handles: Vec<_> = {
             // An open in progress finishes first. Its session is then among
@@ -435,13 +550,7 @@ impl Engine {
                 let _start = FileLock::new(file);
                 let mut existing = None;
                 for session in store.session_ids().map_err(storage)? {
-                    let unreadable = |error: ProjectionError| {
-                        let error = ErrorChain::new(&error);
-                        ErrorInfo::new(
-                            ErrorKind::Storage,
-                            format!("reading session {session}: {error}"),
-                        )
-                    };
+                    let unreadable = |error: ProjectionError| unreadable(session, &error);
                     let path = store.session_path(&session);
                     let Some(db) =
                         open_if_created(&path, &StoreOptions::default()).map_err(unreadable)?
@@ -481,7 +590,8 @@ impl Engine {
             }
             return Ok(handle);
         }
-        if env.journal.head(&id).map_err(storage)? == Seq::ZERO {
+        let head = env.journal.head(&id).map_err(|e| unreadable(id, &e))?;
+        if head == Seq::ZERO {
             return Err(ErrorInfo::new(
                 ErrorKind::UnknownSession,
                 format!("session {id} has no events"),
@@ -494,7 +604,7 @@ impl Engine {
             crate::session::SessionError::NotFound(_) => {
                 ErrorInfo::new(ErrorKind::UnknownSession, e.to_string())
             }
-            other => storage(other),
+            other => unreadable(id, &other),
         })?;
         if session.state().session.is_sealed() {
             return Err(invalid("the session is sealed"));
@@ -536,10 +646,12 @@ impl Engine {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
         };
+        let controls = self.starting_controls(controls)?;
         let project = self.builder.project.clone();
         if let Some(cwd) = cwd {
             // The execution environment is configured for this one project.
-            if project.working_directory.as_deref().map(Path::new) != Some(cwd.as_path()) {
+            let configured = project.working_directory.as_ref();
+            if configured.and_then(RecordedWorkingDirectory::path).as_ref() != Some(cwd) {
                 return Err(invalid(
                     "requested cwd does not match the configured execution workspace",
                 ));
@@ -549,7 +661,7 @@ impl Engine {
         // a single append prevents a partially initialized session on failure.
         let staging = Arc::new(SqliteJournal::open_in_memory().map_err(storage)?);
         let mut staged = env.clone();
-        staged.journal = staging.clone();
+        staged.journal = Arc::<SqliteJournal>::clone(&staging);
         let id = child.map_or_else(
             || SessionId::from_uuid(env.ids.next_uuid()),
             |r| r.task.sent.target_session_id,
@@ -580,7 +692,7 @@ impl Engine {
             ));
             session.commit(startup).map_err(storage)?;
             for control in controls {
-                session.set_control(control.clone()).map_err(storage)?;
+                session.set_control(control).map_err(storage)?;
             }
             Ok(())
         };
@@ -612,8 +724,32 @@ impl Engine {
         env.journal
             .append_events(&id, Seq::ZERO, &rows)
             .map_err(storage)?;
-        agent.session_mut().set_journal(env.journal.clone());
+        agent.session_mut().set_journal(Arc::clone(&env.journal));
         Ok((agent, lease))
+    }
+
+    /// The controls of a start command as the session records them. The session
+    /// has no catalog yet, so this uses the one that it is about to record.
+    fn starting_controls(&self, controls: &[Control]) -> Result<Vec<Control>, ErrorInfo> {
+        let mut controls = controls.to_vec();
+        if controls
+            .iter()
+            .any(|control| matches!(control, Control::ModelOverride { .. }))
+        {
+            let catalog = match &self.builder.roles {
+                Some(providers) => Arc::clone(&providers.catalog),
+                // As in `Starting::configured`.
+                None => Arc::new(
+                    verona_catalog::snapshot::bundled()
+                        .map_err(|error| run_error(RoleError::from(error).into()))?,
+                ),
+            };
+            controls = controls
+                .into_iter()
+                .map(|control| with_model_id(control, &catalog))
+                .collect();
+        }
+        Ok(controls)
     }
 
     fn start(
@@ -623,15 +759,15 @@ impl Engine {
         new_child: Option<&children::InitialTask>,
     ) -> Result<AgentLoop, ErrorInfo> {
         if self.builder.archive {
-            session.archive = Some(verona_context::archive::ArchiveTools::new(
-                self.builder.store.clone(),
+            session.archive = Some(ArchiveTools::new(
+                Arc::clone(&self.builder.store),
                 self.builder.project.project_id.clone(),
                 session.id(),
             ));
         }
         let mut setup = self.builder.setup.clone();
         if let Some(client) = client {
-            setup.tools = client.tools.clone();
+            setup.tools = Arc::clone(&client.tools);
         }
         if let Some(contract) = &self.builder.output_contract
             && session.state().session.parent.is_none()
@@ -654,10 +790,21 @@ impl Engine {
         if let Some(client) = client {
             client.declare(&mut setup.preamble);
         }
+        let host = Arc::clone(&setup.tools);
         if self.builder.child_profiles.is_some() {
             child_tools::install(self, &starting.session, &mut setup)?;
         }
         let mut agent = starting.start(setup).map_err(run_error)?;
+        for entry in agent.setup.tools.iter() {
+            let tool = entry.name();
+            debug_assert!(
+                host.contains(tool)
+                    || (matches!(entry.origin(), ToolOrigin::Builtin)
+                        && BuiltinTool::from_name(tool).is_some()
+                        && Self::TOOLS.contains(&tool)),
+                "the engine added {tool}, so register it as a built-in and list it in Engine::TOOLS"
+            );
+        }
         if !self.builder.hooks.is_empty() {
             agent
                 .stage_hooks(self.builder.hooks.clone())
@@ -675,8 +822,10 @@ impl Engine {
         let approvals = Arc::new(Approvals::default());
         let mut scheduler = self.builder.permissions.clone();
         if self.builder.interactive {
-            scheduler.approvals =
-                ApprovalFlow::interactive(*scheduler.approvals.config(), approvals.clone());
+            scheduler.approvals = ApprovalFlow::interactive(
+                *scheduler.approvals.config(),
+                Arc::<Approvals>::clone(&approvals),
+            );
         }
         agent.set_scheduler(scheduler);
         if let Some(mut trace) = Writer::for_session(
@@ -696,15 +845,16 @@ impl Engine {
         }
         let reader = agent.session().reader();
         let inner = Arc::new(Active {
-            stopping: self.stopping.clone(),
-            commands: self.builder.commands.clone(),
+            stopping: Arc::clone(&self.stopping),
+            commands: Arc::clone(&self.builder.commands),
             environment: agent
                 .setup
                 .environment
                 .as_ref()
                 .and_then(|h| h.downcast_ref::<Arc<dyn Environment>>())
                 .cloned(),
-            questions: agent.questions.clone(),
+            questions: Arc::clone(&agent.questions),
+            catalog: SessionCatalog(Arc::clone(&agent.providers.catalog)),
             writer: tokio::sync::Mutex::new(Some(agent)),
             reader,
             approvals,
@@ -721,7 +871,7 @@ impl Engine {
     }
 }
 
-fn record_resume(session: &mut Session, id: &CommandId) -> CommandResult {
+fn record_resume(session: &mut Session, id: &ClientCommandId) -> CommandResult {
     session
         .with_command(id, |s| {
             s.commit(vec![EventDraft::new(
@@ -739,7 +889,7 @@ fn record_resume(session: &mut Session, id: &CommandId) -> CommandResult {
 #[derive(Debug, Default)]
 struct Receipts {
     through: Seq,
-    commands: BTreeSet<CommandId>,
+    commands: BTreeSet<ClientCommandId>,
 }
 
 impl Receipts {
@@ -750,7 +900,7 @@ impl Receipts {
     fn contains(
         seen: &Mutex<Self>,
         reader: &SessionReader,
-        id: &CommandId,
+        id: &ClientCommandId,
     ) -> Result<bool, ErrorInfo> {
         let after = {
             let seen = lock(seen);
@@ -778,7 +928,7 @@ impl Receipts {
 #[derive(Debug, Clone)]
 enum RunState {
     Running(Steering),
-    Idle(Result<Option<RunOutcome>, ErrorInfo>),
+    Idle(Result<Option<RunOutcome>, TurnError>),
 }
 
 #[cfg(test)]
@@ -807,6 +957,20 @@ fn an_inherited_descriptor_cannot_delay_or_release_the_next_writer() {
     store.try_session_writer(id).unwrap();
 }
 
+/// The catalog that a session recorded, which never changes. A session from
+/// before sessions recorded a catalog uses the engine's.
+struct SessionCatalog(Arc<Catalog>);
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl std::fmt::Debug for SessionCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionCatalog")
+            .field("models", &self.0.len())
+            .field("snapshot_date", &self.0.snapshot_date())
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 struct Active {
     stopping: Arc<AtomicBool>,
@@ -818,6 +982,7 @@ struct Active {
     writer: tokio::sync::Mutex<Option<AgentLoop>>,
     approvals: Arc<Approvals>,
     questions: Arc<crate::questions::Broker>,
+    catalog: SessionCatalog,
     phase: watch::Sender<RunState>,
     submissions: Arc<Submissions>,
     // The order in which commands from every client apply.
@@ -877,17 +1042,38 @@ impl SessionHandle {
     ///
     /// # Errors
     ///
-    /// When the turn fails or the writer is gone.
+    /// When the turn fails or the writer is gone. If no provider could serve
+    /// the turn's role, the message gives the reason for each one, which can
+    /// hold the path of a key file.
     pub async fn wait_idle(&self) -> Result<Option<RunOutcome>, ErrorInfo> {
+        self.turn_end().await.map_err(|error| error.info)
+    }
+
+    /// Waits as [`wait_idle`](Self::wait_idle) does, for a host that passes the
+    /// error on to a client. The error is the one that the session's events
+    /// report, without paths and without text of the conversation.
+    ///
+    /// # Errors
+    ///
+    /// As for [`wait_idle`](Self::wait_idle).
+    pub async fn wait_idle_for_client(&self) -> Result<Option<RunOutcome>, ErrorInfo> {
+        self.turn_end().await.map_err(|error| error.client)
+    }
+
+    async fn turn_end(&self) -> Result<Option<RunOutcome>, TurnError> {
         let mut phase = self.inner.phase.subscribe();
         loop {
             if let RunState::Idle(result) = phase.borrow_and_update().clone() {
                 return result;
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a watch fails only when its sender is gone, which the message says"
+            )]
             phase
                 .changed()
                 .await
-                .map_err(|_| invalid("writer closed"))?;
+                .map_err(|_| TurnError::broken(invalid("writer closed"), "writer closed"))?;
         }
     }
 
@@ -902,10 +1088,10 @@ impl SessionHandle {
         if let RunState::Running(steering) = current {
             let receipt = steering.interrupt(None).await;
             // The writer publishes Idle after journaling the terminal outcome.
-            if let Err(error) = self.wait_idle().await
-                && matches!(error.kind, ErrorKind::Storage | ErrorKind::Internal)
+            if let Err(error) = self.turn_end().await
+                && error.broken
             {
-                return Err(error);
+                return Err(error.info);
             }
             match receipt {
                 Ok(_) | Err(SteeringError::RunEnded) => {}
@@ -917,7 +1103,7 @@ impl SessionHandle {
 
     /// Records a client's resume of this already open session. It commits, so
     /// the open calls it on its blocking thread.
-    fn resume(&self, id: &CommandId) -> CommandResult {
+    fn resume(&self, id: &ClientCommandId) -> CommandResult {
         if self.received(id)? {
             return Ok(());
         }
@@ -930,7 +1116,7 @@ impl SessionHandle {
 
     /// Whether the journal has this command already. This reads the journal,
     /// so it runs on a blocking thread.
-    fn received(&self, id: &CommandId) -> Result<bool, ErrorInfo> {
+    fn received(&self, id: &ClientCommandId) -> Result<bool, ErrorInfo> {
         Receipts::contains(&self.inner.received, &self.inner.reader, id)
     }
 
@@ -972,16 +1158,24 @@ impl SessionHandle {
             // The driver owns the dispatch once submitted. A disconnected
             // client can retry the ID and obtain the same receipt. The guard
             // answers every waiter however the driver ends.
-            let guard = SubmitGuard::new(self.inner.submissions.clone(), command.id.clone());
+            let guard = SubmitGuard::new(Arc::clone(&self.inner.submissions), command.id.clone());
             let handle = self.clone();
             let driver = async move {
                 let result = handle.apply(command, &place).await;
                 guard.answer(&result);
             };
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the driver outlives a client that disconnects, and SubmitGuard answers its waiters however it ends"
+            )]
             tokio::spawn(verona_log::Span::current().instrument(driver));
         } else {
             drop(place);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the reply fails only when its sender is gone, which the message says"
+        )]
         rx.await.map_err(|_| invalid("command driver closed"))?
     }
 
@@ -1006,7 +1200,7 @@ impl SessionHandle {
         {
             self.inner
                 .approvals
-                .answer(approval.as_str(), answer)
+                .answer(&approval, answer)
                 .map_err(|e| ErrorInfo::new(ErrorKind::UnknownApproval, e))?;
             lock(&self.inner.received).commands.insert(command.id);
             return Ok(());
@@ -1048,7 +1242,9 @@ impl SessionHandle {
             Command::SendMessage { content, .. } => Action::Message(Arc::new(
                 Incoming::user(content, self.inner.environment.as_ref()).await?,
             )),
-            Command::SetControl { control, .. } => Action::Control(control),
+            Command::SetControl { control, .. } => {
+                Action::Control(with_model_id(control, &self.inner.catalog.0))
+            }
             Command::Interrupt { .. } => return self.interrupt(command.id, place).await,
             Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
             _ => return Err(invalid("unsupported session command")),
@@ -1061,7 +1257,7 @@ impl SessionHandle {
     /// for that turn to end, so this does not wait for its place. While no
     /// turn runs, it waits for the commands in front, and interrupts the turn
     /// that one of them starts.
-    async fn interrupt(&self, id: CommandId, place: &Place) -> CommandResult {
+    async fn interrupt(&self, id: ClientCommandId, place: &Place) -> CommandResult {
         let mut phase = self.inner.phase.subscribe();
         loop {
             let current = tokio::select! {
@@ -1081,13 +1277,40 @@ impl SessionHandle {
                 Ok(_) => return Ok(()),
                 // The turn ended first. Wait until the writer is idle again,
                 // because a command in front can start another turn.
-                Err(SteeringError::RunEnded) => phase
-                    .changed()
-                    .await
-                    .map_err(|_| invalid("writer closed"))?,
+                Err(SteeringError::RunEnded) => phase_change(&mut phase).await?,
                 Err(error) => return Err(storage(error)),
             }
         }
+    }
+
+    /// Submit an exact offline preview as explicit user work. Authenticate
+    /// the caller and placement independently of the package. Supply only
+    /// grants approved for this attempt. The preview must match this
+    /// session's recorded package revision when the writer accepts it.
+    ///
+    /// This host API adds no protocol command or model tool. It returns
+    /// after the writer accepts the work, as [`Self::submit`] does.
+    ///
+    /// # Errors
+    ///
+    /// Rejects denied invocations, stale previews, unavailable requirements,
+    /// unrequested grants and failed commits without entering a scope.
+    pub async fn invoke_typed_command(
+        &self,
+        caller: CommandCaller,
+        placement: CommandPlacement,
+        preview: CommandPreview,
+        grants: Vec<ResourceName>,
+    ) -> Result<(), ErrorInfo> {
+        let place = self.inner.line.join();
+        let call = crate::commands::Prepared::typed(caller, placement, &preview, grants)
+            .map_err(invalid)?;
+        // The accepted text and evidence are owned by the call. Release
+        // the compiler and bound schemas before waiting on other turns.
+        drop(preview);
+        place.wait().await;
+        self.dispatch(&engine_command_id(), Action::Command(Box::new(call)))
+            .await
     }
 
     /// Resolves a new user prompt while the caller may still cancel attachment
@@ -1116,11 +1339,7 @@ impl SessionHandle {
             _ = cancelled.wait_for(|cancel| *cancel) => return Ok(false),
             input = ready => input?,
         };
-        let id = CommandId::from(
-            SystemIdGen
-                .next_id::<verona_model::id::CommandId>()
-                .to_string(),
-        );
+        let id = engine_command_id();
         self.dispatch(&id, Action::Message(Arc::new(input))).await?;
         Ok(true)
     }
@@ -1134,17 +1353,13 @@ impl SessionHandle {
     ///
     /// Returns the rejection when the writer cannot record the notice.
     pub async fn notify(&self, notice: Notice) -> Result<(), ErrorInfo> {
-        let id = CommandId::from(
-            SystemIdGen
-                .next_id::<verona_model::id::CommandId>()
-                .to_string(),
-        );
+        let id = engine_command_id();
         let input = Incoming::notice(notice)
             .map_err(|e| ErrorInfo::new(ErrorKind::Internal, ErrorChain::new(&e).to_string()))?;
         self.dispatch(&id, Action::Message(Arc::new(input))).await
     }
 
-    async fn dispatch(&self, command_id: &CommandId, action: Action) -> CommandResult {
+    async fn dispatch(&self, command_id: &ClientCommandId, action: Action) -> CommandResult {
         let action = Arc::new(action);
         loop {
             let mut phase = self.inner.phase.subscribe();
@@ -1158,13 +1373,12 @@ impl SessionHandle {
             let id = Some(command_id.clone());
             let result = match &*action {
                 Action::Command(_) => {
-                    phase
-                        .changed()
-                        .await
-                        .map_err(|_| invalid("writer closed"))?;
+                    phase_change(&mut phase).await?;
                     continue;
                 }
-                Action::Message(item) => steering.send_input(item.clone(), id).await.map(|_| ()),
+                Action::Message(item) => {
+                    steering.send_input(Arc::clone(item), id).await.map(|_| ())
+                }
                 Action::Control(control) => {
                     steering.set_control(control.clone(), id).await.map(|_| ())
                 }
@@ -1173,10 +1387,7 @@ impl SessionHandle {
                 Err(SteeringError::RunEnded) => {
                     // Finishing the old run may race an accepted caller. Try
                     // the same untouched command against the next idle writer.
-                    phase
-                        .changed()
-                        .await
-                        .map_err(|_| invalid("writer closed"))?;
+                    phase_change(&mut phase).await?;
                 }
                 Err(e) => return Err(storage(e)),
                 Ok(()) => return Ok(()),
@@ -1206,27 +1417,29 @@ impl SessionHandle {
             let result = std::panic::AssertUnwindSafe(agent.run())
                 .catch_unwind()
                 .await;
-            match result {
-                Ok(result) => {
-                    let result = result.map(Some).map_err(run_error);
-                    let saved = children::finish_turn(agent.session_mut(), &result);
-                    (Some(agent), saved.and(result))
-                }
-                Err(_) => (
-                    None,
-                    Err(ErrorInfo::new(
-                        ErrorKind::Internal,
-                        "session writer panicked",
-                    )),
-                ),
-            }
+            let Ok(result) = result else {
+                let message = "session writer panicked";
+                let info = ErrorInfo::new(ErrorKind::Internal, message);
+                let error = TurnError::broken(info, message);
+                agent.report(error.client.clone());
+                return (None, Err(error));
+            };
+            let result = finish_turn(&mut agent, result);
+            (Some(agent), result)
         };
         // Capture the submitting worker's scope before crossing the task boundary.
         let turn = blocking::off_workers(turn);
-        let inner = self.inner.clone();
+        let inner = Arc::clone(&self.inner);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the turn outlives the command that starts it, and the task reports how it ended through `phase`"
+        )]
         tokio::spawn(async move {
             // An error means the runtime is shutting down and dropped the turn.
-            let (agent, outcome) = turn.await.unwrap_or_else(|error| (None, Err(error.into())));
+            let (agent, outcome) = turn.await.unwrap_or_else(|error| {
+                let error = TurnError::broken(error.into(), "the turn did not finish");
+                (None, Err(error))
+            });
             // Until now the writer looked busy, so other callers waited for
             // this change of phase. Return the writer and report it idle
             // together.
@@ -1238,7 +1451,7 @@ impl SessionHandle {
 
     fn dispatch_idle(
         &self,
-        id: &CommandId,
+        id: &ClientCommandId,
         action: &Action,
     ) -> Result<Option<Steering>, ErrorInfo> {
         let mut writer = self.inner.writer.blocking_lock();
@@ -1258,7 +1471,7 @@ impl SessionHandle {
                     agent
                         .providers
                         .candidates_at(&settings, role, agent.session.env().clock.now())
-                        .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?;
+                        .map_err(|e| invalid(agent.providers.describe(&agent.session, &e)))?;
                 }
                 let setup = &agent.setup;
                 agent
@@ -1305,16 +1518,24 @@ impl SessionHandle {
     }
 }
 
+/// A fresh client command id for input that no client command carries: a
+/// host's notice or an interruptible prompt. It is the text of a generated
+/// `verona_model::id::CommandId`.
+fn engine_command_id() -> ClientCommandId {
+    let id: verona_model::id::CommandId = SystemIdGen.next_id();
+    ClientCommandId::new(id.to_string())
+}
+
 /// The callers waiting on each command a session is applying, by command
 /// ID. A retry of a command that is still being applied waits for the same
 /// answer instead of starting a second driver.
 #[derive(Debug, Default)]
-struct Submissions(Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>);
+struct Submissions(Mutex<BTreeMap<ClientCommandId, Vec<oneshot::Sender<CommandResult>>>>);
 
 impl Submissions {
     /// Add `reply` to the callers waiting on `id`. Returns true if no driver
     /// is applying `id` yet, in which case the caller must start one.
-    fn wait(&self, id: &CommandId, reply: oneshot::Sender<CommandResult>) -> bool {
+    fn wait(&self, id: &ClientCommandId, reply: oneshot::Sender<CommandResult>) -> bool {
         let mut waiting = lock(&self.0);
         if let Some(replies) = waiting.get_mut(id) {
             replies.push(reply);
@@ -1327,9 +1548,13 @@ impl Submissions {
 
     /// Send `result` to every caller waiting on `id`. A later submission of
     /// `id` starts a new driver.
-    fn answer(&self, id: &CommandId, result: &CommandResult) {
+    fn answer(&self, id: &ClientCommandId, result: &CommandResult) {
         let replies = lock(&self.0).remove(id).unwrap_or_default();
         for reply in replies {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody waits for the answer any more"
+            )]
             let _ = reply.send(result.clone());
         }
     }
@@ -1344,11 +1569,11 @@ impl Submissions {
 struct SubmitGuard {
     submissions: Arc<Submissions>,
     // Taken once the waiters are answered.
-    id: Option<CommandId>,
+    id: Option<ClientCommandId>,
 }
 
 impl SubmitGuard {
-    fn new(submissions: Arc<Submissions>, id: CommandId) -> Self {
+    fn new(submissions: Arc<Submissions>, id: ClientCommandId) -> Self {
         Self {
             submissions,
             id: Some(id),
@@ -1379,7 +1604,21 @@ impl Drop for SubmitGuard {
 enum Action {
     Command(Box<crate::commands::Prepared>),
     Message(Arc<Incoming>),
-    Control(verona_protocol::command::Control),
+    Control(Control),
+}
+
+#[cfg(test)]
+mod command_id_tests {
+    use super::*;
+
+    #[test]
+    fn an_engine_command_id_is_the_text_of_a_fresh_model_command_id() {
+        let ids = [engine_command_id(), engine_command_id()];
+        for id in &ids {
+            assert!(id.as_str().parse::<verona_model::id::CommandId>().is_ok());
+        }
+        assert_ne!(ids[0], ids[1]);
+    }
 }
 
 #[cfg(test)]
@@ -1396,10 +1635,10 @@ mod submit_guard_tests {
     #[test]
     fn a_dropped_guard_answers_every_waiter_with_an_internal_error() {
         let submissions = Arc::new(Submissions::default());
-        let id = CommandId::from("command/1");
+        let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
-        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let guard = SubmitGuard::new(Arc::clone(&submissions), id.clone());
         let (retry, mut retry_rx) = oneshot::channel();
         assert!(
             !submissions.wait(&id, retry),
@@ -1420,10 +1659,10 @@ mod submit_guard_tests {
     #[test]
     fn an_answered_guard_sends_the_result_to_every_waiter() {
         let submissions = Arc::new(Submissions::default());
-        let id = CommandId::from("command/1");
+        let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
-        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let guard = SubmitGuard::new(Arc::clone(&submissions), id.clone());
         let (retry, mut retry_rx) = oneshot::channel();
         assert!(!submissions.wait(&id, retry));
 
@@ -1436,9 +1675,13 @@ mod submit_guard_tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the driver and checks its panic"
+    )]
     async fn a_driver_that_panics_answers_its_waiters() {
         let submissions = Arc::new(Submissions::default());
-        let id = CommandId::from("command/1");
+        let id = ClientCommandId::from("command/1");
         let (first, mut first_rx) = oneshot::channel();
         assert!(submissions.wait(&id, first));
         let guard = SubmitGuard::new(submissions, id);

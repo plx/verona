@@ -58,7 +58,10 @@ impl Place {
     /// Waits until no command in front has its place any more.
     pub(super) async fn wait(&self) {
         let mut places = self.line.0.subscribe();
-        // This only fails once the sender is dropped, and `line` keeps it.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "this only fails once the sender is dropped, and `line` keeps it"
+        )]
         let _ = places
             .wait_for(|places| places.taken.first() == Some(&self.number))
             .await;
@@ -96,6 +99,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the command and checks its panic"
+    )]
     async fn a_command_that_panics_gives_up_its_place() {
         let line = Arc::new(Line::default());
         let (first, second) = (line.join(), line.join());

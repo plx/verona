@@ -54,10 +54,12 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   the checked endpoint. The client is made on its own thread, because a host
   can build the exporter on an async runtime. The tests in
   `src/export/otlp_tests.rs` run the exporter against real servers.
-- A failed export gives one local warning, from `ReportingExporter`
-  (`src/export/report.rs`). `ExportFailure` holds fixed text and at most a
-  status number, so no URL, header, response body, redirect target or error
-  text reaches the log. Check a new variant for this, and check that
+- A failed export, or a success whose body counts rejected spans, gives one
+  local warning, from `ReportingExporter` (`src/export/report.rs`).
+  `ExportFailure` holds fixed text and at most a status or a count, so no
+  URL, header, response body, redirect target or error text reaches the log.
+  `PartialSuccess` leaves out the collector's `error_message`, which can
+  quote spans. Check a new variant for this, and check that
   repeated failures stay quiet for `WARNING_INTERVAL`. Never turn on the
   SDK's `internal-logs` feature, because its events hold the URL and the
   body. ([user guide](../../docs/user-guide.md#export-session-traces))
@@ -65,6 +67,13 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   A test that calls it gets its own integration-test binary, as
   `tests/global_init.rs` does; other tests build a scoped `Dispatch` with
   `LogConfig::build_with_writer`.
+- The process can exit while another thread writes a line, which cuts the
+  line. Each sink of `init` passes `Gate` (`src/init/gate.rs`) for every line,
+  and a new sink does too. `finish` closes that gate for good, so only a
+  program that is about to exit calls it, and a dispatch from `LogConfig::build`
+  or `build_with_writer` has no gate. Hold no lock of the gate during a write.
+  A sink can block for ever, and `finish` must still end at its limit.
+  ([tests](src/init/gate/tests.rs), #1538)
 - Try each disclosure gate separately in a fresh process. Include a
   scoped dispatcher, both sinks, a failed log bridge after subscriber
   installation, a failed warning and a second setup. Only the CLI may

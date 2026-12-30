@@ -1,18 +1,15 @@
-//! Model-facing tools for detached task delegation (#291).
-use super::{
-    Engine, SessionHandle,
-    children::{ChildRole, Profile},
-    invalid, lock, storage,
-};
+//! Model-facing tools for detached task delegation (#291, #1371).
+use super::{Engine, SessionHandle, children::ChildRole, invalid, lock, storage};
 use crate::{
-    controls::ModelOverride, r#loop::LoopSetup, prepare::RequestPreamble, session::Session,
+    api::transcript::frozen_identity, controls::ModelOverride, r#loop::LoopSetup,
+    prepare::RequestPreamble, session::Session,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
-use verona_commands::agent::AgentName;
-use verona_model::id::{MessageId, SessionId};
+use verona_commands::agent::{AgentModel, AgentName, ModelPin};
+use verona_model::id::{MessageId, OperationId, SessionId};
 use verona_protocol::event::ErrorInfo;
 use verona_provider::request::{PreambleSource, ToolDefinition};
 use verona_tools::{
@@ -22,7 +19,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::RoleId;
+use verona_types::{BuiltinTool, RoleId};
 
 #[derive(Debug, Clone, Copy)]
 enum Action {
@@ -34,9 +31,9 @@ enum Action {
 impl Action {
     const fn name(self) -> &'static str {
         match self {
-            Self::Spawn => "child_spawn",
-            Self::Send => "child_send",
-            Self::Wait => "child_wait",
+            Self::Spawn => BuiltinTool::ChildSpawn.name(),
+            Self::Send => BuiltinTool::ChildSend.name(),
+            Self::Wait => BuiltinTool::ChildWait.name(),
         }
     }
 }
@@ -153,6 +150,25 @@ impl Arguments {
     }
 }
 
+/// The model whose answer requested `operation`.
+///
+/// The session's settings do not tell, because they may have changed since.
+/// A retry of the operation finds the same model.
+fn requesting_model(s: &Session, operation: OperationId) -> Result<ModelPin, ErrorInfo> {
+    let state = s.state();
+    let request = state
+        .operations
+        .get(operation)
+        .and_then(|op| op.origin_invocation_id)
+        .and_then(|id| state.invocations.get(id))
+        .ok_or_else(|| invalid("the session did not record which model started this agent"))?;
+    let (frozen, _, provider) = frozen_identity(s.store(), &request.input).map_err(storage)?;
+    Ok(ModelPin {
+        provider,
+        model: frozen.config.model,
+    })
+}
+
 #[async_trait]
 impl Tool for ChildTool {
     fn name(&self) -> &'static str {
@@ -221,19 +237,30 @@ impl ChildTool {
                 if let Some(agent) = agent {
                     selection.role = agent.metadata.role.clone();
                     selection.inherit_overrides = agent.metadata.inherit_overrides;
-                    selection.model = agent.metadata.model.as_ref().map(|pin| ModelOverride {
-                        provider: pin.provider.clone(),
-                        model: pin.model.clone(),
+                    let pin = match &agent.metadata.model {
+                        None => None,
+                        Some(AgentModel::Pin(pin)) => Some(pin.clone()),
+                        Some(AgentModel::Parent) => {
+                            let operation = ctx.operation_id();
+                            Some(
+                                parent
+                                    .with_writer(move |s| requesting_model(s, operation))
+                                    .await?,
+                            )
+                        }
+                    };
+                    selection.model = pin.map(|ModelPin { provider, model }| ModelOverride {
+                        provider,
+                        model,
                         effort: None,
                     });
                 }
                 if let Some(role) = role {
                     selection.role = role;
                 }
-                let profile = agent.map(Profile::of);
                 let child = self
                     .engine
-                    .spawn_profile(parent, id, task, selection, profile)
+                    .spawn_profile(parent, id, task, selection, agent)
                     .await?;
                 Ok(Some(json!({"task_id":id,"session_id":child.handle().id()})))
             }

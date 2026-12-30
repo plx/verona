@@ -6,28 +6,52 @@ to `verona-mcp`.
 - A server starts only from a host-approved declaration (`Servers::discover`,
   `src/config.rs`): the host's Claude state file, the project's `.mcp.json`
   only when `config.workspace_trusted()`, and the execution settings.
-  `validate_namespace` runs before any launch. Manifest parsing and the
+  `ToolNamespace::new` runs before any launch. Manifest parsing and the
   enablement rule (`enabled = false` or `disabled = true`; any other type is an
   error) live only here. `Servers::inspect` uses the same import precedence,
   native overrides and validation as discovery. A candidate awaiting checkout
   approval can appear in diagnostics but cannot hide an approved declaration.
-- An error about a declaration names the file and the server, never a
-  value: `manifest` and `server` replace serde's message, because `env`
-  values can be secrets. A name that `validate_namespace` has not checked is
-  shown through `Escaped::line` (#1262).
+  `Inspection::pending_errors` has the error that discovery would give for an
+  approved declaration once the checkout is approved, unless the declaration
+  has that error already. Inspection gets it from the same merge as discovery,
+  never from the checkout's fields alone (#1517).
+- Settings with only flags or filters never start a server and never stop a
+  session because their server is missing (#1512). Their values are still
+  checked. Code that adds servers from another source applies the user's
+  entry of that name or refuses the server, as `client_mcp_environment`
+  (`crates/verona-cli/src/serve/acp.rs`) does, because the filter can be what
+  keeps a tool away from the model.
+- An error about a declaration is an `InvalidServer`, which `discover` and
+  `inspect` share. It names the key and the file, and the line of a native
+  setting, never a value: `manifest` and `server` replace serde's message,
+  because `env` values can be secrets. A new `ServerError` gives its field in
+  `ServerError::field`, or the error names only the server (#1472). A name
+  that `ToolNamespace::new` has not checked is shown through `Escaped::line`
+  (#1262).
 - A transport error shows only the scheme, host and port of a server's URL,
   because the path and the query can hold a token. `Client`
   (`src/connection/client.rs`) wraps both HTTP clients and rewrites an error
   before `rmcp` logs or returns it. It also drops the body of an HTTP failure
   and the `WWW-Authenticate` header, which often repeat the path. After an
   update of `rmcp` or `reqwest`, check their new error variants there. The
+  reason why Verona has no OAuth token goes into an `Auth` error (`refused`,
+  `src/authorization.rs`), because `Client` takes an owned
+  `UnexpectedServerResponse` for the body of a response (#791). The
   message of a JSON-RPC error is the server's own text and stays.
-- Check that [declaration parsing](src/config.rs) validates each `env`
-  key as an environment variable name before launching a process.
+  `ServersError` (`src/config.rs`) holds it as `Escaped`, because a command
+  prints that error (#1404).
+- The OAuth client of `rmcp` logs the whole URL, so every call to it runs
+  under `Span::silent` (`src/authorization.rs`). Registration, sign-in and
+  refresh use `verona-credentials` instead, which logs nothing.
+  `the_log_of_an_oauth_server_leaves_out_its_path_and_query`
+  (`tests/oauth_log.rs`) reads the log of all of them.
+- [Declaration parsing](src/config.rs) takes each `env` key as an
+  `EnvVarName` and refuses a value with a NUL byte, before launching a process
+  (`an_invalid_variable_rejects_the_declaration_without_quoting_it`).
 - A stdio server runs without a shell, and `SecretEnvironment::scrub` runs
   after the declaration's `env` is applied, so a declaration cannot put back a
-  scrubbed name. Today `env` keys are not validated, so a key such as
-  `ANTHROPIC_API_KEY=x` gets past the scrub (#769). Dropping or shutting down
+  scrubbed name. The scrub goes by exact name, so a key such as
+  `ANTHROPIC_API_KEY=x` must never reach it. Dropping or shutting down
   a stdio source kills the server's process group, so a background job the
   server started stops with it
   (`dropping_a_stdio_source_kills_the_servers_process_tree` and

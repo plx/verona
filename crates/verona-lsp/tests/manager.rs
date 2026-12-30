@@ -17,6 +17,7 @@ use verona_lsp::diagnostics::Mode;
 use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
 use verona_permissions::paths::PathViolation;
+use verona_testkit::checkout::config_root;
 
 /// A temporary workspace, removed on drop. Its root is resolved, so it
 /// matches the resolved paths the manager records.
@@ -178,6 +179,13 @@ async fn a_path_that_cannot_be_resolved_is_not_reported_as_unmanaged() {
         ),
         "{error:?}"
     );
+    for path in [&looped, &below] {
+        let handled = manager.handles(path);
+        assert!(
+            matches!(&handled, Err(ManagerError::Path(_))),
+            "{handled:?}"
+        );
+    }
     // A path that resolves can still have no server.
     let other = space.root.join("text.unknown");
     let error = manager.open(&other, "text".into()).await.unwrap_err();
@@ -185,6 +193,50 @@ async fn a_path_that_cannot_be_resolved_is_not_reported_as_unmanaged() {
         matches!(&error, ManagerError::Unmanaged(path) if *path == other),
         "{error:?}"
     );
+}
+
+#[test]
+fn only_a_file_outside_the_roots_or_without_a_language_is_not_handled() {
+    let space = Workspace::new();
+    let manager = Manager::new(registry(definition()), [space.root.clone()]).unwrap();
+    let outside = space.root.parent().unwrap().join("text.txt");
+    for (path, expected) in [
+        (space.root.join("text.txt"), true),
+        (space.root.join("text.unknown"), false),
+        (outside, false),
+    ] {
+        assert_eq!(manager.handles(&path).unwrap(), expected, "{path:?}");
+    }
+}
+
+/// `Url` leaves `[`, `]` and `|` in a path, where a URI may not hold them (#1433).
+#[tokio::test]
+async fn a_server_learns_of_a_root_and_a_file_with_brackets_or_a_bar_and_reopens_the_file() {
+    let space = Workspace::new();
+    let root = space.root.join("[w]|x");
+    fs::create_dir(&root).unwrap();
+    let file = root.join("[id]|x.txt");
+    let mut manager = Manager::new(registry(definition()), [root]).unwrap();
+    assert!(manager.handles(&file).unwrap());
+    manager.open(&file, "first".into()).await.unwrap();
+    manager.replace(&file, "second".into()).await.unwrap();
+    let failure = manager.client(&file).await.unwrap();
+    let failure = failure.request::<Probe>(json!("disconnect")).await;
+    assert!(failure.is_err());
+    let after = probe(&mut manager, &file, "snapshot").await;
+    let folder = &after["responses"]["folders"]["result"][0]["uri"];
+    assert!(
+        folder.as_str().unwrap().ends_with("/%5Bw%5D%7Cx"),
+        "{after}"
+    );
+    let events = after["events"].as_array().unwrap();
+    let opened = events.iter().find(|e| e[0] == "textDocument/didOpen");
+    let opened = &opened.expect("the file is open again")[1];
+    let uri = opened["uri"].as_str().unwrap();
+    assert!(uri.ends_with("/%5Bw%5D%7Cx/%5Bid%5D%7Cx.txt"), "{uri}");
+    assert_eq!(opened["text"], "second");
+    manager.close(&file).unwrap();
+    manager.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -310,7 +362,7 @@ fn host_config_selects_server_definitions_and_project_commands_cannot_replace_th
     .unwrap();
     let config = Loader::new()
         .user_file(&host)
-        .project_root(&space.root)
+        .project_root(&config_root(&space.root))
         .load()
         .unwrap();
     let registry = Registry::from_config(&config).unwrap();
@@ -328,10 +380,11 @@ fn host_config_selects_server_definitions_and_project_commands_cannot_replace_th
         .flag("lsp.servers.peer.languages.text=['rs']")
         .load()
         .unwrap();
-    assert!(matches!(
-        Registry::from_config(&invalid),
-        Err(RegistryError::Invalid(_))
-    ));
+    assert_eq!(
+        settings_error(&invalid),
+        "command-line overrides (flags layer): key `lsp.servers`: \
+         invalid language server definition: rust-analyzer: ambiguous extension rs"
+    );
 }
 
 /// The error for `[lsp]` settings that `Registry::from_config` rejects.
@@ -450,7 +503,7 @@ fn a_host_setting_that_a_trusted_checkout_replaces_is_still_reported_without_its
     .unwrap();
     let mut config = Loader::new()
         .user_file(&host)
-        .project_root(&space.root)
+        .project_root(&config_root(&space.root))
         .load()
         .unwrap();
     config.set_workspace_trusted(true);
@@ -505,7 +558,10 @@ async fn only_a_trusted_checkout_can_start_its_language_server() {
         "[lsp]\ntools=true\n[lsp.servers.peer]\ncommand='python3'\nargs=['{}']\nlanguages={{plaintext=['fixture']}}\n",
         script.display(),
     )).unwrap();
-    let mut config = Loader::new().project_root(&space.root).load().unwrap();
+    let mut config = Loader::new()
+        .project_root(&config_root(&space.root))
+        .load()
+        .unwrap();
     let path = space.root.join("example.fixture");
     fs::write(&path, "sample").unwrap();
     let untrusted = Registry::from_config(&config).unwrap();
@@ -536,7 +592,7 @@ fn diagnostics_settings_come_from_a_checkout_only_once_it_is_trusted() {
     .unwrap();
     let mut config = Loader::new()
         .user_file(&host)
-        .project_root(&space.root)
+        .project_root(&config_root(&space.root))
         .load()
         .unwrap();
     let untrusted = Registry::from_config(&config).unwrap().diagnostics();

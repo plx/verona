@@ -5,8 +5,8 @@ use std::os::unix::fs::symlink;
 
 use verona_permissions::rule::ArgPattern;
 use verona_tools_fs::{
-    edit::EditTool, glob::GlobTool, grep::GrepTool, image::ViewImageTool, read::ReadTool,
-    state::FileStateTracker, write::WriteTool,
+    edit::EditTool, glob::GlobTool, grep::GrepTool, image::ViewImageTool, list::ListTool,
+    read::ReadTool, state::FileStateTracker, write::WriteTool,
 };
 use verona_tools_patch::tool::PatchTool;
 
@@ -39,11 +39,11 @@ impl Chains {
         let mut agent = agent(
             Script::new(),
             vec![
-                Arc::new(ReadTool::new(files.clone())),
-                Arc::new(ViewImageTool::new(files.clone())),
-                Arc::new(WriteTool::new(files.clone())),
-                Arc::new(EditTool::new(files.clone())),
-                Arc::new(PatchTool::new(files.clone())),
+                Arc::new(ReadTool::new(Arc::clone(&files))),
+                Arc::new(ViewImageTool::new(Arc::clone(&files))),
+                Arc::new(WriteTool::new(Arc::clone(&files))),
+                Arc::new(EditTool::new(Arc::clone(&files))),
+                Arc::new(PatchTool::new(Arc::clone(&files))),
                 Arc::new(verona_exec::shell_tool::ShellTool::new()),
             ],
             Some(EnvironmentHandle::new(env)),
@@ -152,13 +152,14 @@ async fn an_allow_rule_on_the_way_allows_nothing() {
 async fn a_walk_leaves_out_a_link_that_passes_through_a_denied_path() {
     let chains = Chains::new();
     let root = chains.paths.workspace();
-    for (tool, ruled) in [("glob", "glob"), (LSP, "read"), (LSP, LSP)] {
+    for (tool, ruled) in [("glob", "glob"), ("lsp", "read"), ("lsp", "lsp")] {
         let info = ToolInfo::new(tool).read_only().path_arg("path");
         let args = json!({"path": root});
         let walk = |rules: &[Rule]| {
             let matcher = Arc::new(chains.matcher(rules));
             WalkPolicy {
-                paths: chains.paths.clone(),
+                also_read: tool == "lsp",
+                paths: Arc::clone(&chains.paths),
                 decision: matcher.decide(&info, &args, PermissionMode::Default),
                 matcher,
                 info: info.clone(),
@@ -174,6 +175,104 @@ async fn a_walk_leaves_out_a_link_that_passes_through_a_denied_path() {
                 name != "chain",
                 "{tool} {name}"
             );
+        }
+    }
+}
+
+/// For a missing file, `read` and `view_image` suggest only names that they
+/// may read, in bypass mode too. A listing leaves out the same files, but not
+/// one that a rule for `read` alone denies.
+#[tokio::test]
+async fn a_suggestion_names_no_file_that_the_rules_keep_from_a_read() {
+    let chains = Chains::new();
+    let root = chains.dir.path();
+    for name in [
+        ".env",
+        "server.key",
+        "server.md",
+        "report.log",
+        "ledger.log",
+        "plan.log",
+    ] {
+        std::fs::write(root.join(name), "marker\n").unwrap();
+    }
+    symlink(".env", root.join("door.md")).unwrap();
+    symlink("private/out", root.join("trail.md")).unwrap();
+    symlink("notes.txt", root.join("guide.md")).unwrap();
+    let rule = |effect, path| {
+        Rule::new(effect, ToolSelector::glob("*")).with_arg(ArgPattern::workspace_path(path))
+    };
+    let mut cases = vec![
+        // The name of `server.key` is protected.
+        ("server.txt", " Did you mean server.md?"),
+        // A rule denies `report.log`, and one asks about `ledger.log`.
+        ("report.txt", ""),
+        ("ledger.txt", ""),
+        // A rule for `read` alone denies `plan.log`. `view_image` obeys it too.
+        ("plan.txt", ""),
+        // `door.md` leads to `.env`, and `trail.md` through `private/`.
+        ("door.txt", ""),
+        ("trail.txt", ""),
+        ("guide.txt", " Did you mean guide.md?"),
+    ];
+    // Where the disk ignores letter case, this name is the protected file.
+    if !root.join(".Env").exists() {
+        cases.push((".Env", ""));
+    }
+    for mode in [PermissionMode::Default, PermissionMode::Bypass] {
+        for tool in ["read", "view_image"] {
+            let mut turn = Turn::new().tool_call("list", "list", json!({"include_ignored": true}));
+            for (path, _) in &cases {
+                turn = turn.tool_call(*path, tool, json!({"path": path}));
+            }
+            let environment: SharedEnvironment = Arc::new(LocalEnvironment::new(root).unwrap());
+            let files = Arc::new(FileStateTracker::new());
+            let mut agent = agent(
+                two_turns(turn, cases.last().unwrap().0),
+                vec![
+                    Arc::new(ReadTool::new(Arc::clone(&files))),
+                    Arc::new(ViewImageTool::new(files)),
+                    Arc::new(ListTool::new()),
+                ],
+                Some(EnvironmentHandle::new(environment)),
+            );
+            let control = verona_protocol::command::Control::PermissionMode { mode: mode.into() };
+            agent.session.set_control(control).unwrap();
+            for rule in [
+                rule(Effect::Deny, "private/**"),
+                rule(Effect::Deny, "report.log"),
+                rule(Effect::Ask, "ledger.log"),
+                Rule::new(Effect::Deny, ToolSelector::name("read"))
+                    .with_arg(ArgPattern::workspace_path("plan.log")),
+            ] {
+                agent.scheduler.rules.push(Layer::User, rule);
+            }
+            let outcome = agent.run().await.unwrap();
+            let texts: Vec<String> = outcome
+                .operations
+                .iter()
+                .map(|id| recorded(&agent, *id)["content"][0]["text"].clone())
+                .map(|text| text.as_str().unwrap().to_owned())
+                .collect();
+            let (listing, answers) = texts.split_first().unwrap();
+            for name in ["server.md", "guide.md", "plan.log"] {
+                assert!(listing.contains(name), "{mode:?}: {listing}");
+            }
+            for name in [
+                ".env",
+                "server.key",
+                "report.log",
+                "ledger.log",
+                "door.md",
+                "trail.md",
+            ] {
+                assert!(!listing.contains(name), "{mode:?}: {listing}");
+            }
+            assert_eq!(answers.len(), cases.len());
+            for (answer, (path, suggestion)) in answers.iter().zip(&cases) {
+                let expected = format!("{path} does not exist.{suggestion}");
+                assert_eq!(*answer, expected, "{tool}, {mode:?}");
+            }
         }
     }
 }
@@ -241,7 +340,7 @@ async fn diagnostics_do_not_read_through_a_denied_path() {
             )
             .await
             .unwrap()
-            .readable
+            .readable()
     };
     let deny = [private(Effect::Deny, "read")];
     assert!(readable("chain", &[]).await);
@@ -291,18 +390,20 @@ async fn a_name_that_is_not_utf8_is_refused_at_any_hop() {
                     PermissionMode::Default,
                 )
                 .await;
+            let refusal = checked.denied.unwrap();
+            let reason = format!("{field} does not resolve to a UTF-8 path");
+            assert_eq!(refusal.reason(), reason, "{tool} {path}");
             assert_eq!(
-                checked.denied,
-                Some(Refusal::other(format!(
-                    "{field} does not resolve to a UTF-8 path"
-                ))),
+                refusal.message(tool),
+                format!("{tool} was not run: {reason}"),
                 "{tool} {path}"
             );
         }
     }
 }
 
-/// The call is refused before its tool runs, and the reason names the hop.
+/// The call is refused before its tool runs. The record names the hop, and the
+/// model reads the path that it asked for.
 #[tokio::test]
 async fn a_chain_through_a_guarded_place_is_denied_before_the_tool_runs() {
     let tmp = tempfile::tempdir().unwrap();
@@ -326,12 +427,15 @@ async fn a_chain_through_a_guarded_place_is_denied_before_the_tool_runs() {
         "write access to {} is refused: it matches protected pattern \"**/.git/**\"",
         root.join(".git/out").display()
     );
+    let shown_left = "out-chain follows a symbolic link that leads outside the workspace";
+    let shown_protected = "write access to git-chain is refused: it follows a symbolic link to a \
+                           path that matches protected pattern \"**/.git/**\"";
     let calls = [
-        ("read", "out-chain", Some(left.clone())),
-        ("grep", "out-chain", Some(left)),
+        ("read", "out-chain", Some((shown_left, left.clone()))),
+        ("grep", "out-chain", Some((shown_left, left))),
         // Git internals are readable, so a read may pass through them.
         ("read", "git-chain", None),
-        ("write", "git-chain", Some(protected)),
+        ("write", "git-chain", Some((shown_protected, protected))),
     ];
     let mut turn = Turn::new();
     for (n, (tool, path, _)) in calls.iter().enumerate() {
@@ -346,7 +450,7 @@ async fn a_chain_through_a_guarded_place_is_denied_before_the_tool_runs() {
     let mut agent = agent(
         two_turns(turn, "call-3"),
         vec![
-            Arc::new(ReadTool::new(files.clone())),
+            Arc::new(ReadTool::new(Arc::clone(&files))),
             Arc::new(GrepTool::new()),
             Arc::new(GlobTool::new()),
             Arc::new(WriteTool::new(files)),
@@ -362,11 +466,11 @@ async fn a_chain_through_a_guarded_place_is_denied_before_the_tool_runs() {
             reason.is_some(),
             "{tool} {path}: {result}"
         );
-        if let Some(reason) = reason {
+        if let Some((shown, reason)) = reason {
             assert_eq!(result["denial"], *reason);
             assert_eq!(
                 result["content"],
-                json!([{"type": "text", "text": format!("Permission denied for {tool}: {reason}")}])
+                json!([{"type": "text", "text": format!("Permission denied for {tool}: {shown}")}])
             );
         }
     }

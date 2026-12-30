@@ -12,10 +12,7 @@ use serde::{Deserialize, Serialize};
 use verona_config::lock::FileLock;
 use verona_model::id::{IdGen, ObjectRef, SessionId, SystemIdGen};
 use verona_provider::http::{BodyError, HttpClient, HttpError};
-use verona_types::{
-    BilledTokens,
-    time::{Clock, SystemClock, Timestamp},
-};
+use verona_types::time::{Clock, SystemClock, Timestamp};
 
 use crate::{
     model::{Catalog, CatalogError, Model},
@@ -306,6 +303,8 @@ impl CatalogCache {
         if let Some(max_age) = max_age
             && fs::metadata(self.file())
                 .and_then(|m| m.modified())
+                // absent-ok: a document whose age is not known is not fresh, so
+                // a new one is downloaded.
                 .ok()
                 .map(Timestamp::from)
                 .is_some_and(|modified| {
@@ -370,6 +369,10 @@ impl Download {
             Ok(())
         };
         if let Err(error) = publish() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the failure to publish is the one to report, and no cache reads a temporary file"
+            )]
             let _ = fs::remove_file(&temporary);
             return Err(error.into());
         }
@@ -410,16 +413,12 @@ fn validate(bytes: &[u8]) -> Result<Catalog, RefreshError> {
             return Err(CatalogError::Shape("missing model or provider identifier".into()).into());
         }
     }
-    // Some upstream chat placeholders advertise zero context or output
-    // tokens. They cannot serve a role yet. Keep the usable models from
+    // Some upstream chat placeholders advertise a limit of zero tokens.
+    // They cannot serve a role yet. Keep the usable models from
     // the same feed, and reject an entirely unusable replacement.
-    let usable = |m: &Model| {
-        m.context_window > BilledTokens::ZERO
-            && m.output_limit > BilledTokens::ZERO
-            && m.output_limit <= m.context_window
-    };
-    if catalog.models().any(|m| !usable(m)) {
-        let available = Catalog::new(None, catalog.models().filter(|m| usable(m)).cloned())?;
+    if catalog.models().any(|m| !m.has_usable_limits()) {
+        let usable = catalog.models().filter(|m| m.has_usable_limits());
+        let available = Catalog::new(None, usable.cloned())?;
         if available.is_empty() {
             return Err(CatalogError::Shape("no models with usable token limits".into()).into());
         }
@@ -439,7 +438,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use tokio::sync::mpsc;
-    use verona_types::error::ErrorChain;
+    use verona_types::{error::ErrorChain, escape::Escaped};
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
     fn feed(input: u32) -> Value {
@@ -458,6 +457,8 @@ mod tests {
     fn placeholder_limits_are_skipped_and_an_entirely_unusable_feed_is_rejected() {
         let mut feed = feed(2);
         feed["example"]["models"]["pending"] = json!({"limit":{"context":0,"output":0}});
+        feed["example"]["models"]["closed"] =
+            json!({"limit":{"context":1000,"input":0,"output":90}});
         let parsed = validate(&serde_json::to_vec(&feed).unwrap()).unwrap();
         assert_eq!(parsed.len(), 1);
         assert!(parsed.get("example", "one").is_some());
@@ -603,9 +604,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_cache_clock_decides_whether_a_cached_document_is_fresh() {
+        use verona_types::time::ManualClock;
         let tmp = tempfile::tempdir().unwrap();
-        let clock = Arc::new(verona_types::time::ManualClock::default());
-        let cache = CatalogCache::new(&tmp.path().join("catalog")).with_clock(clock.clone());
+        let clock = Arc::new(ManualClock::default());
+        let cache = CatalogCache::new(&tmp.path().join("catalog"))
+            .with_clock(Arc::<ManualClock>::clone(&clock));
         let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
         let server = MockServer::start().await;
         let hour = Some(Duration::from_secs(3600));
@@ -824,6 +827,64 @@ mod tests {
         let mut feed = priced(&json!(2));
         feed["example"]["models"]["embed"] = json!({"type":"embedding","limit":{"context":10,"output":1},"cost":{"input":-1,"output":0}});
         assert!(validate(&serde_json::to_vec(&feed).unwrap()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_name_in_a_refused_feed_cannot_add_a_line_to_the_error() {
+        const NAME: &str = "x\u{1b}\u{202e}\nForged line";
+        const SHOWN: &str = r"x\u001B\u202E\nForged line";
+        let limit = json!({"context":10,"output":1});
+        let cases = [
+            (
+                json!({NAME:{"models":{NAME:{}}}}),
+                format!("model {SHOWN}/{SHOWN} is invalid: "),
+            ),
+            (
+                json!({NAME:{"models":{"a":{"id":NAME,"limit":limit},"b":{"id":NAME,"limit":limit}}}}),
+                format!("model {SHOWN}/{SHOWN} appears more than once"),
+            ),
+            (
+                json!({NAME:{"models":{"a":{"limit":limit,"aliases":[NAME]},NAME:{"limit":limit}}}}),
+                format!("alias {SHOWN} of {SHOWN}/a is already taken"),
+            ),
+            (json!({NAME:1}), format!("provider {SHOWN} is invalid: ")),
+            // serde repeats a value that it does not know.
+            (
+                json!({"p":{"models":{"m":{"kind":NAME,"limit":limit}}}}),
+                format!("model p/m is invalid: unknown variant `{SHOWN}`"),
+            ),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = CatalogCache::new(tmp.path());
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        for (feed, expected) in cases {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = cache.refresh(&http, &server.uri(), None).await.unwrap_err();
+            let shown = ErrorChain::new(&error).to_string();
+            assert!(shown.starts_with(&expected), "{shown:?}");
+            assert_eq!(Escaped::line(&shown).to_string(), shown);
+        }
+    }
+
+    #[test]
+    fn a_stored_catalog_with_an_unknown_kind_escapes_it_in_the_error() {
+        let bytes = snapshot::from_models_dev_value(feed(1), None)
+            .unwrap()
+            .freeze()
+            .unwrap();
+        let mut stored: Value = serde_json::from_slice(&bytes).unwrap();
+        stored["models"][0]["kind"] = json!("x\nForged line");
+        let error = Catalog::thaw(&serde_json::to_vec(&stored).unwrap()).unwrap_err();
+        let shown = ErrorChain::new(&error).to_string();
+        assert!(
+            shown.starts_with(r"catalog JSON is invalid: unknown variant `x\nForged line`"),
+            "{shown:?}"
+        );
     }
 
     #[test]

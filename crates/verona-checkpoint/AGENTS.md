@@ -13,7 +13,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   on purpose: what a snapshot excludes decides what a restore leaves alone.
 - Match an ignore file with `IgnorePatterns`
   (`crates/verona-config/src/ignore_patterns.rs`), as the file tools do, so
-  that both follow one rule for case.
+  that both follow one rule for case. Exclude what any `Reading` of it does.
+  Never let a `!` line bring back a file in an excluded directory. The property
+  test in `crates/verona-core/src/checkpoints/tests/hidden.rs` compares the two.
 
 ## Rules
 
@@ -26,17 +28,26 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   restore with a Git checkout or reset.
 - Join a stored path to the workspace only as a `CheckpointPath`, which
   `tree::relative` and the decoding of `Snapshot.skipped` both check.
+- Compare paths in a restore by `DiskNames::stored`
+  (`crates/verona-checkpoint/src/snapshot/spelling.rs`). Two spellings can be
+  one file.
 - Keep the cause of a failed capture in `Evidence::capture_error`, and of a
   missing path list in `Evidence::paths_error`, so `verona-core` can log it.
+- Pass each path that `Evidence` gives the model through `VisiblePaths`.
 - Return `Ok(None)` from `git::inspect` (`crates/verona-checkpoint/src/git.rs`)
   only when discovery finds no repository. Return any other failure as the
   `InspectError` variant for its step, with the Git error as its source.
-- Stored `Snapshot` JSON and `verona-session.json` markers still decode.
+- Stored `Snapshot` JSON and `verona-session.json` markers still decode and
+  keep their bytes.
 
 ## Types
 
 - `WorkspaceRef` (`crates/verona-model/src/workspace.rs`) carries a
-  capture. Git object ids are `String` until #783 adds `GitOid`.
+  capture. Its `reference` is the text of a `GitOid`.
+- Hold a Git object id in a public or stored type as a `GitOid`
+  (`crates/verona-checkpoint/src/oid.rs`), and a file's Git mode as a
+  `FileMode` (`crates/verona-checkpoint/src/snapshot/tree.rs`). Private code
+  that only calls `gix` may keep its `ObjectId`.
 
 ## Tests
 

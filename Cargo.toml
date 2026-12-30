@@ -193,6 +193,68 @@ unwrap_in_result = "warn"
 renamed_function_params = "warn"
 str_to_string = "warn"
 error_impl_error = "warn"
+# Ratchet batch 6, first part (#855). It landed before the last part of batch 5
+# (#791). Measured with clippy 0.1.100 (toolchain 1.100.1) on 2026-12-25 as
+# hits in all targets / in library and binary targets, with
+# allow-panic-in-tests in clippy.toml:
+# panic 17 / 8, unreachable 46 / 17 (and one more in a test with
+# verona-provider-cloud's optional transports), use_debug 10 / 10,
+# future_not_send 28 / 14, collection_is_never_read 3 / 2.
+# - allow-panic-in-tests covers the same code as allow-expect-in-tests, so an
+#   integration-test crate whose helpers panic starts with #![cfg(test)] too.
+#   No such setting exists for unreachable. A test says panic!("...") instead.
+# - unreachable: prefer a match that the compiler checks, or an error. One
+#   that stays says in its #[expect] what makes it unreachable.
+# - use_debug sees {:?} in write! and print!, not in format! or in the format
+#   string of a thiserror message. Text for a person takes its words from a
+#   match. {:?} stays where it quotes and escapes foreign text.
+# - future_not_send: give a closure or future parameter the Send and Sync
+#   bounds that the future needs.
+panic = "warn"
+unreachable = "warn"
+use_debug = "warn"
+future_not_send = "warn"
+collection_is_never_read = "warn"
+# Ratchet batch 6, second part (#855), measured with clippy 0.1.100 (toolchain
+# 1.100.1) on 2026-12-26 as hits in all targets / in library and binary
+# targets: clone_on_ref_ptr 365 / 99 (and three more in tests with
+# verona-provider-cloud's optional transports). All were fixed, with no
+# exceptions.
+# - Write Arc::clone(&x), so that the reader sees that only the pointer is
+#   copied. Where the copy becomes an Arc<dyn Trait>, that form does not
+#   compile. Name the concrete type: Arc::<Concrete>::clone(&x).
+# - clippy only suggests the change, so `just clippy-fix` does not make it.
+clone_on_ref_ptr = "warn"
+# Ratchet batch 5, last part (#791), measured with clippy 0.1.100 (toolchain
+# 1.100.1) on 2026-12-26 as hits in all targets / in library and binary
+# targets: map_err_ignore 24 / 1 and let_underscore_must_use 166 / 104.
+# verona-provider-cloud's optional transports add none. Earlier parts of #791
+# had fixed the other hits of map_err_ignore: it had 317 / 286 at the start.
+# - map_err_ignore: keep the cause, or say in the #[expect] why it is dropped:
+#   it adds nothing, as for a closed channel, a timeout or a conversion, or it
+#   can hold something private, which the reason names. The lint sees only a
+#   closure that ignores its argument, not one that names it `_elapsed`.
+# - let_underscore_must_use: a write! into a String stays `let _ = write!(..)`,
+#   and the enclosing function has #[expect(clippy::let_underscore_must_use,
+#   reason = "fmt::Write for String cannot fail")]. For any other result, the
+#   #[expect] on the statement says why nobody needs to hear of the failure.
+# - No clippy lint finds an error that .ok() or Err(_) => turns into absence.
+#   R14 of the conventions test (crates/verona-core/tests/conventions/rules/r14.rs)
+#   finds those on a file, object-store or Git read.
+map_err_ignore = "warn"
+let_underscore_must_use = "warn"
+# Ratchet batch 6, last part (#855), measured the same way on 2026-12-26 and
+# left off, because most hits would need a permanent exception:
+# - string_slice (199 / 121) reports every byte range of a str, since one that
+#   ends inside a character panics. All 121 hits outside test code were read,
+#   and none can panic. The index comes from a search of the same text, a char
+#   boundary method, a count of ASCII bytes or the span of a parser, or the
+#   text is hex. One cut an import name wrongly and is fixed: a parser's span
+#   can hold more than the syntax it stands for, and the lint cannot tell.
+#   About 40 could do without an index. The other 80, in about 40 functions,
+#   would need an exception, and so would most of the 78 in test code, where
+#   no setting turns the lint off. When nothing proves that an index is a
+#   boundary, use get(..) or floor_char_boundary.
 
 # Cargo's dependency lints. The scaffold (#49) turned them off while crates
 # declared dependencies ahead of the code that would use them. That reason has
@@ -208,7 +270,9 @@ error_impl_error = "warn"
 # The lint does not report every unused dependency. In a trial on 1.100.1 it
 # reported only 3 of the 9 unused entries that #730 removed, because rustc
 # counts a dependency as used when another dependency of the same target
-# depends on it. Search the sources before relying on its silence.
+# depends on it. R12 of the conventions test
+# (crates/verona-core/tests/conventions/rules/r12.rs, #911) covers those and
+# `[dev-dependencies]`: it fails on an entry that the crate's code never names.
 #
 # `unused_workspace_dependencies` reports a `[workspace.dependencies]` entry
 # that no member uses. It stays `allow` because it has no per-entry exception,
@@ -339,32 +403,41 @@ async-openai = { version = "0.43.0", default-features = false, features = ["resp
 # Provider plumbing (#8).
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset", "system-proxy", "json", "stream"] }
+# `socks` is for a proxy variable that names a SOCKS proxy (#1504). It adds no
+# crate.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset", "system-proxy", "socks", "json", "stream"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 jiter = "0.19.0"
 backon = "1.7.0"
 # Local HTTP server for the provider cassette recorder and replayer (#91).
 hyper = { version = "1.13", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
+# A connector layer that refuses a connection past an unreadable proxy
+# variable (#1497). reqwest's connector takes tower layers.
+tower = { version = "0.5.3", default-features = false, features = ["filter"] }
 http-body-util = "0.1.5"
 
 # Credentials (#16).
 secrecy = "0.10.3"
 hex = "0.4.3"
-keyring = "=4.2.0"
 oauth2 = { version = "5.0.0", default-features = false, features = ["timing-resistant-secret-traits"] }
 keyring-core = "1.1.0"
-# The errors inside keyring's Linux backend, to tell a host without a Secret
-# Service from one whose service failed (#791). A downcast needs the versions
-# that keyring uses.
-secret-service = { version = "5.2.0", default-features = false }
-zbus = { version = "5.19.0", default-features = false }
+# The same stores as keyring 4.2's v1 adapter, with the Secret Service
+# store that supports zbus 6 (#1648).
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+windows-native-keyring-store = "1.1.0"
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }
+# Linux downcasts the store's errors to distinguish a missing Secret
+# Service from a failed one (#791). Keep both versions aligned with it.
+secret-service = { version = "6.0.0", default-features = false }
+zbus = { version = "6.10.0", default-features = false }
 rpassword = "7.5.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 
 # Prompt templates (#18).
 pulldown-cmark = { version = "0.13.6", default-features = false }
-minijinja = { version = "3.1.0", features = ["serde"] }
+# Recheck native profile registration before updating the unstable lexer and bytecode API (#1583).
+minijinja = { version = "=3.1.0", features = ["serde"] }
 
 # Tool framework (#21).
 schemars = "1.2.3"
@@ -403,9 +476,16 @@ opentelemetry = { version = "0.33.1", default-features = false, features = ["tra
 opentelemetry-http = { version = "0.33.1", default-features = false }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
+# Reads the collector's answer (#1349), as opentelemetry-otlp does.
+prost = "0.14.4"
 
 # CLI (#40).
 clap = { version = "4.6", features = ["derive"] }
+# Terminal client (#1633). Use only the Crossterm backend and asynchronous input.
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
+# The Unix poll backend keeps a pending key readable when a resize and
+# stdin become ready together. The edge-triggered backend can miss it.
+crossterm = { version = "0.29", features = ["event-stream", "use-dev-tty"] }
 
 # Testing (#5, #44).
 stats_alloc = "0.1.10"

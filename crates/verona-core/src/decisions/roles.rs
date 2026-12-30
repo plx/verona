@@ -175,7 +175,7 @@ impl Registry {
             point.validate(&key)?;
             let binding = match (&point.role, &available) {
                 (Some(role), Some(registrations)) => {
-                    Binding::Role(role.clone(), registrations.clone())
+                    Binding::Role(role.clone(), Arc::clone(registrations))
                 }
                 _ => Binding::Direct(
                     by_name
@@ -251,6 +251,14 @@ impl ModelCatalog for Registrations {
             });
         }
         self.language.model_info(provider, model)
+    }
+
+    fn model_id(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelId> {
+        let key = (provider.clone(), model.clone());
+        if self.decisions.contains_key(&key) {
+            return Some(key.1);
+        }
+        self.language.model_id(provider, model)
     }
 
     fn data_retention(&self, provider: &ProviderId, model: &ModelId) -> Option<Duration> {

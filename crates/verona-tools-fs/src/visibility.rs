@@ -33,6 +33,9 @@
 //!   link among them, so it can show a link that leads to a hidden file.
 //! - A name is judged by the rules of the deepest root that contains it. One
 //!   in no root is left to path protection.
+//! - A line that the `ignore` crate and Git read differently, such as
+//!   `{a,b}.env`, counts in both readings (#1475). A path is hidden when either
+//!   reading of the files hides it. [`IgnorePatterns`] has the rules.
 //! - A pattern, also one that starts with `!`, matches whatever the case and
 //!   the Unicode composition where the file system ignores case (#1296). That
 //!   is on macOS and Windows ([`NormalizedPath::HOST_IGNORES_CASE`]), and
@@ -57,9 +60,17 @@
 //!   that is a directory or `/dev/null` cannot block and hides nothing, so it
 //!   counts as empty. The check comes right before the file is opened, so it
 //!   does not see a file that something else takes the place of in between.
+//! - A walk goes on without the patterns of a file with only search rules that
+//!   it cannot open, and ends with a notice that names the file (#1546). It says
+//!   nothing about one that the model may not see under each name that the file
+//!   has on the way.
 //! - A refusal or a notice names the unreadable file, never what is in it,
 //!   since a pattern can spell out a hidden name. It names one only in a
 //!   directory that the model may see.
+//! - A path with more than [`MAX_LINK_HOPS`] links on the way, such as a loop,
+//!   is always refused, since not every name can be checked. The names up to
+//!   the limit still decide the words: when one of them is hidden, the refusal
+//!   is the one for a hidden path and does not mention the links (#1515).
 //! - A refusal is the same whether or not the file exists. A listing says how
 //!   many entries it left out and names none of them. That number depends
 //!   only on the directories the walk looked into, never on what the call
@@ -73,11 +84,16 @@
 //! - `PathVisibility::walk` is the check for the directory that `glob`, `list`
 //!   or `grep` walks, and gives them the filter for its entries.
 //! - [`PathVisibility::exclusion`] is for a caller that needs the answer and not
-//!   an error: the suggestions that `read` makes, and the diagnostics after an
-//!   edit.
+//!   an error: the suggestions that `read` makes, the diagnostics after an
+//!   edit, and the scheduler when it tells a loop of links from a hidden path.
 //! - [`PathVisibility::exclusion_of`] is for a caller that has followed the
-//!   links already, with the path policy in `verona-permissions`: the `lsp`
-//!   tool.
+//!   links already: the `lsp` tool, with the path policy in
+//!   `verona-permissions`, and the notice after a rewind, which names changed
+//!   files (`verona-core`, #1374).
+//! - [`PathVisibility::reason_for_person`] makes the same check for the
+//!   instruction loads of a session (`verona-core`, #797 and #1385). They leave
+//!   a hidden file out, and `verona doctor` prints the reason. A person reads
+//!   it, so it names the ignore file to change (#1402).
 //! - [`PathVisibility::reason_to_refuse`] is for the scheduler in
 //!   `verona-core`, which refuses a call that names a hidden path before it
 //!   asks anyone to approve it (#873).
@@ -86,6 +102,7 @@
 //! `verona-checkpoint` reads only at the root of the checkout.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::iter;
@@ -93,8 +110,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ::ignore::{DirEntry, WalkBuilder};
-use verona_config::ignore_patterns::{IgnorePatterns, ignores_case_in};
+use verona_config::ignore_patterns::{IgnorePatterns, Reading, ignores_case_in};
 use verona_exec::env::{Environment, FileKind, Roots};
+use verona_tools::context::ReadPathFilter;
 use verona_tools::result::ToolError;
 use verona_types::layout::GIT_MARKER;
 use verona_types::links::{Hop, LinkWalk, MAX_LINK_HOPS, TooManyLinks};
@@ -103,6 +121,9 @@ use verona_types::{IgnoreFileName, NormalizedPath};
 use crate::ignore::GIT_EXCLUDE;
 
 mod spelling;
+
+/// How many files a notice names when the patterns of several do not apply.
+const MAX_NAMED_FILES: usize = 3;
 
 /// Which paths the model may see. See the [module documentation](self).
 ///
@@ -172,6 +193,14 @@ impl PathVisibility {
         Self::from_ignore_files(Vec::new())
     }
 
+    /// Whether this hides nothing at all, as [`everything`](Self::everything)
+    /// does. The path of a link that loops may be shown then too, so ask before
+    /// you follow the links for [`exclusion_of`](Self::exclusion_of).
+    #[must_use]
+    pub const fn hides_nothing(&self) -> bool {
+        self.ignore_files.is_empty()
+    }
+
     /// Refuses a hidden path that a tool was handed.
     ///
     /// The tools that read or change one file ask as soon as they have
@@ -182,10 +211,11 @@ impl PathVisibility {
     /// way the model wrote it.
     ///
     /// A path with more than [`MAX_LINK_HOPS`] links on the way, such as a
-    /// loop, is refused too, since its hops cannot all be checked. So is one
-    /// that an unreadable ignore file might hide. An environment without
-    /// [host files](Environment::has_host_files) has no ignore files to read,
-    /// so nothing is refused there.
+    /// loop, is refused too, since its hops cannot all be checked. If a name
+    /// up to there is hidden, the refusal says only that. A path that an
+    /// unreadable ignore file might hide is refused as well. An environment
+    /// without [host files](Environment::has_host_files) has no ignore files to
+    /// read, so nothing is refused there.
     ///
     /// # Errors
     ///
@@ -232,11 +262,15 @@ impl PathVisibility {
         if self.hides_nothing_in(env) {
             return Ok(Vec::new());
         }
-        let Ok(hops) = link_hops(env, path).await else {
-            return Err(AgentExclusion::TooManyLinks);
-        };
+        let (hops, followed) = link_hops(env, path).await;
         let names = names_of(&hops, is_dir, is_entered);
-        self.judge(env.roots(), names).await
+        // A hidden name comes before a loop, which would show that a link is
+        // there.
+        let rules = self.judge(env.roots(), names, followed.is_err()).await?;
+        match followed {
+            Ok(()) => Ok(rules),
+            Err(TooManyLinks) => Err(AgentExclusion::TooManyLinks),
+        }
     }
 
     /// Why a call may not name `path`, in the words that [`refuse`](Self::refuse)
@@ -274,7 +308,7 @@ impl PathVisibility {
     /// Whether nothing in `env` is hidden, whatever its path, because no
     /// ignore file is listed or none can be read there.
     fn hides_nothing_in(&self, env: &dyn Environment) -> bool {
-        self.ignore_files.is_empty() || !env.has_host_files()
+        self.hides_nothing() || !env.has_host_files()
     }
 
     /// How a path is hidden whose links the caller has followed already, or
@@ -290,22 +324,72 @@ impl PathVisibility {
         roots: &Roots,
         names: impl IntoIterator<Item = &'a Path>,
     ) -> Option<AgentExclusion> {
-        let names: Vec<Name> = names
-            .into_iter()
-            .map(|name| Name {
-                path: name.to_path_buf(),
-                is_dir: name.is_dir(),
-                is_end: true,
-                is_entered: false,
-            })
-            .collect();
-        self.judge_blocking(roots, &names).err()
+        let names = names_on_disk(names);
+        let hidden = self.judge_blocking(roots, &names, false).err()?;
+        Some(hidden.exclusion(roots))
+    }
+
+    /// Why the model may not see `shown`, in words for the person who can
+    /// change that, or `None` when the model may see it.
+    ///
+    /// This is [`exclusion_of`](Self::exclusion_of) for a caller that reports
+    /// to a person, and it takes `names` as that does. The reason gives the
+    /// full path of the ignore file that decides. If several files hide the
+    /// path, it names one of them. [`refusal`](Self::refusal) has the words
+    /// for the model.
+    #[must_use]
+    pub fn reason_for_person<'a>(
+        &self,
+        roots: &Roots,
+        names: impl IntoIterator<Item = &'a Path>,
+        shown: &str,
+    ) -> Option<String> {
+        let names = names_on_disk(names);
+        let (what, file) = match self.judge_blocking(roots, &names, false).err()? {
+            Hidden::Excluded { spot, by } => {
+                let file = by.display().to_string();
+                let what = match spot {
+                    Spot::Given => {
+                        format!("`{shown}` is hidden from the model by the ignore file `{file}`")
+                    }
+                    Spot::End => format!(
+                        "`{shown}` leads, through a symbolic link, to a path that the ignore \
+                         file `{file}` hides from the model"
+                    ),
+                    Spot::Between => format!(
+                        "`{shown}` follows symbolic links through a path that the ignore file \
+                         `{file}` hides from the model"
+                    ),
+                };
+                (what, file)
+            }
+            Hidden::Unreadable(UnreadableFile { path, problem }) => {
+                let file = path.display();
+                return Some(format!(
+                    "`{shown}` cannot be checked, because the ignore file `{file}` cannot be \
+                     read: {problem}. That file might hide the path from the model. Fix or \
+                     remove `{file}`."
+                ));
+            }
+        };
+        Some(format!(
+            "{what}. To let the model see the path, change `{file}`."
+        ))
     }
 
     /// Runs [`judge_blocking`](Self::judge_blocking) off the async runtime.
-    async fn judge(&self, roots: &Roots, names: Vec<Name>) -> Result<Vec<Rules>, AgentExclusion> {
+    async fn judge(
+        &self,
+        roots: &Roots,
+        names: Vec<Name>,
+        is_cut: bool,
+    ) -> Result<Vec<Rules>, AgentExclusion> {
         let (filter, roots) = (self.clone(), roots.clone());
-        tokio::task::spawn_blocking(move || filter.judge_blocking(&roots, &names))
+        let judge = move || {
+            let judged = filter.judge_blocking(&roots, &names, is_cut);
+            judged.map_err(|hidden| hidden.exclusion(&roots))
+        };
+        tokio::task::spawn_blocking(judge)
             .await
             // The check itself failed, which only a panic does: refuse rather
             // than let the path through unchecked.
@@ -316,7 +400,16 @@ impl PathVisibility {
     /// and the last where it leads, also as the file system spells it. Returns
     /// the rules for the names of the file itself, or how the path is hidden.
     /// This reads ignore files.
-    fn judge_blocking(&self, roots: &Roots, names: &[Name]) -> Result<Vec<Rules>, AgentExclusion> {
+    ///
+    /// `is_cut` says that the names stop at the limit on links. The last one is
+    /// then not where the path leads, and which one it is depends on the length
+    /// of a loop. The caller refuses such a path also when this returns rules.
+    fn judge_blocking(
+        &self,
+        roots: &Roots,
+        names: &[Name],
+        is_cut: bool,
+    ) -> Result<Vec<Rules>, Hidden> {
         let (mut judged, mut hidden) = (Vec::new(), Vec::new());
         let mut unreadable = None;
         for (at, name) in names.iter().enumerate() {
@@ -326,43 +419,56 @@ impl PathVisibility {
             }
             let stored = spelling::stored(&name.path);
             for path in iter::once(&name.path).chain(&stored) {
-                let Some(mut rules) = self.rules_for(roots, path) else {
+                let Some(mut rules) = self.rules_for(roots, path, is_cut) else {
                     continue;
                 };
-                let found = match rules.hide(Path::new(""), name.is_dir) {
-                    Ok(false) if name.is_entered => rules.hide_inside(Path::new("")),
-                    found => found,
-                };
+                let mut found = rules.hide(Path::new(""), name.is_dir);
+                if found.is_ok() && name.is_entered {
+                    found = rules.hide_inside(Path::new(""));
+                }
                 match found {
-                    Ok(true) => hidden.push(name),
-                    Ok(false) if name.is_end => judged.push(rules),
-                    Ok(false) => {}
-                    Err(file) => unreadable = unreadable.or(Some(file)),
+                    Ok(()) if name.is_end => judged.push(rules),
+                    Ok(()) => {}
+                    Err(Closed::Hidden { by }) => hidden.push((name, by)),
+                    Err(Closed::Unreadable(file)) => unreadable = unreadable.or(Some(file)),
                 }
             }
         }
-        let is_hidden = |name: Option<&Name>| name.is_some_and(|name| hidden.contains(&name));
+        let hides = |name: Option<&Name>| {
+            let mut hidden = hidden.iter();
+            hidden.find_map(|(hidden, by)| (Some(*hidden) == name).then(|| by.clone()))
+        };
         // What is hidden for certain comes first, so that nothing is said
         // about a file in a hidden directory.
-        if hidden.is_empty() {
-            unreadable.map_or(Ok(judged), |file| Err(file.exclusion(roots)))
-        } else if is_hidden(names.first()) {
-            Err(AgentExclusion::Path)
-        } else if is_hidden(names.last()) {
-            Err(AgentExclusion::Target)
+        let (spot, by) = if let Some(by) = hides(names.first()) {
+            (Spot::Given, by)
+        } else if let Some((name, by)) = hidden.first().filter(|_| is_cut) {
+            // As if the path ended at the first hidden name, with nothing there.
+            let spot = if name.is_end {
+                Spot::End
+            } else {
+                Spot::Between
+            };
+            (spot, by.clone())
+        } else if let Some(by) = hides(names.last()) {
+            (Spot::End, by)
+        } else if let Some((_, by)) = hidden.first() {
+            (Spot::Between, by.clone())
         } else {
-            Err(AgentExclusion::Route)
-        }
+            return unreadable.map_or(Ok(judged), |file| Err(Hidden::Unreadable(file)));
+        };
+        Err(Hidden::Excluded { spot, by })
     }
 
     /// The rules for `path`, an absolute path, and what is below it, or
-    /// `None` when no root holds it.
-    fn rules_for(&self, roots: &Roots, path: &Path) -> Option<Rules> {
+    /// `None` when no root holds it. `is_cut` is as for
+    /// [`judge_blocking`](Self::judge_blocking).
+    fn rules_for(&self, roots: &Roots, path: &Path, is_cut: bool) -> Option<Rules> {
         let root = roots.deepest(path)?;
         let by_file = self
             .ignore_files
             .iter()
-            .map(|file| Matcher::new(root, file, self.ignores_case));
+            .map(|file| Matcher::new(root, file, self.ignores_case, is_cut));
         Some(Rules {
             path: path.strip_prefix(root).ok()?.to_path_buf(),
             by_file: by_file.collect(),
@@ -392,6 +498,8 @@ impl PathVisibility {
                 names: Arc::new(Mutex::new(names)),
                 closed: Arc::default(),
                 unreadable: Arc::default(),
+                passed_over: Arc::default(),
+                unread_rules: Arc::default(),
             }),
             Err(exclusion) => Err(self.refusal(shown, exclusion, AgentAccess::Read, true)),
         }
@@ -493,6 +601,20 @@ impl PathVisibility {
     }
 }
 
+/// The `names` of a path whose links the caller has followed, each taken for a
+/// directory if it is one on the local disk.
+fn names_on_disk<'a>(names: impl IntoIterator<Item = &'a Path>) -> Vec<Name> {
+    names
+        .into_iter()
+        .map(|name| Name {
+            path: name.to_path_buf(),
+            is_dir: name.is_dir(),
+            is_end: true,
+            is_entered: false,
+        })
+        .collect()
+}
+
 /// Every name that `hops` give the file at the end of the path. `is_dir` says
 /// whether that file is a directory, and `is_entered` whether the call looks
 /// inside it.
@@ -512,6 +634,43 @@ fn names_of(hops: &[Hop], is_dir: bool, is_entered: bool) -> Vec<Name> {
         .collect()
 }
 
+/// How a path is hidden, with the ignore file that decides.
+#[derive(Debug)]
+enum Hidden {
+    /// The ignore file `by` excludes a name of the path.
+    Excluded { spot: Spot, by: PathBuf },
+    /// An ignore file that cannot be read might exclude one.
+    Unreadable(UnreadableFile),
+}
+
+/// Which name of a path is excluded.
+#[derive(Clone, Copy, Debug)]
+enum Spot {
+    /// The path as given.
+    Given,
+    /// Where it leads, and not the path as given.
+    End,
+    /// Only one on the way.
+    Between,
+}
+
+impl Hidden {
+    /// The same for a tool, without the file that excludes the path.
+    fn exclusion(self, roots: &Roots) -> AgentExclusion {
+        match self {
+            Self::Excluded { spot, .. } => match spot {
+                Spot::Given => AgentExclusion::Path,
+                Spot::End => AgentExclusion::Target,
+                Spot::Between => AgentExclusion::Route,
+            },
+            Self::Unreadable(UnreadableFile { path, problem }) => AgentExclusion::UnreadableFile {
+                file: roots.display(&path),
+                problem,
+            },
+        }
+    }
+}
+
 /// The rules that judge one name of a path, and what is below it.
 #[derive(Debug)]
 struct Rules {
@@ -522,17 +681,18 @@ struct Rules {
 }
 
 impl Rules {
-    /// Whether any one matcher excludes the entry at `below` this name, or
-    /// the name itself when `below` is empty. A root itself is never hidden.
-    fn hide(&mut self, below: &Path, is_dir: bool) -> Result<bool, UnreadableFile> {
+    /// Is an error when any one matcher excludes the entry at `below` this
+    /// name, or the name itself when `below` is empty, or might exclude it. A
+    /// root itself is never hidden.
+    fn hide(&mut self, below: &Path, is_dir: bool) -> Result<(), Closed> {
         self.ask(below, |matcher, path| matcher.excludes(path, is_dir))
     }
 
     /// The same for everything in the directory at `below`, which is not
     /// hidden itself. This is an error when an ignore file in it cannot be
     /// read.
-    fn hide_inside(&mut self, below: &Path) -> Result<bool, UnreadableFile> {
-        self.ask(below, |matcher, path| Ok(matcher.rules_in(path)?.is_none()))
+    fn hide_inside(&mut self, below: &Path) -> Result<(), Closed> {
+        self.ask(below, |matcher, path| matcher.rules_in(path).map(|_| ()))
     }
 
     /// Whether any pattern read so far ignores case.
@@ -542,7 +702,6 @@ impl Rules {
             .iter()
             .flat_map(|matcher| matcher.dirs.values());
         read.flatten()
-            .flatten()
             .any(|patterns| patterns.layers().any(|layer| layer.patterns.ignore_case()))
     }
 
@@ -552,8 +711,8 @@ impl Rules {
     fn ask(
         &mut self,
         below: &Path,
-        ask: impl Fn(&mut Matcher, &Path) -> Result<bool, UnreadableFile>,
-    ) -> Result<bool, UnreadableFile> {
+        ask: impl Fn(&mut Matcher, &Path) -> Result<(), Closed>,
+    ) -> Result<(), Closed> {
         let path = if below.as_os_str().is_empty() {
             self.path.clone()
         } else {
@@ -562,9 +721,9 @@ impl Rules {
         let mut unreadable: Option<UnreadableFile> = None;
         for matcher in &mut self.by_file {
             match ask(matcher, &path) {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                Err(file) => {
+                Ok(()) => {}
+                Err(hidden @ Closed::Hidden { .. }) => return Err(hidden),
+                Err(Closed::Unreadable(file)) => {
                     if unreadable
                         .as_ref()
                         .is_none_or(|top| file.depth() < top.depth())
@@ -574,7 +733,7 @@ impl Rules {
                 }
             }
         }
-        unreadable.map_or(Ok(false), Err)
+        unreadable.map_or(Ok(()), |file| Err(Closed::Unreadable(file)))
     }
 }
 
@@ -593,14 +752,28 @@ struct Matcher {
     real_root: PathBuf,
     /// Whether every pattern ignores case.
     ignores_case: bool,
+    /// Whether the path is refused anyway, because the walk over its links gave
+    /// up. Only then does a directory that is a loop count as one without an
+    /// ignore file. Another path can have a name through a loop that the file
+    /// system never enters, since a name takes `..` as it is spelled.
+    is_cut: bool,
     /// What is known about each directory, relative to the root. A directory
     /// is here only when all those above it are and none of them is hidden.
     dirs: HashMap<PathBuf, DirRules>,
 }
 
-/// The patterns that apply in a directory, or `None` when it is hidden, so
-/// that everything in it is too.
-type DirRules = Result<Option<Patterns>, UnreadableFile>;
+/// The patterns that apply in a directory. When it is closed, so is everything
+/// in it.
+type DirRules = Result<Patterns, Closed>;
+
+/// Why the rules do not show a path.
+#[derive(Clone, Debug)]
+enum Closed {
+    /// The ignore file `by` excludes the path or a directory above it.
+    Hidden { by: PathBuf },
+    /// An ignore file that cannot be read might exclude it.
+    Unreadable(UnreadableFile),
+}
 
 /// The patterns of a directory's ignore file and of those above it.
 #[derive(Clone, Debug, Default)]
@@ -616,6 +789,8 @@ impl Patterns {
 /// The patterns of one ignore file.
 #[derive(Debug)]
 struct Layer {
+    /// The path of the file.
+    file: PathBuf,
     patterns: IgnorePatterns,
     /// Whether the file is above the root, and so matches paths by the name
     /// that the real root gives them.
@@ -625,27 +800,27 @@ struct Layer {
 }
 
 impl Matcher {
-    fn new(root: &Path, file: &IgnoreFileName, ignores_case: bool) -> Self {
+    fn new(root: &Path, file: &IgnoreFileName, ignores_case: bool, is_cut: bool) -> Self {
         Self {
             file: file.clone(),
             root: root.to_path_buf(),
             // A root that is not there has no ignore files in it either.
             real_root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
             ignores_case,
+            is_cut,
             dirs: HashMap::new(),
         }
     }
 
-    /// Whether the files exclude `path`, which is relative to the root. The
-    /// deepest file with a pattern for it decides.
-    fn excludes(&mut self, path: &Path, is_dir: bool) -> Result<bool, UnreadableFile> {
+    /// Is an error when the files exclude `path`, which is relative to the
+    /// root, or might. The deepest file with a pattern for it decides.
+    fn excludes(&mut self, path: &Path, is_dir: bool) -> Result<(), Closed> {
         let Some(dir) = path.parent() else {
             // The root itself.
-            return Ok(false);
+            return Ok(());
         };
-        Ok(self
-            .rules_in(dir)?
-            .is_none_or(|patterns| self.matches(&patterns, path, is_dir)))
+        let patterns = self.rules_in(dir)?;
+        self.check(&patterns, path, is_dir)
     }
 
     /// The patterns that apply in `dir`, which is relative to the root.
@@ -663,63 +838,61 @@ impl Matcher {
                 self.dirs.insert(dir.to_path_buf(), rules.clone());
                 rules
             };
-            let Some(found) = rules? else {
-                return Ok(None);
-            };
-            patterns = found;
+            patterns = rules?;
         }
-        Ok(Some(patterns))
+        Ok(patterns)
     }
 
     /// Reads the ignore file in `dir`, a directory in which `above` applies.
     /// The first one read is the root, together with the files above it.
     fn read(&self, dir: &Path, above: Patterns) -> DirRules {
         if !dir.as_os_str().is_empty() {
-            return if self.matches(&above, dir, true) {
-                Ok(None)
-            } else {
-                self.add(above, &self.root.join(dir), false).map(Some)
-            };
+            self.check(&above, dir, true)?;
+            return self.add(above, &self.root.join(dir), false);
         }
         let mut patterns = above;
         let parents: Vec<&Path> = self.real_root.ancestors().skip(1).collect();
         for parent in parents.into_iter().rev() {
             patterns = self.add(patterns, parent, true)?;
         }
-        self.add(patterns, &self.root, false).map(Some)
+        self.add(patterns, &self.root, false)
     }
 
-    fn add(
-        &self,
-        above: Patterns,
-        dir: &Path,
-        is_above_root: bool,
-    ) -> Result<Patterns, UnreadableFile> {
+    fn add(&self, above: Patterns, dir: &Path, is_above_root: bool) -> DirRules {
         let path = dir.join(self.file.as_str());
         let ignores_case = self.ignores_case || ignores_case_in(dir, self.file.as_str());
         match read_patterns(dir, &path, ignores_case) {
             Ok(patterns) if patterns.is_empty() => Ok(above),
             Ok(patterns) => Ok(Patterns(Some(Arc::new(Layer {
+                file: path,
                 patterns,
                 is_above_root,
                 above,
             })))),
-            Err(problem) => Err(UnreadableFile { path, problem }),
+            // No file can be in such a directory.
+            Err(_) if self.is_cut && has_too_many_links(dir) => Ok(above),
+            Err(problem) => Err(Closed::Unreadable(UnreadableFile { path, problem })),
         }
     }
 
-    fn matches(&self, patterns: &Patterns, path: &Path, is_dir: bool) -> bool {
-        for layer in patterns.layers() {
-            let root = if layer.is_above_root {
-                &self.real_root
-            } else {
-                &self.root
-            };
-            if let Some(hides) = layer.patterns.excludes(&root.join(path), is_dir) {
-                return hides;
+    /// Is an error when `patterns` exclude `path` in any reading of them.
+    fn check(&self, patterns: &Patterns, path: &Path, is_dir: bool) -> Result<(), Closed> {
+        for reading in Reading::ALL {
+            // The deepest file with a pattern for the path decides.
+            let found = patterns.layers().find_map(|layer| {
+                let root = if layer.is_above_root {
+                    &self.real_root
+                } else {
+                    &self.root
+                };
+                let hides = layer.patterns.excludes(&root.join(path), is_dir, reading)?;
+                Some(hides.then(|| layer.file.clone()))
+            });
+            if let Some(Some(by)) = found {
+                return Err(Closed::Hidden { by });
             }
         }
-        false
+        Ok(())
     }
 }
 
@@ -735,13 +908,6 @@ impl UnreadableFile {
     /// How far down the file is.
     fn depth(&self) -> usize {
         self.path.components().count()
-    }
-
-    fn exclusion(self, roots: &Roots) -> AgentExclusion {
-        AgentExclusion::UnreadableFile {
-            file: roots.display(&self.path),
-            problem: self.problem,
-        }
     }
 }
 
@@ -799,6 +965,7 @@ fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<IgnorePa
                 "it might not exist, but there is no permission to look in its directory".to_owned()
             });
         }
+        // absent-ok: this is no absence, and the text says more than the error.
         Err(_) if fs::symlink_metadata(path).is_ok_and(|found| found.is_symlink()) => {
             return Err("it is a symbolic link that leads to no file".to_owned());
         }
@@ -822,7 +989,7 @@ fn read_patterns(dir: &Path, path: &Path, ignores_case: bool) -> Result<IgnorePa
 
 /// Whether the error means that there is no such file, and could not be one
 /// at that path.
-fn is_absence(error: &io::Error) -> bool {
+pub(crate) fn is_absence(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         ErrorKind::NotFound
@@ -830,6 +997,29 @@ fn is_absence(error: &io::Error) -> bool {
             | ErrorKind::InvalidFilename
             | ErrorKind::InvalidInput
     )
+}
+
+/// Whether `dir`, a path on the local disk, goes through more than
+/// [`MAX_LINK_HOPS`] links, so that it leads to no directory.
+fn has_too_many_links(dir: &Path) -> bool {
+    local_link_hops(dir, None).1.is_err()
+}
+
+/// Every path that resolving `path` on the local disk passes through, as
+/// [`link_hops`] finds them in an environment.
+fn local_link_hops(path: &Path, root: Option<&Path>) -> (Vec<Hop>, Result<(), TooManyLinks>) {
+    let mut followed = Ok(());
+    let mut walk = LinkWalk::new(path, root);
+    while let Some(entry) = walk.entry() {
+        // absent-ok: an entry that is missing or cannot be read is no link to
+        // follow.
+        let target = fs::read_link(entry).ok();
+        followed = walk.found(target);
+        if followed.is_err() {
+            break;
+        }
+    }
+    (walk.finish().hops, followed)
 }
 
 /// The filter for the entries of one walk, from [`PathVisibility::walk`].
@@ -849,6 +1039,11 @@ pub(crate) struct VisibleWalk {
     /// The unreadable ignore files that the walk came to, one for each
     /// directory that it left out for that, in the order of the walk.
     unreadable: Arc<Mutex<Vec<UnreadableFile>>>,
+    /// The files with search rules that the walk [passes
+    /// over](Self::pass_over) once it goes into a directory.
+    passed_over: Arc<Mutex<HashMap<PathBuf, Vec<UnreadableFile>>>>,
+    /// Those of the directories that the walk went into, in its order.
+    unread_rules: Arc<Mutex<Vec<UnreadableFile>>>,
 }
 
 impl VisibleWalk {
@@ -868,7 +1063,7 @@ impl VisibleWalk {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         names
             .iter_mut()
-            .any(|rules| rules.hide(below, is_dir).unwrap_or(true))
+            .any(|rules| rules.hide(below, is_dir).is_err())
     }
 
     /// The first ignore file that the walk needs in the directory `dir` and
@@ -879,7 +1074,10 @@ impl VisibleWalk {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         names
             .iter_mut()
-            .find_map(|rules| rules.hide_inside(below).err())
+            .find_map(|rules| match rules.hide_inside(below) {
+                Err(Closed::Unreadable(file)) => Some(file),
+                Ok(()) | Err(Closed::Hidden { .. }) => None,
+            })
     }
 
     /// The first ignore file that the walk would open in the directory `dir`
@@ -896,6 +1094,9 @@ impl VisibleWalk {
         let own = own.map(|file| (dir.join(file.as_str()), true));
         let search = search_files.into_iter().map(|path| (path, false));
         own.chain(search).find_map(|(path, hides_paths)| {
+            // absent-ok: what cannot be looked at cannot block the walk.
+            // `read_patterns` reports a file that hides paths and cannot be
+            // read, and one that only holds search rules then adds none.
             let found = fs::metadata(&path).ok()?;
             if !hides_paths && !could_block(&found) {
                 return None;
@@ -917,6 +1118,7 @@ impl VisibleWalk {
         // The way to it can have `..` in it, which would mislead the filter.
         let real = path
             .parent()
+            // absent-ok: the file then goes by its usual name.
             .and_then(|parent| parent.canonicalize().ok())
             .zip(path.file_name())
             .map(|(parent, name)| parent.join(name));
@@ -932,6 +1134,46 @@ impl VisibleWalk {
     pub(crate) fn close(&self, dir: &Path, file: UnreadableFile) {
         let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
         closed.insert(dir.to_path_buf(), file);
+    }
+
+    /// Records that the patterns of `files`, which hold only search rules,
+    /// do not apply when the walk goes into the directory `below`, because the
+    /// files cannot be opened. The walk would read them for the directory
+    /// `dir`. [`hidden_in`](Self::hidden_in) then keeps them for the notice.
+    ///
+    /// A file is left out when the model may not see it under any name that it
+    /// has on the way, or `read_filter` does not allow one of these.
+    pub(crate) fn pass_over(
+        &self,
+        below: &Path,
+        dir: &Path,
+        files: Vec<(PathBuf, ErrorKind)>,
+        read_filter: Option<&dyn ReadPathFilter>,
+    ) {
+        for (path, problem) in files {
+            let (hops, _) = local_link_hops(&path, self.roots.deepest(&path));
+            let names: Vec<PathBuf> = hops.iter().flat_map(Hop::names).collect();
+            let hidden = self
+                .filter
+                .exclusion_of(&self.roots, names.iter().map(PathBuf::as_path));
+            let is_allowed =
+                read_filter.is_none_or(|policy| names.iter().all(|name| policy.allows(name)));
+            if hidden.is_some() || !is_allowed {
+                continue;
+            }
+            let file = UnreadableFile {
+                path: self.name_to_show(dir, path),
+                problem: problem.to_string(),
+            };
+            let mut passed_over = self
+                .passed_over
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            passed_over
+                .entry(below.to_path_buf())
+                .or_default()
+                .push(file);
+        }
     }
 
     /// The error, worded for the model, for a walk that cannot start because
@@ -976,6 +1218,21 @@ impl VisibleWalk {
             && max_depth.is_none_or(|max| entry.depth() < max);
         if !goes_in {
             return 0;
+        }
+        let passed_over = self
+            .passed_over
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(entry.path());
+        for file in passed_over.into_iter().flatten() {
+            let mut unread = self
+                .unread_rules
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // The worktrees of a repository share its exclude file.
+            if !unread.contains(&file) {
+                unread.push(file);
+            }
         }
         let closed = self
             .closed
@@ -1045,6 +1302,43 @@ impl VisibleWalk {
             )
         })
     }
+
+    /// Says that the patterns of files with search rules do not apply to the
+    /// walk so far, because the files cannot be opened, and names the first of
+    /// them. `None` when there are none.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
+    pub(crate) fn unread_rules_notice(&self) -> Option<String> {
+        let unread = self
+            .unread_rules
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let file = |file: &UnreadableFile| self.roots.display(&file.path);
+        match unread.as_slice() {
+            [] => None,
+            [one] => Some(format!(
+                "The patterns of `{}` do not apply, because it cannot be read: {}.",
+                file(one),
+                one.problem
+            )),
+            several => {
+                let mut notice = format!(
+                    "The patterns of {} ignore files do not apply, because they cannot be read.",
+                    several.len()
+                );
+                for one in several.iter().take(MAX_NAMED_FILES) {
+                    let _ = write!(notice, " `{}`: {}.", file(one), one.problem);
+                }
+                let rest = several.len().saturating_sub(MAX_NAMED_FILES);
+                if rest > 0 {
+                    let _ = write!(notice, " And {rest} more.");
+                }
+                Some(notice)
+            }
+        }
+    }
 }
 
 /// Every path that resolving `path` in `env` passes through, following
@@ -1058,20 +1352,22 @@ impl VisibleWalk {
 /// An entry that is missing, lies below a file or cannot be read ends the
 /// walk, and the rest of the path is appended as spelled.
 ///
-/// # Errors
-///
-/// Returns [`TooManyLinks`] after [`MAX_LINK_HOPS`] links, for a loop of
-/// links or a chain too long to follow. A policy should refuse such a path,
-/// since it cannot check every hop.
-pub async fn link_hops(env: &dyn Environment, path: &Path) -> Result<Vec<Hop>, TooManyLinks> {
+/// The result is [`TooManyLinks`] after [`MAX_LINK_HOPS`] links, for a loop of
+/// links or a chain too long to follow. A policy must refuse such a path, since
+/// the hops are only those up to there.
+pub async fn link_hops(env: &dyn Environment, path: &Path) -> (Vec<Hop>, Result<(), TooManyLinks>) {
+    let mut followed = Ok(());
     let mut walk = LinkWalk::new(path, env.roots().deepest(path));
     while let Some(entry) = walk.entry() {
         let Ok(target) = env.read_link(entry).await else {
             break;
         };
-        walk.found(target)?;
+        followed = walk.found(target);
+        if followed.is_err() {
+            break;
+        }
     }
-    Ok(walk.finish().hops)
+    (walk.finish().hops, followed)
 }
 
 /// What a tool wants to do with a path it was handed. It words the refusal of
@@ -1098,7 +1394,8 @@ pub enum AgentExclusion {
     /// inside an excluded directory, which leads back out, is one.
     Route,
     /// The path goes through more than [`MAX_LINK_HOPS`] symbolic links, as
-    /// a loop does, so its hops cannot all be checked.
+    /// a loop does, so its hops cannot all be checked. None of the names up to
+    /// there is hidden.
     TooManyLinks,
     /// An ignore file that might exclude the path is there and cannot be
     /// read.
@@ -1270,6 +1567,75 @@ pub(crate) mod tests {
         );
     }
 
+    /// The file that decides is the one to change: the deepest one with a
+    /// pattern for the path, or the one that hides a directory above it.
+    #[cfg(unix)]
+    #[test]
+    fn a_reason_for_a_person_names_the_ignore_file_to_change() {
+        use std::os::unix::fs::symlink;
+
+        let repo = sample_repo();
+        repo.write("ws/.veronaignore", "vault/\n*.key\n");
+        repo.write("ws/vault/.veronaignore", "!open.md\n");
+        repo.write("ws/vault/open.md", "x\n");
+        repo.write("ws/docs/.veronaignore", "!a.key\nnotes.md\n");
+        repo.write("ws/docs/.other", "both.md\n");
+        repo.write("ws/bad/.veronaignore", "[z-a]\n");
+        repo.write(".veronaignore", "above.md\n");
+        let base = repo.path().canonicalize().expect("a resolved directory");
+        let root = base.join("ws");
+        symlink("docs/notes.md", root.join("link")).expect("link");
+        let roots = Roots::new(&root).expect("roots");
+        let names =
+            [".veronaignore", ".other"].map(|name| IgnoreFileName::new(name).expect("a name"));
+        let filter = PathVisibility::from_ignore_files(names.into());
+        let reason = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|name| root.join(name)).collect();
+            filter.reason_for_person(&roots, names.iter().map(PathBuf::as_path), "it")
+        };
+        let base = base.display();
+
+        for (name, file) in [
+            ("vault/open.md", "ws/.veronaignore"),
+            ("docs/b.key", "ws/.veronaignore"),
+            ("docs/notes.md", "ws/docs/.veronaignore"),
+            ("docs/both.md", "ws/docs/.other"),
+            ("docs/above.md", ".veronaignore"),
+        ] {
+            let expected = format!(
+                "`it` is hidden from the model by the ignore file `{base}/{file}`. To let the \
+                 model see the path, change `{base}/{file}`."
+            );
+            assert_eq!(reason(&[name]), Some(expected), "{name}");
+        }
+        assert_eq!(reason(&["docs/a.key"]), None);
+
+        let file = format!("{base}/ws/docs/.veronaignore");
+        assert_eq!(
+            reason(&["link", "docs/notes.md"]),
+            Some(format!(
+                "`it` leads, through a symbolic link, to a path that the ignore file `{file}` \
+                 hides from the model. To let the model see the path, change `{file}`."
+            ))
+        );
+        assert_eq!(
+            reason(&["one", "docs/notes.md", "two"]),
+            Some(format!(
+                "`it` follows symbolic links through a path that the ignore file `{file}` hides \
+                 from the model. To let the model see the path, change `{file}`."
+            ))
+        );
+        let file = format!("{base}/ws/bad/.veronaignore");
+        assert_eq!(
+            reason(&["bad/new.md"]),
+            Some(format!(
+                "`it` cannot be checked, because the ignore file `{file}` cannot be read: line 1 \
+                 is not a valid pattern. That file might hide the path from the model. Fix or \
+                 remove `{file}`."
+            ))
+        );
+    }
+
     /// Files of different names count separately, so adding one never brings
     /// back what another excludes, in whichever order they are listed.
     #[tokio::test]
@@ -1403,7 +1769,9 @@ pub(crate) mod tests {
             rest: rest.into(),
         };
         let walk = async |path: &str| {
-            link_hops(&env, &env.resolve(Path::new(path)).expect("resolves")).await
+            let (hops, followed) =
+                link_hops(&env, &env.resolve(Path::new(path)).expect("resolves")).await;
+            followed.map(|()| hops)
         };
 
         assert_eq!(
@@ -1510,6 +1878,149 @@ pub(crate) mod tests {
         );
     }
 
+    /// A hidden name gives the refusal it would give with nothing there, so a
+    /// loop of links does not show that something is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hidden_loop_reads_as_nothing_there() {
+        use std::os::unix::fs::symlink;
+
+        let answers = async |looped: bool| {
+            let repo = Workspace::new();
+            repo.write(".veronaignore", "/secrets/\n/odd-1\n/even-1\n*.key\n");
+            repo.mkdir("secrets");
+            repo.mkdir("shut");
+            fs::create_dir(repo.path().join("shut/.veronaignore")).expect("directory");
+            let link = |target: &str, name: &str| {
+                symlink(target, repo.path().join(name)).expect("link");
+            };
+            // Links that the model may see.
+            link("secrets/x", "door");
+            link("door", "door-to-door");
+            link("odd-1", "to-odd");
+            link("even-1", "to-even");
+            link("secrets/x/../../open", "climb");
+            if looped {
+                link("x", "secrets/x");
+                link("x", "shut/x");
+                link("plain", "plain");
+                // One name of the loop is hidden. These two differ in which
+                // name the walk gives up at.
+                link("odd-2", "odd-1");
+                link("odd-1", "odd-2");
+                link("even-2", "even-1");
+                link("even-3", "even-2");
+                link("even-1", "even-3");
+            }
+            let env = LocalEnvironment::new(repo.path()).expect("environment");
+            let filter = PathVisibility::default();
+            let mut answers = Vec::new();
+            for path in [
+                "secrets/x",
+                "secrets/x/below",
+                "door",
+                "door/below",
+                "door-to-door",
+                "to-odd",
+                "to-even",
+                "climb",
+                "odd-1",
+                // A loop that the model may see, with a hidden name below it.
+                "plain/a.key",
+                // An ignore file that cannot be read might hide this one.
+                "shut/x",
+            ] {
+                for access in [AgentAccess::Read, AgentAccess::Write] {
+                    let text = refusal(&filter, &env, path, false, access).await;
+                    let resolved = env.resolve(Path::new(path)).expect("resolves");
+                    let reason = filter.reason_to_refuse(&env, &resolved, path, access).await;
+                    let reason = reason.map(|reason| format!("Permission denied: {reason}"));
+                    assert_eq!(text, reason, "{path}");
+                    answers.push((path, text));
+                }
+                let start = env.resolve(Path::new(path)).expect("resolves");
+                let walk = filter.walk(&env, &start, path).await;
+                answers.push((path, walk.err().map(|error| error.to_string())));
+            }
+            answers
+        };
+        let (with_loops, with_nothing) = (answers(true).await, answers(false).await);
+        for ((path, looped), (_, nothing)) in with_loops.iter().zip(&with_nothing) {
+            // Nothing hidden is on the way to `climb` until a link is there.
+            // It is refused, as with any other link there.
+            if *path == "climb" {
+                let looped = looped.as_deref().expect("refused");
+                assert!(looped.contains("`climb` follows symbolic links through a path"));
+                continue;
+            }
+            assert_eq!(looped, nothing, "{path}");
+            assert!(looped.is_some(), "{path}");
+        }
+        let door = with_loops.iter().find(|(path, _)| *path == "door");
+        let door = door.and_then(|(_, text)| text.as_deref()).expect("refused");
+        assert!(door.contains("`door` leads, through a symbolic link, to a path"));
+    }
+
+    /// A loop that touches no hidden name is still refused as one, however the
+    /// path goes on and whatever the tool does with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_visible_loop_is_refused_as_a_loop() {
+        use std::os::unix::fs::symlink;
+
+        let repo = sample_repo();
+        for (target, name) in [("b", "src/a"), ("a", "src/b"), ("src/a", "door")] {
+            symlink(target, repo.path().join(name)).expect("link");
+        }
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let filter = PathVisibility::default();
+        for path in ["src/a", "src/a/below/x.txt", "door", "door/x.txt"] {
+            for (is_dir, verb) in [(false, "read it"), (true, "look inside it")] {
+                let expected = format!(
+                    "Permission denied: `{path}` goes through more than 40 symbolic links, so it \
+                     cannot be checked against .veronaignore and the agent may not {verb}. The \
+                     links on the way may form a loop."
+                );
+                let text = refusal(&filter, &env, path, is_dir, AgentAccess::Read).await;
+                assert_eq!(text.as_deref(), Some(expected.as_str()));
+                if is_dir {
+                    let start = env.resolve(Path::new(path)).expect("resolves");
+                    let walk = filter.walk(&env, &start, path).await;
+                    let error = walk.err().map(|error| error.to_string());
+                    assert_eq!(error, Some(expected));
+                }
+            }
+        }
+    }
+
+    /// A name takes `..` as it is spelled, so it can go through a loop that the
+    /// file system never enters. Whether an ignore file hides that name is then
+    /// unknown, and the path is refused, although it leads to a file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_through_a_loop_refuses_a_path_that_leads_elsewhere() {
+        use std::os::unix::fs::symlink;
+
+        let repo = Workspace::new();
+        repo.write("far/docs/notes.txt", "notes\n");
+        repo.mkdir("far/deep");
+        for (target, name) in [
+            ("far/deep", "near"),
+            ("docs", "docs"),
+            // The file system reads `near/..` as `far`, not as the root.
+            ("near/../docs/notes.txt", "door"),
+        ] {
+            symlink(target, repo.path().join(name)).expect("link");
+        }
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        assert!(fs::read(repo.path().join("door")).is_ok());
+
+        let filter = PathVisibility::default();
+        let text = refusal(&filter, &env, "door", false, AgentAccess::Read).await;
+        let text = text.expect("refused");
+        assert!(text.contains("the ignore file `docs/.veronaignore` cannot be read"));
+    }
+
     /// A rule on a path that goes through a link hides the file under every
     /// name that the links give it, and only under those.
     #[cfg(unix)]
@@ -1554,7 +2065,8 @@ pub(crate) mod tests {
             );
             // The same answer for a caller that follows the links itself.
             let resolved = env.resolve(Path::new(path)).expect("resolves");
-            let hops = link_hops(&env, &resolved).await.expect("few links");
+            let (hops, followed) = link_hops(&env, &resolved).await;
+            assert_eq!(followed, Ok(()), "{path}");
             let names: Vec<PathBuf> = hops.iter().flat_map(Hop::names).collect();
             let names = names.iter().map(PathBuf::as_path);
             assert_eq!(filter.exclusion_of(env.roots(), names), expected, "{path}");
@@ -1854,6 +2366,93 @@ pub(crate) mod tests {
         }
     }
 
+    /// The `ignore` crate and Git read some lines differently, and what either
+    /// one hides is hidden (#1475). A `!` line shows a path only when it is
+    /// shown in both readings.
+    #[tokio::test]
+    async fn a_path_is_hidden_when_either_reading_of_a_line_hides_it() {
+        let repo = Workspace::new();
+        repo.write(
+            ".veronaignore",
+            "secret{1}.txt\n{a,b}.env\n*.{pem,key}\n*.md\n!{a,b}.md\nopen{\n[\\]]x\n{\u{c9},b}.log\n",
+        );
+        repo.write(
+            "sub/.veronaignore",
+            "!*.{pem,key}\n!a.env\n!c.md\nold**/x\n",
+        );
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let root = env.roots().primary();
+        for ignores_case in [false, true] {
+            let filter = PathVisibility::default().case_insensitive(ignores_case);
+            let walk = filter.walk(&env, root, ".").await.expect("may walk");
+            let mut cases = vec![
+                ("secret{1}.txt", true),
+                ("secret1.txt", true),
+                ("secret2.txt", false),
+                ("sub/{a,b}.env", true),
+                ("b.env", true),
+                ("c.env", false),
+                ("{a,b}.env/file", true),
+                ("server.key", true),
+                ("server.{pem,key}", true),
+                // `*.md` hides the first one in Git, and the second one in the
+                // crate.
+                ("a.md", true),
+                ("{a,b}.md", true),
+                // A line that is only good for Git.
+                ("open{", true),
+                ("open", false),
+                ("]x", true),
+                // A deeper file takes back in both readings what it names.
+                ("sub/server.key", false),
+                ("sub/server.{pem,key}", false),
+                ("sub/a.env", false),
+                ("sub/c.md", false),
+                ("sub/a.md", true),
+                ("sub/old/deep/x", true),
+                ("sub/old/deep/y", false),
+                ("\u{c9}.log", true),
+                ("{\u{c9},b}.log", true),
+                ("e\u{301}.txt", false),
+            ];
+            if ignores_case {
+                cases.extend([
+                    ("SECRET{1}.TXT", true),
+                    ("SECRET1.TXT", true),
+                    ("sub/SERVER.{PEM,KEY}", false),
+                    ("OPEN{", true),
+                    ("e\u{301}.LOG", true),
+                    ("{e\u{301},B}.LOG", true),
+                ]);
+            }
+            for (path, hidden) in cases {
+                let found = exclusion(&filter, &env, path, false).await;
+                assert_eq!(found.is_some(), hidden, "{path}, {ignores_case}: {found:?}");
+                assert_eq!(walk.hides(&root.join(path), false), hidden, "{path}");
+            }
+        }
+    }
+
+    /// Before #1475 an ignore file with a single brace was unreadable, and all
+    /// that it could hide was refused.
+    #[tokio::test]
+    async fn a_line_with_a_single_brace_hides_the_name_with_the_brace() {
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "classified/{a\n");
+        repo.write("classified/{a", "x\n");
+        repo.write("classified/b", "x\n");
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let filter = PathVisibility::default();
+        let path = "classified/{a";
+        let refused = refusal(&filter, &env, path, false, AgentAccess::Read).await;
+        let refused = refused.expect("refused");
+        let reason = "`classified/{a` is excluded by a .veronaignore file, ";
+        assert!(refused.contains(reason), "{refused}");
+        let path = "classified/b";
+        let shown = refusal(&filter, &env, path, false, AgentAccess::Read).await;
+        assert_eq!(shown, None);
+    }
+
     /// The ignore file in a hidden directory is not named under another
     /// spelling of the directory either.
     #[tokio::test]
@@ -1903,7 +2502,7 @@ pub(crate) mod tests {
                 fs::write(file, b"unrelated\ncaf\xe9/\nkey.txt\n").expect("write");
             }),
             ("line 2 is not a valid pattern", |file| {
-                fs::write(file, "unrelated\nclassified/{a,b\nkey.txt\n").expect("write");
+                fs::write(file, "unrelated\nclassified/[b-a]\nkey.txt\n").expect("write");
             }),
         ]
     };
@@ -2186,6 +2785,8 @@ pub(crate) mod tests {
             names: Arc::default(),
             closed: Arc::default(),
             unreadable: Arc::default(),
+            passed_over: Arc::default(),
+            unread_rules: Arc::default(),
         };
         let one = walk(PathVisibility::default());
         assert_eq!(one.notice(0), None);

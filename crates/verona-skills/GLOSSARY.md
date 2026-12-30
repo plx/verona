@@ -32,7 +32,14 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   catalog.
 - **Manual**: `Manual` (`crates/verona-model/src/capability.rs`), a skill's
   name, description and exact source, stored as an object.
-- **Activation**: `load_skill` (`LoadSkill`) returns an `Activation`
+- **Static manual**: `StaticManual` in
+  `crates/verona-skills/src/snapshot/manual.rs` holds a native label,
+  package revision and ordered `ManualFragment` values. The root has no
+  section key. Each fragment supplies one literal `Manual`.
+- **Manual references**: `ManualReferences` in
+  `crates/verona-skills/src/scope.rs` maps section keys to immutable
+  objects. Aliases share one set of references.
+- **Activation**: A skill request to `load_skill` (`LoadSkill`) returns an `Activation`
   receipt, and the engine adds the skill's manual to context with region
   retention. `ScopedSkill` (`crates/verona-skills/src/scope.rs`) activates
   one through the enter tool's `skill` argument, so the manual leaves

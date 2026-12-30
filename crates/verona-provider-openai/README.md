@@ -6,6 +6,8 @@ Sources map to JSON pointers in the encoded body. The first preamble instruction
 
 The text of an assistant item is sent as `output_text`, and the text of a user or system item as `input_text`. The API refuses anything but output text and refusals in an assistant message, so the lowerer rejects an image or a file there. It sends the text of an inline text document and records the conversion. [OpenAI support on assistant messages](https://community.openai.com/t/responseinputtext-cannot-be-used-in-easyinputmessage-with-role-assistant/1402481)
 
+An OpenAI assistant message can carry a `phase`: `commentary` before a tool call, or `final_answer`. OpenAI asks clients to send it back with the message. The decoder keeps it with each text block of the message, and the lowerer returns it to the provider that sent it. Neighboring text with a different phase, or with none, goes out as a separate message. Another provider gets the text without the phase, and no omission is recorded. [Responses request reference](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)
+
 Canonical controls own the model, history, tool definitions, tool choice, output limit and reasoning settings. The lowerer rejects conflicting extras. It accepts typed OpenAI extras such as `text`, `metadata`, and `prompt_cache_key`. Explicit cache placement and unavailable citation annotations are recorded in the transformations. [Responses request reference](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)
 
 ## Decode a streamed response

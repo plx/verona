@@ -16,10 +16,12 @@ to `verona-hooks`.
   and returns the same JSON. Their tags (`point`, `outcome`) and
   snake_case names stay compatible, and the README's protocol changes with
   them.
-- The Claude command contract follows Claude Code's hook documentation,
-  as the tables in `README.md` record: the stdin fields, exit 2 always
-  refuses, and `ask` and `defer` withhold the call. A change cites the
-  current Claude Code page.
+- The Claude command contract follows Claude Code's hook documentation, as
+  the tables in `README.md` record: the stdin fields, exit 2 always refuses
+  except when a `Stop` command seems to miss its script, an exit code other
+  than 0 and 2 fails a run without a JSON reply (except a library host's own
+  `BeforeTool` command, which has no policy), and `ask` and `defer` withhold
+  the call. A change cites the current Claude Code page.
 - Handlers come only from trusted layers: `config::load` reads the
   execution settings, and project Claude settings only when
   `config.workspace_trusted()`. An unsupported Claude entry or condition
@@ -36,8 +38,8 @@ to `verona-hooks`.
   parser's error becomes a `JsonError` or a fixed message. An error in the
   `[hooks]` section names the key, the file and line, and what was expected. A
   handler that cannot be registered is named with the place that sets the
-  list. An error in a Claude settings file names the event and the indices of
-  the group and hook.
+  list. An error in a Claude settings file names the file, the event and the
+  indices of the group and hook.
 - The journal stores the message of a `HandlerError` and not its causes
   (`invoke_handler` in `crates/verona-core/src/hooks/runner.rs`). The tests in
   `src/error/tests.rs` fix each text.

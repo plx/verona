@@ -133,7 +133,7 @@ impl OpenResponsesClient {
         {
             return Err(OpenResponsesError::Provider);
         }
-        let adapter = AdapterInfo::new(provider, "open-responses-v2");
+        let adapter = AdapterInfo::new(provider, "open-responses-v3");
         Ok(Self {
             transport: ResponsesTransport::new(http.clone(), base_url, adapter)?,
             http,
@@ -216,7 +216,7 @@ impl ProviderAdapter for OpenResponsesClient {
                         {
                             return Err(unsupported("function namespace or call identifier"));
                         }
-                        check_name(&call.name)?;
+                        check_name(call.name.as_str())?;
                     }
                     ContentBlock::ToolResult(result) => {
                         for part in &result.content {

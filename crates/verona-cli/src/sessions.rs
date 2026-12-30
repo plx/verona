@@ -3,18 +3,17 @@
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    io::Write,
-    path::{Path, PathBuf},
+use std::{collections::BTreeMap, io::Write, path::PathBuf};
+use verona_config::{
+    paths::{ProjectDataPaths, StorageLayout},
+    personal::ProjectIdentity,
 };
-use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_model::id::{Seq, SessionId};
 use verona_model::state::SessionStatus;
 use verona_store::{
     catalog::{Catalog, CatalogFact, CatalogIndexer, ModelIndexer, SessionRecord},
     journal::{Journal, SqliteJournal},
-    layout::{CATALOG_FILE, ProjectStore, SESSIONS_DIR, session_file},
+    layout::{ProjectStore, catalog_file, session_file, sessions_dir},
     projections::open_if_created,
     schema::StoreOptions,
 };
@@ -88,12 +87,16 @@ fn record(row: &SessionRecord) -> Value {
     })
 }
 
+pub(crate) fn project_paths(cwd: &verona_types::AbsolutePath) -> Result<ProjectDataPaths> {
+    Ok(StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?)?)
+}
+
 pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = crate::settings::working_directory(args.cwd.as_deref())?;
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
+    let project = project_paths(&cwd)?;
     match &args.command {
         Some(Action::Show { id }) => {
-            show(project.dir(), *id, args.json, &mut std::io::stdout().lock())?;
+            show(&project, *id, args.json, &mut std::io::stdout().lock())?;
             return Ok(Exit::Success);
         }
         Some(Action::Resume {
@@ -101,18 +104,24 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
             prompt,
             ..
         }) => {
-            return crate::run::resume(*id, cwd, prompt.clone(), args.json, logging);
+            return crate::run::resume(
+                *id,
+                cwd.into_path_buf(),
+                prompt.clone(),
+                args.json,
+                logging,
+            );
         }
         _ => {}
     }
-    let mut rows = find_current(project.dir())?.newest_first()?;
+    let mut rows = find_current(&project)?.newest_first()?;
     if let Some(Action::Resume { prompt, .. }) = &args.command {
         let id = rows
             .iter()
             .find(|r| r.status == Some(SessionStatus::Active))
             .context("this project has no active sessions")?
             .session_id;
-        return crate::run::resume(id, cwd, prompt.clone(), args.json, logging);
+        return crate::run::resume(id, cwd.into_path_buf(), prompt.clone(), args.json, logging);
     }
     if let Some(Action::List {
         status,
@@ -153,9 +162,11 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
 /// A project's sessions as their journals stand.
 pub(crate) struct CurrentSessions {
     /// The sessions with events, the most recently used first.
-    rows: Vec<SessionRecord>,
+    pub(crate) rows: Vec<SessionRecord>,
     /// The sessions that could not be read, so their last use is unknown.
-    unreadable: Vec<(SessionId, anyhow::Error)>,
+    pub(crate) unreadable: Vec<(SessionId, anyhow::Error)>,
+    /// Journal files with no committed events. Excluded from command searches.
+    pub(crate) unfinished: Vec<SessionId>,
 }
 
 impl CurrentSessions {
@@ -183,30 +194,35 @@ impl CurrentSessions {
 /// A committed journal is authoritative even if its later catalog update
 /// failed. Reconcile into memory so the command can run on a read-only
 /// project and leaves the catalog as it is.
-pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
+pub(crate) fn find_current(project: &ProjectDataPaths) -> Result<CurrentSessions> {
     let mut found = CurrentSessions {
         rows: Vec::new(),
         unreadable: Vec::new(),
+        unfinished: Vec::new(),
     };
-    if !project.join(SESSIONS_DIR).try_exists()? {
+    let sessions = sessions_dir(project.dir());
+    let reading_sessions = || format!("reading {}", sessions.display());
+    if !sessions.try_exists().with_context(reading_sessions)? {
         return Ok(found);
     }
     let options = StoreOptions::default();
-    let catalog = project.join(CATALOG_FILE);
+    let catalog = catalog_file(project.dir());
+    let reading_catalog = || format!("reading the catalog in {}", project.dir().display());
     let mut cached = BTreeMap::new();
-    if catalog.try_exists()? {
+    if catalog.try_exists().with_context(reading_catalog)? {
         let records = open_if_created(&catalog, &options)
             .map_err(anyhow::Error::from)
             // The catalog has no tables yet if another process is creating it
             // or was killed while it did. It lists nothing then, and the scan
             // below still finds every session.
             .and_then(|conn| Ok(conn.as_ref().map(Catalog::read_sessions).transpose()?))
-            .with_context(|| format!("reading the catalog in {}", project.display()))?;
+            .with_context(reading_catalog)?;
         cached.extend(records.into_iter().flatten().map(|r| (r.session_id, r)));
     }
-    for id in ProjectStore::session_ids_in(project)? {
+    for id in ProjectStore::session_ids_in(project.dir()).with_context(reading_sessions)? {
         match read_current(project, id, cached.remove(&id), &options) {
-            Ok(row) => found.rows.extend(row),
+            Ok(Some(row)) => found.rows.push(row),
+            Ok(None) => found.unfinished.push(id),
             Err(error) => found.unreadable.push((id, error)),
         }
     }
@@ -220,13 +236,13 @@ pub(crate) fn find_current(project: &Path) -> Result<CurrentSessions> {
 /// returns `None` for a session without events or one whose creation never
 /// finished.
 fn read_current(
-    project: &Path,
+    project: &ProjectDataPaths,
     id: SessionId,
     cached: Option<SessionRecord>,
     options: &StoreOptions,
 ) -> Result<Option<SessionRecord>> {
     let file = session_file(&id);
-    let Some(journal) = SqliteJournal::open_if_created(&project.join(&file), options)? else {
+    let Some(journal) = SqliteJournal::open_if_created(&project.dir().join(&file), options)? else {
         return Ok(None);
     };
     let head = journal.head(&id)?;
@@ -269,7 +285,12 @@ fn read_current(
     Ok(Some(row))
 }
 
-fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) -> Result<()> {
+fn show(
+    project: &ProjectDataPaths,
+    id: SessionId,
+    json_output: bool,
+    out: &mut impl Write,
+) -> Result<()> {
     let state = crate::inspect::state_at(project, id, None)?;
     let status = if state.session.is_sealed() {
         SessionStatus::Sealed
@@ -298,7 +319,7 @@ fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) 
             state.applied_through_seq.unwrap_or_default()
         )?;
         if let Some(dir) = project.and_then(|p| p.working_directory) {
-            writeln!(out, "Directory {}", Escaped::line(dir))?;
+            writeln!(out, "Directory {}", Escaped::line(dir.as_str()))?;
         }
     }
     Ok(())

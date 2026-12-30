@@ -11,9 +11,8 @@ use verona_tools::{
     result::{ClientRendering, ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::BuiltinTool;
 
-/// The registered name of the session planning tool.
-pub const NAME: &str = "update_plan";
 const MAX_ITEMS: usize = 100;
 /// The most characters in one item's text, counted as the schema's
 /// `maxLength` counts them.
@@ -108,7 +107,7 @@ pub struct PlanTool;
 #[async_trait]
 impl Tool for PlanTool {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::UpdatePlan.name()
     }
     fn description(&self) -> &'static str {
         "Show the session task list with {}, or replace it with all items in display order. Each item has text and status (pending, in_progress, completed). An empty list clears the plan."

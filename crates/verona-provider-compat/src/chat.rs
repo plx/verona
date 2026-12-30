@@ -55,6 +55,7 @@ use verona_provider::{
 use verona_types::{
     AdapterId, InvalidEndpoint, ModelId, ProviderRequestId,
     endpoint::{ApiRoot, IntoEndpoint},
+    error::ErrorChain,
 };
 
 /// Invalid host configuration. Error messages never contain endpoint or header values.
@@ -137,6 +138,10 @@ impl ChatClient {
     /// routing, authentication, request framing or content negotiation.
     pub fn with_headers(mut self, values: &BTreeMap<String, String>) -> Result<Self, ClientError> {
         for (key, value) in values {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that the name is invalid"
+            )]
             let name = HeaderName::from_bytes(key.as_bytes()).map_err(|_| ClientError::Header)?;
             if matches!(
                 name.as_str(),
@@ -159,8 +164,16 @@ impl ChatClient {
             {
                 return Err(ClientError::Header);
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that the value is invalid"
+            )]
             let mut value = HeaderValue::from_str(value).map_err(|_| ClientError::Header)?;
             value.set_sensitive(true);
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "http's error says only that a map cannot hold more headers"
+            )]
             self.headers
                 .try_insert(name, value)
                 .map_err(|_| ClientError::Header)?;
@@ -185,9 +198,18 @@ impl ChatClient {
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         if let Credentials::ApiKey(key) | Credentials::BearerToken(key) = credentials {
-            let value = CredentialHeader::Bearer.build(key).map_err(|_| invalid())?;
+            let value = CredentialHeader::Bearer.build(key).map_err(|error| {
+                ProviderError::InvalidRequest(ErrorDetail::new(format!(
+                    "the Chat Completions credential is not a valid header value: {}",
+                    ErrorChain::new(&error)
+                )))
+            })?;
             headers.insert(AUTHORIZATION, value);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "every part was checked before, and reqwest's error can quote the endpoint"
+        )]
         self.http
             .post(self.endpoint.clone())
             .headers(headers)

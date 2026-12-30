@@ -11,6 +11,7 @@ pub mod registry;
 pub mod source;
 pub mod symbols;
 mod transport;
+mod uri;
 
 /// Protocol message types accepted by the client.
 pub use lsp_types as protocol;

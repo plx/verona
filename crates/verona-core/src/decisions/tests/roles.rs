@@ -77,7 +77,7 @@ fn language(turn: Turn) -> (RoleProviders, Arc<ScriptedProvider>) {
     let mut providers = RoleProviders::new(Catalog::default());
     providers.register(
         "language",
-        model.clone(),
+        Arc::<ScriptedProvider>::clone(&model),
         Credentials::ApiKey(Secret::new("fixture-credential")),
     );
     (providers, model)
@@ -172,8 +172,8 @@ async fn priority_and_exact_model_availability_choose_the_registered_backend() {
         let registry = Registry::from_config_with_roles(
             &host(&settings),
             [
-                Backend::Portable(local.clone()),
-                Backend::Portable(subq.clone()),
+                Backend::Portable(Arc::<ScriptedBackend>::clone(&local)),
+                Backend::Portable(Arc::<ScriptedBackend>::clone(&subq)),
             ],
             providers,
         )
@@ -201,8 +201,11 @@ async fn priority_and_exact_model_availability_choose_the_registered_backend() {
     // The registered model is the wrong revision. A different registration on
     // the same provider must never answer under the requested model's identity.
     let wrong = Arc::new(ScriptedBackend::new("subq/other"));
-    let registry =
-        Registry::from_config(&host(SETTINGS), [Backend::Portable(wrong.clone())]).unwrap();
+    let registry = Registry::from_config(
+        &host(SETTINGS),
+        [Backend::Portable(Arc::<ScriptedBackend>::clone(&wrong))],
+    )
+    .unwrap();
     let mut session = fixture();
     let result = consult(&mut session, &registry, question()).await;
     assert_eq!(result.disposition, Disposition::Unavailable);
@@ -317,6 +320,40 @@ fn native_snap_registration_resolves_without_sending_a_request() {
         matches!(request.resolution,Some(RoleResolution::Selected{backend,..}) if backend == format!("subq/{MODEL}"))
     );
     assert_eq!(records(&session).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_or_unusable_snap_answer_logs_why_the_backend_gives_up() {
+    use crate::diagnostics::tests::{not_retryable, observe_retries};
+    use verona_decision::{question::DecisionState, subq::SubqFailure};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    const PRIVATE: &str = "synthetic-private";
+    let state = DecisionState::builder().section("Log", PRIVATE).build();
+    let questions = [DecisionQuestion::yes_no("Did it pass?").unwrap()];
+    // The backend stops reading a reply that is over its limit.
+    let oversized = PRIVATE.repeat(1 << 18);
+    for (status, body, failure) in [
+        (401, PRIVATE, SubqFailure::Unauthorized),
+        (402, PRIVATE, SubqFailure::InsufficientCredits),
+        (403, PRIVATE, SubqFailure::Forbidden),
+        (200, PRIVATE, SubqFailure::InvalidResponse),
+        (200, &oversized, SubqFailure::InvalidResponse),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let backend = SubqBackend::for_replay(server.address().port()).unwrap();
+        let check = observe_retries();
+        let seen = backend
+            .evaluate(&state, &questions, &CancellationToken::new())
+            .await;
+        check(&[not_retryable(1)], &[PRIVATE]);
+        assert_eq!(seen.result, Err(failure));
+    }
 }
 
 #[tokio::test]

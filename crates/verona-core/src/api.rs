@@ -63,6 +63,7 @@ mod invocation;
 mod preview;
 mod transcript;
 mod usage;
+pub use crate::scheduler::{HistoricalResult, InspectionError};
 pub use invocation::FrozenInvocation;
 pub use preview::{ContextPreview, PreviewError, entry_costs};
 pub(crate) use usage::invocation_usage;
@@ -249,9 +250,6 @@ pub enum ApiError {
     /// A text object's bytes were invalid.
     #[error(transparent)]
     Text(#[from] std::string::FromUtf8Error),
-    /// A recorded value cannot be represented by this client protocol version.
-    #[error("unsupported {0}")]
-    Unsupported(&'static str),
     /// The runtime is shutting down and dropped a read it had not started.
     #[error("the session read did not finish")]
     Unfinished(#[source] tokio::task::JoinError),
@@ -302,8 +300,8 @@ impl Session {
     pub fn reader(&self) -> SessionReader {
         SessionReader {
             session: self.id(),
-            journal: self.env().journal.clone(),
-            objects: self.env().store.clone(),
+            journal: Arc::clone(&self.env().journal),
+            objects: Arc::clone(&self.env().store),
             live: Some(self.notices.downgrade()),
         }
     }
@@ -318,8 +316,8 @@ impl SessionReader {
     pub fn open(env: &SessionEnv, session: SessionId) -> Result<Self, ApiError> {
         let reader = Self {
             session,
-            journal: env.journal.clone(),
-            objects: env.store.clone(),
+            journal: Arc::clone(&env.journal),
+            objects: Arc::clone(&env.store),
             live: None,
         };
         if reader.head()? == Seq::ZERO {
@@ -546,6 +544,37 @@ impl SessionReader {
         Ok(state)
     }
 
+    /// Present a prior checked result without launching a tool, reading its
+    /// original inputs, or changing the session. Decide access for the caller
+    /// in this session before any historical lookup. A tool or object name
+    /// supplied by a model cannot serve as authorization.
+    ///
+    /// `selector` must accept the recorded success contract. It may select a
+    /// different renderer. Use [`Self::invocation_at`] for the original bytes
+    /// and [`Self::offload`] to perform either read from async code.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal, a missing or incompatible result, or a storage error.
+    pub fn inspect_result(
+        &self,
+        operation: OperationId,
+        selector: crate::prepare::views::ResultView<'_>,
+        scheduler: &crate::scheduler::SchedulerConfig,
+        authorize: impl FnOnce(SessionId, OperationId) -> bool,
+    ) -> Result<HistoricalResult, InspectionError> {
+        if !authorize(self.session, operation) {
+            return Err(InspectionError::Refused);
+        }
+        crate::scheduler::historical(
+            self,
+            Arc::clone(&self.objects),
+            operation,
+            selector,
+            scheduler,
+        )
+    }
+
     /// Reads an immutable object referenced by the state, including exact
     /// request bytes, context items, scope goals, or invocation output.
     ///
@@ -756,7 +785,7 @@ pub use engine::{
     NewSession, SessionHandle,
 };
 pub(crate) use engine::{
-    apply_child_profile, blocking, child_permission_ceiling, recorded_child_ceiling,
+    apply_child_profile, blocking, child_permission_ceiling, child_policy, recorded_child_ceiling,
 };
 
 #[cfg(test)]
@@ -775,6 +804,10 @@ mod blocking_tests {
 
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task and reads its panic"
+    )]
     async fn an_async_worker_may_not_block() {
         let check = tokio::spawn(async { super::assert_blocking_allowed() });
         let panic = check.await.unwrap_err().into_panic();
@@ -786,6 +819,10 @@ mod blocking_tests {
 
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits each task and reads its panic"
+    )]
     async fn a_replay_may_not_run_on_an_async_worker() {
         use super::*;
         use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
@@ -918,6 +955,10 @@ mod subscription_tests {
         ) -> Result<Vec<RawEvent>, JournalError> {
             let held = self.held.lock().expect("the held read").take();
             if let Some(held) = held {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a sender that is gone and a wait that is over both release the read"
+                )]
                 let _ = held.recv_timeout(Duration::from_secs(10));
             }
             self.ranges
@@ -946,8 +987,11 @@ mod subscription_tests {
             ranges: Mutex::default(),
             held: Mutex::default(),
         });
-        let env = SessionEnv::new(journal.clone(), Arc::new(MemoryObjectStore::new()))
-            .with_ids(Arc::new(SequentialIdGen::new()));
+        let env = SessionEnv::new(
+            Arc::<Observed>::clone(&journal),
+            Arc::new(MemoryObjectStore::new()),
+        )
+        .with_ids(Arc::new(SequentialIdGen::new()));
         let mut session = Session::create(env).unwrap();
         resume(&mut session, resumes);
         (journal, session)
@@ -1019,7 +1063,7 @@ mod subscription_tests {
         // The same journal without the object that records the control.
         let env = SessionEnv::new(journal, Arc::new(MemoryObjectStore::new()));
         let reader = SessionReader {
-            objects: env.store.clone(),
+            objects: Arc::clone(&env.store),
             live: None,
             ..session.reader()
         };
@@ -1035,6 +1079,10 @@ mod subscription_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the subscriber, and the other task only sends to it"
+    )]
     async fn a_batch_that_waits_leaves_the_worker_free_and_keeps_the_order() {
         let (journal, mut session) = session(1);
         let (release, held) = mpsc::channel();

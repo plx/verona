@@ -24,6 +24,11 @@ to `verona-config`.
   itself. A type read from one refuses a value with
   `serde::de::Error::invalid_value`. Any other message of its own becomes
   "invalid value", which does not say what was expected. (#1267)
+- A client of `verona serve` reads `ConfigError::without_paths`, which has no
+  path and no value. A reader that builds an error with `Config::invalid` and
+  quotes the value in it adds `ConfigError::quoting_value`. A new variant, and
+  one of `PathsError`, needs a case in the tests of `without_paths` in
+  `tests/escape.rs`. (#1476)
 - An error that names a missing field gives the key of the table that lacks
   it. `deserialize_at` (`src/load.rs`) finds the key by the error's span, so
   it renders the section as an inline table, where each table has its own.
@@ -49,14 +54,17 @@ to `verona-config`.
   `src/ignore_files.rs`, never with `Config::get` or `Config::section`, which
   return the highest layer's list alone.
 - `IgnorePatterns` (`src/ignore_patterns.rs`) decides for the file tools and for
-  file checkpoints. Ignoring case only adds matches, and a line that is
-  invalid as written stays invalid. The message of an `IgnorePatternsError`
-  can reach the model, so only its source quotes a pattern.
+  file checkpoints. Code that keeps paths away asks it for every `Reading`, the
+  `ignore` crate's and Git's, and a path is excluded when either one excludes
+  it. Ignoring case only adds matches. A line that neither reading can use as
+  written stays invalid. The message of an `IgnorePatternsError` can reach the
+  model, so only its source quotes a pattern.
 - A change to `project_key`, `ProjectSource::project_id` or the hash
-  contexts they use moves every user's state, data and personal-settings
-  directories, and new ids stop matching the ones journaled in
-  `session.project_assigned`. The values pinned in `project_key_is_stable`
-  stay, or the PR says how existing directories move.
+  contexts they use moves every user's data and personal-settings
+  directories and trust records, and new ids stop matching the ones journaled
+  in `session.project_assigned`. The values pinned in `project_key_is_stable`
+  and `project_ids_are_stable_and_separate_sources` stay, or the PR says how
+  existing directories move.
   ([GLOSSARY.md](../../GLOSSARY.md#session-project-and-workspace))
 - `ProjectSource::infer` (`src/paths.rs`) reports I/O errors other than
   "not found". An unreadable `.git/config` must preserve the error so the
@@ -70,13 +78,14 @@ to `verona-config`.
   one of them holds reads the values, not its `Debug` output. `EnvSnapshot`
   derives `Debug`, because it holds only paths and checked endpoints, which
   reject a user name, password or query.
-- The root passed to `Loader::project_root` or `ProjectIdentity::resolve` is
-  the config root, not the working directory; PR #487 fixed a lookup that used
-  the working directory. #770 adds `ConfigRoot` so the compiler checks it.
-  ([GLOSSARY.md](../../GLOSSARY.md#paths))
-- `PathBoundary` (`src/boundary.rs`) decides which commands and skills
-  Verona loads. It judges only where a path ends, so it does not replace the
-  permission policy for a path that a tool names. A caller opens a file by
+- A lookup of project settings takes a `ConfigRoot`, as `Loader::project_root`
+  and `ProjectIdentity::for_config_root` do; PR #487 fixed a lookup that used
+  the working directory. `ProjectIdentity::resolve` takes any path, so check
+  that a caller wants the project's data directory and passes the working
+  directory. ([GLOSSARY.md](../../GLOSSARY.md#paths))
+- `PathBoundary` (`src/boundary.rs`) judges only where a path ends. For
+  definitions the host's `DiscoveryGate` also checks the route to that file.
+  A caller opens a file by
   the path that `locate` returned, not the one it asked about. A dangling
   link is an error, except as the directory where a search starts: there it
   counts as no directory.

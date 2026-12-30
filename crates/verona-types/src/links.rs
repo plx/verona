@@ -129,8 +129,14 @@ impl LinkWalk {
     /// # Errors
     ///
     /// Returns [`TooManyLinks`] when `target` is one link more than
-    /// [`MAX_LINK_HOPS`].
+    /// [`MAX_LINK_HOPS`]. The entry then stays without an answer, so
+    /// [`finish`](Self::finish) gives the hops up to that link, as if nothing
+    /// were there. A policy can use them to word its refusal, and never to
+    /// allow the path.
     pub fn found(&mut self, target: Option<PathBuf>) -> Result<(), TooManyLinks> {
+        if target.is_some() && self.links == MAX_LINK_HOPS {
+            return Err(TooManyLinks);
+        }
         let Some(entry) = self.entry.take() else {
             return Ok(());
         };
@@ -139,9 +145,6 @@ impl LinkWalk {
             return Ok(());
         };
         self.links += 1;
-        if self.links > MAX_LINK_HOPS {
-            return Err(TooManyLinks);
-        }
         let below = std::mem::take(&mut self.rest);
         let pointed = join(&self.walked, &target);
         self.rest = append(target, &below);
@@ -471,6 +474,27 @@ mod tests {
 
         let looped = [("/ws/a", "b"), ("/ws/b", "a")];
         assert_eq!(walk("/ws/a/f", None, &looped, &[]), Err(TooManyLinks));
+    }
+
+    #[test]
+    fn a_walk_that_gave_up_ends_at_the_link_it_did_not_follow() {
+        let mut walk = LinkWalk::new(Path::new("/ws/a/f"), Some(Path::new("/ws")));
+        for n in 0..MAX_LINK_HOPS {
+            assert!(walk.entry().is_some());
+            let target = if n % 2 == 0 { "b" } else { "a" };
+            assert_eq!(walk.found(Some(target.into())), Ok(()));
+        }
+        let entry = walk.entry().map(Path::to_path_buf);
+        assert_eq!(entry.as_deref(), Some(Path::new("/ws/a")));
+        assert_eq!(walk.found(Some("b".into())), Err(TooManyLinks));
+
+        assert_eq!(walk.entry(), entry.as_deref());
+        let walked = walk.finish();
+        assert_eq!(walked.missing, Path::new("a/f"));
+        // The path as spelled, a link and its target each time, and the end.
+        assert_eq!(walked.hops.len(), 2 * MAX_LINK_HOPS + 2);
+        let last = hop("/ws/a/f", HopKind::Final, "");
+        assert_eq!(walked.hops.last(), Some(&last));
     }
 
     #[test]

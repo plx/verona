@@ -88,7 +88,7 @@ fn scenario(seed: u64, plant_bug: bool) -> Result<Trace, SimulationError> {
         .submit(&Item::text(Role::User, "Run both probes."))
         .expect("submit initial message");
     let session = s.agent.session().id();
-    let journal = s.agent.session().env().journal.clone();
+    let journal = Arc::clone(&s.agent.session().env().journal);
     let message_writer = s.agent.steering();
     let stop = message_writer.clone();
     let completed = Rc::new(RefCell::new(None));

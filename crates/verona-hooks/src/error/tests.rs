@@ -88,6 +88,7 @@ fn an_unusable_command_keeps_its_recorded_text() {
             HandlerError::CombinedOutput,
             "command hook output streams were combined",
         ),
+        (HandlerError::CheckNotRun(127), "could not run verification"),
         (HandlerError::NoOutput, "missing verification output"),
         (
             HandlerError::OutputTooLarge,
@@ -98,8 +99,22 @@ fn an_unusable_command_keeps_its_recorded_text() {
             "command hook stdout is not UTF-8",
         ),
         (
-            HandlerError::ExitCode(127),
+            HandlerError::ExitCode {
+                point: Point::BeforeTool,
+                code: 127,
+            },
             "pre-tool command hook exited unsuccessfully",
+        ),
+        (
+            HandlerError::ExitCode {
+                point: Point::Stop,
+                code: 127,
+            },
+            "command hook exited unsuccessfully",
+        ),
+        (
+            HandlerError::MissingScript,
+            "command hook script seems to be missing",
         ),
         (
             HandlerError::CommandReply(json_error("{")),

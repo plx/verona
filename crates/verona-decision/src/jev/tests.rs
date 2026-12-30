@@ -352,10 +352,14 @@ fn only_the_host_can_enable_jev_or_supply_its_credentials() {
     )
     .unwrap();
     let config = Config::from_layers(Schema::builtin(), vec![host, project]).unwrap();
-    assert!(matches!(
-        JevBackend::from_config(&config, &resolver),
-        Err(JevError::Credential)
-    ));
+    let missing = JevBackend::from_config(&config, &resolver).unwrap_err();
+    assert!(matches!(missing, JevError::Credential(_)), "{missing:?}");
+    let shown = ErrorChain::new(&missing).to_string();
+    assert!(
+        shown.starts_with("OpenRouter credential unavailable: ")
+            && shown.contains("OPENROUTER_API_KEY"),
+        "{shown}"
+    );
     let env = BTreeMap::from([("OPENROUTER_API_KEY".to_owned(), "fixture-only".to_owned())]);
     let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env, None);
     let client = JevBackend::from_config(&config, &resolver)
@@ -389,8 +393,24 @@ fn only_the_host_can_enable_jev_or_supply_its_credentials() {
     }
     assert!(matches!(
         JevBackend::new(JevConfig::default(), "  ".into()),
-        Err(JevError::Credential)
+        Err(JevError::BlankCredential)
     ));
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_a_header_is_named_without_its_text() {
+    let mut client =
+        JevBackend::new(JevConfig::default(), "first\nsecond".into()).expect("build client");
+    client.endpoint = "http://127.0.0.1:1/unused".into();
+    let (state, questions) = inputs();
+    let error = client.answer(&state, &questions).await.unwrap_err();
+    assert_eq!(
+        error,
+        DecisionError::Unavailable {
+            message: "could not build Jev request: builder error: failed to parse header value"
+                .into()
+        }
+    );
 }
 
 proptest! {

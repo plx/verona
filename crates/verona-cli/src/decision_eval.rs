@@ -40,7 +40,7 @@ use verona_types::{
 
 use crate::{
     Exit,
-    output::{write_json, write_json_pretty},
+    output::{shown_after, write_json, write_json_pretty},
 };
 use ledger::Ledger;
 use worker::Worker;
@@ -304,6 +304,7 @@ fn run_with(
         log.bind_holdout(&jobs, freeze)?;
     }
     let mut exit = Exit::Success;
+    let mut logged = false;
     if let Some(limits) = limits {
         let pending = jobs
             .into_iter()
@@ -312,11 +313,17 @@ fn run_with(
         if !pending.is_empty() {
             let worker = Worker::new(limits, &pending, &log, clock)?;
             log.start(&plan, freeze, &limits, clock.now())?;
+            logged = true;
             exit = block_on(Box::pin(drive(worker, pending, &mut log, freeze, limits)))?;
         }
     }
     let result = report(&corpus, &plan, &log.records, args.confirm, sweep)?;
-    write_json(out, &result)?;
+    let shown = write_json(out, &result);
+    if logged {
+        shown_after("saved the results in the log", "the report", shown)?;
+    } else {
+        shown?;
+    }
     Ok(exit)
 }
 

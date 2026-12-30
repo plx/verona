@@ -25,6 +25,16 @@ Words common to all adapters, such as lowering and extras key, are in the
   messages. `ModelRules::for_model` reads them from the catalog's
   `ModelCapabilities`; a model the catalog does not name gets the most
   restrictive rules.
+- **Route**: `Route` (`crates/verona-provider-anthropic/src/lower.rs`), what
+  the platform that serves a request does differently: its tool delivery, and
+  whether documents count toward the 20 blocks above which images have a
+  smaller limit on their dimensions. The caller of `lower_for` passes it.
+- **Tool delivery**: `ToolDelivery`
+  (`crates/verona-provider-anthropic/src/lower.rs`), how a route gives the
+  model a tool that a search loaded. `Inline` sends the definition in a
+  `system` message under the `inline-tools` beta, where the model rules allow
+  one. `Manual` always sends the tool load's manual. The Claude API uses the
+  first, Bedrock and Vertex the second.
 - **Violation and rejection**: a `Violation`
   (`crates/verona-provider-anthropic/src/lower.rs`) is one Messages API rule a
   request breaks. A `Rejection` is why `lower` refused a request: protocol

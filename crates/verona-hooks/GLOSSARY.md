@@ -41,7 +41,8 @@ Shared terms, including [scope](../../GLOSSARY.md#session-data-model) and
   (`crates/verona-hooks/src/config.rs`): `command`, a `CommandHook` that
   speaks the Claude Code command contract with the event on stdin; `http`,
   an `HttpHook` that speaks the native protocol; and `verify_until_green`, a
-  `VerifyUntilGreen` stop handler whose nonzero exit asks for another turn.
+  `VerifyUntilGreen` stop handler whose nonzero exit asks for another turn,
+  except 126 and 127, which are failed runs.
   `load` reads them from the execution settings, so an untrusted project
   adds none.
 - **Claude command event and matcher**: `CommandEvent`

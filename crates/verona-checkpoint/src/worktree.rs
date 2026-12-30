@@ -13,6 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verona_model::{
     id::{Seq, SessionId},
+    session::{RecordedWorkingDirectory, WorkingDirectoryNotUtf8},
     state::SessionState,
 };
 use verona_process::RunError;
@@ -21,9 +22,12 @@ use verona_store::{
     layout::ProjectStore,
     sessions::{SessionError, SessionStart},
 };
-use verona_types::error::ErrorChain;
+use verona_types::{AbsolutePath, error::ErrorChain};
 
-use crate::git::{GitCommandError, InspectError, command, open_for_status};
+use crate::{
+    git::{GitCommandError, InspectError, command, open_for_status},
+    oid::GitOid,
+};
 
 /// Why a session worktree could not be created or removed.
 #[derive(Debug, thiserror::Error)]
@@ -112,9 +116,6 @@ pub enum WorktreeError {
     /// Verona's record of the worktree could not be written or read as JSON.
     #[error("encoding or decoding the session worktree record")]
     Record(#[from] serde_json::Error),
-    /// The commit in Verona's record is not a Git object id.
-    #[error("reading the session worktree's recorded commit")]
-    RecordedCommit(#[source] gix::Error),
     /// The record names another session or directory.
     #[error("worktree belongs to another session")]
     OtherSession,
@@ -154,12 +155,15 @@ pub fn create_session(
         .workdir()
         .ok_or(WorktreeError::NotACheckout)?
         .canonicalize()?;
-    let base = source.head_id().map_err(InspectError::Head)?.to_string();
-    let root = destination(store, id)?;
+    let base = GitOid::from(source.head_id().map_err(InspectError::Head)?.detach());
+    let directory = destination(store, id)?;
+    let root = directory.as_path().to_owned();
     if root.starts_with(&source_root) || root.starts_with(source.common_dir().canonicalize()?) {
         return Err(WorktreeError::Overlap);
     }
-    start.project.working_directory = Some(root.to_str().ok_or(WorktreeError::NotUtf8)?.into());
+    let recorded = RecordedWorkingDirectory::try_from(directory)
+        .map_err(|WorkingDirectoryNotUtf8| WorktreeError::NotUtf8)?;
+    start.project.working_directory = Some(recorded);
     let writer = store.reserve_session(id)?;
     if store.head(&id).map_err(SessionError::from)? != Seq::ZERO {
         return Err(WorktreeError::SessionExists);
@@ -176,8 +180,12 @@ pub fn create_session(
     let mut add = git(&source_root);
     add.args(["worktree", "add", "--quiet", "--detach"])
         .arg(&root)
-        .arg(&base);
+        .arg(base.to_string());
     if let Err(error) = run(add) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only an empty directory goes, and the failure of Git is the one to report"
+        )]
         let _ = fs::remove_dir(&root); // only succeeds if empty
         return Err(error);
     }
@@ -232,18 +240,20 @@ pub fn remove(store: &ProjectStore, id: SessionId) -> Result<(), WorktreeError> 
         return Err(WorktreeError::OutstandingOperations);
     }
     let root = destination(store, id)?;
-    if state.session.working_directory().map(Path::new) != Some(root.as_path()) {
+    if state.session.working_directory().as_ref() != Some(&root) {
         return Err(WorktreeError::NotManaged);
     }
-    remove_owned(&root, id)
+    remove_owned(root.as_path(), id)
 }
 
-fn destination(store: &ProjectStore, id: SessionId) -> io::Result<PathBuf> {
-    Ok(store
+fn destination(store: &ProjectStore, id: SessionId) -> io::Result<AbsolutePath> {
+    store
         .dir()
         .canonicalize()?
         .join("session-worktrees")
-        .join(id.to_string()))
+        .join(id.to_string())
+        .try_into()
+        .map_err(io::Error::other)
 }
 
 // Kept in Git's per-worktree administration directory. A different
@@ -254,7 +264,7 @@ const MARKER: &str = "verona-session.json";
 struct Owner {
     id: SessionId,
     root: PathBuf,
-    base: String,
+    base: GitOid,
 }
 
 fn linked_checkout(root: &Path) -> Result<gix::Repository, WorktreeError> {
@@ -284,10 +294,8 @@ fn remove_owned(root: &Path, id: SessionId) -> Result<(), WorktreeError> {
     if owner.id != id || owner.root != root {
         return Err(WorktreeError::OtherSession);
     }
-    let base =
-        gix::ObjectId::from_hex(owner.base.as_bytes()).map_err(WorktreeError::RecordedCommit)?;
     if repo.head_name().map_err(InspectError::Head)?.is_some()
-        || repo.head_id().map_err(InspectError::Head)? != base
+        || repo.head_id().map_err(InspectError::Head)? != owner.base.object_id()
     {
         return Err(WorktreeError::HeadChanged);
     }
@@ -351,4 +359,16 @@ fn a_failed_cleanup_shows_the_creation_failure_and_then_its_own_cause() {
         "session creation failed (session writer lease: disk full), cleanup failed: \
          worktree contains changes"
     );
+}
+
+/// The marker of a version before #783, when `base` was a string.
+#[test]
+fn an_earlier_marker_keeps_its_bytes() {
+    let json = concat!(
+        r#"{"id":"ses_0123456789abcdef0123456789abcdef","#,
+        r#""root":"/data/session-worktrees/ses_0123456789abcdef0123456789abcdef","#,
+        r#""base":"4b825dc642cb6eb9a060e54bf8d69288fbee4904"}"#,
+    );
+    let owner: Owner = serde_json::from_str(json).unwrap();
+    assert_eq!(serde_json::to_string(&owner).unwrap(), json);
 }

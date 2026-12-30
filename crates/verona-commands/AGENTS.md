@@ -11,10 +11,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - In `crates/verona-commands/src/claude/tools.rs` use
   `verona_permissions::claude::builtin_tools` for agent tool lists and
   `rule_tools` for `allowed-tools`.
-- Qualified tool names and their grammar are `verona-tools`'. Today
-  `crates/verona-commands/src/registry.rs` and `claude/tools.rs` spell
-  `mcp__` by hand, and `valid_part` accepts server names that
-  `validate_namespace` refuses (#767).
+- Use `verona_types::ToolNamespace` for MCP server names. Keep prompt
+  names under the command rules in `crates/verona-commands/src/registry.rs`.
 - Front matter splitting is `verona_types::FrontMatter::split`'s, shared
   with `verona-skills`. Look for no `---` line or byte-order mark here.
 
@@ -25,12 +23,16 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Code may have added are warnings. Reject an unrecognized field that could
   be a misspelled limit (`misspelled_limit`). Put each field that the
   importer refuses or applies as a limit in the list for `unsupported`.
+- Parse a named-parameter command only with `command::typed::TypedCommand`
+  in `crates/verona-commands/src/command/typed.rs`. The host supplies the
+  caller and requested placement separately. A hint never enables this path.
 - Requested tools stay requests; an agent's `tools` only narrows what the
   host offers (omitted is all, `[]` is none).
 - Precedence is fixed: a built-in beats a file, the first file wins, and
   the rest stay in `shadowed`. A rejected file stays in the report.
-- Check each discovered file with `verona_config::boundary::PathBoundary`,
-  and open the path it returns. `verona-skills` shares it.
+- Check each discovered file with `verona_config::boundary::PathBoundary`.
+  Give the original and resolved paths to the host's `DiscoveryGate` before
+  opening the resolved path, including for Claude Code and agent files.
 
 ## Types
 

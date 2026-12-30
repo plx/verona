@@ -4,6 +4,7 @@
 //! paths. Session history references a private, immutable capture by digest.
 //! A resumed session never evaluates startup code a second time.
 
+mod failure;
 mod private;
 
 use std::{
@@ -17,7 +18,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use verona_credentials::environment::SecretEnvironment;
 use verona_model::id::SessionId;
-use verona_types::{Blake3Digest, Millis};
+use verona_types::{Blake3Digest, EnvVarName, Millis};
+
+pub use failure::{LoginCause, LoginError};
 
 use crate::{
     env::{Environment, never_cancel},
@@ -83,6 +86,10 @@ impl From<LoginCaptureDigest> for Blake3Digest {
 }
 
 /// Replayable login observation. No values or startup output are serialized.
+///
+/// A cause is left out of the stored form if there is none, so a snapshot from
+/// before #1360 keeps its bytes. A Verona from before then ignores the field.
+/// It does not read a new `status`, so never add one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum LoginSnapshot {
@@ -93,14 +100,22 @@ pub enum LoginSnapshot {
         /// BLAKE3 of the capture bound to this session and working directory.
         digest: LoginCaptureDigest,
         /// Toolchain variable names present in the capture.
-        names: Vec<String>,
+        names: Vec<EnvVarName>,
     },
     /// The probe exceeded the host's time limit.
     TimedOut,
     /// Startup failed, returned invalid data or was interrupted.
-    Failed,
+    Failed {
+        /// Why, or `None` in a snapshot from before #1360.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<LoginCause>,
+    },
     /// Private storage is missing, invalid or unavailable on this host.
-    Unavailable,
+    Unavailable {
+        /// Why, or `None` in a snapshot from before #1360.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<LoginCause>,
+    },
     /// Trust or host approval was withdrawn.
     Disabled,
 }
@@ -112,6 +127,9 @@ pub struct LoginBinding {
     pub environment: Arc<dyn Environment>,
     /// The redacted record for the journal.
     pub snapshot: LoginSnapshot,
+    /// Why the session has no captured environment, if that was found out just
+    /// now. A session that recorded a failure earlier does not repeat it.
+    pub failure: Option<LoginError>,
 }
 
 type Variables = Vec<(OsString, Option<OsString>)>;
@@ -175,94 +193,107 @@ impl Login {
         session: SessionId,
         previous: Option<LoginSnapshot>,
     ) -> Option<LoginBinding> {
-        let (snapshot, variables) = match self {
-            Self::Bound(_) => return None,
-            Self::Off => (previous.map(|_| LoginSnapshot::Disabled)?, Vec::new()),
-            Self::Pending(settings, path) => {
-                let store = private::Store::new(path, session, local.roots().primary());
-                match previous {
-                    Some(LoginSnapshot::Started) => (LoginSnapshot::Failed, Vec::new()),
-                    Some(LoginSnapshot::Captured { digest, .. }) => {
-                        bind_capture(store.read(digest).await, secrets)
-                    }
-                    Some(state) => (state, Vec::new()),
-                    None => match probe(local, secrets, *settings).await {
-                        Ok(bytes) => bind_capture(store.write(bytes).await, secrets),
-                        Err(state) => (state, Vec::new()),
-                    },
-                }
-            }
+        let bound = |snapshot, variables, failure| {
+            let mut environment = local.clone();
+            environment.login = Self::Bound(variables);
+            Some(LoginBinding {
+                snapshot,
+                environment: Arc::new(environment),
+                failure,
+            })
         };
-        let mut environment = local.clone();
-        environment.login = Self::Bound(variables);
-        Some(LoginBinding {
-            snapshot,
-            environment: Arc::new(environment),
-        })
+        let (settings, path) = match self {
+            Self::Bound(_) => return None,
+            Self::Off => {
+                previous?;
+                return bound(LoginSnapshot::Disabled, Vec::new(), None);
+            }
+            Self::Pending(settings, path) => (*settings, path),
+        };
+        let store = private::Store::new(path, session, local.roots().primary());
+        let capture = match previous {
+            Some(LoginSnapshot::Started) => Err(LoginError::Interrupted),
+            Some(LoginSnapshot::Captured { digest, .. }) => store.read(digest).await,
+            // The binding that found this out had the failure.
+            Some(state) => return bound(state, Vec::new(), None),
+            None => match probe(local, secrets, settings).await {
+                Ok(bytes) => store.write(bytes).await,
+                Err(error) => Err(error),
+            },
+        };
+        match capture.and_then(|(digest, bytes)| bind_capture(digest, &bytes, secrets)) {
+            Ok((snapshot, variables)) => bound(snapshot, variables, None),
+            Err(error) => bound(error.snapshot(), Vec::new(), Some(error)),
+        }
     }
 }
 
 fn bind_capture(
-    capture: Option<(LoginCaptureDigest, Vec<u8>)>,
+    digest: LoginCaptureDigest,
+    bytes: &[u8],
     secrets: &SecretEnvironment,
-) -> (LoginSnapshot, Variables) {
-    if let Some((digest, bytes)) = capture
-        && let Some(variables) = decode(&bytes, secrets)
-    {
-        let names = variables
-            .iter()
-            .filter(|(_, value)| value.is_some())
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            .collect();
-        return (LoginSnapshot::Captured { digest, names }, variables);
-    }
-    (LoginSnapshot::Unavailable, Vec::new())
+) -> Result<(LoginSnapshot, Variables), LoginError> {
+    let captured = decode(bytes, secrets).ok_or(LoginError::OtherVariables)?;
+    let names = captured
+        .iter()
+        .filter(|(_, value)| value.is_some())
+        .map(|&(name, _)| name.clone())
+        .collect();
+    let variables = captured
+        .into_iter()
+        .map(|(name, value)| (name.as_str().into(), value))
+        .collect();
+    Ok((LoginSnapshot::Captured { digest, names }, variables))
 }
 
 const LIMIT: usize = 128 * 1024;
 const MARKER: &[u8] = b"\0verona-login-v1\0";
-const PATHS: &[&str] = &[
-    "PATH",
-    "CARGO_HOME",
-    "RUSTUP_HOME",
-    "GOPATH",
-    "GOROOT",
-    "JAVA_HOME",
-    "VIRTUAL_ENV",
-    "CONDA_PREFIX",
-    "PYENV_ROOT",
-    "NVM_BIN",
-    "NVM_DIR",
-    "PNPM_HOME",
-    "GEM_HOME",
-    "GEM_PATH",
-    "SDKMAN_DIR",
-    "MISE_DATA_DIR",
+const PATHS: &[EnvVarName] = &[
+    EnvVarName::from_static("PATH"),
+    EnvVarName::from_static("CARGO_HOME"),
+    EnvVarName::from_static("RUSTUP_HOME"),
+    EnvVarName::from_static("GOPATH"),
+    EnvVarName::from_static("GOROOT"),
+    EnvVarName::from_static("JAVA_HOME"),
+    EnvVarName::from_static("VIRTUAL_ENV"),
+    EnvVarName::from_static("CONDA_PREFIX"),
+    EnvVarName::from_static("PYENV_ROOT"),
+    EnvVarName::from_static("NVM_BIN"),
+    EnvVarName::from_static("NVM_DIR"),
+    EnvVarName::from_static("PNPM_HOME"),
+    EnvVarName::from_static("GEM_HOME"),
+    EnvVarName::from_static("GEM_PATH"),
+    EnvVarName::from_static("SDKMAN_DIR"),
+    EnvVarName::from_static("MISE_DATA_DIR"),
 ];
-const STARTUP: &[&str] = &[
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "LANG",
-    "LC_ALL",
-    "TERM",
-    "TMPDIR",
-    "ZDOTDIR",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_DATA_HOME",
+const STARTUP: &[EnvVarName] = &[
+    EnvVarName::from_static("HOME"),
+    EnvVarName::from_static("USER"),
+    EnvVarName::from_static("LOGNAME"),
+    EnvVarName::from_static("SHELL"),
+    EnvVarName::from_static("LANG"),
+    EnvVarName::from_static("LC_ALL"),
+    EnvVarName::from_static("TERM"),
+    EnvVarName::from_static("TMPDIR"),
+    EnvVarName::from_static("ZDOTDIR"),
+    EnvVarName::from_static("XDG_CONFIG_HOME"),
+    EnvVarName::from_static("XDG_CACHE_HOME"),
+    EnvVarName::from_static("XDG_DATA_HOME"),
 ];
 
 #[expect(
     clippy::disallowed_methods,
     reason = "copies named parent variables into the login shell's cleared environment, which Verona does not interpret"
 )]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 async fn probe(
     local: &LocalEnvironment,
     secrets: &SecretEnvironment,
     settings: LoginSettings,
-) -> Result<Vec<u8>, LoginSnapshot> {
+) -> Result<Vec<u8>, LoginError> {
     // Only constant allowlisted names enter the script. Environment values
     // never become shell source or arguments. Preserve embedded newlines,
     // equals signs and non-UTF-8 bytes with NUL-separated fields.
@@ -271,7 +302,7 @@ async fn probe(
 ",
     );
     for name in PATHS {
-        if !secrets.names().any(|secret| secret == *name) {
+        if !secrets.contains(name) {
             let _ = writeln!(
                 inner,
                 r#"printf '%s\000' '{name}' "${{{name}+x}}" "${{{name}-}}""#
@@ -297,11 +328,11 @@ async fn probe(
     // Copies these parent variables into the probe's cleared environment as
     // they are. Verona does not interpret them, so they do not come from the
     // host's environment snapshot.
-    for &name in STARTUP.iter().chain(PATHS) {
-        if !secrets.names().any(|secret| secret == name)
+    for name in STARTUP.iter().chain(PATHS) {
+        if !secrets.contains(name)
             && let Some(value) = std::env::var_os(name)
         {
-            spec = spec.env(name, value);
+            spec = spec.env(name.as_str(), value);
         }
     }
     if settings.mise {
@@ -312,36 +343,39 @@ async fn probe(
     let output = local
         .run(spec, never_cancel())
         .await
-        .map_err(|_| LoginSnapshot::Failed)?;
+        .map_err(LoginError::Run)?;
     if output.outcome == Outcome::TimedOut {
-        return Err(LoginSnapshot::TimedOut);
+        return Err(LoginError::TimedOut(settings.timeout_ms));
     }
-    if output.success()
-        && let CapturedStreams::Separate { stdout, .. } = output.output
-        && !stdout.is_truncated()
-    {
-        let bytes = stdout.to_bytes();
-        if let Some(start) = bytes
-            .windows(MARKER.len())
-            .position(|window| window == MARKER)
-        {
-            let payload = &bytes[start + MARKER.len()..];
-            if decode(payload, secrets).is_some() {
-                return Ok(payload.to_vec());
-            }
-        }
+    if !output.success() {
+        return Err(LoginError::Exit(output.exit));
     }
-    Err(LoginSnapshot::Failed)
+    let CapturedStreams::Separate { stdout, .. } = output.output else {
+        return Err(LoginError::InvalidOutput);
+    };
+    if stdout.is_truncated() {
+        return Err(LoginError::OutputTooLarge);
+    }
+    let bytes = stdout.to_bytes();
+    bytes
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)
+        .map(|start| &bytes[start + MARKER.len()..])
+        .filter(|payload| decode(payload, secrets).is_some())
+        .map(<[u8]>::to_vec)
+        .ok_or(LoginError::InvalidOutput)
 }
 
-fn decode(payload: &[u8], secrets: &SecretEnvironment) -> Option<Variables> {
+type Captured = Vec<(&'static EnvVarName, Option<OsString>)>;
+
+fn decode(payload: &[u8], secrets: &SecretEnvironment) -> Option<Captured> {
     let mut fields = payload.split(|byte| *byte == 0);
     let mut variables = Vec::new();
-    for &name in PATHS {
-        if secrets.names().any(|secret| secret == name) {
+    for name in PATHS {
+        if secrets.contains(name) {
             continue;
         }
-        if fields.next()? != name.as_bytes() {
+        if fields.next()? != name.as_str().as_bytes() {
             return None;
         }
         let present = fields.next()?;
@@ -351,11 +385,11 @@ fn decode(payload: &[u8], secrets: &SecretEnvironment) -> Option<Variables> {
             b"" if bytes.is_empty() => None,
             _ => return None,
         };
-        variables.push((OsString::from(name), value));
+        variables.push((name, value));
     }
-    let valid_path = variables
-        .iter()
-        .any(|(key, value)| key == "PATH" && value.as_ref().is_some_and(|p| !p.is_empty()));
+    let valid_path = variables.iter().any(|(name, value)| {
+        name.as_str() == "PATH" && value.as_ref().is_some_and(|p| !p.is_empty())
+    });
     (valid_path && fields.eq([b"end".as_slice(), b""])).then_some(variables)
 }
 

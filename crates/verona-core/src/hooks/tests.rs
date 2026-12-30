@@ -49,7 +49,7 @@ impl Trace {
         let mut registry = Registry::default();
         for &(point, name) in bindings {
             registry
-                .register(point, name, self.clone())
+                .register(point, name, Arc::<Trace>::clone(self))
                 .expect("register hook");
         }
         registry
@@ -149,7 +149,7 @@ impl Tool for Trace {
 fn setup(trace: &Arc<Trace>, script: Script) -> LoopSetup {
     let mut tools = ToolRegistry::new();
     tools
-        .register(ToolOrigin::Builtin, trace.clone())
+        .register(ToolOrigin::Builtin, Arc::<Trace>::clone(trace))
         .expect("probe");
     LoopSetup {
         adapter: Arc::new(ScriptedProvider::new(script)),

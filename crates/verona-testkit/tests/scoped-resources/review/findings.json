@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "evidence": {"type": "string", "minLength": 1},
+    "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}}
+  },
+  "required": ["evidence", "lines"],
+  "additionalProperties": false
+}

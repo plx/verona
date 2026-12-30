@@ -9,7 +9,7 @@ use verona_permissions::{
 use verona_protocol::command::Control;
 use verona_tools::result::ToolResult;
 use verona_tools_session::plan::handoff::{self, TARGET};
-use verona_types::PermissionMode;
+use verona_types::{BuiltinTool, PermissionMode};
 
 use super::{AgentLoop, LoopError, Pending, Refusal, ResultContext};
 
@@ -44,8 +44,8 @@ impl AgentLoop {
             Err(error) => return Ok((None, Some(Refusal::other(error.to_string())))),
         };
         let request = ApprovalRequest {
-            id: id.to_string().into(),
-            tool: handoff::NAME.into(),
+            id: id.into(),
+            tool: BuiltinTool::SubmitPlan.name().into(),
             summary,
             reason: decision.reason.clone(),
             explanation: handoff::EXPLANATION.into(),
@@ -99,9 +99,9 @@ impl AgentLoop {
                 ToolResult::error("Plan approval is no longer current. Submit the plan again.");
             return Ok(ResultContext::Tool(None));
         }
-        let change = self
-            .session
-            .user_control_draft(Control::PermissionMode { mode: TARGET })?;
+        let change = self.session.user_control_draft(Control::PermissionMode {
+            mode: TARGET.into(),
+        })?;
         Ok(ResultContext::Action(vec![change], false))
     }
 }

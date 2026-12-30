@@ -6,9 +6,13 @@ to `verona-tools-fs`.
 - Every change to a file passes `FileStateTracker::check_write` and then
   records the write. Replacing a whole file needs a `ReadRange::Full` record,
   an exact edit needs any record, and a `DocumentView` (PDF pages, notebook
-  cells) never counts as a full read. Records are keyed by the path
-  `Environment::resolve` returns. `apply_patch` shares the tracker, so a change
-  to these rules changes `verona-tools-patch` too. ([GLOSSARY.md](GLOSSARY.md))
+  cells) never counts as a full read. For `read.matches`, verify that a
+  stable selection records only `MatchWindows`, a miss or unstable source
+  grants no new edit, and a view omission leaves scan coverage alone.
+  Records are keyed by the
+  `ResolvedPath` that `Environment::resolve` returns. `apply_patch` shares the
+  tracker, so a change to these rules changes `verona-tools-patch` too.
+  ([GLOSSARY.md](GLOSSARY.md))
 - File access goes through the call's `Environment` (`resolve`, `metadata`,
   `read`, `write_atomic`), never `std::fs` on a path the model gave. Only glob,
   list and grep walk host files, after `Environment::has_host_files` and after
@@ -28,6 +32,13 @@ to `verona-tools-fs`.
   (`an_unreadable_ignore_file_refuses_what_it_could_hide` and
   `a_refusal_names_no_unreadable_file_in_a_hidden_directory`,
   `src/visibility.rs`).
+- A result names each `.gitignore`, `.ignore` or `info/exclude` that the walk
+  could not open, since the `ignore` crate goes on without its patterns and does
+  not report it. It gives only the kind of the error, and is silent about a file
+  that the model may not see under each of its names
+  (`a_result_names_a_file_with_search_rules_that_cannot_be_opened` and
+  `a_result_names_no_unread_file_that_the_model_may_not_see`,
+  `src/ignore.rs`).
 - A walk opens no ignore file that is not a regular file, `.gitignore`,
   `.ignore` and Git's `info/exclude` included, because a named pipe would block
   it. These three may be a directory or `/dev/null`, which cannot block and
@@ -49,13 +60,13 @@ to `verona-tools-fs`.
   would let the model guess a hidden name
   (`the_count_of_hidden_entries_says_nothing_about_their_names`,
   `src/glob.rs`).
-- `verona-core` picks behavior by tool name: the read-rule filter for `list`,
-  `glob` and `grep` (`authorize`), path arguments (`tool_info`), the after-edit
-  check (`changed_file`, `checks.rs`) and the file watch
-  (`scheduler/file_changes.rs`). A new or renamed tool here goes into each list
-  that applies to it, or it silently loses that check. `read`, `view_image`,
-  `glob`, `list` and `grep` declare `ToolMeta::read_only()`, so they run
-  without approval and in plan mode. (#765, #766)
+- Each file tool declares `FileAccess` for the scheduler's path checks,
+  read filter, file watch and edit handling. Verify its behavior in
+  `crates/verona-core/src/scheduler/tests/file_facts.rs`. The separate
+  `read_only` hint also governs approvals and plan mode.
+- A tool that reads a path has a `Tool::missing_path_text` and answers with the
+  same text for a missing path. Without it, the refusal of a path below a
+  protected file shows that the file is there.
 - Edits keep bytes nobody edited. They match on a normalized view and splice
   into `Decoded.text` (`src/edit.rs`). Edits and patch updates refuse a
   `lossy` decode, use `LineEndingCounts::dominant` for new line breaks and
@@ -69,7 +80,12 @@ to `verona-tools-fs`.
   `ByteSize`'s exact `Display`, formatted from the value it enforces; only
   a measured size, such as a file's length in `FileTooLarge`, uses
   `ByteSize::approximate`. Every tool shows a workspace path with
-  `Roots::display`.
+  `Roots::display`, an `EnvError` with `EnvError::describe` and a walk's
+  error with `walk_error` (`src/glob.rs`), never with their own `Display`,
+  which has the absolute path. A message about the `path` argument itself may
+  repeat it as the model wrote it, as `shown` in `src/read.rs` does. The
+  structured `path` of `read` and `view_image` stays absolute. The
+  `read.matches` views share a workspace display path.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines),
   [GLOSSARY.md](../../GLOSSARY.md#paths))
 - Walks, searches and image and PDF work run in `spawn_blocking`, and each walk

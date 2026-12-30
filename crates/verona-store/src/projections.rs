@@ -60,13 +60,14 @@ use serde::de::DeserializeOwned;
 use verona_model::apply::{AnyEvent, ApplyError, Payload};
 use verona_model::event::{JournalEvent, RawEvent, StoredFormError};
 use verona_model::id::{
-    AttemptId, EpochId, InvocationId, OperationId, RevisionId, ScopeId, SessionId,
+    AttemptId, EpochId, InvocationId, OperationId, ProjectId, RevisionId, ScopeId, SessionId,
 };
 use verona_model::invocation::InvocationRecord;
 use verona_model::operation::{OperationAnchor, OperationRecord};
 use verona_model::refs::Timestamp;
 use verona_model::revision::ContextRevision;
 use verona_model::scope::{AttemptClosure, Scope, ScopeAttempt};
+use verona_model::session::RecordedWorkingDirectory;
 use verona_model::state::{SessionState, SessionStatus};
 use verona_types::error::ForeignError;
 
@@ -859,8 +860,11 @@ fn upsert_session(
         text(state.epoch_id),
         state.session.status.map(SessionStatus::as_str),
         state.session.title.as_deref(),
-        state.session.project_id(),
-        state.session.working_directory(),
+        state.session.project_id().map(ProjectId::as_str),
+        state
+            .session
+            .recorded_working_directory()
+            .map(RecordedWorkingDirectory::as_str),
     ))?;
     Ok(())
 }
@@ -1011,9 +1015,9 @@ pub struct SessionHead {
     pub status: Option<SessionStatus>,
     /// The session's title.
     pub title: Option<String>,
-    /// The session's project key.
-    pub project_id: Option<String>,
-    /// The directory the session works in.
+    /// The id of the session's project.
+    pub project_id: Option<ProjectId>,
+    /// The directory the session works in, as it was recorded.
     pub working_directory: Option<String>,
 }
 
@@ -1110,7 +1114,7 @@ impl<'c> Projections<'c> {
             epoch_id: parse_id(epoch, Table::Sessions, &key)?,
             status,
             title,
-            project_id: project,
+            project_id: project.map(ProjectId::from),
             working_directory: directory,
         }))
     }
@@ -1447,6 +1451,10 @@ fn parse_id<T: std::str::FromStr>(
 ) -> Result<Option<T>, ProjectionError> {
     value
         .map(|value| {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the id's error repeats the stored text, which the detail has"
+            )]
             value.parse().map_err(|_| ProjectionError::Corrupt {
                 table: table.name(),
                 key: key.to_owned(),
@@ -1484,7 +1492,9 @@ mod tests {
     use verona_model::proposal::{Decision, Proposal, ProposalKind, ProposalSurface, Verdict};
     use verona_model::refs::{ActorRef, EventRef};
     use verona_model::scope::{ClosureDisposition, Declaration, ScopeDraft};
-    use verona_model::session::{SessionCreated, SessionRenamed};
+    use verona_model::session::{
+        ProjectBasis, SessionCreated, SessionProjectAssigned, SessionRenamed,
+    };
     use verona_model::transition::{self, Append, Enter, Finish, LifecycleDecision, NewEntry};
 
     use super::*;
@@ -2483,6 +2493,33 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn a_project_id_is_stored_as_its_text() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let journal = SqliteJournal::open(&db(&dir)).expect("journal");
+        let mut b = Builder::new();
+        b.commit(Payload::SessionProjectAssigned(SessionProjectAssigned {
+            project_id: "github.com/plx/verona".into(),
+            basis: ProjectBasis::Declared,
+            working_directory: None,
+            source: None,
+        }));
+        Projector::new()
+            .append_events(&journal, &b.session, Seq::ZERO, &b.events)
+            .expect("append");
+
+        let conn = Connection::open(db(&dir)).expect("conn");
+        let column: SqlValue = conn
+            .query_row("SELECT project_id FROM projection_sessions", [], |row| {
+                row.get(0)
+            })
+            .expect("the session's row");
+        assert_eq!(column, SqlValue::Text("github.com/plx/verona".to_owned()));
+        let view = Projections::new(&conn).expect("view");
+        let head = view.head(&b.session).expect("head").expect("projected");
+        assert_eq!(head.project_id, Some("github.com/plx/verona".into()));
     }
 
     #[test]

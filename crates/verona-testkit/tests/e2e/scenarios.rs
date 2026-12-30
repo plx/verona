@@ -72,7 +72,7 @@ impl Scenario {
                 .expect("register scripted tools");
         }
         let setup = LoopSetup {
-            adapter: model.clone(),
+            adapter: Arc::<ScriptedProvider>::clone(&model),
             credentials: Credentials::None,
             preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry),
             tools: Arc::new(registry),
@@ -200,7 +200,7 @@ async fn read_edit_shell_and_finish() {
     let mut s = Scenario::start(
         script,
         vec![
-            Arc::new(ReadTool::new(tracker.clone())),
+            Arc::new(ReadTool::new(Arc::clone(&tracker))),
             Arc::new(EditTool::new(tracker)),
             Arc::new(ShellTool::new()),
         ],

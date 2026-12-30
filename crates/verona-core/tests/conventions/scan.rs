@@ -17,15 +17,21 @@
 //!   returns, and every type that implements `Error` by hand, which R8 looks
 //!   at (#739, #1185);
 //! - what the public functions return, with the type aliases and imports that
-//!   say what those types are, which R10 looks at ([`returns`], #790).
+//!   say what those types are, which R10 looks at ([`returns`], #790);
+//! - every path to a constructor of Tokio's runtime builder, which R11 looks
+//!   at (#909), or to `ConfigRoot::new`, which R13 looks at (#770);
+//! - every file, object or Git read whose error is dropped, and whether a
+//!   comment says why, which R14 looks at ([`absent`], #791).
 //!
 //! [`ledger`] records migrations before the definition checks skip deprecated
 //! items. Literals in attributes, such as doc comments, serde
 //! renames and error messages, are not collected, and neither are literals
 //! inside `env!`, `option_env!`, `concat!` and `include_*`.
 
+pub(crate) mod absent;
 pub(crate) mod ledger;
 pub(crate) mod logging;
+pub(crate) mod names;
 pub(crate) mod returns;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +46,7 @@ use syn::{
     TypeParamBound, Visibility,
 };
 
-use crate::rules::r7;
+use crate::rules::{r7, r11, r12, r13};
 
 /// A file as the rules see it.
 #[derive(Debug, Clone, Copy)]
@@ -298,6 +304,38 @@ pub(crate) struct ErrorImpl {
     pub(crate) test: bool,
 }
 
+/// A written path to a constructor that a rule reserves: one of
+/// `tokio::runtime::Builder` for R11, or `ConfigRoot::new` for R13.
+#[derive(Debug, Clone)]
+pub(crate) struct Constructor {
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    /// The items around it, as for a [`Def`].
+    pub(crate) scope: String,
+    pub(crate) test: bool,
+    /// The path as written, such as `Builder::new_multi_thread`.
+    pub(crate) name: String,
+}
+
+impl Constructor {
+    /// The constructors that `reserved` accepts, from every path in a file:
+    /// the scan for R9 also reads the tokens of a macro that is not a list
+    /// of expressions, such as `proptest!`.
+    fn among(sites: &[logging::Site], reserved: fn(&str) -> bool) -> Vec<Self> {
+        let sites = sites.iter().filter(|site| site.kind == "path");
+        sites
+            .filter(|site| reserved(&site.name))
+            .map(|site| Self {
+                path: site.path.clone(),
+                line: site.line,
+                scope: site.scope.clone(),
+                test: site.test,
+                name: site.name.clone(),
+            })
+            .collect()
+    }
+}
+
 /// What the scanned files contribute to the rules.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
@@ -315,7 +353,15 @@ pub(crate) struct Facts {
     pub(crate) bindings: Vec<Binding>,
     pub(crate) error_messages: Vec<ErrorMessage>,
     pub(crate) error_impls: Vec<ErrorImpl>,
+    pub(crate) runtime_builders: Vec<Constructor>,
+    pub(crate) config_roots: Vec<Constructor>,
+    pub(crate) discards: Vec<absent::Discard>,
     pub(crate) signatures: returns::Signatures,
+    /// The names each crate's code uses, added as the walk assigns each file
+    /// to the crates that compile it, for R12.
+    pub(crate) names: names::Names,
+    /// Every dependency that a member's manifest declares, for R12.
+    pub(crate) dependencies: Vec<r12::Declared>,
     /// Each crate's workspace dependencies, from its manifest rather than
     /// its files: normal and build dependencies, target-specific ones
     /// included. Cargo allows a dev-dependency cycle, so dev-dependencies
@@ -364,6 +410,21 @@ impl Facts {
                 e.test |= file_is_test;
                 e
             }));
+        self.runtime_builders
+            .extend(other.runtime_builders.into_iter().map(|mut b| {
+                b.test |= file_is_test;
+                b
+            }));
+        self.config_roots
+            .extend(other.config_roots.into_iter().map(|mut c| {
+                c.test |= file_is_test;
+                c
+            }));
+        self.discards
+            .extend(other.discards.into_iter().map(|mut d| {
+                d.test |= file_is_test;
+                d
+            }));
         if !file_is_test {
             self.signatures.extend(other.signatures);
         }
@@ -404,7 +465,7 @@ impl Facts {
         let mut facts = Self::default();
         for (krate, path, code) in sources {
             let ast = syn::parse_file(code).expect("test source parses");
-            facts.extend(file(Source { krate, path }, &ast), false);
+            facts.extend(file(Source { krate, path }, code, &ast), false);
         }
         facts.resolve();
         facts
@@ -610,8 +671,8 @@ fn imports(prefix: &str, tree: &syn::UseTree, each: &mut impl FnMut(String, Opti
     }
 }
 
-/// Visits one file. See the module docs.
-pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
+/// Visits one file, `ast`, parsed from `text`. See the module docs.
+pub(crate) fn file(src: Source<'_>, text: &str, ast: &syn::File) -> Facts {
     let mut scan = FileScan {
         src,
         external_expectation: ledger::external_expectation(src, ast),
@@ -621,6 +682,10 @@ pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
         facts: Facts::default(),
     };
     scan.visit_file(ast);
+    scan.absent_marks(text);
+    // R9 keeps only its own candidates, so take the constructors first.
+    scan.facts.runtime_builders = Constructor::among(&scan.facts.logging, r11::reserves);
+    scan.facts.config_roots = Constructor::among(&scan.facts.logging, r13::reserves);
     logging::retain_candidates(&mut scan.facts.logging);
     scan.facts
 }
@@ -848,7 +913,13 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
 
     fn visit_expr_method_call(&mut self, i: &'ast syn::ExprMethodCall) {
         self.logging_method(i);
+        self.absent_method(i);
         visit::visit_expr_method_call(self, i);
+    }
+
+    fn visit_expr_match(&mut self, i: &'ast syn::ExprMatch) {
+        self.absent_match(i);
+        visit::visit_expr_match(self, i);
     }
 
     fn visit_item(&mut self, i: &'ast Item) {

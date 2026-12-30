@@ -14,9 +14,11 @@ Tables merge recursively by key. For other values, including arrays, the value f
 
 ## Stored provider credentials
 
-If a `credentials` setting has the wrong type, `verona config validate` reports the key and source without printing the rejected value. `verona doctor` does the same for `credentials`, `chat_completions`, `hooks` and `instructions`.
+If a `credentials` setting has the wrong type, `verona config validate` reports the key and source without printing the rejected value. `verona doctor` does the same for [each setting that a session reads when it starts](user-guide.md#diagnose-a-setup).
 
 Run `verona credentials add openai` to enter a key at a hidden terminal prompt. The command also accepts a key from piped standard input. Use `verona credentials list` to see provider names and `verona credentials remove openai` to delete an entry. A credential name has 1 to 120 ASCII letters, digits, dots, underscores or hyphens and starts with a letter or digit; `add`, `remove` and `login` reject any other name as a usage error, and a provider whose name breaks the rule, such as `openai/compat`, never reads a stored credential or OAuth grant. An explicit override, an environment variable, a configured file and a configured helper take precedence over the stored credential, in that order.
+
+If `add`, `remove` or `login` makes its change but cannot write the result to standard output, it exits with code 1, and the error says what it saved or removed.
 
 Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. If the Secret Service is there but fails, for example because the session bus closes the connection, the command fails and selects no store. The home keeps using its selected backend when reopened.
 
@@ -44,7 +46,22 @@ verona credentials login SERVICE --client-id CLIENT_ID --authorization-url AUTHO
 verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHORIZATION_URL --token-url TOKEN_URL
 ```
 
-The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant.
+The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant. If the key is removed but the grant cannot be, for example because the keychain is locked, the error says so.
+
+If a sign-in cannot reach the service, the error ends with the reason, such
+as `connection refused`. A device sign-in that you declined or that expired
+says so. The error leaves out the endpoint's URL and the service's answer.
+
+While a device sign-in waits for you, Verona asks the `--token-url` endpoint
+for the grant. If that endpoint cannot be reached or is busy, Verona says why
+on standard error and asks again until the code expires, because a short
+failure can pass. If the last request before the code expired failed, the
+error gives that reason and does not mention the expiry. If the service sends
+too large a response, the sign-in ends at once. Between two requests, Verona
+never waits less than the service asks for. If the service states no pause, or
+a pause of 0, Verona waits at least 5 seconds. After each request that times
+out, it waits longer than before. When the code expires, the sign-in ends,
+even in the middle of a pause.
 
 Embedded hosts can also authorize a remote MCP server with its approved OAuth issuer and resource. Verona reuses the resource’s native-keychain grant across connections and invokes the host’s browser presenter when the server requests sign-in. [Connecting a remote MCP server with OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth)
 
@@ -100,7 +117,7 @@ search still leaves a configured SearXNG endpoint active.
 A successful check does not verify credentials, contact a provider,
 negotiate an MCP connection or start a language server. It checks the
 configuration of hooks and after-edit commands without running them.
-Only session startup probes the configured sandbox worker. Use
+The CLI probes the configured sandbox worker at session startup. Use
 `verona doctor` for credential and local setup diagnostics.
 
 ## Named profiles and live changes
@@ -115,14 +132,14 @@ effort = "medium"
 effort = "high"
 ```
 
-Select a profile for a command with `-c profile=careful`, or set `VERONA_PROFILE=careful` for the commands in a shell. The flag takes precedence. An unknown profile produces an error. Profile names match exactly. A TOML quoted key lets a name contain a dot. Unselected declarations stay outside effective values and session configuration snapshots.
+Select a profile for a command with `-c profile=careful`, or set `VERONA_PROFILE=careful` for the commands in a shell. The flag takes precedence. An unknown profile produces an error. The error names the profile if the name has only letters, digits, spaces, `-`, `_` and `.`. Any other value can be a table with a missing brace, so the error says where it was set and leaves it out. Profile names match exactly. A TOML quoted key lets a name contain a dot. Unselected declarations stay outside effective values and session configuration snapshots.
 
 ```sh
 verona config explain providers.anthropic.roles.main.effort -c profile=careful
 VERONA_PROFILE=careful verona config watch --json
 ```
 
-The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. It waits for two matching samples before reporting a change or an error, so a file briefly emptied during a rewrite can produce no event.
+The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. It waits for two matching samples before reporting a change or an error, so a file briefly emptied during a rewrite can produce no event. If a program empties the file and takes longer to fill it, the watcher first reports the empty file: its keys as changed, or an error for an unknown profile if no other file defines the selected one. It then compares the finished edit with the last valid configuration, as after any other error or change.
 
 If a settled edit is malformed, the watcher reports the diagnostic once and keeps the last valid configuration. A different diagnostic or a valid snapshot allows the same error to be reported again. A valid edit produces a change event when its keys differ from the last valid snapshot. Press Ctrl-C to stop.
 
@@ -143,7 +160,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[hooks]` | `verona-hooks` | Host and trusted checkout | Lifecycle handlers and their execution limits. |
 | `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Host and trusted checkout | Language server commands and file detection. |
-| `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
+| `[instructions]` | `verona-instructions` | All | Instruction file precedence, nested directories and external imports. |
 | `[visibility]` | `verona-tools-fs` | All | Ignore files that keep paths away from the model. |
 | `[checkpoints]` | `verona-checkpoint` | All | Ignore files that keep paths out of file checkpoints. |
 | `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
@@ -202,6 +219,30 @@ Each file on a list counts by itself. A path is excluded when any one of them
 excludes it, so a pattern such as `!secrets/` in one file does not bring back
 what another file excludes.
 
+An excluded directory excludes everything in it, as in Git, and a later `!`
+pattern brings none of it back. With `secrets/` and `!*.md`, `secrets/notes.md`
+stays excluded. To bring some files back, exclude what is in the directory and
+not the directory: `secrets/*` and `!secrets/*.md`.
+
+Braces have two readings, and each one excludes files. `{a,b}.env` excludes
+`a.env` and `b.env`. It also excludes a file with the name `{a,b}.env`, which is
+the only one that the pattern names in Git. To exclude that file alone, put a
+backslash before each brace: `\{a,b\}.env`. A brace without a partner, as in
+`key{`, stands for itself.
+
+A `!` pattern brings a file back only when the file is not excluded in either
+reading. With `*.md` and `!{a,b}.md`, `a.md` stays excluded, as in Git. Write
+`!a.md` and `!b.md` instead. With `*.{pem,key}` and `!public.{pem,key}`,
+`public.pem` comes back.
+
+A few rarer patterns have two readings as well, because Verona used to read them
+in another way than Git: a class with a backslash, such as `[\]]`, a class with a
+name and a range, such as `[[:digit:]-a]`, a class without its end, such as `[a`,
+and `**` next to other text or a third `*`, such as `logs**/old` or `***/old`.
+Where letter case is ignored, so has a capital letter alone in a class or after a
+backslash: Git matches nothing with `[B]` or `\B`. With all of these, too, a file
+is excluded when either reading excludes it.
+
 On macOS and Windows, the patterns in the files that either list names ignore
 letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 `secrets/` then excludes `SECRETS/key.txt`, and `!Public.pem` brings back
@@ -209,9 +250,12 @@ letter case, as [protected paths](platforms.md#platform-dependent-behavior) do.
 an `e` with an accent after it. Elsewhere case counts, unless the ignore file
 is in a directory that ignores case, such as one on a mounted Windows drive.
 For the paths that the model names, the name on the disk counts too, in case
-the disk takes yet another spelling for it. A file checkpoint from an earlier version, for which case
-always counted, can hold files that are excluded now. A restore
-[leaves those alone](../crates/verona-checkpoint/README.md#restoring-files).
+the disk takes yet another spelling for it.
+
+A file checkpoint from an earlier version can hold files that are excluded now.
+For those versions, case always counted, a `!` pattern could bring back a file in
+an excluded directory, or Git's reading of a pattern did not count. A restore
+[leaves such files alone](../crates/verona-checkpoint/README.md#restoring-files).
 
 An ignore file that is there but cannot be read, or that has an invalid
 pattern, is an error and is never passed over. The tools then
@@ -261,6 +305,71 @@ limits, is a host configuration error. `verona config validate` and `verona
 doctor` name the key and where it is set. These diagnostics omit the supplied
 URL and header values.
 
+### Proxies
+
+Verona sends its own requests through the proxy that these variables name.
+If both spellings of a name are set, the upper-case one counts.
+
+| Variable | Used for |
+| --- | --- |
+| `HTTPS_PROXY`, `https_proxy` | `https` addresses |
+| `HTTP_PROXY`, `http_proxy` | `http` addresses |
+| `ALL_PROXY`, `all_proxy` | Addresses whose own variable names no proxy |
+| `NO_PROXY`, `no_proxy` | A comma-separated list of hosts, domains and IP ranges to reach directly |
+
+A proxy's address starts with `http://` or `https://`, for example
+`http://proxy.example:3128`, or with the scheme of a [SOCKS
+proxy](#socks-proxies). It can include a user name and a password. In these,
+write `@` as `%40`, `/` as `%2F`, `?` as `%3F`, `#` as `%23` and `%` as `%25`. An
+address without a scheme gets `http://`. An empty value counts as unset, but an
+empty upper-case variable still hides the lower-case one. On macOS, the proxies
+in the system settings apply to `http` and `https` if the variable is unset.
+
+If one of the first three variables holds something else, such as
+`socks9://proxy.example`, `http://[bad` or a password with a plain `@`, Verona
+does not connect past the proxy. Every request from a client that uses these
+variables fails before anything is sent. The error names the variable. It
+leaves out the value, which can hold a password:
+
+```text
+verona run: invalid request: cannot read a proxy address in `HTTPS_PROXY`; correct the value or unset the variable
+```
+
+This also stops requests to the hosts in `NO_PROXY`. Verona only complains
+about a variable that can matter. A lower-case name does not while the
+upper-case one is set, and `ALL_PROXY` does not while the other two both name a
+proxy. `verona doctor` reports the variable in its `proxy` check.
+
+Some clients always connect directly: [HTTP hooks](#lifecycle-hooks),
+`chat_completions` entries with a local `profile`, `verona models discover` and
+the filter for a [sandboxed command's
+network access](user-guide.md#allow-a-domain-for-one-shell-command). They
+ignore these variables and keep working. If `REQUEST_METHOD` is set, as it is
+in a CGI script, Verona uses none of these variables.
+[Source](../crates/verona-provider/src/http/proxy.rs)
+
+#### SOCKS proxies
+
+Each of the first three variables can name a SOCKS proxy, for example
+`HTTPS_PROXY=socks5h://proxy.example:1080`. The scheme says who looks up the
+name of the server that Verona connects to:
+
+| Scheme | Who looks up the name | User name and password |
+| --- | --- | --- |
+| `socks5h://` | The proxy | Sent to the proxy |
+| `socks5://` | Verona, on your machine | Sent to the proxy |
+| `socks4a://` | The proxy | Ignored |
+| `socks4://` | Verona, on your machine | Ignored |
+
+Use `socks5h` if your machine cannot look up public names, or if your name
+server must not see them. When Verona looks a name up, it gives the proxy only
+the first address. With `socks4` the request fails if that is an IPv6 address.
+
+Always give the port. Without one, Verona uses port 80, not the usual 1080.
+SOCKS does not encrypt the user name and the password on the way to the proxy.
+A request to an `https` address is still encrypted up to the server.
+[Source](../crates/verona-provider/tests/socks_proxies.rs)
+
 ### Host-only sections
 
 Verona reads a host-only section from host settings only: the built-in defaults, the user file, your personal configuration for the project, `VERONA_*` variables and command-line overrides. The tracked project file and the checkout-local file cannot set these sections, even in a trusted checkout. If either file sets one, Verona ignores it there and warns once for each file and section, naming the file. `verona config validate` and `verona doctor` show the warning. `verona run`, `verona sessions resume` and `verona serve` [log it](user-guide.md#understand-startup-warnings) with only the section and the layer. Move the section to your user or personal configuration file.
@@ -275,8 +384,8 @@ Other sections can still take individual keys from host settings only, without a
 
 `verona config validate` and `verona doctor` check the host's `[sandbox]`
 settings against the working directory. An enabled sandbox requires an
-absolute `sandbox.worker` path to a file outside the workspace. Only
-session startup runs the worker to check OS support. If that probe fails,
+absolute `sandbox.worker` path to a file outside the workspace. At
+session startup the CLI runs the worker to check OS support. If that probe fails,
 startup stops.
 
 On Unix, when the sandbox is off, validation and startup both read
@@ -293,10 +402,19 @@ server availability.
 
 ### MCP servers
 
+Use a nonempty server name made of ASCII letters, digits, underscores
+and hyphens. An underscore cannot come first or last. Two consecutive
+underscores separate the parts of a qualified tool name, so they cannot
+appear in the server name. For example, `team-notes_1` is valid and
+`team.notes` is invalid.
+
 Verona checks `mcp.servers.<name>.url` when it loads an enabled HTTP
 server. Supply an HTTP or HTTPS URL without a user name or password.
-Queries and fragments are allowed. A rejected URL reports the setting
-and the failed rule without printing the value.
+Queries and fragments are allowed. A rejected URL reports the setting,
+the file and line where it is set, and the failed rule, without printing
+the value. Any other invalid field of a server is reported the same way. For
+a server in `.mcp.json` or Claude's state file, the error names the file and
+not the line.
 
 If Verona cannot reach an HTTP server, the error gives the scheme, host and
 port of its URL and the cause, such as a refused connection. A failed start
@@ -314,7 +432,7 @@ its own results and error messages, so avoid a token in the URL:
   [OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth). Verona
   then keeps the grant in the system keychain.
 
-Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. A NUL byte in the `command` or `args` of an enabled server rejects the declaration, with an error that names the server and the field and leaves out the value. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables and `VERONA_LOG_PRIVATE` from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. A NUL byte in the `command` or `args` of an enabled server rejects the declaration, with an error that names the server and the field and leaves out the value. A variable name in `env` must be non-empty and contain no `=` and no NUL byte, and a value must contain no NUL byte. A variable that breaks these rules rejects the declaration too. Use `url` for a Streamable HTTP endpoint. Verona allows 10 seconds to connect to a Streamable HTTP server, identifies itself with a `verona/<version>` user agent and does not follow redirects.
 
 ```toml
 [mcp.servers.notes]
@@ -338,15 +456,24 @@ For example, `mcp__notes__verona_list_resources` takes `{}` for the first page. 
 
 Verona records the `mimeType` of an image in a tool result as the server sent it. It compares media types without regard to case or parameters, so an image typed `image/PNG` counts as PNG, and the Anthropic adapter sends it as `image/png`. An image whose `mimeType` is not a valid media type, such as `png`, is replaced by a short text notice that names the type and omits the image data. The rest of the result is kept.
 
-Verona sorts enabled tools by local name within each MCP server. New CLI and editor sessions declare the first 64 per server and retain the rest in the epoch’s deferred catalogue. The model can use [`tool_search`](user-guide.md#find-and-load-deferred-tools) to load a tool beyond that prefix. Searches respect `enabled_tools` and `disabled_tools`. To grant or deny execution, write the permission rule for the qualified target name, such as `mcp__notes__archive`. Permission to search never grants permission to run the target.
+Verona sorts enabled tools by local name within each MCP server. New CLI and editor sessions declare the first 64 per server and retain the rest in the epoch’s deferred catalogue. The model can use [`tool_search`](user-guide.md#find-and-load-deferred-tools) to load a tool beyond that prefix. A Claude Code subagent that [denies `tool_search` or `call_tool`](../crates/verona-commands/README.md#claude-code-compatibility) can’t, so it starts with all of the server’s tools that it may use. Searches respect `enabled_tools` and `disabled_tools`. To grant or deny execution, write the permission rule for the qualified target name, such as `mcp__notes__archive`. Permission to search never grants permission to run the target.
 
 Catalogue reads reuse complete lists only on the original connection, until the earliest page expires or the server reports a change. A missing `ttlMs` requires another read. A missing or mixed `cacheScope` counts as private. Private catalogues on OAuth connections require a new read because credentials can change. Resource and prompt replies are never cached.
 
 With the Claude source enabled, Verona also reads `mcpServers` from the host's Claude state file, its entry for this canonical project, and the checkout-root `.mcp.json`, in that order. Verona's native declarations take precedence. A native entry with only filters and enablement can configure an imported server of the same name. Disable a native server with `enabled = false` or a JSON declaration with `"disabled": true`.
 
+So you can keep a filter in your own settings for a server that a project declares:
+
+```toml
+[mcp.servers.lab]
+enabled_tools = ["search"]
+```
+
+In a project without a server named `lab`, this entry starts nothing and stops no session. If the `.mcp.json` that declares `lab` awaits checkout approval, the filter applies from the approval on. The checkout's own Verona settings can then replace it, as they can any other setting of yours. Verona cannot tell whether an entry with neither `command` nor `url` is meant for another project or lacks one of the two. If no server in use has its name and none awaits approval, `verona config validate` and `verona doctor` therefore give a warning, which names the entry and its file. An invalid flag, filter or server name is still an error, and so is a transport field, such as `args` or `env`, without a `command` or `url`.
+
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
 
-Run `verona config validate -C <checkout>` to check the MCP declarations that startup would use for that checkout. It applies the same trust settings, Claude source switches and native overrides. Validation runs offline without resolving credentials, launching commands or contacting servers. Run it again after changing trust to check any newly active declarations.
+Run `verona config validate -C <checkout>` to check the MCP declarations that startup would use for that checkout. It applies the same trust settings, Claude source switches and native overrides. Validation runs offline without resolving credentials, launching commands or contacting servers. An invalid declaration that awaits approval does not make the validation fail. `verona doctor` warns about it. Run the validation again after changing trust to check any newly active declarations.
 
 Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A notification that reaches Verona before a tool’s result is seen by the check that follows that result. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
 
@@ -382,7 +509,7 @@ A checkout starts untrusted. Its project and checkout-local files can restrict t
 
 Sections marked "Host and trusted checkout" in the [section table](#built-in-sections), such as `[hooks]` and `[checks]`, need this decision. The project and checkout-local files can set them, but those values take effect only once you trust the checkout.
 
-Run `verona trust -C <checkout>` to review the exact directory and answer the prompt. Use `--status` to inspect the decision, `--yes` to grant it explicitly, and `--revoke` to withdraw it. Interactive text runs prompt the first time a checkout requests executable settings or wider permissions. Piped input and machine-readable runs use the recorded decision without reading an answer from the prompt stream.
+Run `verona trust -C <checkout>` to review the exact directory and answer the prompt. Use `--status` to inspect the decision, `--yes` to grant it explicitly, and `--revoke` to withdraw it. Interactive text runs prompt the first time a checkout requests executable settings or wider permissions. Piped input and machine-readable runs use the recorded decision without reading an answer from the prompt stream. If `verona trust` saves a decision but cannot write the result to standard output, it exits with code 1, and the error says that the decision is saved.
 
 Verona stores trust under its host state directory. Each canonical checkout root has its own record, including linked Git worktrees. Reopening a session after a trust change re-evaluates executable settings and the configured permission mode. An active repair scope pauses its checkout-supplied check after revocation unless the host independently configures the same command. Explicit session controls remain recorded.
 
@@ -435,6 +562,9 @@ session resumable.
 
 Use `type = "verify_until_green"` without a point to check a natural turn
 ending. A failed check requests another invocation with a short diagnostic.
+A check that exits with 126 or 127 counts as one that could not run, as when a
+shell cannot find the command. That is a [failed hook](#when-a-hook-fails) and
+requests nothing.
 `max_continuations` limits extra turns for the whole run. The default is one
 and zero allows observation only. A final failing check at the limit stays
 visible in the journal. See [bounded continuation](../crates/verona-hooks/README.md#stop-checks-and-bounded-continuation).
@@ -461,8 +591,8 @@ resume uses current settings and never replays prior hooks.
 `verona doctor` and `verona config validate` check the same enabled hook
 settings without launching a handler. An error in Verona's settings names the
 key and where it is set. It also names the handler, if the settings read well
-but the handler cannot be registered. An error in a Claude settings file gives
-the line and column of invalid JSON, or the event and the indices of the group
+but the handler cannot be registered. An error in a Claude settings file names
+the file, and gives the line and column of invalid JSON, or the event and the indices of the group
 and the hook, counted from 0.
 
 By default Verona also imports foreground command hooks from
@@ -493,7 +623,8 @@ hook, as in `claude.user.PreToolUse.0.0`. The `failure` field gives the reason:
 | `could not start (OS error 20)`, or another number | The operating system could not start the program for another reason. |
 | `timed out` | The hook's own timeout passed. |
 | `stopped at the engine's time limit` | The engine's deadline for a handler came before the hook's timeout. |
-| `exited with status 127`, or another number | A `before_tool` command left with a status other than 0 or 2. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `exited with status 127`, or another number | A command left with a status other than 0 or 2. For a `verify_until_green` check, only 126 and 127 are a failed run. If a `command` hook also printed a JSON reply, the reply counts and the run has not failed, except at `before_tool` with the failure policy `"block"`. A shell uses 127 for a command that it cannot find and 126 for one that it cannot run. |
+| `exited with status 2, probably because its script is missing` | A `stop` command left with status 2, printed nothing to its standard output and wrote `No such file` or `can't open` to its error output. Correct the path of the script. If the hook asks for another turn on purpose, see [how to give such a reason](../crates/verona-hooks/README.md#command-hooks). |
 | `ended by a signal` | The command ended without a status. |
 | `connection refused` | Nothing listens at the address of an HTTP hook. |
 | `could not connect` | No connection for another reason, such as an unknown host or a certificate that is not trusted. |
@@ -515,9 +646,12 @@ The warning leaves out the command, its arguments and environment, the URL,
 and the hook's output. It does show the name, which the journal also stores
 and the model can read, so keep secrets out of names.
 
-Outside `before_tool`, a command that leaves with a status other than 0 or 2
-has not failed. So a command without `args` gives no warning there when the
-shell cannot find the program.
+Only a failed `before_tool` hook can stop anything: the
+[failure policy](../crates/verona-hooks/README.md#settings-files) says whether
+the tool call goes on. At every other point the turn goes on as if the hook had
+said nothing. A script that has nothing to report must exit with 0. For
+example, `grep -q` as the last command exits with 1 when it finds no match, and
+that counts as a failed run.
 
 ## Editing tools by model
 
@@ -547,7 +681,7 @@ anthropic_ttl = "1h"
 
 Run `verona inspect cache` to see reported cache reads and writes in session order. Add `--session ID` to select a session or `--json` for structured output. The inspector compares the frozen wire bodies and reports a JSON pointer for the first different block. It flags repeated zero reads when a previously written prefix appears reusable. Missing counters stay unknown, and the report contains positions and counts without prompt text.
 
-The report covers every request recorded in the Anthropic Messages format, including Claude on Amazon Bedrock and Vertex AI. Verona compares requests only when they use the same provider, model and beta flags. Sessions from before Verona recorded the format list only requests sent through the `anthropic` provider.
+The report covers every request recorded in the Anthropic Messages format, including Claude on Amazon Bedrock and Vertex AI. Verona compares requests only when they use the same provider, model and beta flags. The summary of a fetched page and the handoff of a compaction are billed too, so the report lists them. Each is compared only with earlier requests of its own kind, never with the conversation. Sessions from before Verona recorded the format list only requests sent through the `anthropic` provider.
 
 ## Remembered approvals
 
@@ -573,8 +707,9 @@ permission rules and check their examples. They use the working directory
 selected with `-C` and the same home directory as a session. An untrusted
 checkout cannot add an allowance. For an invalid glob or a failed example,
 `config validate` names the rule and where its list is set. `doctor` reports
-a failed `permissions` check without printing rule values and continues its
-other checks. Neither command runs the example calls.
+a failed `permissions` check, which names the list and where it is set
+without printing rule values, and continues its other checks. Neither command
+runs the example calls.
 
 `verona run` and `verona sessions resume` make the same check and stop with
 the same error before they send a model request. `verona serve` checks the
@@ -827,7 +962,10 @@ frontmatter](https://agentskills.io/specification), for example
 unchanged. Separate rules with spaces or commas outside parentheses. Rules
 must match after parsing, including argument patterns. An unsupported rule
 in the skill prevents the entire request from taking effect. Use
-`verona config validate` to check your own tables.
+`verona config validate` to check your own tables. With an invalid table,
+no session starts. The error names the file and the line where the list
+starts. `verona doctor` names them in a failed `permissions.skill_grants`
+check, and leaves out the values.
 
 The table applies to the selected manifest at that path. Project and local
 files cannot authorize a grant. A skill in a checkout also requires
@@ -882,9 +1020,95 @@ All three switches default to off. Enabling login capture runs your selected POS
 
 Local commands inherit the captured `PATH` and toolchain paths for Rust, Go, Java, Python, Node, Ruby, SDKMAN and mise. Other exports from startup files stay out of the capture. Known provider credential variables are excluded. A command that clears its environment skips the capture, and explicit command overrides take precedence.
 
-The session records the probe status and, on success, the variable names and a digest. The values stay in owner-only files under the project's private `login/` data directory, outside session exports. Commands can still print their own environment. If the probe fails, times out or produces more than 128 KiB of standard output, commands keep their original environment. Reopening a session reuses verified paths without running startup files again. Revoking trust or disabling capture, changing checkout, or moving a session without its private data prevents reuse. Start a new session to pick up a changed profile.
+The session records the probe status and, on success, the variable names and a digest. The values stay in owner-only files under the project's private `login/` data directory, outside session exports. Commands can still print their own environment. If the probe fails, times out or produces more than 128 KiB of standard output, commands keep their original environment, and Verona [says why](#find-out-why-login-capture-failed). Reopening a session reuses verified paths without running startup files again. Revoking trust or disabling capture, changing checkout, or moving a session without its private data prevents reuse. Start a new session to pick up a changed profile.
 
 The login snapshot and the private file name use the same 64 lowercase hex digits. Verona checks that format when it reads the snapshot and verifies the file contents against the session ID and working directory before reuse.
+
+### Find out why login capture failed
+
+`verona run` and `verona sessions resume` give the reason on standard error, once, in the turn in which Verona finds the failure. That is the first turn of the session, or a later one if the capture was interrupted or its private file cannot be used any more. For example, this is what you see if mise is on and not installed:
+
+```text
+verona run: Commands in this session do not get the toolchain paths from your login shell: the login shell exited with status 127. Start a new session to try again.
+```
+
+With `--output-format stream-json`, the text is in an event of type `notice` instead. In an [ACP editor](user-guide.md#use-verona-from-an-acp-editor), it is a message in the conversation, which is not there any more when you load the session again. The log, which also goes to standard error unless you pass `--log-file`, gets a warning with the kind of failure. That is where to look when you use `verona serve` with another client that does not show such notices.
+
+The session records the kind of failure too, so a host that reads its journal, or [an export of it](user-guide.md#manage-and-transfer-sessions-from-rust), still has it later. It is in the snapshot of the last `snapshot.recorded` event whose source is `shell:login`. The `status` is `timed_out` if the probe took longer than `timeout_ms`. If it is `failed` or `unavailable`, the `cause` is one of these:
+
+| `cause` | What happened |
+| --- | --- |
+| `not_started` | The login shell could not be started. Check that `SHELL` names a program that you can run. |
+| `exit_status` | The login shell ended with a status other than zero or by a signal. A startup file can do that, and so can mise or direnv, for example if it is not installed. |
+| `output_too_large` | The login shell printed more than 128 KiB. |
+| `invalid_output` | The login shell ended normally, but without printing its paths. A startup file that calls `exit` does that. So does one that leaves `PATH` empty. |
+| `interrupted` | You interrupted Verona while the login shell ran, or Verona stopped. |
+| `missing_file` | The private file with the captured paths is gone, for example because you moved the session to another computer. |
+| `unsafe_file` | The private file or its directory is a link, has the wrong type, or is open to other accounts. |
+| `digest_mismatch` | The private file has changed since Verona wrote it, or you resumed the session in another working directory. A capture counts only for the directory in which the shell ran. |
+| `other_variables` | The capture holds other variables than Verona captures now. This happens after you name one of them in `credentials.<provider>.env`, or after an update of Verona. |
+| `io` | The system refused to create, read or write the private file, or to wait for the login shell. The message on standard error has the system's reason. |
+| Any other name | A newer version of Verona recorded it. Rust code that reads the snapshot with this version gets `LoginCause::Unknown`. |
+
+A session that an older version recorded has no `cause`. The message, the log and the session leave out paths, the values of variables and what your shell printed. To see what your startup files print and how they end, run your shell with `-lc true` yourself.
+
+Verona does not run the login shell again for the same session, so fix the problem and start a new one. `verona config validate` checks the settings. Neither that command nor `verona doctor` can tell whether the capture works, because they would have to run your startup files.
+
+## Your changes to the model catalog
+
+Verona takes each model's limits and prices from a [model catalog](roles.md#which-catalog-is-in-use). To correct a value, give a model another name, or add or remove a model, write a file named `models.json` in your configuration directory, beside your `config.toml`. `verona doctor` prints that directory in its `storage.config` check. With `VERONA_HOME`, the file is `$VERONA_HOME/config/models.json`. You need no file if the catalog is right.
+
+```json
+{
+  "anthropic": {
+    "models": {
+      "claude-opus-5-5": {
+        "aliases": ["big"],
+        "limit": { "output": 64000 },
+        "cost": { "input": 3.5 }
+      },
+      "claude-opus-4-5": null
+    }
+  },
+  "lab": {
+    "models": {
+      "demo": {
+        "limit": { "context": 32768, "output": 4096 },
+        "tool_call": true
+      }
+    }
+  }
+}
+```
+
+The file has the format of [models.dev](https://models.dev/api.json). It has an object for each provider, and in its `models` an entry for each model, by the ID that `verona models list` prints after the `/`. Write each provider and each model once, because JSON keeps only the last of two equal names.
+
+- An entry for a model in the catalog names only what it changes. An object, such as `limit`, changes the fields that it names. Any other value, such as a list, replaces the one in the catalog.
+- An entry for a model that the catalog lacks adds it if it gives both `limit.context` and `limit.output`. Without them the entry has no effect until a refresh or an upgrade brings the model. Verona also needs a transport for the provider, such as a [`chat_completions` deployment](roles.md#chat-completions-providers).
+- `null` removes a value or a model. A removed model is like any other that the catalog lacks: a role with requirements, such as `main`, uses the next provider that can serve it, and a role without requirements still uses the model. To keep a role off a model, [change the role](roles.md#overriding-the-defaults) instead.
+
+| Field | What it sets |
+| --- | --- |
+| `aliases` | Other names for the model, in a list. Use them with `--model`, as the `model` of a role, in a client's [`model_override`](protocol.md), and for an Anthropic model in a [Claude Code agent file](user-guide.md#the-model-of-a-claude-code-agent). The provider gets the model's ID. |
+| `limit.context`, `limit.input`, `limit.output` | Token limits: the context window, the input if the provider limits it further, and one response. |
+| `cost.input`, `cost.output`, `cost.cache_read`, `cost.cache_write` | US dollars per million tokens. |
+| `tool_call`, `reasoning`, `structured_output`, `caching` | What the model supports, `true` or `false`. |
+| `modalities.input`, `modalities.output` | Lists of `text`, `image`, `pdf`, `audio` and `video`. |
+| `name`, `kind`, `knowledge`, `release_date`, `deprecation_date`, `status` | The display name, `llm` or `decision`, the dates and the release status. |
+
+**What sees the changes.** Verona applies the file to the catalog that it would use without it: the bundled or the saved one, with the models of your `chat_completions` deployments. Every new session, `verona models`, `verona doctor` and `verona config validate` use the result. `verona usage` uses it for a session that recorded no catalog. `verona models refresh` replaces only the saved catalog, so your changes stay. A resumed session keeps the catalog that it recorded, and its new child sessions use the current one. `verona serve` reads the file when it loads the other settings, so restart it after a change.
+
+**See what comes from your file.** `verona doctor` lists each changed model with the fields that differ, and warns about entries without effect, such as a misspelled field. `verona config validate` gives the same warning. With `--json`, `verona models list`, `roles` and `resolve` have the file, its `changes` and its `unused` entries in `catalog.overrides`, which is `null` without a file.
+
+**A mistake stops the session.** If Verona cannot read the file, or if it gives a wrong type, a negative price, limits that no session can use or a name that another model has, every command that needs the catalog fails and names the file:
+
+```text
+verona run: reading /home/me/.config/verona/models.json: cannot use the model catalog overrides in the user's models.json: alias big of anthropic/claude-opus-5-5 is already taken
+```
+
+A client of `verona serve` gets the same reason without the path. `verona models refresh` works without a valid file. The file can be a link, as `config.toml` can, but a link that leads nowhere is an error.
+
+**What the file cannot do.** No setting names the file, and Verona looks for it nowhere else, so a checkout cannot change the catalog. The file cannot change how long a provider keeps your data. Verona's own [records](roles.md#data-retention) say that for each model ID, whatever name you use for the model, and an entry cannot change an ID. A [budget](user-guide.md#set-spending-and-time-limits) for cost does use your prices.
 
 ## Environment and storage
 
@@ -898,7 +1122,7 @@ A variable that a provider's `credentials.<provider>.env` list names holds a key
 Log levels cannot change a value's privacy or enable raw content logging.
 See [Add a diagnostic](logging.md) for the field policy and checks.
 
-Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, `~` in key file paths is not expanded, and `@~/` instruction imports are skipped. `verona doctor` reports the home directory it found.
+Verona finds your home directory one way for the default storage roots, `~` in permission rules, key file paths and `instructions.external_imports`, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, `~` in key file paths is not expanded, and `@~/` instruction imports and `~/` entries of `instructions.external_imports` are skipped. `verona doctor` reports the home directory it found.
 
 Verona reads a few other variables once, when it starts: `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for the other harnesses' directories, `SHELL` for the shell that runs commands, `PATH` to find language servers, and `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `GEMINI_BASE_URL` for provider endpoints. An empty value counts as unset, so an empty base-URL variable selects the provider's default endpoint. A relative `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `SHELL` is ignored, as a relative `HOME` is, and so is each relative entry in `PATH`. These rules decide only how Verona uses the values. They do not change the environment that commands inherit. [Environment snapshot](../crates/verona-config/src/env_snapshot.rs)
 
@@ -1092,17 +1316,79 @@ to the approval dataset or returns actionable advice.
 
 ## Instruction files and imports
 
-Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. Verona loads instruction files once, when a session starts. It does not yet load instruction files from directories the agent touches later, such as a subdirectory below the working directory ([#797](https://github.com/plx/verona/issues/797)).
+Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. Verona loads these files when a session starts. It loads more of them when the agent [reaches another directory](#instruction-files-in-other-directories).
 
 ```toml
 [instructions]
 precedence = "agents_last"
-external_imports = ["/absolute/path/to/personal-instructions.md"]
+nested = true
+external_imports = ["~/notes/personal-instructions.md"]
 ```
 
-In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports when Verona has no [home directory](#environment-and-storage). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
+In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. So is an `@` directly after an HTML tag, as in `<b>@docs/conventions.md</b>`, whether or not it is in a block quote. Nothing inside an HTML comment is imported. An import at the start of the line after a comment or indented code works as on any other line. A block that starts with a tag such as `<div>` or `</details>` goes on to the next blank line, so leave one before an import. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the instruction content cap, 32 KiB. Configuration cannot change the cap, but a host that embeds the loader can, with `InstructionLoader::with_cap_bytes`. Oversized imports are recorded as skipped, and so are `@~/` imports when Verona has no [home directory](#environment-and-storage), and the entries of `external_imports` that [allow nothing](#which-instruction-files-a-session-may-load). `verona run` and `verona serve` [log a warning](user-guide.md#understand-startup-warnings) for each skipped or cut file, and `verona doctor` names it.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
+
+### Which instruction files a session may load
+
+The text of an instruction file goes to the model's provider and into the session's history, and nobody is asked first. The files of a project come from its checkout, which can hold a link to any file on your disk. So Verona checks each file before it opens it.
+
+**Files of the project.** A file, and each file that it imports, loads only if the `read` tool could read it without asking you. Verona leaves out:
+
+- a file outside the project, such as the target of an `AGENTS.md` that is a symbolic link, unless `external_imports` lists it
+- a file that matches a protected path, such as `.env`
+- a file that a [`.veronaignore`](#ignore-files) file hides, or may hide because Verona cannot read that ignore file
+- a file that a permission rule for `read` denies or asks about
+
+This counts at every step of a symbolic link, not only for the file at its end. A link to another file of the project still loads, such as an `AGENTS.md` that links to `CLAUDE.md`. [Trust](#workspace-trust) in the checkout makes no difference.
+
+When a session starts below the project root, the whole project counts as readable for the files that it starts with. The ignore files and the rules of the project hold there too, as they do for a session that starts at the root. A file that loads [later](#instruction-files-in-other-directories) must be in the working directory.
+
+**Your own files.** The files in your Verona, Claude and Codex directories load without this check, with their imports, and you can keep them as symbolic links. Verona makes one exception. If a file of yours is in the project, or a link to it leads through the project, the checkout can change it, so it counts as a file of the project. That is so when your home directory is itself the project, or when your files are links into the repository of dotfiles that you work in.
+
+**Files that you list.** `external_imports` allows single files outside the project, for imports and for links. Only [host settings](#host-only-sections) count. A listed file loads whatever the `read` tool may do, as your own files do.
+
+An entry is an absolute path, or `~/` followed by a path from your home directory. `~` means the same [home directory](#environment-and-storage) as in an `@~/` import, so `~/notes/rules.md` allows the file that `@~/notes/rules.md` names. Any other entry, such as a relative path, is a configuration error. No session starts until you correct it, even if it is in a project file, whose entries allow nothing. The error names the file and the entry:
+
+```text
+verona run: /home/me/.config/verona/config.toml:2:1 (user layer): key `instructions.external_imports`: "notes/rules.md" is neither an absolute path nor `~/` followed by a path
+```
+
+An entry allows nothing in these cases:
+
+- it cannot be resolved, for example because the file does not exist or the entry has a typing mistake
+- it leads to a directory, because an entry allows one file and not the files in a directory
+- it leads through a symbolic link in the project, because the checkout could point the link at another file
+- it starts with `~/` and Verona has no [home directory](#environment-and-storage)
+
+This is not an error, because a file can be missing on only one of your machines. The session starts without the file. Verona [logs a warning](user-guide.md#understand-startup-warnings), and `verona doctor` names the entry and says why.
+
+If the `AGENTS.md` of a project links to a file outside it, sessions start without that file until you list the target:
+
+```toml
+[instructions]
+external_imports = ["~/shared/AGENTS.md"]
+```
+
+Verona replaces the credentials that it knows in the text, as it does in the result of a tool. It [logs a warning](user-guide.md#understand-startup-warnings) for each file that it leaves out. `verona doctor` names the file and says why. A session that has recorded its prompt keeps it when you resume it.
+
+### Instruction files in other directories
+
+A repository can keep instructions beside the code that they are about, such as a `crates/parser/AGENTS.md`. When the agent works there, Verona adds them to the conversation, once.
+
+**When.** After a successful call of `read`, `view_image`, `write`, `edit`, `multi_edit`, `apply_patch`, `list`, `glob` or `grep`, and before the next request to the model. What counts is the path in the call, after symbolic links are resolved. A shell command does not count, and neither do the files that a search finds.
+
+**Which files.** Every instruction file from the project root down to that directory that the session does not have yet, the outermost first, with its imports. The order within a directory, the sources and the 32 KiB cap work as they do at the start. The cap applies to each load on its own. A call on a path outside the project root loads nothing.
+
+**What is left out.** The [rule for the files of the project](#which-instruction-files-a-session-may-load) decides, as it does at the start, but only the working directory counts as readable and not the rest of the project. Otherwise the model could write a file that imports what `read` may not show it. A `before_tool` [hook](#lifecycle-hooks) does not see these loads, so it cannot stop one. Verona [logs a warning](user-guide.md#understand-startup-warnings) for a load that skips or cuts a file. It tries a skipped instruction file again when a call next reaches its directory, but not a skipped import.
+
+**What the session records.** Each load is a `snapshot.recorded` event with the source `instructions:` and the directory. It lists every file with its digest and size, whether the cap cut it, and what was skipped and why. A load that finds the same as the last one for that directory adds no second event. The files from the start are recorded under `instructions`. A resumed session goes by these records and loads nothing twice. A session from a version without them loads no more files.
+
+**How long it lasts.** The text counts toward the context like any other content. It leaves with the [scope](user-guide.md#work-inside-a-scope) that it was loaded in, with a rewind and with a compaction. The next call that reaches the directory loads the files again, as they are by then. Until then, the model works without them. While the text is in the context, Verona does not load a file again when it changes.
+
+A child session starts with the files that a new session starts with, and not with those that its parent reached. It loads more in the same way.
+
+Every directory below the project root counts, also one with code that is not yours, such as an installed dependency. To keep the instructions there away from the model, hide them with `.veronaignore`. To load no files after the start, set `nested = false`. Like `precedence`, this follows the usual [order of layers](#configuration-reference), so a project file can turn it on again over your user file. `-c instructions.nested=false` wins over every file.
 
 ## Local decision models
 
@@ -1120,7 +1406,7 @@ calibration_temperature = 1.0
 chat_template_kwargs = { enable_thinking = false }
 ```
 
-Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
+Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. If the template does not parse, or uses any other name, the error gives the kind of fault and the line. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
 
 ## Jev decisions through OpenRouter
 
@@ -1233,11 +1519,164 @@ chunks. Review the scratch output before sharing any part of it.
 Keep provider observations separate from independent labels and
 follow [SubQ's terms](https://subq.ai/terms) on model development.
 
+## Native package discovery
+
+An embedding host can opt into static packages with
+[`PackagePlan`](../crates/verona-core/src/prepare/packages.rs). The default
+plan is empty. There is no automatic search of the working directory.
+The host names approved installation and user directories. Only the host
+can enable `workspace`, relative to the project's config root. Project
+definitions and supporting files have to pass the same [read checks as
+startup instructions](#which-instruction-files-a-session-may-load).
+
+Select packages by logical path, or inspect immediate non-hidden
+subdirectories. A directory called `read` under `builtin` can export
+`@builtin//read:tool`. In the absence of `package.yaml`, Verona recognizes
+`MANUAL.md`, `COMMAND.md` and `tool.yaml` as public `:manual`, `:command`
+and `:tool`. A manifest replaces this list completely. A nested package
+needs its own manifest and explicit selection. Discovery never searches
+examples or fixtures recursively.
+
+```yaml
+version: 1
+resources:
+  tool:
+    kind: tool
+    source: tool.yaml
+    public: true
+    dependencies: [{kind: schema, label: ":input"}]
+  input: {kind: schema, source: schemas/input.json}
+  guide: {kind: manual, source: MANUAL.md, public: true}
+assets: [sections/windows.md]
+```
+
+A resource has a kind (`tool`, `manual`, `command`, `schema` or `view`) and a
+package-relative source. Names are private unless explicitly public. In
+this example only the package can refer to `:input`. An asset is a private
+supporting file. For instance, a [static manual](../crates/verona-skills/README.md#literal-manuals)
+can use `sections/windows.md` as one section. A host alias selects a public resource of the requested
+kind. Discovery runs no code and grants no permission.
+
+A scan accepts up to 256 directory entries or selected names, 512 files
+and 32 MiB in all. A manifest can use 64 KiB and any one other file 8 MiB.
+Use at most 16 components per relative path and 1024 bytes per filename
+including directories. Package directories must be real directories.
+A source link must stay inside the package at every hop. A parent cannot
+name a file inside another package. Native capture currently requires Unix
+and regular files with a single hard link. A failed scan or invalid alias
+leaves the previous registration intact.
+
+### Pin packages for an epoch
+
+Registration resolves dependencies before publishing a change. The graph
+accepts up to 4096 declarations and references combined, with at most 32
+levels. A missing target, a wrong kind, a private target outside its package
+or a cycle leaves the previous registration available.
+
+An embedding host calls `PreparedPackages::freeze` with the selected
+implementations, then `RequestPreamble::pin_packages` before opening the
+epoch. A tool with no implementation can be inspected. An executable must
+be a declared private asset. Its fixed arguments are public package data,
+limited to 64 arguments of at most 4096 bytes each. Keep credentials out
+of the package.
+
+The object store keeps each input and the host's decisions. The package
+revision covers its files, selected implementation, platform, runtime and
+dependency revisions. Moving the installation preserves that revision.
+Use `FrozenPackages::for_invocation` for a response to an earlier request.
+A missing object causes an error even if a newer package is available.
+The stored registration grants no authority to run it.
+
+### Run one captured helper
+
+An embedding host can bind a [`PackagedTool`](../crates/verona-core/src/scheduler/packaged.rs)
+for one frozen executable on macOS or Linux. Supply the identity of the
+available runtime, an enabled [sandbox](user-guide.md#confine-the-local-shell)
+and a deadline. The host checks the operating system, architecture and
+runtime identity and probes worker protocol v3 before registration.
+Install the matching worker outside the checkout.
+
+The scheduler checks the final arguments and authorizes the call before
+the helper can run. Each call stages the captured bytes outside the workspace
+and starts a process with a fresh empty working directory. The worker
+grants read access to the executable, that directory and the system
+runtime. It grants no workspace, network, credential or write access.
+The worker discards inherited file descriptors beyond stdin, stdout and
+stderr. It executes the program directly with its fixed argument vector
+and clears the environment. Only stdin carries the model's arguments.
+
+Each process handles one [JSON exchange](../crates/verona-tools/README.md#one-call-to-a-packaged-helper).
+Up to four helpers of at most 8 MiB each can run at once per host process.
+A full host refuses another launch. The supervisor limits stdout to 1 MiB
+and stderr to 64 KiB. Exceeding either limit, cancellation or timeout
+stops the process tree. A helper may have acted before an interruption or
+invalid response.
+Verona records that uncertainty and never retries automatically. The
+[process tree limits](../crates/verona-process/src/lib.rs) apply, including
+the macOS cleanup caveat tracked by [#1446](https://github.com/plx/verona/issues/1446).
+
+### Native schema registration
+
+An embedding host can [bind a schema](../crates/verona-core/src/prepare/schemas.rs)
+to a captured tool or command. Use an inline JSON document, a file
+listed in its package's `assets`, or a resource of kind `schema`
+such as `:input` above.
+An export from another package must be public and listed in the referring
+resource's `dependencies`. A failed binding leaves the operation unavailable.
+Packaged helpers use these input and success checks in the
+[`json-stdio/v1` exchange](../crates/verona-tools/README.md#one-call-to-a-packaged-helper).
+
+Profile v1 uses JSON Schema Draft 2020-12. Declare a `type` or a type plus
+`null`. Write closed records with `additionalProperties: false`, declare
+every required property and give arrays one `items` schema. Arguments,
+command parameters and rendering contexts require an object. Successes
+and outcomes may also be strings or other declared values. For example,
+this argument accepts an empty object or a nonnegative integer in `before`.
+
+```json
+{
+  "type": "object",
+  "properties": { "before": { "type": "integer", "minimum": 0 } },
+  "additionalProperties": false
+}
+```
+
+Use `enum`, `const`, numeric bounds, length and item counts. Use local
+`#/$defs/…` references only. References can carry annotations. Verona checks
+`examples` and `default` during registration. It never fills in a default,
+repairs a value or strips an unexpected key. `format` is descriptive.
+Optional `x-verona` metadata reports semantic checks as unavailable.
+`"x-verona": {"required": true}` refuses registration.
+
+Use at most 256 KiB for both the original schema and its canonical JSON.
+When the host embeds a checked schema in a rendering context, this limit
+applies separately to each source. The full context contract has the same
+expansion limits as the original schema.
+Values can use 1 MiB of compact JSON. Both schemas and values can nest
+up to 64 levels deep. The compiler budgets 4096 schema visits,
+32 levels and 1 MiB across expansions, including unused definitions and
+separate checks of annotated subschemas. Schema pointers are at most 1024
+bytes. A failure reports up to eight problems and marks any omissions.
+Existing MCP schemas and argument repair keep their current behavior.
+
+An embedding host can [bind a native tool input](../crates/verona-core/src/prepare/native.rs)
+to a registered name before starting an epoch. Pick a schema subset
+supported by the providers eligible for that epoch. The provider sees
+only the reachable input, with references expanded. Verona keeps the
+original schema and records which keywords the projection removed. If
+the subset loses a field, a type, an item schema or a required input,
+binding fails.
+
+Both direct and deferred calls must match the original contract from
+the request that prompted them. Invalid native calls never reach
+`before_tool`. Verona checks any rewritten arguments again before
+asking for permission. Neither check repairs native arguments.
+
 ## Other harness layouts
 
 New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. An `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory or in `~/.codex`, unless it is blank. An override that Verona cannot read is [skipped with a warning](user-guide.md#understand-startup-warnings). The session then goes without the `AGENTS.md` too, because you chose to replace it. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with absolute paths in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. An empty or relative value is ignored. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
 
-Headless runs also offer named subagents from the project's `.claude/agents/` and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
+Headless runs also offer named subagents from the project's `.claude/agents/` directories and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. Verona looks for the project's agent files in the working directory and in each directory above it, up to the repository root. Outside a repository it looks only in the working directory. It reads the subdirectories of each `agents/` directory too, [within limits](user-guide.md#delegate-to-a-child-session). When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Among the project's files of one kind, the closest to the working directory wins. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
 
 Each compatibility source is enabled by default. To disable one, use the effective configuration or a command-line override such as `-c instructions.sources.claude=false`.
 
@@ -1250,15 +1689,23 @@ agents = true
 
 | Source | Recognized resources |
 | --- | --- |
-| `claude` | Claude instruction files, including `.claude/AGENTS.md`; user and project `.claude/skills`, `.claude/agents/*.md` and `.claude/commands/**/*.md`; the project-root `.mcp.json` and user `~/.claude.json` MCP configuration candidates |
+| `claude` | Claude instruction files, including `.claude/AGENTS.md`; user and project `.claude/skills`, `.claude/agents/**/*.md` and `.claude/commands/**/*.md`; the project-root `.mcp.json` and user `~/.claude.json` MCP configuration candidates |
 | `codex` | User `AGENTS.override.md` or `AGENTS.md`, project `AGENTS.override.md`, user and project `.codex/config.toml` MCP configuration candidates, and legacy `.codex/skills` directories |
 | `agents` | User and project `.agents/skills` directories |
 
 For skills, each switch applies to both project and user directories. Native Verona skills stay enabled. The first valid manifest for each name wins in [skill discovery order](../crates/verona-skills/README.md#discovery-order).
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. A `layouts.agent` check names each [agent file](user-guide.md#understand-startup-warnings), native or for Claude Code, that a new session would skip or import only in part. If `instructions.sources.claude` is off, one such check says that the files for Claude Code are not checked. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. A `layouts.instruction` check names every other instruction file or import that a new session would skip or cut. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. A `layouts.agent` check names each [agent file](user-guide.md#understand-startup-warnings), native or for Claude Code, that a new session would skip or import only in part. It also names each one that is not used because another file has the same name. If `instructions.sources.claude` is off, one such check says that the files for Claude Code are not checked. The layout checks list MCP server names from Codex configuration and from Claude’s user and current-project settings.
 
-Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. A non-boolean flag fails the check for a native or project declaration and produces a warning for Claude’s state file. Doctor also identifies project servers awaiting checkout approval. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
+Doctor reports one `server.<name>` check after merging Claude’s state file, the project `.mcp.json` and native `mcp.servers` settings in startup order. Either `enabled = false` or `disabled = true` turns a server off. An invalid declaration, such as a non-boolean flag, fails the check, which names the key and the file. If the declaration awaits checkout approval, the check gives a warning instead, because no session uses it yet. If the files of an unapproved checkout would make one of your own servers invalid, its check still says what the server is now. A second check with the same name then gives that warning. A state file that Verona cannot read or parse stops a session and fails the check `servers.claude`. If that file or the project `.mcp.json` is not valid JSON, the message names the line where the parser stopped. Doctor also identifies valid project servers awaiting checkout approval. If the checkout’s own settings turn off `instructions.sources.claude`, no session reads its `.mcp.json`, so doctor does not check it. An entry with only flags or filters that belongs to no server gives a warning. An unapproved declaration cannot hide an active server of the same name. Doctor starts no servers and leaves other projects’ entries and configuration values out of the report.
+
+### Which skills, commands and agent profiles load
+
+Verona checks each project skill manifest, slash command and agent profile before reading it, including files imported from other harnesses. The [startup read rules for instructions](#which-instruction-files-a-session-may-load) apply at every hop of a symbolic link. Verona skips protected paths, files that a [visibility ignore file](#ignore-files) hides or might hide if unreadable, and files for which a `read` rule denies access or requires approval. This also applies when you name a command explicitly. Trusting a checkout or listing a file in `instructions.external_imports` does not exempt a definition.
+
+For example, put `.verona/skills/` in the project's `.veronaignore` to leave those skills out of new catalogs. A skipped definition reserves no name. A personal definition with that name can still load. Your own files outside the checkout are exempt from the read check unless a link leads through the checkout. The directory boundary of each source still applies.
+
+Use `verona commands list` to see which commands load and why others were skipped. `verona doctor` reports the skipped skills and agent profiles.
 
 ### Structured question defaults
 
@@ -1276,3 +1723,61 @@ The built-in defaults are option 1 and 30 seconds. Set `default_option` to 1 thr
 `[ask_user]` and `[budgets]` after overrides. An error names the full key,
 such as `ask_user.timeout_ms`, and the file and line that set it when
 available. Validation opens no session.
+
+## Native command and view templates
+
+An embedding host [registers a template](../crates/verona-prompt/src/registry/profile.rs)
+with a profile, a resource label, a package revision and the complete set
+of declared sources. The command profile sees `params`. The view profile
+sees `result`, `invocation` and `presentation`. A missing field fails the
+render. Guard an optional field with `is defined`.
+
+```jinja
+Inspect {{ params.path }}{% if params.depth is defined %} at {{ params.depth }} depth{% endif %}.
+```
+
+Verona expands the text once. If `params.path` contains `{{ other }}`,
+those characters appear literally in the output. The command's static
+header contributes to its identity. Manuals, schemas and policy stay
+outside rendering.
+
+Use `if`, `for`, local macros and literal includes of declared sources.
+There is no loader or access to the environment. Use `join` with a
+separator, `indent` for indentation and `json` for compact JSON.
+Use `~` to join strings. Comparisons, subtraction, division, floor
+division, remainder and exponentiation are available. Both profiles
+reject `+` and `*`, even on numbers, because these operators can also
+build sequences of unbounded size. A final newline is preserved.
+
+Keep all source text and template names within 256 KiB in total.
+A root can declare up to 32 includes. Registration limits each expression
+or statement to 96 tokens and statement nesting to 24 levels, counting
+`elif` branches. A rendering context can use 1 MiB of compact JSON,
+32 levels and 65,536 values. Each render has 100,000 units of MiniJinja
+fuel, a recursion limit of 32 and a 256 KiB output limit. A failed
+render returns no partial text.
+
+### Checked contexts and text helpers
+
+[Bind a checked template](../crates/verona-core/src/prepare/render.rs)
+to the command's parameter schema or the tool mode's success schema.
+Verona validates the entire context before rendering. The host supplies
+`invocation.tool`, `invocation.mode`, `presentation.shown_windows` and
+`presentation.omitted_windows`. The omitted count can be `null` when
+unknown. Values in `result` cannot replace these fields.
+
+Use `attr_escape` for a double-quoted attribute. It escapes ampersands,
+double quotes and angle brackets. Use `fenced` for a Markdown block.
+The fence uses three backticks. If the body has a run of three or more,
+the fence is one backtick longer than the longest run. Both delimiters
+have their own lines. Write the final newline in the template when you
+want one.
+
+```jinja
+<file path="{{ result.path | attr_escape }}">
+{{ result.text | fenced }}
+</file>
+```
+
+The filters format text. They cannot guarantee valid XML or change
+the authority of any content.

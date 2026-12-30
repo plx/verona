@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use url::Url;
 use verona_permissions::domain::{destination, valid_host, valid_url_text};
 use verona_provider::{
-    http::{BodyError, HttpClient, HttpConfig},
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
     request::{CanonicalRequest, ToolSpec},
 };
 use verona_tools::{
@@ -23,13 +23,13 @@ use verona_tools::{
     tool::Tool,
 };
 use verona_types::{
-    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, ByteSize, HttpEndpoint,
-    InvalidEndpoint, ModelId, ModelIdParts, OPENAI_ADAPTER, OPENAI_NAMESPACE, ReasoningEffort,
+    ANTHROPIC_ADAPTER, ANTHROPIC_NAMESPACE, AdapterId, Blake3Digest, BuiltinTool, ByteSize,
+    HttpEndpoint, InvalidEndpoint, ModelId, ModelIdParts, OPENAI_ADAPTER, OPENAI_NAMESPACE,
+    ReasoningEffort,
     endpoint::{EndpointPolicy, PlainHttp, TlsOrLoopback},
+    error::ErrorChain,
 };
 
-/// The shared name for native and harness web search.
-pub const WEB_SEARCH: &str = "web_search";
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_QUERY_CHARS: usize = 512;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -113,7 +113,7 @@ impl Registration {
             .then(|| hosted_tool(adapter, request))
             .flatten();
         request.preamble.tools.retain_mut(|tool| {
-            if tool.spec.name() != WEB_SEARCH {
+            if tool.spec.name() != BuiltinTool::WebSearch.name() {
                 return true;
             }
             if let Some(spec) = &native {
@@ -133,7 +133,7 @@ fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSp
         // provider-side code execution.
         (
             ANTHROPIC_NAMESPACE.clone(),
-            json!({"type":"web_search_20250305","name":WEB_SEARCH,"max_uses":3}),
+            json!({"type":"web_search_20250305","name":BuiltinTool::WebSearch.name(),"max_uses":3}),
         )
     } else if adapter == &*OPENAI_ADAPTER
         && responses_search(model.as_str(), request.reasoning.and_then(|r| r.effort))
@@ -144,7 +144,7 @@ fn hosted_tool(adapter: &AdapterId, request: &CanonicalRequest) -> Option<ToolSp
     };
     Some(ToolSpec::Native {
         provider,
-        name: WEB_SEARCH.to_owned(),
+        name: BuiltinTool::WebSearch.name().to_owned(),
         definition,
     })
 }
@@ -234,8 +234,13 @@ impl WebSearch {
     fn build(settings: Settings, mut config: HttpConfig) -> Result<Option<Self>, ToolError> {
         let fallback = if let Some(url) = settings.searxng_url {
             config.max_error_body_bytes = 0;
-            let client = HttpClient::single_request(config)
-                .map_err(|_| ToolError::failed("Could not configure web search transport."))?;
+            // An HttpError can hold a proxy's URL, but `configured` sets no proxy.
+            let client = HttpClient::single_request(config).map_err(|error| {
+                ToolError::failed(format!(
+                    "Could not configure web search transport: {}",
+                    ErrorChain::new(&error)
+                ))
+            })?;
             Some((url, client))
         } else if settings.hosted {
             None
@@ -273,10 +278,18 @@ impl WebSearch {
             .request(Method::GET, url)
             .header(header::ACCEPT, "application/json")
             .header(header::ACCEPT_ENCODING, "identity");
-        let response = client.send(request).await.map_err(|e| match e.status() {
-            Some(code) => ToolError::failed(format!("Search API returned HTTP {}.", code.as_u16())),
-            None => ToolError::failed("Could not reach the search API."),
-        })?;
+        let response = client
+            .send(request)
+            .await
+            .map_err(|e| match (&e, e.status()) {
+                (HttpError::Proxy(refused), _) => {
+                    ToolError::failed(format!("Web search sent no request: {refused}."))
+                }
+                (_, Some(code)) => {
+                    ToolError::failed(format!("Search API returned HTTP {}.", code.as_u16()))
+                }
+                (_, None) => ToolError::failed("Could not reach the search API."),
+            })?;
         let body = response
             .bytes_limited(MAX_BODY_BYTES)
             .await
@@ -293,6 +306,10 @@ impl WebSearch {
 
 fn results(body: &[u8]) -> Result<ToolResult, ToolError> {
     let invalid = || ToolError::failed("Expected SearXNG JSON results.");
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the response"
+    )]
     let response: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
     let mut results = Vec::new();
     for item in response["results"].as_array().ok_or_else(invalid)? {
@@ -328,7 +345,7 @@ fn results(body: &[u8]) -> Result<ToolResult, ToolError> {
 #[async_trait]
 impl Tool for WebSearch {
     fn name(&self) -> &'static str {
-        WEB_SEARCH
+        BuiltinTool::WebSearch.name()
     }
 
     fn description(&self) -> &'static str {
@@ -364,7 +381,12 @@ impl Tool for WebSearch {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
             result = tokio::time::timeout(TIMEOUT, self.search(query)) => {
-                result.map_err(|_| ToolError::timeout(TIMEOUT))?
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which this error says with its length"
+                )]
+                let found = result.map_err(|_| ToolError::timeout(TIMEOUT))?;
+                found
             }
         }
     }

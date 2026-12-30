@@ -15,6 +15,7 @@ fn root() -> Span {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
 fn an_unobserved_worker_does_not_disable_the_only_scoped_subscriber() {
     let only = Dispatch::new(tracing_subscriber::registry());
     with_default(&only, || {

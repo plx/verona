@@ -23,6 +23,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   suffix in `version`, so older bytes are refused, not misread.
 - Keep snapshot key material in `monty::SnapshotKey`. Runtime clones
   share the same allocation. Only the snapshot hasher reads the key.
+- Use `ToolRegistry::iter_without_modes` for script stubs. Native modes
+  need their own result handling.
 - `ToolStubs::from_registry` hashes origin, local name, definition and
   declaration, and epochs freeze the result. A PR that changes any of them
   or the output of `render::declaration` says so.
@@ -33,8 +35,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Pass `check_call` the qualified name. Qualified, local and Python function
-  names are strings until #767. `RUN` and `BROWSE` are `&str` until #765.
+- Pass the qualified `ToolName` to `check_call`. Look up a local name
+  with `ToolStubs::get` and a Python function with `checked_name`.
 - Keep `ToolStubs::fingerprint` as a `StubFingerprint` until recording its
   bare hex in the epoch. Typed snapshots use the same 32 digest bytes.
 

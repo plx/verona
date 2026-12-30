@@ -55,6 +55,6 @@ words.
 - **Usage report**: `UsageReport` (`crates/verona-telemetry/src/usage.rs`),
   billed counts and catalog cost by project, session, role, provider and
   model. It files projects under their
-  [project id](../../GLOSSARY.md#session-project-and-workspace), not their
-  project key, and its role, provider and model keys are `RoleId`,
-  `ProviderId` and `ModelId`.
+  [project id](../../GLOSSARY.md#session-project-and-workspace), a
+  `ProjectId`, not their project key, and its role, provider and model keys
+  are `RoleId`, `ProviderId` and `ModelId`.

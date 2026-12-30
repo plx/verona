@@ -19,17 +19,19 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use ignore::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use verona_exec::env::FileKind;
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::BuiltinTool;
 
 use crate::glob::{
-    WalkLimit, environment, excluded_schema, incomplete_schema, parse_args, resolve_dir,
+    WalkLimit, environment, excluded_schema, incomplete_schema, missing, parse_args, resolve_dir,
     run_blocking, unless_cancelled, walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
@@ -152,7 +154,7 @@ Use the glob tool to find files by name pattern.";
 #[async_trait]
 impl Tool for ListTool {
     fn name(&self) -> &'static str {
-        "list"
+        BuiltinTool::List.name()
     }
 
     fn description(&self) -> &'static str {
@@ -212,9 +214,17 @@ impl Tool for ListTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Walk)
     }
 
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(missing(given))
+    }
+
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: ListArgs = parse_args(args)?;
         let depth = self.depth.resolve("depth", args.depth)?;
@@ -302,10 +312,12 @@ impl Tool for ListTool {
             let _ = write!(text, "\n\n[{notice}]");
         }
         let unreadable = visible.unreadable_notice();
-        if let Some(notice) = &unreadable {
+        for notice in visible.unread_rules_notice().iter().chain(&unreadable) {
             let _ = write!(text, "\n\n[{notice}]");
         }
-        if let Some(notice) = walk_errors_notice(walked.errors, walked.first_error.as_deref()) {
+        if let Some(notice) =
+            walk_errors_notice(env.roots(), walked.errors, walked.first_error.as_ref())
+        {
             let _ = write!(text, "\n\n{notice}");
         }
 
@@ -373,8 +385,8 @@ struct Walked {
     excluded: usize,
     /// How many errors the walk met.
     errors: usize,
-    /// The first error's message.
-    first_error: Option<String>,
+    /// The first of them.
+    first_error: Option<Error>,
 }
 
 impl ListScan {
@@ -397,7 +409,7 @@ impl ListScan {
                 Ok(entry) => entry,
                 Err(err) => {
                     walked.errors += 1;
-                    walked.first_error.get_or_insert_with(|| err.to_string());
+                    walked.first_error.get_or_insert(err);
                     continue;
                 }
             };
@@ -840,6 +852,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "walk defaults and ceilings must be positive")]
     fn walk_limits_reject_a_zero_host_default_before_registration() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = ListTool::with_config(ListConfig {
             default_depth: 0,
             ..ListConfig::default()
@@ -849,8 +862,11 @@ mod tests {
     #[test]
     fn definition_is_read_only_and_schema_matches_config() {
         let definition = tool().definition();
-        assert_eq!(definition.name, "list");
-        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(definition.name.as_str(), "list");
+        assert_eq!(
+            definition.meta,
+            ToolMeta::read_only().with_files(FileAccess::Walk)
+        );
         assert_eq!(
             definition.input_schema["properties"]["depth"]["maximum"],
             usize::MAX

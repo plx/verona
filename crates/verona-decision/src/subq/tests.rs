@@ -462,7 +462,7 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
     assert_eq!(obs.attempts, []);
 
     let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
-    let signal = arrived.clone();
+    let signal = std::sync::Arc::clone(&arrived);
     post()
         .respond_with(move |_: &wiremock::Request| {
             signal.notify_one();
@@ -571,9 +571,13 @@ fn host_only_config_preserves_rules_and_local_backends() {
             .is_none()
     );
     let config = Config::from_layers(Schema::builtin(), vec![user, project]).unwrap();
+    let missing = SubqBackend::from_config(&config, &resolver).unwrap_err();
+    assert!(matches!(missing, SubqError::Credential(_)), "{missing:?}");
+    let cause = std::error::Error::source(&missing).expect("the cause of the missing key");
+    assert!(cause.to_string().contains("`subq`"), "{cause}");
     assert!(matches!(
-        SubqBackend::from_config(&config, &resolver),
-        Err(SubqError::Credential)
+        SubqBackend::new(SubqConfig::default(), " ".into()),
+        Err(SubqError::BlankCredential)
     ));
     let resolver = resolver.with_override("subq", "fixture".into());
     let backend = SubqBackend::from_config(&config, &resolver)

@@ -389,6 +389,23 @@ fn collection_is_silent_when_disabled_unavailable_or_given_unsupported_input() {
 }
 
 #[test]
+fn an_invalid_record_is_located_without_its_content() {
+    let trial = Trial::new();
+    trial.capture(HOOKS.lines().next().unwrap());
+    let mut log = fs::read_to_string(&trial.log).unwrap();
+    log.push_str("{\"DEMO_PRIVATE_OTHER\": 1}\n");
+    fs::write(&trial.log, log).unwrap();
+    let out = trial.export(None);
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"");
+    let shown = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        shown.ends_with(": invalid observation record on line 2\n"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn ambiguous_pairing_and_stale_private_notes_fail_before_output() {
     let trial = Trial::new();
     for event in HOOKS.lines() {
@@ -409,6 +426,14 @@ fn ambiguous_pairing_and_stale_private_notes_fail_before_output() {
         assert_eq!(out.stdout, b"");
         assert!(!String::from_utf8_lossy(&out.stderr).contains("DEMO_PRIVATE"));
     }
+    let out = trial.export(Some(
+        "{\n\"version\": 1,\n\"actions\": \"DEMO_PRIVATE_OTHER\"\n}",
+    ));
+    let shown = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        shown.ends_with(": invalid notes schema on line 3\n"),
+        "{shown}"
+    );
     trial.capture(
         &HOOKS
             .lines()

@@ -3,9 +3,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use verona_context::tool_search::{self, DISPATCH, Target};
+use verona_context::tool_search::{self, Target};
 use verona_model::{capability, id::ObjectRef};
 use verona_provider::request::ToolLoad;
+use verona_types::BuiltinTool;
 
 use super::arguments::{ArgumentCheck, Presented};
 use super::{AgentLoop, LoopError, Refusal, ToolCallBlock, ToolResult, Value};
@@ -14,8 +15,11 @@ use crate::{capabilities::Document, controls::read_object};
 impl AgentLoop {
     pub(super) fn activation(&self, call: &ToolCallBlock) -> bool {
         self.native_skill(call)
-            || (call.name == ToolLoad::SEARCH
-                && tool_search::installed(&self.setup.preamble.base, ToolLoad::SEARCH))
+            || (call.name.as_str() == BuiltinTool::ToolSearch.name()
+                && tool_search::installed(
+                    &self.setup.preamble.base,
+                    BuiltinTool::ToolSearch.name(),
+                ))
     }
 
     /// Derive authority from the selected path. A restart, a fold and a rewind
@@ -28,9 +32,12 @@ impl AgentLoop {
         {
             for reference in capability::active(path) {
                 if let Document::Tool(load) = read_object(&self.session, reference)?
-                    && let Some(tool) = catalog.get(&load.name)
-                    && tool.input_schema == load.input_schema
-                    && tool.description == load.description
+                    && self.setup.preamble.matches_load(&load)
+                    && self
+                        .setup
+                        .preamble
+                        .bound_load(&load, reference)
+                        .map_err(crate::session::SessionError::Encode)?
                 {
                     names.insert(load.name);
                 }
@@ -39,12 +46,14 @@ impl AgentLoop {
         Ok(names)
     }
 
-    /// Resolve only *deferred* names. The target, its arguments and origin pass
+    /// Resolve direct mode names and deferred targets of `call_tool` against
+    /// the generating request. The target, its arguments and origin pass
     /// through the ordinary scheduler, including approvals, cancellation and
     /// accounting. All calls in a batch see the same pre-search context.
     ///
     /// A `call_tool` call's own arguments are checked against the schema
-    /// `presented` for it, with repair, before its target is read (#912).
+    /// `presented` for it, with repair for legacy targets, before
+    /// its target is read (#912, #1582).
     /// Returns what that check repaired or skipped, by call index, and adds
     /// each call it cannot resolve to `refusals`.
     pub(super) fn resolve_dispatch(
@@ -53,14 +62,22 @@ impl AgentLoop {
         calls: &mut Cow<'_, [ToolCallBlock]>,
         refusals: &mut BTreeMap<usize, Refusal>,
     ) -> Result<BTreeMap<usize, ArgumentCheck>, LoopError> {
-        let dispatch = tool_search::installed(&self.setup.preamble.base, DISPATCH);
+        let dispatch =
+            tool_search::installed(&self.setup.preamble.base, BuiltinTool::CallTool.name());
         let catalog = self.setup.preamble.deferred_tools();
         let mut envelopes = BTreeMap::new();
         let mut active = None;
         for index in 0..calls.len() {
-            if dispatch && calls[index].name == DISPATCH {
-                if let Err(refusal) = self.check_envelope(presented, index, calls, &mut envelopes) {
+            if (dispatch || presented.dispatch)
+                && calls[index].name.as_str() == BuiltinTool::CallTool.name()
+            {
+                if let Err(refusal) =
+                    self.check_envelope(presented, dispatch, index, calls, &mut envelopes)
+                {
                     refusals.insert(index, refusal);
+                    continue;
+                }
+                if !dispatch {
                     continue;
                 }
                 // Without a presented schema, the envelope's shape is still
@@ -73,7 +90,14 @@ impl AgentLoop {
                     );
                     continue;
                 };
-                if catalog.get(&target.name).is_none() {
+                let name = match presented.resolve_mode(&target.name) {
+                    Ok(name) => name,
+                    Err(reason) => {
+                        refusals.insert(index, reason);
+                        continue;
+                    }
+                };
+                if catalog.get(name).is_none() {
                     refusals.insert(
                         index,
                         Refusal::other("call_tool requires a deferred tool in this epoch"),
@@ -81,10 +105,23 @@ impl AgentLoop {
                     continue;
                 }
                 let call = &mut calls.to_mut()[index];
-                call.name = target.name;
+                call.name = name.into();
                 call.arguments = Value::Object(target.arguments);
+            } else {
+                let wire = calls[index].name.as_str();
+                match presented.resolve_mode(wire) {
+                    Ok(name) if name != wire => {
+                        let logical = name.into();
+                        calls.to_mut()[index].name = logical;
+                    }
+                    Ok(_) => {}
+                    Err(reason) => {
+                        refusals.insert(index, reason);
+                        continue;
+                    }
+                }
             }
-            let name = &calls[index].name;
+            let name = calls[index].name.as_str();
             let Some(definition) = catalog.get(name) else {
                 continue;
             };
@@ -124,14 +161,18 @@ impl AgentLoop {
             .flatten()
         {
             if let Some(tool) = value.as_str().and_then(|name| catalog.get(name))
-                && loaded.insert(tool.name.clone())
+                && loaded.insert(tool.name.to_string())
             {
-                loads.push(self.session.put_json(&ToolLoad {
+                let load = ToolLoad {
                     call_id: call.id.clone(),
-                    name: tool.name.clone(),
+                    name: tool.name.to_string(),
                     description: tool.description.clone(),
                     input_schema: tool.input_schema.clone(),
-                })?);
+                };
+                loads.push(
+                    self.session
+                        .put_json(&self.setup.preamble.recorded_load(&load))?,
+                );
             }
         }
         Ok(loads)

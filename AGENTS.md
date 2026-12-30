@@ -37,11 +37,23 @@ tracks the build, and each task issue names the crate and files it owns.
   `verona_types::error::ErrorChain`.
 - Return a failure or keep it as a source. Only "not found" becomes absence.
   Code that turns an error into `None`, a default or a fixed message says why
-  at the site, in a comment or a lint's `#[expect]` reason.
+  at the site, in a comment or a lint's `#[expect]` reason. A `write!` into a
+  `String` stays `let _ = write!(..)`, and the enclosing function has
+  `#[expect(clippy::let_underscore_must_use, reason = "fmt::Write for String cannot fail")]`.
+  For an `.ok()` or `Err(_) =>` on a file, object-store or Git read, the
+  comment is `// absent-ok: <reason>` (R14).
 - A library crate's public functions and public trait methods return a
   `thiserror` type, never `Result<_, String>` or `Result<_, &'static str>`.
   The conventions test follows type aliases to find these. Only `verona-cli`
   uses `anyhow`, and `deny.toml` rejects it elsewhere.
+- Build a Tokio runtime only in `crates/verona-cli/src/runtime.rs`, and use
+  `#[tokio::test]` in a test. Code that can use neither, such as the script
+  worker or a test inside `proptest!`, goes in
+  [R11's list](crates/verona-core/tests/conventions/rules/r11.rs) with its
+  reason.
+- Something owns the handle of each spawned task or thread, such as a
+  `JoinSet` or an `AbortOnDropHandle`. The `#[expect]` on the spawn names the
+  owner or says why detaching is correct.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.
@@ -124,6 +136,10 @@ dependencies for `verona-types` and for the two pure crates.
   spelled, each link, where each one points and the final file. Drive the
   one walk, `verona_types::links::LinkWalk`. Never check only the two ends,
   and never follow links by hand (#869).
+- A lookup of project settings, commands, hooks or workspace trust takes a
+  `ConfigRoot`, never the working directory. Get one from
+  `verona_instructions::config_root`. Only a test makes its own, with
+  `verona_testkit::checkout::config_root` or `ConfigRoot::new` (R13).
 - Ids that the data-model spec names come from `verona_model::id`. Other
   shared vocabulary comes from `verona-types`, whose crate documentation
   describes the two kinds of string newtype: tagging names and validated
@@ -195,8 +211,12 @@ the entry when the last matching finding goes away.
   `lib.rs`, a manifest, or `Cargo.lock`.
 - Cargo's `unused_dependencies` lint is `deny`, so a crate declares a
   dependency only once its code uses it, and one that only tests use goes
-  under `[dev-dependencies]`. `workspace_layout.rs` checks that a member uses
-  every `[workspace.dependencies]` entry it does not list as an exception.
+  under `[dev-dependencies]`. The lint misses some unused entries, so
+  R12 of the conventions test also fails on any entry that the crate's code
+  never names. List an entry that has to stay unnamed, such as one that only
+  turns on a feature, in the test's `ALLOWED`. `workspace_layout.rs` checks
+  that a member uses every `[workspace.dependencies]` entry it does not list
+  as an exception.
 
 ## Crate notes
 
@@ -221,9 +241,9 @@ Each crate has an `AGENTS.md` with the rules for working in it, a
     ([AGENTS.md guide](https://learn.chatgpt.com/docs/agent-configuration/agents-md),
     "How Codex discovers guidance").
   - Verona reads both files in each directory from the project root down
-    to its working directory, once when a session starts
-    (`crates/verona-instructions/src/discover.rs`). #797 adds the files of
-    directories it touches later.
+    to its working directory when a session starts, and those down to
+    another directory once a file tool reaches it
+    (`crates/verona-instructions/src/discover.rs`).
 - Every tool reads a crate's file after this one. Codex lets the later file
   override, and Claude Code may follow either of two conflicting
   instructions, so neither resolves a conflict in this file's favor.

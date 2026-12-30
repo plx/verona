@@ -14,9 +14,9 @@ use std::{
     sync::Arc,
 };
 use thiserror::Error;
-use verona_config::paths::StorageLayout;
+use verona_config::{boundary::DiscoveryGate, paths::StorageLayout};
 use verona_tools::result::ToolError;
-use verona_types::error::ErrorChain;
+use verona_types::{ConfigRoot, ToolNamespace, error::ErrorChain, tool_name::NAMESPACE_SEPARATOR};
 
 /// Provenance of the command shown in a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +60,11 @@ pub struct CommandInfo {
 enum Handler {
     Help,
     Template(Box<Command>),
-    Mcp { arguments: Vec<mcp::Argument> },
+    Mcp {
+        server: String,
+        prompt: String,
+        arguments: Vec<mcp::Argument>,
+    },
 }
 
 #[derive(Debug)]
@@ -199,15 +203,16 @@ impl Registry {
         prompts: Vec<mcp::Prompt>,
         client: Arc<dyn mcp::PromptClient>,
     ) -> Result<(), RegistryError> {
-        if !valid_part(server) {
+        // Keep the command registry's diagnostic for invalid server names.
+        let Ok(namespace) = ToolNamespace::new(server) else {
             return Err(RegistryError::Invalid(format!(
                 "invalid MCP server name {server:?}"
             )));
-        }
+        };
         let mut pending = BTreeMap::new();
         for prompt in prompts {
             let mut arg_names = BTreeSet::new();
-            if !valid_part(&prompt.name)
+            if !valid_prompt_name(&prompt.name)
                 || prompt
                     .arguments
                     .iter()
@@ -218,10 +223,12 @@ impl Registry {
                     prompt.name
                 )));
             }
-            // valid_part has already ruled out what a command name may not
-            // contain, so this cannot fail.
-            let name =
-                CommandName::new(format!("mcp__{server}__{}", prompt.name)).map_err(|_| {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "valid_prompt_name has already ruled out what a command name may not contain, so this cannot fail"
+            )]
+            let name = CommandName::new(format!("{}{}", namespace.mcp_prefix(), prompt.name))
+                .map_err(|_| {
                     RegistryError::Invalid(format!(
                         "invalid MCP prompt name on {server}: {:?}",
                         prompt.name
@@ -248,7 +255,7 @@ impl Registry {
                 argument_hint: (!hint.is_empty()).then_some(hint),
                 source: Source::Mcp {
                     server: server.to_owned(),
-                    prompt: prompt.name,
+                    prompt: prompt.name.clone(),
                 },
                 shadowed: Vec::new(),
             };
@@ -257,6 +264,8 @@ impl Registry {
                 Entry {
                     info,
                     handler: Handler::Mcp {
+                        server: server.to_owned(),
+                        prompt: prompt.name,
                         arguments: prompt.arguments,
                     },
                 },
@@ -314,10 +323,11 @@ impl Registry {
             Handler::Template(command) => Ok(Invocation::Template(Box::new(
                 command.render_with_input(args, input)?,
             ))),
-            Handler::Mcp { arguments } => {
-                let Source::Mcp { server, prompt } = &entry.info.source else {
-                    unreachable!("MCP handler has MCP provenance")
-                };
+            Handler::Mcp {
+                server,
+                prompt,
+                arguments,
+            } => {
                 if args.len() > arguments.len()
                     || arguments.iter().skip(args.len()).any(|a| a.required)
                 {
@@ -349,10 +359,9 @@ impl Registry {
     }
 }
 
-/// Whether `s` can be the server or the prompt in `mcp__{server}__{prompt}`:
-/// the rule for every command name, and no separator.
-fn valid_part(s: &str) -> bool {
-    is_name(s) && !s.contains("__")
+/// Prompt names follow command rules and cannot contain the namespace separator.
+fn valid_prompt_name(s: &str) -> bool {
+    is_name(s) && !s.contains(NAMESPACE_SEPARATOR)
 }
 
 /// Discovers active local commands and returns per-file diagnostics. Within each
@@ -360,10 +369,11 @@ fn valid_part(s: &str) -> bool {
 #[must_use]
 pub fn discover_local(
     layout: &StorageLayout,
-    project: &Path,
+    project: &ConfigRoot,
     claude: Option<(Option<&Path>, &claude::Sources)>,
+    gate: &DiscoveryGate<'_>,
 ) -> (Registry, Vec<String>) {
-    let native = discover::discover(layout, project);
+    let native = discover::discover(layout, project, gate);
     let mut files = native.commands;
     let mut issues = native
         .problems
@@ -371,7 +381,7 @@ pub fn discover_local(
         .map(|p| ErrorChain::new(&p).to_string())
         .collect::<Vec<_>>();
     if let Some((personal, sources)) = claude {
-        let imported = claude::discover_commands(project, personal, sources);
+        let imported = claude::discover_commands(project, personal, sources, gate);
         files.extend(imported.definitions);
         issues.extend(
             imported

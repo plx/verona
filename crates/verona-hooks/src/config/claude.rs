@@ -13,7 +13,7 @@ use std::{
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
-use verona_types::ByteSize;
+use verona_types::{ByteSize, ConfigRoot};
 
 use super::{ClaudeSettingsError, HookEntryError, HookSettingsError};
 use crate::{
@@ -56,7 +56,7 @@ pub(super) fn import(
     registry: &mut Registry,
     cwd: &Path,
     home: Option<&Path>,
-    trusted: Option<&Path>,
+    trusted: Option<&ConfigRoot>,
 ) -> Result<(), HookSettingsError> {
     let mut enabled = true;
     let mut sources = Vec::new();
@@ -64,29 +64,41 @@ pub(super) fn import(
         ("user", home.map(|dir| dir.join("settings.json"))),
         (
             "project",
-            trusted.map(|dir| dir.join(".claude/settings.json")),
+            trusted.map(|root| root.as_path().join(".claude/settings.json")),
         ),
         (
             "local",
-            trusted.map(|dir| dir.join(".claude/settings.local.json")),
+            trusted.map(|root| root.as_path().join(".claude/settings.local.json")),
         ),
     ] {
-        if let Some(path) = file
-            && let Some(settings) =
-                read(&path).map_err(|source| HookSettingsError::Claude { layer, source })?
-        {
+        if let Some(path) = file {
+            let settings = match read(&path) {
+                Ok(Some(settings)) => settings,
+                Ok(None) => continue,
+                Err(source) => {
+                    return Err(HookSettingsError::Claude {
+                        layer,
+                        path,
+                        source,
+                    });
+                }
+            };
             if let Some(disabled) = settings.disable_all_hooks {
                 enabled = !disabled;
             }
-            sources.push((layer, settings));
+            sources.push((layer, path, settings));
         }
     }
     if enabled {
         let mut identities = BTreeMap::new();
-        for (layer, settings) in sources {
+        for (layer, path, settings) in sources {
             settings
                 .register(registry, layer, cwd, &mut identities)
-                .map_err(|source| HookSettingsError::Claude { layer, source })?;
+                .map_err(|source| HookSettingsError::Claude {
+                    layer,
+                    path,
+                    source,
+                })?;
         }
     }
     Ok(())
@@ -117,7 +129,10 @@ impl Settings {
                 return Err(ClaudeSettingsError::Groups { event });
             };
             for (i, group) in groups.into_iter().enumerate() {
-                // The parser's message can quote the group.
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "the parser's message can quote the group"
+                )]
                 let group: Group = serde_json::from_value(group)
                     .map_err(|_| ClaudeSettingsError::Group { event, group: i })?;
                 for (j, hook) in group.hooks.into_iter().enumerate() {
@@ -135,7 +150,10 @@ impl Settings {
                         let next = identities.len();
                         let identity = *identities.entry(hook.to_string()).or_insert(next);
                         let filter = Selector::new(event, &group.matcher, identity)?;
-                        // The parser's message can quote the hook.
+                        #[expect(
+                            clippy::map_err_ignore,
+                            reason = "the parser's message can quote the hook"
+                        )]
                         let command: CommandSettings =
                             serde_json::from_value(hook).map_err(|_| HookEntryError::Fields)?;
                         let name = HandlerName::new(format!("claude.{layer}.{key}.{i}.{j}"))
@@ -249,8 +267,12 @@ impl Selector {
                     .collect(),
             )
         } else {
-            // The error's message quotes the pattern.
-            Matcher::Pattern(Regex::new(matcher).map_err(|_| HookEntryError::Matcher)?)
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the error's message quotes the pattern"
+            )]
+            let pattern = Regex::new(matcher).map_err(|_| HookEntryError::Matcher)?;
+            Matcher::Pattern(pattern)
         };
         Ok(Self {
             event,

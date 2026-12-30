@@ -103,7 +103,7 @@ remove. Preserve the level, useful distinctions and non-diagnostic behavior.
 
 | Owner | Site | Events and old fields |
 | --- | --- | --- |
-| #1068 | `provider/retry.rs`, `RetryPolicy::run` | Three DEBUG events. Success, retry and give-up have a numeric attempt. Delay, source and reason use Debug. |
+| #1068 | `provider/retry.rs`, retry loop | Three DEBUG events. Success, retry and give-up have a numeric attempt. Delay, source and reason use Debug. |
 | #1068 | `provider/sse.rs`, `SseStream::poll_next` | One DEBUG message for an incomplete final event. |
 | #1068 | `provider-anthropic/client.rs`, `AnthropicClient::stream` | Three DEBUG events. Sending includes model and URL, failure includes model and error, response start includes model and request ID. An absent ID is an empty string. |
 | #1069 | `exec/shell_tool.rs`, `ShellTool::call` | One DEBUG event with operation ID, description and timeout. |
@@ -161,7 +161,8 @@ renamed backend, raw record builder or plain-log macro.
 * Direct test stimuli in telemetry's `init.rs`, `init/json_tests.rs`,
   `init/registration_tests.rs` and `span.rs` exercise native filtering,
   first use, writer escaping and redaction. `tests/global_init.rs`
-  checks the bridge. Core, Anthropic, telemetry and facade observers
+  checks the bridge. `init/gate/tests.rs` and `tests/finish.rs` check
+  the end of a log (#1538). Core, Anthropic, telemetry and facade observers
   require dispatch, capture or in-memory export access. Facade benchmarks
   compare a native event with a checked one. Also inspect `log/benches/compile.py`
   and `log/tests/ui/check.py` outside the Rust walk. The generated

@@ -131,10 +131,21 @@ impl Held {
                 .next()
                 .is_some_and(|line| line.is_ok_and(|line| !line.is_empty()))
             {}
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a test that has ended does not wait for the request"
+            )]
             let _ = request.send(());
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a dropped sender and a wait that is over both release the download"
+            )]
             let _ = released.recv_timeout(DEADLINE);
             let reply = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 4\r\nconnection: close\r\n\r\nheld";
-            // A test that cancels the download has closed the connection.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a test that cancels the download has closed the connection"
+            )]
             let _ = (&stream).write_all(reply.as_bytes());
         });
         Self {
@@ -186,7 +197,7 @@ async fn assert_messages_in_plan_mode(reader: &SessionReader, messages: usize) {
             .offload(move |reader| reader.settings_at(event.seq))
             .await
             .expect("read the settings");
-        if settings.permission_mode() != PermissionMode::Plan {
+        if settings.permission_mode() != verona_types::PermissionMode::Plan {
             other_modes.push(at);
         }
     }

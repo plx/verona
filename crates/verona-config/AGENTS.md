@@ -1,19 +1,20 @@
 # Agent notes: verona-config
 
-The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+The [root AGENTS.md](../../AGENTS.md) applies first.
 
 ## Ownership
 
-- Owns layered configuration, section schemas, ignore lists and patterns,
-  storage roots, project identity, the home directory and `EnvSnapshot`
-  (`src/env_snapshot.rs`), the variables Verona interprets. Other readers:
-  `verona-credentials` (secrets), `verona-telemetry` (logging), and
-  code that passes named variables to a child with a cleared environment.
-  `verona-instructions` takes its values from its caller.
+- Own layered settings, sections, ignore lists and patterns, storage roots,
+  project identity, home and `EnvSnapshot` (`src/env_snapshot.rs`). Only
+  credentials, telemetry and callers passing named variables to a cleared
+  child also read the environment. Pass values to `verona-instructions`.
 - Wrap a locked `File` in `FileLock` (`crates/verona-config/src/lock.rs`) at
   once.
-- Keep discovered files inside a directory with `PathBoundary`
+- Check definitions with `PathBoundary` and `DiscoveryGate`
   (`crates/verona-config/src/boundary.rs`).
+- Use `PackageInventory` for capture and offline restoration
+  (`crates/verona-config/src/packages.rs`).
+  Bind exports with `ResourceBindings` (`crates/verona-config/src/resources.rs`).
 - `verona-store` owns the names inside a project directory
   (`crates/verona-store/src/layout.rs`); name none of them here.
 
@@ -32,14 +33,13 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `Config::execution_settings`. Only the host calls `set_workspace_trusted`.
   Mark a section that holds only such settings `SectionScope::HostOnly`
   or `SectionScope::Trusted`.
-- `Loader::project_root` and `ProjectIdentity::resolve` take the config
-  root, never the working directory.
+- Find personal settings with `ProjectIdentity::for_config_root`, and a data
+  directory with `resolve` and the working directory.
 - `project_key`, `ProjectSource::project_id` and their hash contexts name
-  every user's directories; `project_key_is_stable` pins them.
-- Keep a variable that a host layer names in `credentials.<provider>.env`
-  out of the environment layer (`provider_key_vars`). Ignore that list in
-  project and checkout-local files, or a repository could switch off a
-  user's setting.
+  every user's directories. Keep the ids and keys that tests pin.
+- Exclude host `credentials.<provider>.env` names from the environment layer
+  (`provider_key_vars`). Ignore project and checkout-local lists so a
+  repository cannot disable user settings.
 - Keep each provider override as a parsed `HttpEndpoint<ApiRoot>` or its
   error. Apply the caller's policy with `EnvSnapshot::base_url` and discard
   rejected values.
@@ -50,8 +50,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Use `KeyPath` for configuration keys. Parse `-c` once with
   `Override::parse` and pass the result to `Loader::overrides`.
-- Project id and key are `String` until #784. #770 adds `ConfigRoot` and
-  `AbsolutePath`.
+- `ProjectId` names a data directory, `ProjectKey` a personal one.
 
 ## Tests
 

@@ -3,9 +3,11 @@
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment"
+    reason = "the tests run the verona binary, git and kill as child processes, and the opt-in tests and regression reports read their switches from the environment; the loopback servers end with the test's runtime, and read_begins opens a pipe on a thread that the runtime does not wait for"
 )]
 
+#[path = "run/agent_search.rs"]
+mod agent_search;
 #[path = "run/ask_user.rs"]
 mod ask_user;
 #[path = "run/chat.rs"]
@@ -18,6 +20,8 @@ mod documents;
 mod edit_tools;
 #[path = "run/escapes.rs"]
 mod escapes;
+#[path = "run/failed_turns.rs"]
+mod failed_turns;
 #[path = "run/file_changes.rs"]
 mod file_changes;
 #[path = "run/gemini.rs"]
@@ -30,6 +34,9 @@ mod hooks;
 #[path = "fixtures/hostile.rs"]
 mod hostile;
 #[cfg(unix)]
+#[path = "run/ignored_sigchld.rs"]
+mod ignored_sigchld;
+#[cfg(unix)]
 #[path = "run/interrupted_creation.rs"]
 mod interrupted_creation;
 #[cfg(unix)]
@@ -41,10 +48,16 @@ mod lsp_symbols;
 mod mcp;
 #[path = "run/model_choice.rs"]
 mod model_choice;
+#[path = "run/nested_instructions.rs"]
+mod nested_instructions;
+#[path = "run/notices.rs"]
+mod notices;
 #[path = "run/plan.rs"]
 mod plan;
 #[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]
 mod prompt_regressions;
+#[path = "run/proxy_variables.rs"]
+mod proxy_variables;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "run/sandbox.rs"]
 mod sandbox;
@@ -56,6 +69,12 @@ mod secret_output;
 mod shadow;
 #[path = "run/telemetry.rs"]
 mod telemetry;
+#[cfg(unix)]
+#[path = "run/tui/shell.rs"]
+mod tui;
+#[cfg(unix)]
+#[path = "run/unread_output.rs"]
+mod unread_output;
 #[path = "run/unusable_rules.rs"]
 mod unusable_rules;
 #[path = "run/visibility.rs"]
@@ -87,6 +106,9 @@ struct Fixture {
 
 #[path = "run/activate_skill.rs"]
 mod activate_skill;
+#[cfg(unix)]
+#[path = "fixtures/closed_output.rs"]
+mod closed_output;
 #[path = "run/commands.rs"]
 mod commands;
 #[path = "run/compaction.rs"]
@@ -141,6 +163,22 @@ impl Fixture {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         command
+    }
+    /// What `verona inspect context` shows for the latest session.
+    async fn context(&self, url: &str) -> Value {
+        self.inspect(url, "context").await
+    }
+    /// What a view of `verona inspect` shows for the latest session.
+    async fn inspect(&self, url: &str, view: &str) -> Value {
+        let mut command = self.subcommand(url, "inspect");
+        let shown = command.args([view, "--json"]).output().await;
+        let shown = shown.expect("inspect the session");
+        assert!(
+            shown.status.success(),
+            "{}",
+            String::from_utf8_lossy(&shown.stderr)
+        );
+        serde_json::from_slice(&shown.stdout).expect("view as JSON")
     }
     async fn run(&self, url: &str, format: &str) -> Output {
         let mut child = self
@@ -786,12 +824,20 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
 }
 
 fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {
+    store_under(&fixture.root.join("home"), &fixture.root)
+}
+
+/// The store of the project at `root`, with `home` as `VERONA_HOME`.
+fn store_under(
+    home: &std::path::Path,
+    root: &std::path::Path,
+) -> verona_store::layout::ProjectStore {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
-    let layout = StorageLayout::under_home(fixture.root.join("home"));
+    let layout = StorageLayout::under_home(home);
     let project = layout
-        .project_data(&ProjectIdentity::resolve(&fixture.root).expect("fixture project"))
+        .project_data(&ProjectIdentity::resolve(root).expect("fixture project"))
         .expect("project data");
     ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store")
 }
@@ -1153,6 +1199,29 @@ async fn session_cost_budget_stops_before_a_proposed_write_and_reports_its_reaso
     }
 }
 
+/// Checks that a usage report has each project under the id that names its
+/// directory in `root`, and that each of its sessions recorded.
+fn check_project_ids(report: &Value, root: &std::path::Path) {
+    use verona_model::id::Seq;
+    use verona_store::journal::{Journal, SqliteJournal};
+    for (project, usage) in report["projects"].as_object().unwrap() {
+        let sessions = usage["sessions"].as_object().unwrap();
+        assert!(!sessions.is_empty(), "{report}");
+        for session in sessions.keys() {
+            let session: SessionId = session.parse().unwrap();
+            let file = verona_store::layout::session_file(&session);
+            let assigned = SqliteJournal::open(&root.join(project).join(file))
+                .unwrap()
+                .read_events(&session, Seq::ZERO)
+                .unwrap()
+                .into_iter()
+                .find(|event| event.kind == EventKind::SessionProjectAssigned)
+                .unwrap();
+            assert_eq!(assigned.data["project_id"], **project);
+        }
+    }
+}
+
 #[tokio::test]
 async fn usage_reports_read_existing_projects_and_sessions_offline() {
     let server = MockServer::start().await;
@@ -1218,6 +1287,7 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
     drop(verona_store::journal::SqliteJournal::open(&unused).unwrap());
     let aggregate = json(&["--all", "--json"]);
     assert_eq!(aggregate["projects"].as_object().unwrap().len(), 2);
+    check_project_ids(&aggregate, &root);
     assert_eq!(aggregate["total"]["invocations"], 3);
     assert_eq!(aggregate["total"]["input_tokens"], 24);
     assert_eq!(aggregate["total"]["output_tokens"], 6);
@@ -1255,6 +1325,62 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
         String::from_utf8(failed.stderr)
             .unwrap()
             .contains("reading session")
+    );
+}
+
+/// The first failure ends the report, so the order decides which one a person
+/// sees. A directory lists its entries in no fixed order.
+#[test]
+fn usage_of_all_projects_reads_them_in_the_order_of_their_ids() {
+    let f = Fixture::new();
+    let root = f.root.join("home/data/projects");
+    let session = verona_store::layout::session_file(&SystemIdGen.next_id());
+    let damaged = |project: &str| root.join(project).join(&session);
+    for project in ["c", "a", "d", "b"] {
+        let file = damaged(project);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "damaged").unwrap();
+    }
+    for project in ["a", "b", "c", "d"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(&f.root)
+            .env("VERONA_HOME", f.root.join("home"))
+            .args(["usage", "--all"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let named = damaged(project).display().to_string();
+        assert!(stderr.contains(&named), "{named} is not in {stderr}");
+        std::fs::remove_dir_all(root.join(project)).unwrap();
+    }
+}
+
+/// A project id is UTF-8, so no project has such a directory. Only Linux lets
+/// a test make one on every file system.
+#[cfg(target_os = "linux")]
+#[test]
+fn usage_of_all_projects_refuses_a_directory_name_that_is_not_utf_8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let f = Fixture::new();
+    let root = f.root.join("home/data/projects");
+    let name = std::ffi::OsStr::from_bytes(b"verona-\xff");
+    std::fs::create_dir_all(root.join(name)).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        .current_dir(&f.root)
+        .env("VERONA_HOME", f.root.join("home"))
+        .args(["usage", "--all", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "verona usage: invalid project directory name in {}\n",
+            root.display()
+        )
     );
 }
 
@@ -1401,22 +1527,19 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
     }
 }
 
-#[tokio::test]
-async fn an_openai_session_repeats_its_earlier_answers_as_output_text() {
+/// A finished message of an OpenAI answer.
+fn openai_message(id: &str, text: &str) -> Value {
+    json!({"type":"message","id":id,"role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":text,"annotations":[]}]})
+}
+
+/// Run a turn on OpenAI that reads `AGENTS.md`, then resume the session in a
+/// new process for a second turn. `replies` holds the output of the call that
+/// asks for the file and of the two final answers. Return the assistant
+/// messages in the last request.
+async fn openai_answers_after_resume(replies: [&[Value]; 3]) -> Vec<Value> {
     let server = responses_server().await;
-    let answer = |id: &str, text: &str| {
-        json!({"type":"message","id":id,"role":"assistant","status":"completed",
-            "content":[{"type":"output_text","text":text,"annotations":[]}]})
-    };
-    let read = json!({"type":"function_call","id":"fc_1","call_id":"call-read","name":"read",
-        "arguments":r#"{"path":"AGENTS.md"}"#,"status":"completed"});
-    // The first response has text and a call, so the first turn already
-    // repeats an answer.
-    let replies = [
-        responses_reply_with(&[answer("msg_1", "Reading it."), read]),
-        responses_reply(&answer("msg_2", "It asks for a greeting.")),
-        responses_reply(&answer("msg_3", "Hello.")),
-    ];
+    let replies = replies.map(responses_reply_with);
     let step = std::sync::atomic::AtomicUsize::new(0);
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -1454,20 +1577,67 @@ async fn an_openai_session_repeats_its_earlier_answers_as_output_text() {
     }
     let requests = server.received_requests().await.unwrap();
     let last: Value = requests[2].body_json().unwrap();
-    let answers: Vec<_> = last["input"]
+    last["input"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|item| item["role"] == "assistant")
-        .map(|item| &item["content"])
-        .collect();
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn an_openai_session_repeats_its_earlier_answers_as_output_text() {
+    // The first response has text and a call, so the first turn already
+    // repeats an answer.
+    let answers = openai_answers_after_resume([
+        &[openai_message("msg_1", "Reading it."), read_agents_md()],
+        &[openai_message("msg_2", "It asks for a greeting.")],
+        &[openai_message("msg_3", "Hello.")],
+    ])
+    .await;
     assert_eq!(
         answers,
         [
-            &json!([{"type":"output_text","text":"Reading it."}]),
-            &json!([{"type":"output_text","text":"It asks for a greeting."}]),
+            json!({"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"Reading it."}]}),
+            json!({"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"It asks for a greeting."}]}),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_resumed_openai_session_sends_back_the_phase_of_each_answer() {
+    let labeled = |id, phase, text| {
+        let mut message = openai_message(id, text);
+        message["phase"] = json!(phase);
+        message
+    };
+    let answers = openai_answers_after_resume([
+        &[
+            labeled("msg_1", "commentary", "Reading it."),
+            read_agents_md(),
+        ],
+        &[labeled("msg_2", "final_answer", "It asks for a greeting.")],
+        &[labeled("msg_3", "final_answer", "Hello.")],
+    ])
+    .await;
+    assert_eq!(
+        answers,
+        [
+            json!({"type":"message","role":"assistant","phase":"commentary",
+                "content":[{"type":"output_text","text":"Reading it."}]}),
+            json!({"type":"message","role":"assistant","phase":"final_answer",
+                "content":[{"type":"output_text","text":"It asks for a greeting."}]}),
+        ]
+    );
+}
+
+/// OpenAI's call of the read tool for `AGENTS.md`.
+fn read_agents_md() -> Value {
+    json!({"type":"function_call","id":"fc_1","call_id":"call-read","name":"read",
+        "arguments":r#"{"path":"AGENTS.md"}"#,"status":"completed"})
 }
 
 #[tokio::test(flavor = "multi_thread")]

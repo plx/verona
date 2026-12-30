@@ -1,17 +1,28 @@
 //! Commands pass over the database that a killed process left behind when it
 //! had not finished creating its session (#1326). They do without a catalog
-//! that was left in the same way (#1346).
+//! that was left in the same way (#1346). A command that is given such a
+//! session says that it has no events (#1347). A command names the file or
+//! directory of a project that it cannot open (#1443).
 //!
 //! A child process creates each database and dies in one of its own writes.
 //! The shell gives it a file size limit, and the system kills a process that
 //! writes past the limit.
 
 use super::*;
-use std::{fs, io::ErrorKind, os::unix::process::ExitStatusExt, path::Path, sync::Arc};
-use verona_model::session::{ProjectBasis, SessionProjectAssigned};
+use std::{
+    fs,
+    io::ErrorKind,
+    os::unix::{fs::symlink, net::UnixListener, process::ExitStatusExt},
+    path::Path,
+    sync::Arc,
+};
+use verona_model::{
+    id::{InvocationId, RevisionId},
+    session::{ProjectBasis, SessionProjectAssigned},
+};
 use verona_store::{
     catalog::ModelIndexer,
-    layout::{ProjectStore, catalog_file},
+    layout::{ProjectStore, catalog_file, sessions_dir},
     projections::open_read_only,
     schema::{StoreOptions, latest_version},
     sessions::SessionStart,
@@ -211,6 +222,79 @@ async fn commands_pass_over_a_session_whose_creation_was_killed() {
     );
 }
 
+/// Runs each command that reads one session on `session`, and returns the
+/// errors. Each one names the session and its file.
+async fn errors_for(
+    fixture: &Fixture,
+    server: &MockServer,
+    session: SessionId,
+    database: &Path,
+) -> Vec<String> {
+    let invocation = SystemIdGen.next_id::<InvocationId>().to_string();
+    let revision = SystemIdGen.next_id::<RevisionId>().to_string();
+    let views: [&[&str]; 9] = [
+        &["approval-shadow"],
+        &["cache"],
+        &["context"],
+        &["decisions"],
+        &["invocation", &invocation],
+        &["scopes"],
+        &["settings"],
+        &["transitions"],
+        &["diff", "revisions", &revision, &revision],
+    ];
+    let id = session.to_string();
+    let mut commands = vec![vec!["sessions", "show", &id]];
+    commands.extend(views.map(|view| [&["inspect", "--json", "--session", &id], view].concat()));
+    let named = format!("reading session {session} from {}: ", database.display());
+    let mut errors = Vec::new();
+    for command in commands {
+        let error = verona(fixture, server, &command)
+            .await
+            .expect_err("refused");
+        assert!(error.contains(&named), "{command:?}: {error}");
+        errors.push(error);
+    }
+    errors
+}
+
+#[tokio::test]
+async fn a_command_for_one_session_says_that_a_killed_creation_left_no_events() {
+    let (fixture, server, store) = project_with_a_session().await;
+    let mut leftovers = interrupt_creations(&store).to_vec();
+    // The process can also die after it created the tables.
+    let with_tables = store.session_path(&SystemIdGen.next_id());
+    drop(verona_store::journal::SqliteJournal::open(&with_tables).expect("create the tables"));
+    leftovers.push(with_tables);
+    // A reader can leave an empty log beside a database that has tables.
+    let contents =
+        |database: &Path| files(database).map(|file| file.filter(|bytes| !bytes.is_empty()));
+    for database in leftovers {
+        let session: SessionId = database
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.parse().ok())
+            .expect("a session ID");
+        let before = contents(&database);
+        for error in errors_for(&fixture, &server, session, &database).await {
+            let ending = format!(": session {session} has no events\n");
+            assert!(error.ends_with(&ending), "{error}");
+        }
+        let after = contents(&database);
+        assert!(after == before, "a command changed {database:?}");
+    }
+
+    let unknown = SystemIdGen.next_id();
+    let database = store.session_path(&unknown);
+    for error in errors_for(&fixture, &server, unknown, &database).await {
+        assert!(
+            error.ends_with(": this project has no such session\n"),
+            "{error}"
+        );
+    }
+    assert!(!database.exists());
+}
+
 #[tokio::test]
 async fn commands_do_without_a_catalog_whose_creation_was_killed() {
     let (fixture, server, store) = project_with_a_session().await;
@@ -248,16 +332,23 @@ async fn commands_do_without_a_catalog_whose_creation_was_killed() {
 #[tokio::test]
 async fn commands_name_a_session_that_they_cannot_read() {
     let (fixture, server, store) = project_with_a_session().await;
-    let unreadable: [fn(&Path); 2] = [
-        |path| fs::write(path, "not a database").expect("write a file"),
+    let sockets = tempfile::tempdir().expect("create a directory");
+    let socket = sockets.path().join("socket");
+    let _listener = UnixListener::bind(&socket).expect("bind a socket");
+    let unreadable: [&dyn Fn(&Path); 4] = [
+        &|path| fs::write(path, "not a database").expect("write a file"),
         // Like an interrupted creation, a newer version can lack the `events`
         // table.
-        |path| {
+        &|path| {
             let version = latest_version() + 1;
             rusqlite::Connection::open(path)
                 .and_then(|conn| conn.execute_batch(&format!("PRAGMA user_version = {version}")))
                 .expect("write a newer database");
         },
+        // The system refuses to open a socket, for root too.
+        &|path| symlink(&socket, path).expect("link to the socket"),
+        // It cannot say what is behind a link to itself.
+        &|path| symlink(path, path).expect("write a link"),
     ];
     for write in unreadable {
         let session: SessionId = SystemIdGen.next_id();
@@ -270,6 +361,83 @@ async fn commands_name_a_session_that_they_cannot_read() {
                 "{error}"
             );
         }
+        for error in errors_for(&fixture, &server, session, &database).await {
+            assert!(!error.contains("has no events"), "{error}");
+            // Only the command names the file, and the store does not.
+            let path = database.display().to_string();
+            assert_eq!(error.matches(&path).count(), 1, "{error}");
+        }
+        let id = session.to_string();
+        let usage = ["usage", "--json", "--session", &id];
+        let error = verona(&fixture, &server, &usage)
+            .await
+            .expect_err("refused");
+        let named = format!("reading session {session} from {}: ", database.display());
+        assert!(error.contains(&named), "{error}");
         fs::remove_file(database).expect("remove the database");
+    }
+}
+
+#[tokio::test]
+async fn commands_name_the_part_of_a_project_that_they_cannot_open() {
+    let (fixture, server, store) = project_with_a_session().await;
+    let project = store.dir().to_owned();
+    let session = store.session_ids().expect("list the sessions")[0].to_string();
+    drop(store);
+    let resume = ["sessions", "resume", &session, "--prompt", "hi", "--json"];
+    // Checks the error of a command. It has the path once, because the store
+    // does not name it.
+    let refused = async |args: &[&str], step: &str, path: &Path, reason: &str| {
+        let error = verona(&fixture, &server, args).await.expect_err("refused");
+        let expected = format!("{step} {}: ", path.display());
+        assert!(error.contains(&expected), "{error}");
+        assert!(error.contains(reason), "{error}");
+        let named = path.display().to_string();
+        assert_eq!(error.matches(&named).count(), 1, "{error}");
+    };
+
+    // The system refuses to open a socket, for root too.
+    let sockets = tempfile::tempdir().expect("create a directory");
+    let socket = sockets.path().join("socket");
+    let _listener = UnixListener::bind(&socket).expect("bind a socket");
+    let catalog = catalog_file(&project);
+    fs::remove_file(&catalog).expect("remove the catalog");
+    symlink(&socket, &catalog).expect("link to the socket");
+    let reason = "SQLite error in the catalog: Error code 14: unable to open database file";
+    for args in [RUN, &resume] {
+        refused(args, "opening", &catalog, reason).await;
+    }
+    let reason = "Error code 14: unable to open database file";
+    refused(LIST, "reading the catalog in", &project, reason).await;
+    fs::remove_file(&catalog).expect("remove the link");
+
+    // The system cannot say what is behind a link to itself.
+    let reason = "Too many levels of symbolic links";
+    symlink(&catalog, &catalog).expect("write a link");
+    refused(LIST, "reading the catalog in", &project, reason).await;
+    fs::remove_file(&catalog).expect("remove the link");
+
+    // No process can open a directory for writing.
+    let lock = project.join("session-start.lock");
+    fs::remove_file(&lock).expect("remove the lock file");
+    fs::create_dir(&lock).expect("create a directory");
+    refused(RUN, "starting a session in", &project, "Is a directory").await;
+    fs::remove_dir(&lock).expect("remove the directory");
+
+    let sessions = sessions_dir(&project);
+    fs::remove_dir_all(&sessions).expect("remove the sessions");
+    fs::write(&sessions, "").expect("write a file in their place");
+    for args in [USAGE, USAGE_OF_ALL, LIST] {
+        let reason = "cannot read the sessions directory: Not a directory";
+        refused(args, "reading", &sessions, reason).await;
+    }
+    let reason = "cannot create a directory for the project's data: ";
+    refused(RUN, "opening", &sessions, reason).await;
+
+    fs::remove_file(&sessions).expect("remove the file");
+    symlink(&sessions, &sessions).expect("write a link");
+    for args in [USAGE, USAGE_OF_ALL, LIST] {
+        let reason = "Too many levels of symbolic links";
+        refused(args, "reading", &sessions, reason).await;
     }
 }

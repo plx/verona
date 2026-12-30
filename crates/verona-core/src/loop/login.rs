@@ -1,13 +1,45 @@
 //! Bind one host-approved login environment to a running session (#176).
+//!
+//! A failure is told once, when it is found out: the log gets its kind, and
+//! the clients get a notice with the reason (#1360).
 
 use super::{
     ActorRef, AgentLoop, EnvironmentHandle, EventDraft, LoopError, Payload, Session, SessionError,
     read_object,
 };
-use verona_exec::{login::LoginSnapshot, shell_tool::SharedEnvironment};
+use verona_exec::{
+    login::{LoginError, LoginSnapshot},
+    shell_tool::SharedEnvironment,
+};
+use verona_log::{
+    Loggable, RenderResult, Visible,
+    policy::{Public, Rules},
+};
 use verona_model::event::SnapshotRecorded;
+use verona_protocol::event::{Ephemeral, Notice};
 
 const SOURCE: &str = "shell:login";
+
+// The sources of the error can name the user's shell. The log gets the kind
+// that the journal records, or that the time limit passed, and the kind and
+// number of the system's error.
+struct CaptureFailure<'a>(&'a LoginError);
+
+impl Loggable for CaptureFailure<'_> {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        match self.0.kind() {
+            Some(cause) => out.child(&cause)?,
+            None => out.text("TimedOut")?,
+        }
+        if let Some(system) = self.0.io_error() {
+            out.text(": ")?;
+            out.child(system)?;
+        }
+        Ok(())
+    }
+}
 
 impl AgentLoop {
     pub(super) async fn bind_login(&mut self) -> Result<(), LoopError> {
@@ -41,14 +73,43 @@ impl AgentLoop {
             .wait(
                 &mut self.session,
                 None,
-                environment.session_login(id, previous),
+                environment.session_login(id, previous.clone()),
             )
             .await
         {
-            record(&mut self.session, &binding.snapshot)?;
+            // Compare what was read, not its digest. A newer Verona can have
+            // recorded a cause that this one does not know.
+            if previous.as_ref() != Some(&binding.snapshot) {
+                record(&mut self.session, &binding.snapshot)?;
+            }
             self.setup.environment = Some(EnvironmentHandle::new(binding.environment));
+            if let Some(failure) = &binding.failure {
+                self.report_login(failure);
+            }
         }
         Ok(())
+    }
+
+    fn report_login(&self, error: &LoginError) {
+        verona_log::warn!("no login environment; commands keep Verona's own environment";
+            failure = CaptureFailure(error));
+        let text = format!(
+            "Commands in this session do not get the toolchain paths from your login shell: {}. \
+             Start a new session to try again.",
+            reason(error)
+        );
+        self.events
+            .preview(&self.session, Ephemeral::Notice(Notice::warning(text)));
+    }
+}
+
+/// Why, without the sources that can name a path.
+fn reason(error: &LoginError) -> String {
+    match error.io_error() {
+        // Only an error without a number can carry a text of its own.
+        Some(system) if system.raw_os_error().is_none() => format!("{error}: {}", system.kind()),
+        Some(system) => format!("{error}: {system}"),
+        None => error.to_string(),
     }
 }
 
@@ -68,3 +129,6 @@ fn record(session: &mut Session, snapshot: &LoginSnapshot) -> Result<(), Session
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

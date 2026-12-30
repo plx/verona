@@ -2,9 +2,11 @@
 
 `verona_lsp::client::Client` starts a host-configured language server over stdio. Supply its command, built with `verona_exec::process::long_lived_command`, and its workspace folders, settings and request deadline. The server runs in its own process group, and dropping the client kills the group, including any process the server started. The client answers server configuration, workspace-folder and work-progress requests while other requests are pending. Headless sessions decline server-initiated workspace edits.
 
-Use `open`, `replace` and `close` to synchronize a document. Full-sync servers receive the full text. Incremental servers receive a range covering the previous text in UTF-16 positions. Typed requests use `verona_lsp::protocol`. Dropping a pending request future or reaching its deadline sends a cancellation for that request’s ID. Graceful shutdown sends the protocol’s shutdown request and exit notification and waits for the process.
+Use `open`, `replace` and `close` to synchronize a document. Full-sync servers receive the full text. Incremental servers receive a range covering the previous text in UTF-16 positions. A document is known by the file that its URI names, not by the text of the URI, because servers differ in which characters they encode. A server may also leave characters as they are that a URI does not allow, such as a space, `é` or `[`. The client encodes them before it reads the message, in the fields that hold a URI. Typed requests use `verona_lsp::protocol`. Dropping a pending request future or reaching its deadline sends a cancellation for that request’s ID. Graceful shutdown sends the protocol’s shutdown request and exit notification and waits for the process.
 
 When the connection ends, pending requests and later calls that need it return `ClientError::Closed`. Its source is a `CloseReason`, the first failure that ended the connection. It tells apart a server that closed its output, one that broke the protocol, and a pipe that could not be read or written. A server that exits closes its output, but a write to it can fail first.
+
+A message that is JSON but does not decode costs only that message, and the connection stays open. If it answers a request, that request fails with the cause. If it is a request of the server, the server gets an error as its answer. If it holds the diagnostics of a document, `wait_for_diagnostics` fails for that document with `ClientError::Diagnostics` until the server publishes for it again. If the URI of the diagnostics does not decode, nobody can tell which document they are for, so the client goes on waiting. Verona logs one warning for each lost request or notification, `ignored a language server's message that does not decode`. Its `kind` field is `Diagnostics`, `Progress`, `Request` or `Notification`. The warning leaves out the URI and the rest of the message. The connection still closes if a message is not JSON-RPC 2.0 or a reply has no usable ID, because nobody can tell which request that was for.
 
 `wait_for_idle` waits for reported work tokens to finish and for a quiet interval. `wait_for_diagnostics` also waits for a diagnostic publication for the document, including an empty result after a successful repair. Both have a deadline. Servers determine when they announce indexing and publish diagnostics.
 
@@ -64,7 +66,7 @@ Verona checks the `lsp` and `read` rules for the requested file. It filters retu
 
 Source files must be UTF-8 and at most 2 MiB. The model learns whether the requested file is missing, could not be read, or is not such a file. Queries have a 30-second deadline. Lists report truncation beyond 200 items. Oversized edits and results above 128 KiB fail without returning a partial edit.
 
-When the server cannot answer, the model learns only that it was unavailable or did not support the request, or that the query timed out. Verona also logs one warning, `the language server failed a symbol query`. Check its `failure` field to decide what to do.
+When the server cannot answer, or Verona cannot find out which server handles the file, the model learns only that the server was unavailable or did not support the request, or that the query timed out. Verona also logs one warning, `the language server failed a symbol query`. Check its `failure` field to decide what to do.
 
 - For `server_executable_missing`, install the server or check its command and search path.
 - For `server_unavailable`, check that the command runs on its own.
@@ -72,8 +74,10 @@ When the server cannot answer, the model learns only that it was unavailable or 
 - For `server_protocol_error`, check that the command and its arguments start a language server on stdio. Verona could not use something the server sent.
 - For `timeout`, check whether the server is still indexing the workspace, then ask again.
 - For `request_rejected`, check whether the server supports the operation. It answered with an error.
+- For `path_unresolved`, check that the user who runs Verona may search each directory above the file, and that no link on the way loops.
+- For `path_unsupported`, try another name for the file or its directory. Verona could not write the path as a URI, which is how it names a file to a server. No path on Linux or macOS is known to cause this.
 
-If Verona cannot read the source file, it logs `could not read the source file of a symbol query` instead. The `failure` field is `file_metadata` when Verona could not look the file up, and `file_read` when it could not open or read it. Check that the user who runs Verona may read the file. Verona logs nothing for a file that is missing, too large or not UTF-8.
+If Verona cannot read the source file, it logs `could not read the source file of a symbol query` instead. The `failure` field is `file_metadata` when Verona could not look the file up, before or after it read it, and `file_read` when it could not open or read it. Check that the user who runs Verona may read the file. Verona logs nothing for a file that is missing, too large or not UTF-8.
 
 These warnings omit the path, the symbol, the server's own text and the operating system's error.
 
@@ -91,12 +95,15 @@ timeout_ms = 5000
 
 In `auto` mode, Verona compares the file's settled language-server diagnostics before and after a successful built-in edit, multi-edit, or write. The next model request receives one harness notice with the new entries, their one-based positions, and a count of excess entries. An existing diagnostic that moved when a line was inserted keeps its identity. Set `mode = "on_request"` to make the last edit report available through the read-only `lsp_diagnostics` tool for that file and session. A newer settled edit with no new findings clears its prior report.
 
-Feedback uses local UTF-8 source files up to 2 MiB and language servers that publish diagnostics. Other files are skipped without a message. If the server cannot start, does not accept the document, disconnects, or misses the deadline, the edit result stays intact and the model receives no notice or report for that edit. Each failed collection logs one warning. The `edit` field identifies the phase (`before` or `after`). Check `failure` to decide what to do.
+Feedback uses local UTF-8 source files up to 2 MiB and language servers that publish diagnostics. Other files are skipped without a message. If Verona cannot find out which server handles the file, or the server cannot start, does not accept the document, disconnects, or misses the deadline, the edit result stays intact and the model receives no notice or report for that edit. Each failed collection logs one warning. The `edit` field identifies the phase (`before` or `after`). Check `failure` to decide what to do.
 
 - For `server_executable_missing`, install the server or check its command and search path.
 - For `synchronization`, check the server definition and whether the server accepts the document.
-- For `server_protocol_error`, check that the command and its arguments start a language server on stdio, and that nothing else prints to its standard output. Verona could not read something the server sent as a protocol message, so it closed the connection.
-- For `timeout`, check server responsiveness and consider raising `timeout_ms`.
+- For `server_protocol_error`, check that the command and its arguments start a language server on stdio, and that nothing else prints to its standard output. Verona could not read something the server sent as a protocol message. It closes the connection if it could not tell which request that was for, and otherwise loses only that message.
+- For `timeout`, check server responsiveness and consider raising `timeout_ms`. If the log also has the warning `ignored a language server's message that does not decode`, the server may have answered in a form that Verona cannot read.
+- For `path_unresolved` and `path_unsupported`, do as for a [symbol query](#symbol-queries). A patch that removes a file and creates another below its old name also logs `path_unresolved`. That needs no repair, and the next edit of the new file is compared as usual.
+- For `not_readable`, allow the `read` tool for the file if the model should see its diagnostics. The model may edit the file, but not read it without asking.
+- For `path_changed`, find what replaced a link in the file's path during the edit. The path then led to another file.
 
 The `path` field normally reads `[REDACTED]`. [Private logging in development](../../docs/user-guide.md#private-values-in-development) can reveal the workspace-relative path. These warnings omit the executable, error text and file contents in both modes.
 

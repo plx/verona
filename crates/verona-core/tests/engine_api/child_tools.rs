@@ -40,6 +40,10 @@ fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
             return false;
         };
         if let Some(tx) = tx.lock().expect("test sender lock").take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a test that has ended does not wait for the ID"
+            )]
             let _ = tx.send(id);
         }
         true
@@ -380,10 +384,10 @@ fn file_tools() -> ToolRegistry {
     let files = Arc::new(FileStateTracker::new());
     let mut tools = ToolRegistry::new();
     let builtins: [Arc<dyn Tool>; 5] = [
-        Arc::new(ReadTool::new(files.clone())),
-        Arc::new(EditTool::new(files.clone())),
-        Arc::new(MultiEditTool::new(files.clone())),
-        Arc::new(WriteTool::new(files.clone())),
+        Arc::new(ReadTool::new(Arc::clone(&files))),
+        Arc::new(EditTool::new(Arc::clone(&files))),
+        Arc::new(MultiEditTool::new(Arc::clone(&files))),
+        Arc::new(WriteTool::new(Arc::clone(&files))),
         Arc::new(verona_tools_patch::tool::PatchTool::new(files)),
     ];
     for tool in builtins {

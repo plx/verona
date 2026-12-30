@@ -81,13 +81,29 @@ impl Reply {
     }
 }
 
+/// Whether a command's trimmed stdout is a JSON reply and not plain text. The
+/// reply can still be invalid.
+pub(super) fn is_json(stdout: &str) -> bool {
+    stdout.starts_with('{') && stdout.ends_with('}')
+}
+
+/// Whether the error output of a command that exited with 2 says that its
+/// interpreter found no script, as `python3 missing.py` does. Claude Code
+/// looks for the same two texts, in any letter case (#1382).
+fn misses_script(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    ["no such file", "can't open"]
+        .iter()
+        .any(|text| stderr.contains(text))
+}
+
 pub(super) fn decode(
     event: CommandEvent,
     code: i32,
     stdout: &str,
     stderr: &str,
 ) -> Result<Outcome, HandlerError> {
-    let reply = if stdout.starts_with('{') && stdout.ends_with('}') {
+    let reply = if is_json(stdout) {
         match Reply::parse(event, stdout) {
             Ok(reply) => reply,
             // Exit 2 is still a refusal even if the JSON was malformed.
@@ -111,6 +127,11 @@ pub(super) fn decode(
 
     if event == CommandEvent::Stop && reply.proceed == Some(false) {
         return Ok(Outcome::Continue {});
+    }
+    // Another turn is a paid request, and the model cannot repair the hook.
+    if event == CommandEvent::Stop && code == 2 && stdout.trim().is_empty() && misses_script(stderr)
+    {
+        return Err(HandlerError::MissingScript);
     }
     let refusal = reply.refusal();
     if event == CommandEvent::Stop && code != 2 && refusal.is_some_and(|s| s.trim().is_empty()) {

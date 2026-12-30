@@ -12,10 +12,15 @@
 //! [`Output::write_original`] is for the two texts whose exact bytes a file or
 //! another program needs: the model's answer and a recorded request. It
 //! escapes them only on a terminal.
+//!
+//! [`tell`] writes a message to standard error, which can be closed (#1479).
+//! [`shown_after`] is for an answer that a command cannot write although it has
+//! already changed something (#1498).
 
+use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use verona_types::escape::Escaped;
 
@@ -61,6 +66,35 @@ impl<W: Write> Write for Output<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.out.flush()
     }
+}
+
+/// Writes `verona <command>: <message>` and a line break to standard error. The
+/// caller escapes the message.
+///
+/// If nobody reads standard error any more, the message is lost and the command
+/// goes on. `eprintln!` would panic, and the exit code of the panic would
+/// replace the one that the command documents.
+pub(crate) fn tell(command: &str, message: impl Display) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "there is nowhere left to report the failure"
+    )]
+    let _ = writeln!(io::stderr(), "verona {command}: {message}");
+}
+
+/// Passes on `shown`, the result of writing an answer. If that failed, the error
+/// also says what the command had changed by then: `<change>, but could not show
+/// <answer>`. The exit code alone would look as if nothing was changed.
+///
+/// `change` holds no part of a credential.
+pub(crate) fn shown_after(
+    change: impl Display,
+    answer: &str,
+    shown: Result<(), impl Into<anyhow::Error>>,
+) -> Result<()> {
+    shown
+        .map_err(Into::into)
+        .with_context(|| format!("{change}, but could not show {answer}"))
 }
 
 /// Shows `text` with its line breaks and tabs, and its other control characters

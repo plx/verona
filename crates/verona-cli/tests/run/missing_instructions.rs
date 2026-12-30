@@ -176,6 +176,8 @@ async fn a_retried_build_logs_only_the_instruction_files_the_process_has_not_sho
         [
             skipped("project"),
             cut(text.len() as u64, DEFAULT_CAP_BYTES),
+            // Why the first build failed.
+            setup_errors::could_not_open("project"),
             skipped("user"),
         ],
         "{log}"

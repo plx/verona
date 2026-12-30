@@ -124,10 +124,13 @@ pub(crate) fn run(args: &ImportArgs, out: &mut impl Write) -> Result<()> {
             file,
             claude_version,
         } => {
-            // Output or a nonzero exit can affect a host's hook flow.
             if let Some(path) = file
                 && claude_version.as_deref() == Some(adapter::VERSION)
             {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "output or a nonzero exit can affect a host's hook flow"
+                )]
                 let _ = collect(path);
             }
         }

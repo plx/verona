@@ -29,7 +29,9 @@ use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+};
 use verona_model::apply::Payload;
 use verona_model::event::JournalEvent;
 #[cfg(test)]
@@ -126,7 +128,7 @@ pub enum CatalogFact {
     Status(SessionStatus),
     /// The session's title.
     Title(String),
-    /// The session's working directory.
+    /// The session's working directory, as it was recorded.
     WorkingDir(String),
     /// The latest project assignment supplies no working directory.
     ClearWorkingDir,
@@ -219,10 +221,14 @@ impl CatalogIndexer for ModelIndexer {
             }
             Payload::SessionSealed(_) => vec![CatalogFact::Status(SessionStatus::Sealed)],
             Payload::SessionRenamed(renamed) => vec![CatalogFact::Title(renamed.title)],
+            // The catalog shows the directory as it was recorded, also if it
+            // is not an absolute path here.
             Payload::SessionProjectAssigned(assigned) => vec![
                 assigned
                     .working_directory
-                    .map_or(CatalogFact::ClearWorkingDir, CatalogFact::WorkingDir),
+                    .map_or(CatalogFact::ClearWorkingDir, |dir| {
+                        CatalogFact::WorkingDir(dir.as_str().to_owned())
+                    }),
             ],
             Payload::SessionChildStarted(child) => {
                 vec![link(LinkKind::ParentOf, child.child_session_id)]
@@ -332,7 +338,8 @@ pub struct SessionRecord {
     pub status: Option<SessionStatus>,
     /// The latest title the session recorded.
     pub title: Option<String>,
-    /// The latest working directory the session recorded.
+    /// The latest working directory the session recorded, as its text. It need
+    /// not be an absolute path here.
     pub working_dir: Option<String>,
 }
 
@@ -457,14 +464,15 @@ impl fmt::Debug for Catalog {
 }
 
 impl Catalog {
-    /// Opens (creating if needed) the catalog database at `path`.
+    /// Opens (creating if needed) the catalog database at `path`. An error
+    /// does not name the file, because a client of `verona serve` sees it.
     ///
     /// # Errors
     ///
     /// Returns [`CatalogError`] if the database cannot be opened, configured,
     /// or migrated.
     pub fn open(path: &Path, options: &StoreOptions) -> Result<Self, CatalogError> {
-        Self::prepare(Connection::open(path)?, options)
+        Self::prepare(schema::connect(path, OpenFlags::default())?, options)
     }
 
     /// Opens a private in-memory catalog that disappears when dropped.
@@ -664,6 +672,10 @@ impl Catalog {
             .map(|(from, event_id, kind, to)| {
                 Ok(SessionLink {
                     from: parse_session(from)?,
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "the id's error repeats the stored text, which Corrupt has"
+                    )]
                     event_id: event_id.parse().map_err(|_| CatalogError::Corrupt {
                         what: "event ID",
                         value: event_id,
@@ -816,6 +828,10 @@ impl RawSession {
 }
 
 fn parse_session(value: String) -> Result<SessionId, CatalogError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the id's error repeats the stored text, which Corrupt has"
+    )]
     value.parse().map_err(|_| CatalogError::Corrupt {
         what: "session ID",
         value,
@@ -823,6 +839,10 @@ fn parse_session(value: String) -> Result<SessionId, CatalogError> {
 }
 
 fn parse_status(value: String) -> Result<SessionStatus, CatalogError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the status's error is only the stored text, which Corrupt has"
+    )]
     value.parse().map_err(|_| CatalogError::Corrupt {
         what: "status",
         value,
@@ -1054,6 +1074,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the two writers, and recv_timeout bounds its wait for the read"
+    )]
     fn an_update_waiting_for_another_connection_leaves_this_catalog_usable() {
         use std::sync::{Arc, mpsc};
 
@@ -1078,13 +1102,17 @@ mod tests {
         let (locked, lock_taken) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let holder = std::thread::spawn({
-            let (path, journal) = (path.clone(), journal.clone());
+            let (path, journal) = (path.clone(), Arc::clone(&journal));
             move || {
                 let elsewhere = Catalog::open(&path, &StoreOptions::default()).expect("catalog");
                 let released = Mutex::new(released);
                 let slow = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {
                     locked.send(()).expect("report the held lock");
                     let released = released.lock().expect("release channel");
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a dropped sender and a wait that is over both release the lock"
+                    )]
                     let _ = released.recv_timeout(Duration::from_secs(30));
                     Ok(Vec::new())
                 };
@@ -1095,7 +1123,7 @@ mod tests {
             .recv()
             .expect("the other connection holds the lock");
         let update = std::thread::spawn({
-            let (catalog, journal) = (catalog.clone(), journal.clone());
+            let (catalog, journal) = (Arc::clone(&catalog), Arc::clone(&journal));
             move || {
                 catalog.catch_up(
                     &waiting,
@@ -1110,7 +1138,7 @@ mod tests {
 
         let (read, reading) = mpsc::channel();
         std::thread::spawn({
-            let catalog = catalog.clone();
+            let catalog = Arc::clone(&catalog);
             move || read.send(catalog.indexed_head(&other))
         });
         let unindexed = reading

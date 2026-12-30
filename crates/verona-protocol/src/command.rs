@@ -1,10 +1,11 @@
 //! The commands a client sends. Owned by #96: Client event model.
 //!
 //! A [`ClientCommand`] pairs a [`Command`] with a client-chosen
-//! [`CommandId`]. The engine deduplicates a command submitted twice under the
-//! same id (spec 3.2), and names the id on the durable events the command
-//! causes, or on a [`Rejection`](crate::event::Rejection) if it does not carry
-//! the command out, so a client can match its commands to their effects.
+//! [`ClientCommandId`]. The engine deduplicates a command submitted twice
+//! under the same id (spec 3.2), and names the id on the durable events the
+//! command causes, or on a [`Rejection`](crate::event::Rejection) if it does
+//! not carry the command out, so a client can match its commands to their
+//! effects.
 //!
 //! Commands that change the session are recorded as events before they take
 //! effect (spec 3.1): a [`Command::SetControl`] shows up as a
@@ -44,17 +45,20 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
-use verona_types::{MediaType, ModelId, ProviderId, RoleId};
+use verona_types::{AbsolutePath, LineNumber, MediaType, ModelId, ProviderId, RoleId};
 
-use crate::event::ApprovalId;
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
+use crate::event::{ApprovalId, ApprovalIdSchema};
 
 verona_types::string_id! {
     /// A client-chosen id for one command, unique among that client's
     /// commands. Any string will do; a UUID is a good choice.
-    #[cfg_attr(test, derive(ts_rs::TS))]
+    // The schema and the TypeScript bindings keep the name `CommandId`, which
+    // clients already use. It is not the generated `verona_model::id::CommandId`.
+    #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CommandId"))]
     #[derive(JsonSchema)]
-    pub struct CommandId(String);
+    #[schemars(rename = "CommandId")]
+    pub struct ClientCommandId(String);
 }
 
 /// One command from a client.
@@ -62,7 +66,7 @@ verona_types::string_id! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClientCommand {
     /// The command's id. Submitting the same id again does nothing more.
-    pub id: CommandId,
+    pub id: ClientCommandId,
     /// What to do.
     pub command: Command,
 }
@@ -70,7 +74,7 @@ pub struct ClientCommand {
 impl ClientCommand {
     /// A command with the given id.
     #[must_use]
-    pub fn new(id: impl Into<CommandId>, command: Command) -> Self {
+    pub fn new(id: impl Into<ClientCommandId>, command: Command) -> Self {
         Self {
             id: id.into(),
             command,
@@ -90,7 +94,9 @@ pub enum Command {
     StartSession {
         /// The working directory. The engine's own when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<PathBuf>,
+        #[cfg_attr(test, ts(as = "Option<PathBuf>"))]
+        #[schemars(with = "Option<PathBuf>")]
+        cwd: Option<AbsolutePath>,
         /// Controls to set before the first message, in order.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         controls: Vec<Control>,
@@ -147,6 +153,8 @@ pub enum Command {
         #[schemars(with = "SessionIdSchema")]
         session: SessionId,
         /// The request being answered.
+        #[cfg_attr(test, ts(as = "ApprovalIdSchema"))]
+        #[schemars(with = "ApprovalIdSchema")]
         approval: ApprovalId,
         /// The answer.
         answer: ApprovalAnswer,
@@ -336,17 +344,11 @@ impl InputPart {
 /// An inclusive range of lines in a text file, counted from 1. `start` is at
 /// least 1 and `end` is not before it, so `{"start":10,"end":20}` names lines
 /// 10 through 20 and `{"start":7,"end":7}` names line 7 alone.
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(as = "LineRangeFields"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LineRange {
-    /// The first line, counted from 1.
-    #[schemars(range(min = 1))]
-    start: u64,
-    /// The last line, which is not before `start`.
-    #[schemars(range(min = 1))]
-    end: u64,
-}
+#[serde(into = "LineRangeFields")]
+#[schemars(with = "LineRangeFields")]
+pub struct LineRange(verona_types::LineRange);
 
 impl LineRange {
     /// Lines `start` through `end`, both included. `None` when `start` is 0
@@ -362,23 +364,55 @@ impl LineRange {
     /// ```
     #[must_use]
     pub const fn new(start: u64, end: u64) -> Option<Self> {
-        if start == 0 || end < start {
-            None
-        } else {
-            Some(Self { start, end })
+        let (Ok(start), Ok(end)) = (LineNumber::new(start), LineNumber::new(end)) else {
+            return None;
+        };
+        match verona_types::LineRange::new(start, end) {
+            Ok(lines) => Some(Self(lines)),
+            Err(_) => None,
         }
     }
 
     /// The first line, counted from 1.
     #[must_use]
     pub const fn start(self) -> u64 {
-        self.start
+        self.0.start().get()
     }
 
     /// The last line, counted from 1.
     #[must_use]
     pub const fn end(self) -> u64 {
-        self.end
+        self.0.end().get()
+    }
+}
+
+impl From<LineRange> for verona_types::LineRange {
+    fn from(lines: LineRange) -> Self {
+        lines.0
+    }
+}
+
+/// The two integers that a [`LineRange`] serializes as. They also give the
+/// schema and the TypeScript type.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+struct LineRangeFields {
+    /// The first line, counted from 1.
+    #[schemars(range(min = 1))]
+    start: u64,
+    /// The last line, which is not before `start`.
+    #[schemars(range(min = 1))]
+    end: u64,
+}
+
+impl From<LineRange> for LineRangeFields {
+    fn from(lines: LineRange) -> Self {
+        Self {
+            start: lines.start(),
+            end: lines.end(),
+        }
     }
 }
 
@@ -528,17 +562,6 @@ pub enum PermissionMode {
     Bypass,
 }
 
-impl PermissionMode {
-    /// The more restrictive of a requested mode and a host or parent ceiling,
-    /// as [`verona_types::PermissionMode::limited_by`] decides.
-    #[must_use]
-    pub fn limited_by(self, ceiling: Self) -> Self {
-        verona_types::PermissionMode::from(self)
-            .limited_by(ceiling.into())
-            .into()
-    }
-}
-
 impl From<verona_types::PermissionMode> for PermissionMode {
     fn from(mode: verona_types::PermissionMode) -> Self {
         use verona_types::PermissionMode as Shared;
@@ -624,7 +647,7 @@ mod tests {
             ClientCommand::new(
                 "cmd-1",
                 Command::StartSession {
-                    cwd: Some(PathBuf::from("/work/repo")),
+                    cwd: Some(PathBuf::from("/work/repo").try_into().unwrap()),
                     controls: vec![
                         Control::Role {
                             role: "main".into(),
@@ -711,6 +734,24 @@ mod tests {
                 },
             ),
         ]
+    }
+
+    #[test]
+    fn a_start_refuses_a_relative_working_directory_where_it_is_read() {
+        let read = |cwd: &str| {
+            serde_json::from_value::<Command>(json!({"type": "start_session", "cwd": cwd}))
+        };
+        for cwd in ["/work/repo", "/work/./repo/../repo/"] {
+            let command = read(cwd).unwrap();
+            assert_eq!(
+                serde_json::to_value(command).unwrap(),
+                json!({"type": "start_session", "cwd": cwd})
+            );
+        }
+        for cwd in ["rel", "./rel", "~/rel", ""] {
+            let error = read(cwd).unwrap_err().to_string();
+            assert_eq!(error, format!("{cwd:?} is not an absolute path"));
+        }
     }
 
     /// Commands that cover the nested variants the main samples leave out.
@@ -889,17 +930,22 @@ mod tests {
     fn a_line_range_starts_at_line_one_and_does_not_end_before_it_starts() {
         let one = LineRange::new(7, 7).expect("one line");
         assert_eq!((one.start(), one.end()), (7, 7));
-        assert_eq!(
-            serde_json::to_value(LineRange::new(10, 20)).unwrap(),
-            json!({"start": 10, "end": 20})
-        );
+        let ten_to_twenty = r#"{"start":10,"end":20}"#;
+        let range: LineRange = serde_json::from_str(ten_to_twenty).unwrap();
+        assert_eq!(Some(range), LineRange::new(10, 20));
+        assert_eq!(serde_json::to_string(&range).unwrap(), ten_to_twenty);
         let schema = command_schema();
         for (start, end) in [(0, 0), (0, 3), (20, 10)] {
             assert_eq!(LineRange::new(start, end), None);
             let part = json!({"kind": "attachment_path", "path": "a.rs",
                 "lines": {"start": start, "end": end}});
             let error = serde_json::from_value::<InputPart>(part.clone()).unwrap_err();
-            assert!(error.to_string().contains("line range"), "{error}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "line range {start}-{end} must start at line 1 or later and not end before it starts"
+                )
+            );
             let command = json!({"id": "cmd-1", "command": {"type": "send_message",
                 "session": SequentialIdGen::new().next_id::<SessionId>().to_string(),
                 "content": [part]}});
@@ -908,6 +954,18 @@ mod tests {
         }
         let extra = json!({"start": 1, "end": 2, "column": 4});
         assert!(serde_json::from_value::<LineRange>(extra).is_err());
+        // An invalid-params reply sends these texts to the client.
+        for (lines, message) in [
+            (
+                json!(5),
+                "invalid type: integer `5`, expected struct Unchecked",
+            ),
+            (json!({"start": 1}), "missing field `end`"),
+        ] {
+            let part = json!({"kind": "attachment_path", "path": "a.rs", "lines": lines});
+            let error = serde_json::from_value::<InputPart>(part).unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[test]
@@ -952,12 +1010,6 @@ mod tests {
                 serde_json::to_value(mirror).unwrap(),
                 serde_json::to_value(shared).unwrap()
             );
-            for ceiling in verona_types::PermissionMode::ALL {
-                assert_eq!(
-                    mirror.limited_by(ceiling.into()),
-                    PermissionMode::from(shared.limited_by(ceiling))
-                );
-            }
         }
     }
 

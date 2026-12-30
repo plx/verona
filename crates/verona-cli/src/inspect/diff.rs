@@ -3,7 +3,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    path::Path,
 };
 
 use anyhow::{Context, Result};
@@ -19,7 +18,9 @@ use verona_model::{
 };
 use verona_types::escape::Escaped;
 
-use super::{encoded_body, lookup_invocation, object, replay_through, write_json};
+use super::{
+    ProjectDataPaths, encoded_body, lookup_invocation, object, replay_through, write_json,
+};
 
 #[derive(Debug, Copy, Clone, Subcommand)]
 pub(super) enum Target {
@@ -39,9 +40,8 @@ pub(super) fn show(
     out: &mut impl Write,
     json_output: bool,
     target: Target,
-    project: &Path,
+    project: &ProjectDataPaths,
     sessions: &[SessionId],
-    objects: &Path,
 ) -> Result<()> {
     match target {
         Target::Revisions { before, after } => {
@@ -93,8 +93,8 @@ pub(super) fn show(
             let request = if old.input.request_ref == new.input.request_ref {
                 None
             } else {
-                let old = object(objects, old.input.request_ref)?;
-                let new = object(objects, new.input.request_ref)?;
+                let old = object(project, old.input.request_ref)?;
+                let new = object(project, new.input.request_ref)?;
                 byte_change(&old.bytes, &new.bytes).map(|(offset, removed, added)| {
                     json!({"offset":offset, "removed":encoded_body(removed), "added":encoded_body(added)})
                 })

@@ -27,6 +27,7 @@ impl CorrelationInput for Id {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "the test joins both threads")]
 fn observe(fail: bool) -> String {
     let early = current();
     assert_eq!(render(early, &Id), REDACTED);

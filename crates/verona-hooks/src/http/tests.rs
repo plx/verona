@@ -113,6 +113,10 @@ async fn no_retry_or_redirect_and_no_response_body_in_errors() {
 }
 
 /// Accepts one request, answers with `reply` and hangs up.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the server answers one request and ends, at the latest with the test's runtime"
+)]
 async fn answering(reply: &'static [u8]) -> SocketAddr {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

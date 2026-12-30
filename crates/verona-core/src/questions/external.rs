@@ -24,7 +24,7 @@ use verona_permissions::{
 use verona_protocol::event::{ErrorInfo, ErrorKind};
 use verona_telemetry::init::Redact;
 use verona_tools::result::ToolError;
-use verona_types::PermissionMode;
+use verona_types::{BuiltinTool, PermissionMode};
 
 #[derive(Debug)]
 pub(crate) struct External {
@@ -118,7 +118,7 @@ impl External {
             return Err(ToolError::failed("MCP question contains a protected value"));
         }
         let args = serde_json::to_value(&visible).map_err(failed)?;
-        let info = ToolInfo::new(verona_tools_session::ask_user::NAME).read_only();
+        let info = ToolInfo::new(BuiltinTool::AskUser.name()).read_only();
         if self.permissions.decide(&info, &args, self.mode).effect != Effect::Allow {
             return Err(ToolError::failed(
                 "ask_user is not allowed for this MCP form",
@@ -131,7 +131,7 @@ impl External {
         let parent = self.parent;
         let cause = self.cause;
         let revision = self.control_revision;
-        let broker = self.host.broker.clone();
+        let broker = Arc::clone(&self.host.broker);
         self.host
             .writer
             .with_writer(move |session| {
@@ -205,7 +205,7 @@ impl QuestionHost for External {
         }
         let question = self.visible(question)?;
         let (waiting, deadline) = self.request().await?;
-        let secrets = self.host.secrets.clone();
+        let secrets = Arc::clone(&self.host.secrets);
         let safe: AnswerCheck = Arc::new(move |answer| {
             if let Answer::Text { text } = answer
                 && secrets.redact(text).as_ref() != text
@@ -215,11 +215,15 @@ impl QuestionHost for External {
             check(answer)
         });
         let (_registration, reply) = self.host.broker.register(waiting.id, question, Some(safe));
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, and a reply fails only when its question is withdrawn"
+        )]
         let submission = tokio::time::timeout(deadline, reply)
             .await
             .map_err(|_| ToolError::timeout(deadline))?
             .map_err(|_| ToolError::Cancelled)?;
-        let broker = self.host.broker.clone();
+        let broker = Arc::clone(&self.host.broker);
         let revision = self.control_revision;
         // Record the command receipt before releasing the answer. Neither
         // server-provided text nor private form values are user messages.
@@ -246,6 +250,10 @@ impl QuestionHost for External {
             })
             .await
             .map_err(failed)?;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody waits for the answer any more, and the error is returned below"
+        )]
         let _ = submission.committed.send(
             committed
                 .as_ref()

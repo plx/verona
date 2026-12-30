@@ -10,6 +10,10 @@ pub(crate) mod glossary;
 mod migrations;
 pub(crate) mod r1;
 pub(crate) mod r10;
+pub(crate) mod r11;
+pub(crate) mod r12;
+pub(crate) mod r13;
+pub(crate) mod r14;
 pub(crate) mod r2;
 pub(crate) mod r5;
 pub(crate) mod r6;
@@ -42,7 +46,7 @@ pub(crate) struct Finding {
     pub(crate) path: String,
     pub(crate) line: usize,
     /// Whether this is a test-only observation. R5's `TempDir` and migration
-    /// checks and R9 enforce both production and test code.
+    /// checks, R9 and R11 enforce both production and test code.
     pub(crate) test: bool,
     /// What [`crate::ALLOWED`] and the baseline match: a file for a rule
     /// about one file, or the name or literal for a rule across crates.
@@ -108,6 +112,10 @@ pub(crate) fn check(
     r8::check(facts, &mut out);
     r9::check(facts, &mut out);
     r10::check(facts, &mut out);
+    r11::check(facts, &mut out);
+    r12::check(facts, &mut out);
+    r13::check(facts, &mut out);
+    r14::check(facts, &mut out);
     if let Some(rows) = table {
         glossary::check(rows, facts, &mut out);
     }

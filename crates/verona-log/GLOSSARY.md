@@ -54,6 +54,8 @@ The representation traits live in `crates/verona-log/src/lib.rs`.
   dispatcher. A **late field** (`Late<T>`) is a setter for one
   initially empty field of that span. It keeps the interval open and
   binds the exact type and projection chosen at creation.
+  A **silent span** (`Span::silent`) is empty and discards what the work
+  under it logs.
 - A **log projection** (`Projected` in `src/render.rs`) owns approved
   text, a native scalar or a replacement. `Visible` shares one output
   across descendants. Each value can contribute up to 1,024 bytes of

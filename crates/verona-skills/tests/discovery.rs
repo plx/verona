@@ -123,10 +123,13 @@ fn explicit_root_reports_invalid_neighbors_and_keeps_valid_skills() {
     fs::create_dir_all(directory.join("misc")).expect("ordinary directory");
     fs::write(directory.join("README.md"), "Overview").expect("ordinary file");
 
-    let result = discover(&[Root {
-        directory,
-        boundary: temp.path().to_owned(),
-    }]);
+    let result = discover(
+        &[Root {
+            directory,
+            boundary: temp.path().to_owned(),
+        }],
+        &|_, _| Ok(()),
+    );
     assert_eq!(result.skills.len(), 1);
     assert_eq!(result.skills[0].path, valid);
     assert_eq!(result.problems.len(), 1);
@@ -163,7 +166,7 @@ fn link_aliases_are_deduplicated_and_links_outside_the_project_are_rejected() {
         directory,
         boundary: project.clone(),
     });
-    let result = discover(&roots);
+    let result = discover(&roots, &|_, _| Ok(()));
     assert_eq!(result.skills.len(), 1);
     assert_eq!(result.skills[0].path, valid);
     assert_eq!(result.problems.len(), 1);
@@ -178,11 +181,11 @@ fn a_missing_root_is_no_problem_but_a_missing_boundary_is() {
         directory: directory.clone(),
         boundary: temp.path().join("absent"),
     };
-    let result = discover(std::slice::from_ref(&root));
+    let result = discover(std::slice::from_ref(&root), &|_, _| Ok(()));
     assert!(result.problems.is_empty(), "{:?}", result.problems);
 
     install(&directory, "sample", &file("sample", "Valid", ""));
-    let result = discover(&[root]);
+    let result = discover(&[root], &|_, _| Ok(()));
     assert!(result.skills.is_empty());
     assert_eq!(result.problems.len(), 1);
     assert_eq!(result.problems[0].path, directory);
@@ -208,10 +211,13 @@ fn a_dangling_link_is_an_absent_root_but_a_broken_package_or_manifest() {
     }
     symlink("nowhere", directory.join("package")).expect("dangling package");
 
-    let result = discover(&[absent, directory.clone()].map(|directory| Root {
-        directory,
-        boundary: temp.path().to_owned(),
-    }));
+    let result = discover(
+        &[absent, directory.clone()].map(|directory| Root {
+            directory,
+            boundary: temp.path().to_owned(),
+        }),
+        &|_, _| Ok(()),
+    );
     assert!(result.skills.is_empty());
     let paths: Vec<_> = result.problems.iter().map(|p| p.path.clone()).collect();
     assert_eq!(
@@ -234,10 +240,13 @@ fn a_link_to_a_file_outside_is_a_problem_only_as_a_manifest() {
     symlink(&outside, directory.join("README.md")).expect("ordinary link");
     symlink(&outside, package.join("SKILL.md")).expect("manifest link");
 
-    let result = discover(&[Root {
-        boundary: directory.clone(),
-        directory,
-    }]);
+    let result = discover(
+        &[Root {
+            boundary: directory.clone(),
+            directory,
+        }],
+        &|_, _| Ok(()),
+    );
     assert!(result.skills.is_empty());
     assert_eq!(result.problems.len(), 1);
     assert_eq!(result.problems[0].path, package.join("SKILL.md"));
@@ -258,10 +267,13 @@ fn a_directory_outside_is_refused_as_a_whole() {
     // This directory holds no manifest that could be refused instead.
     symlink(&outside, packages.join("linked")).expect("linked package");
 
-    let result = discover(&["linked", "packages"].map(|name| Root {
-        directory: project.join(name),
-        boundary: project.clone(),
-    }));
+    let result = discover(
+        &["linked", "packages"].map(|name| Root {
+            directory: project.join(name),
+            boundary: project.clone(),
+        }),
+        &|_, _| Ok(()),
+    );
     assert!(result.skills.is_empty());
     let paths: Vec<_> = result.problems.iter().map(|p| p.path.clone()).collect();
     assert_eq!(paths, [project.join("linked"), packages.join("linked")]);

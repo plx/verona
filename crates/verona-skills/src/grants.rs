@@ -10,9 +10,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, PathBuf};
 use thiserror::Error;
 use verona_config::{
+    layer::Source,
     load::{Config, ConfigError},
     schema::PERMISSIONS,
 };
@@ -26,6 +27,7 @@ use verona_permissions::{
     claude::{ImportError, skill_allowances},
     rule::{Layer, Rule, RuleSet},
 };
+use verona_types::{AbsolutePath, ConfigRoot};
 
 #[derive(Deserialize, Default)]
 struct Permissions {
@@ -36,7 +38,7 @@ struct Permissions {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Approval {
-    manifest: PathBuf,
+    manifest: AbsolutePath,
     allow: String,
 }
 
@@ -46,19 +48,24 @@ pub enum SkillGrantsError {
     /// The configuration or the approval table could not be decoded.
     #[error(transparent)]
     Config(#[from] ConfigError),
-    /// Manifest paths must identify exactly one installed source.
-    #[error("permissions.skill_grants requires unique absolute manifest paths without '..'")]
-    Path,
     /// A requested ceiling is not representable by the permission matcher.
-    #[error("invalid permissions.skill_grants allow list")]
-    Rules(#[from] ImportError),
+    #[error(
+        "{}key `permissions.skill_grants`: invalid allow list",
+        at.as_ref().map_or_default(|at| format!("{at}: "))
+    )]
+    Rules {
+        /// Where the approvals are set, without a `-c` argument's text.
+        at: Option<Source>,
+        /// The entries that cannot be imported.
+        source: ImportError,
+    },
 }
 
 /// Explicit ceilings on grants, keyed by absolute discovery path. The default
 /// authorizes nothing. Host ceilings do not themselves add standing rules.
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
-    ceilings: BTreeMap<PathBuf, Vec<Rule>>,
+    ceilings: BTreeMap<AbsolutePath, Vec<Rule>>,
     untrusted_workspace: Option<PathBuf>,
 }
 
@@ -81,32 +88,36 @@ pub struct Permit {
 }
 
 impl Policy {
-    /// Load host settings for the canonical workspace root. A checkout can
-    /// never supply its own ceiling, even after workspace trust is granted.
+    /// Load host settings for the workspace, whose config root must be
+    /// canonical. A checkout can never supply its own ceiling, even after
+    /// workspace trust is granted.
     ///
     /// # Errors
-    /// Rejects malformed rules and relative or duplicate manifest paths.
-    pub fn from_config(config: &Config, workspace: &Path) -> Result<Self, SkillGrantsError> {
-        let permissions: Permissions = config
-            .host_settings()?
-            .section(&PERMISSIONS)?
-            .unwrap_or_default();
+    /// Rejects malformed rules and relative or duplicate manifest paths. The
+    /// error names the key and where the host sets it.
+    pub fn from_config(config: &Config, workspace: &ConfigRoot) -> Result<Self, SkillGrantsError> {
+        let host = config.host_settings()?;
+        let permissions: Permissions = host.section(&PERMISSIONS)?.unwrap_or_default();
+        let key = PERMISSIONS.key(["skill_grants"]);
         let mut ceilings = BTreeMap::new();
         for Approval { manifest, allow } in permissions.skill_grants {
-            if !manifest.is_absolute()
-                || manifest
-                    .components()
-                    .any(|part| part == Component::ParentDir)
-                || ceilings
-                    .insert(manifest, skill_allowances(&allow)?)
-                    .is_some()
+            let rules = skill_allowances(&allow).map_err(|source| SkillGrantsError::Rules {
+                at: host.locate(&key).map(Source::without_override_value),
+                source,
+            })?;
+            // A manifest path must identify exactly one installed source.
+            let mut parts = manifest.as_path().components();
+            if parts.any(|part| part == Component::ParentDir)
+                || ceilings.insert(manifest, rules).is_some()
             {
-                return Err(SkillGrantsError::Path);
+                let message = "expected unique absolute manifest paths without '..'";
+                return Err(host.invalid(key, message).into());
             }
         }
         Ok(Self {
             ceilings,
-            untrusted_workspace: (!config.workspace_trusted()).then(|| workspace.to_owned()),
+            untrusted_workspace: (!config.workspace_trusted())
+                .then(|| workspace.as_path().to_owned()),
         })
     }
 
@@ -116,7 +127,7 @@ impl Policy {
         {
             return None;
         }
-        self.ceilings.get(&skill.path).map(Vec::as_slice)
+        self.ceilings.get(skill.path.as_path()).map(Vec::as_slice)
     }
 
     /// Whether the host pre-approved any rules for this installed source.

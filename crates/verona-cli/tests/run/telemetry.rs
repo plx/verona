@@ -902,6 +902,7 @@ async fn a_failed_trace_export_warns_on_stderr_and_leaves_the_run_and_its_json_a
                 "message": "traces are not reaching the OpenTelemetry collector",
                 "failure": failure,
                 "failed_exports": 1,
+                "rejected_spans": 0,
             })
         );
         for private in ["synthetic-collector-key", collector.as_str(), "/v1/traces"] {

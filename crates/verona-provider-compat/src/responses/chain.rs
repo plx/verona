@@ -145,6 +145,10 @@ impl Conversation {
                 .map_err(ProviderError::Admission)
         })
         .await?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the body is JSON that this crate wrote, and the UTF-8 error holds the whole conversation"
+        )]
         let payload = String::from_utf8(input.body.to_vec())
             .map_err(|_| invalid("invalid WebSocket payload"))?;
         if let Some(socket) = socket {

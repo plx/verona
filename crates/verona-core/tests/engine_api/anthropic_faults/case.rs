@@ -363,7 +363,7 @@ pub(super) fn content(frames: &[Frame]) -> Content {
             (Adds::Words(more), Some((text, _))) => text.push_str(more),
             (Adds::CloseBlock, Some((_, finished))) => *finished = true,
             (Adds::Nothing | Adds::Usage, _) => {}
-            (Adds::Words(_) | Adds::CloseBlock, None) => unreachable!("no block is open"),
+            (Adds::Words(_) | Adds::CloseBlock, None) => panic!("no block is open"),
         }
     }
     started.then_some(blocks)

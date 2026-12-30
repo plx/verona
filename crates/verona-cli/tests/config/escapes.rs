@@ -121,11 +121,11 @@ fn a_name_in_a_checkout_file_cannot_add_a_line_to_an_error_from_another_crate() 
         ),
         (
             "[mcp.servers.NAME]\ncommand = 'x'",
-            format!("invalid MCP server {shown}: invalid tool name `{shown}`: "),
+            format!("mcp.servers.\"{shown}\": invalid tool name `{shown}`: "),
         ),
         (
             "[mcp.servers.NAME]\nargs = []",
-            format!("a transport override for {shown} requires"),
+            format!("mcp.servers.\"{shown}\".args: a transport override for {shown} requires"),
         ),
     ] {
         // A JSON string is a TOML basic string, with the line break escaped.

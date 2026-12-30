@@ -1,7 +1,7 @@
 //! Project-specific journal reads and terminal outcomes for the ACP launcher (#287, #701, #793).
 use super::{Engine, ErrorInfo, ErrorKind, Host, SessionHandle, Subscribe, Subscription};
 use async_trait::async_trait;
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 use verona_acp::{McpServers, Position, SessionHost, StopReason};
 use verona_config::schema::MCP;
 use verona_core::{
@@ -16,12 +16,12 @@ use verona_model::{
     state::SessionState,
 };
 use verona_provider::event::StopReason as ProviderStop;
-use verona_types::{RoleId, error::ErrorChain};
+use verona_types::{AbsolutePath, RoleId, error::ErrorChain};
 
 impl Host {
     fn client_mcp_environment(
         &self,
-        cwd: &Path,
+        cwd: &AbsolutePath,
         servers: &McpServers,
     ) -> anyhow::Result<SecretEnvironment> {
         let layout = super::StorageLayout::from_env()?;
@@ -35,10 +35,12 @@ impl Host {
             .values()
             .get(MCP.name)
             .and_then(|mcp| mcp.get("servers"));
+        // An entry with only filters counts too. The editor's server would run
+        // without them, and they can keep a tool away from the model.
         anyhow::ensure!(
             !servers
                 .names()
-                .any(|name| configured.is_some_and(|entries| entries.get(name).is_some())),
+                .any(|name| configured.is_some_and(|entries| entries.get(name.as_str()).is_some())),
             "client MCP server conflicts with Verona configuration"
         );
         let credentials = host.get_section::<CredentialsConfig>()?.unwrap_or_default();
@@ -51,7 +53,7 @@ impl SessionHost for Host {
     async fn open_with_mcp(
         &self,
         command: super::ClientCommand,
-        cwd: &Path,
+        cwd: &AbsolutePath,
         servers: &McpServers,
     ) -> Result<SessionHandle, ErrorInfo> {
         const DEADLINE: Duration = Duration::from_secs(30);
@@ -65,8 +67,12 @@ impl SessionHost for Host {
                 "client MCP server conflicts with a configured server",
             ));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which the message says"
+        )]
         tokio::time::timeout(DEADLINE, async {
-            let sources = servers.connect(cwd, &secrets, DEADLINE).await?;
+            let sources = servers.connect(cwd.as_path(), &secrets, DEADLINE).await?;
             engine
                 .open_with_client_mcp(command, sources)
                 .await
@@ -84,7 +90,7 @@ impl SessionHost for Host {
         })
     }
     async fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
-        Engine::replay(&self.project, request).await
+        Engine::replay(self.project.dir(), request).await
     }
 
     async fn internal_output(
@@ -125,7 +131,7 @@ impl SessionHost for Host {
     }
     async fn wait_turn(&self, session: &SessionHandle) -> Result<StopReason, ErrorInfo> {
         let outcome = session
-            .wait_idle()
+            .wait_idle_for_client()
             .await?
             .ok_or_else(|| ErrorInfo::new(ErrorKind::InvalidCommand, "no prompt turn is active"))?;
         Ok(match outcome.stop {

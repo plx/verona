@@ -6,6 +6,7 @@
 mod error;
 mod restore;
 mod select;
+mod spelling;
 mod tree;
 
 use std::{
@@ -19,7 +20,9 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use verona_types::{IgnoreFileName, NormalizedPath, layout::GIT_MARKER};
 
+use crate::oid::GitOid;
 pub use error::{CheckpointError, CheckpointPathError, TreeError};
+use tree::FileMode;
 
 /// Default maximum size for a single untracked file, in bytes (10 MB).
 pub const DEFAULT_UNTRACKED_LIMIT: u64 = 10_000_000;
@@ -28,13 +31,13 @@ pub const DEFAULT_UNTRACKED_LIMIT: u64 = 10_000_000;
 /// the checkpoint so a later restore knows which files were not covered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
-    /// Full object ID of a Git tree in this project's checkpoint database.
-    pub tree: String,
+    /// ID of a Git tree in this project's checkpoint database.
+    pub tree: GitOid,
     /// Workspace-relative paths omitted for exceeding the untracked file limit.
     pub skipped: Vec<CheckpointPath>,
     /// Private blob ID naming the paths excluded when this snapshot was taken.
     /// Different captures can have identical trees but different coverage.
-    pub exclusions: String,
+    pub exclusions: GitOid,
 }
 
 /// A workspace-relative path that a checkpoint names.
@@ -129,6 +132,10 @@ impl<'de> Deserialize<'de> for CheckpointPath {
 /// File operations independent of context transitions and approval policy.
 /// Callers must serialize explicit restoration with any other workspace edits.
 pub trait CheckpointStore {
+    /// The workspace that every [`CheckpointPath`] is relative to, as an
+    /// absolute path without links.
+    fn root(&self) -> &Path;
+
     /// Capture eligible files as they are on disk, including unstaged changes.
     ///
     /// # Errors
@@ -149,8 +156,11 @@ pub trait CheckpointStore {
 
     /// Explicitly replace selected files with their saved versions and remove
     /// selected additions. This never resets the project's Git index or HEAD.
-    /// A captured file that is excluded now only because
-    /// [case is ignored](GitCheckpoints::case_insensitive) stays as it is.
+    /// On a disk that ignores case, a file whose name now has another case is the
+    /// captured one and gets its captured name back.
+    /// A captured file that is excluded now, and that the rules of an earlier
+    /// version [did not exclude](GitCheckpoints::with_ignore_files), stays as it
+    /// is.
     ///
     /// # Errors
     /// Fails on missing objects, an excluded path in the way, or an I/O error.
@@ -216,9 +226,11 @@ impl GitCheckpoints {
     /// The names can change between a capture and its restore. A restore
     /// leaves alone what these exclude and what the ones named at capture
     /// excluded. It stops before any change when a captured file is on the disk
-    /// and excluded now, unless [only its case](Self::case_insensitive) hid
-    /// that from the capture. [`verona_config::ignore_files::checkpoints`]
-    /// reads the names from the settings.
+    /// and excluded now, unless an earlier version would have captured it. That
+    /// is so when [only its case](Self::case_insensitive) differs from the
+    /// pattern, or when a `!` pattern names it and its directory is excluded.
+    /// [`verona_config::ignore_files::checkpoints`] reads the names from the
+    /// settings.
     #[must_use]
     pub fn with_ignore_files(mut self, names: Vec<IgnoreFileName>) -> Self {
         self.ignore_files = names;
@@ -243,15 +255,19 @@ impl GitCheckpoints {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {
-    mode: u32,
+    mode: FileMode,
     id: gix::ObjectId,
 }
 
 type Files = BTreeMap<CheckpointPath, Entry>;
 
 impl CheckpointStore for GitCheckpoints {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
-        let selected = self.select(true)?;
+        let selected = self.select(None)?;
         let tree = self.write_tree(&selected.files)?;
         Ok(Snapshot {
             tree,
@@ -266,7 +282,6 @@ impl CheckpointStore for GitCheckpoints {
         after: &Snapshot,
     ) -> Result<Vec<CheckpointPath>, CheckpointError> {
         if before.tree == after.tree {
-            gix::ObjectId::from_hex(before.tree.as_bytes())?;
             return Ok(Vec::new());
         }
         let a = self.read_tree(before)?;

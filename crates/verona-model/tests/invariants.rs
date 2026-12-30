@@ -490,7 +490,7 @@ fn exercise(s: &mut Session, action: Action, coverage: &mut Coverage) {
     assert!(s.events.len() <= old_len + 1);
     if let Some(event) = s.events.get(old_len) {
         let JournalEvent::Known(e) = event else {
-            unreachable!()
+            panic!("the harness writes only known events")
         };
         if let Payload::ContextTransitionCommitted(t) = &e.data {
             check_transition(s, &before, t);
@@ -541,7 +541,7 @@ proptest! {
         let mut session = Session::new();
         for n in 1..times.len() { apply_action(&mut session, Action::Configure(u8::try_from(n).unwrap()), &mut Coverage::default()); }
         for (event, time) in session.events.iter_mut().zip(times.iter().copied()) {
-            let JournalEvent::Known(event) = event else { unreachable!() };
+            let JournalEvent::Known(event) = event else { panic!("the harness writes only known events") };
             event.recorded_at = Timestamp::from_millis(time);
         }
         session.state.last_recorded_at = times.last().copied().map(Timestamp::from_millis);

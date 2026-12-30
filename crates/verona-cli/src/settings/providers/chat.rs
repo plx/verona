@@ -1,12 +1,15 @@
 //! Host-only Chat Completions registrations and explicit model limits (#157).
 
+use crate::settings::SettingPlace;
 use anyhow::{Context, Error, Result};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use verona_catalog::model::{Catalog, Features, Modalities, Model, ModelKind, ModelStatus};
+use verona_catalog::model::{
+    Catalog, CatalogError, Features, Modalities, Model, ModelKind, ModelStatus,
+};
 use verona_config::{layer::Source, load::Config, schema::CHAT_COMPLETIONS};
 use verona_provider_compat::chat::{
     ChatClient,
@@ -52,14 +55,18 @@ struct Limits {
 /// Names the setting at `path` in the entry `name` and where the host set it,
 /// as `ConfigError::Invalid` does. It gives the context for an error about a
 /// value that has the right type and breaks another rule (#791).
-fn setting(host: &Config, name: &str, path: &[&str]) -> String {
+fn setting(host: &Config, name: &str, path: &[&str]) -> SettingPlace {
     let key = CHAT_COMPLETIONS.key([name].iter().chain(path).copied());
-    match host.locate(&key).map(Source::without_override_value) {
+    let at = host.locate(&key).map(Source::without_override_value);
+    let text = match &at {
         Some(at) => format!("{at}: key `{key}`"),
         None => format!("key `{key}`"),
-    }
+    };
+    SettingPlace { text, at }
 }
 
+/// The default has no deployment.
+#[derive(Default)]
 pub(crate) struct Clients {
     entries: BTreeMap<String, (Arc<ChatClient>, Auth)>,
     models: Vec<Model>,
@@ -167,9 +174,10 @@ impl Clients {
         matches!(self.entries.get(name), Some((_, Auth::None)))
     }
 
-    // A host declaration wins for that provider and model only. This runs
-    // before a new session freezes its catalog, never on a saved snapshot.
-    pub(crate) fn catalog(&self, catalog: Catalog) -> Result<Catalog> {
+    // A host declaration wins for that provider and model only, and the user's
+    // overrides then change either. This runs before a new session freezes its
+    // catalog, never on a saved snapshot.
+    pub(in crate::settings) fn catalog(&self, catalog: Catalog) -> Result<Catalog, CatalogError> {
         if self.models.is_empty() {
             return Ok(catalog);
         }
@@ -179,9 +187,9 @@ impl Clients {
                 .iter()
                 .any(|over| over.provider == m.provider && over.id == m.id)
         });
-        Ok(Catalog::new(
+        Catalog::new(
             catalog.snapshot_date().map(str::to_owned),
             keep.chain(self.models.iter()).cloned(),
-        )?)
+        )
     }
 }

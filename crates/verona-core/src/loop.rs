@@ -47,6 +47,7 @@
 //! model and measures again before dispatch.
 
 mod catalog;
+mod client_error;
 #[cfg(unix)]
 mod login;
 
@@ -83,12 +84,13 @@ use verona_tokens::endpoint::InputEstimate;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
+use verona_types::BuiltinTool;
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
 use crate::interrupt::{RunInput, Waited};
 use crate::prepare::{
-    CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
-    build_request, freeze_selection,
+    CachePlacement, MaterializeError, ModelConfig, PrepareError, PrepareInput, PreparedInvocation,
+    RequestPreamble, build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
 use crate::scheduler::{Offer, ScheduleError, SchedulerConfig, Sent, ToolChange};
@@ -273,14 +275,19 @@ pub enum LoopError {
         handler: HandlerName,
     },
     /// The context cannot be compacted into a valid, fitting continuation.
+    /// Clients read the reason, so it holds fixed words only.
     #[error("could not compact working context: {0}")]
-    Compaction(String),
+    Compaction(&'static str),
+    /// The context to compact could not be read.
+    #[error("could not compact working context")]
+    CompactionInput(#[source] MaterializeError),
     /// The shared provider-dispatch lock could not be used.
     #[error("could not lock the session family budget")]
     BudgetLock(#[source] std::io::Error),
     /// Cross-session accounting could not verify the journaled links.
+    /// Clients read the reason, so it holds fixed words only.
     #[error("invalid session family budget: {0}")]
-    BudgetFamily(String),
+    BudgetFamily(&'static str),
     /// The versioned budget notice could not be rendered.
     #[error(transparent)]
     BudgetNotice(#[from] verona_prompt::template::TemplateError),
@@ -318,6 +325,9 @@ pub enum LoopError {
     /// The invocation's role could not be resolved or configured.
     #[error(transparent)]
     Role(#[from] RoleError),
+    /// An explicitly selected static reference could not be installed.
+    #[error(transparent)]
+    Manual(#[from] crate::capabilities::ManualBindingError),
     /// A session configuration could not be recorded or replayed.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -471,7 +481,7 @@ fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError
     use verona_credentials::oauth::OAuthError;
     use verona_provider::error::ErrorDetail;
     match error {
-        OAuthError::Transport => ProviderError::Network {
+        OAuthError::Transport(_) => ProviderError::Network {
             detail: ErrorDetail::new("OAuth connection failed"),
             should_retry: None,
         },
@@ -482,12 +492,13 @@ fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError
         OAuthError::Expired | OAuthError::Refresh | OAuthError::Denied => ProviderError::Auth(
             ErrorDetail::new("OAuth authorization expired or was rejected; sign in again"),
         ),
-        OAuthError::Storage(_)
+        OAuthError::Proxy(_)
+        | OAuthError::Storage(_)
         | OAuthError::Record
         | OAuthError::Endpoint(_)
         | OAuthError::Configuration
         | OAuthError::Exchange
-        | OAuthError::Callback
+        | OAuthError::Callback(_)
         | OAuthError::Presentation
         | OAuthError::Timeout
         | OAuthError::Cancelled => ProviderError::InvalidRequest(ErrorDetail::new(format!(
@@ -597,13 +608,16 @@ pub(crate) struct TurnInput {
 pub struct AgentLoop {
     catalogs: Arc<ToolRegistry>,
     pub(crate) hooks: crate::hooks::Hooks,
-    pub(crate) skill_catalog: Option<Arc<verona_skills::snapshot::Snapshot>>,
+    pub(crate) skill_catalog: Option<Arc<verona_skills::load::LoadSkill>>,
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
     pub(crate) approval_shadow: Option<crate::decisions::shadow::Queue>,
     pub(crate) turn_shadow: Option<crate::decisions::turn::Queue>,
     pub(crate) file_watch: Option<verona_tools_fs::watch::FileWatch>,
+    /// Paths that file tools have used since the last request. The instruction
+    /// files that apply there load before the next one (#797).
+    pub(crate) reached: std::collections::BTreeSet<std::path::PathBuf>,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
     pub(crate) questions: Arc<crate::questions::Broker>,
@@ -715,7 +729,7 @@ impl Starting {
         if providers.get(&primary).is_none() {
             providers.register(
                 primary.clone(),
-                setup.adapter.clone(),
+                Arc::clone(&setup.adapter),
                 setup.credentials.clone(),
             );
         }
@@ -770,7 +784,7 @@ impl Starting {
             // A changed or revoked route cannot inherit permission from the
             // old epoch. Leave its original prefix intact in the store.
             if configured != setup.preamble.web_search {
-                Arc::make_mut(&mut setup.tools).unregister(verona_tools_web::search::WEB_SEARCH);
+                Arc::make_mut(&mut setup.tools).unregister(BuiltinTool::WebSearch.name());
             }
         } else if let Some(contract) = contract {
             setup.preamble.base.system.push(contract.instruction());
@@ -786,11 +800,16 @@ impl Starting {
         }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
-        let skill_catalog = crate::scheduler::install_skill_tool(&session, &mut setup)?;
+        let policy = crate::api::child_policy(&session)?;
+        let skill_catalog = crate::scheduler::install_skill_tool(
+            &session,
+            &mut setup,
+            policy.allows(BuiltinTool::LoadSkill.name()),
+        )?;
         if session.epoch().is_none() {
             verona_context::tool_search::declare(&mut setup.preamble.base, &setup.tools);
         }
-        crate::api::apply_child_profile(&session, &mut setup)?;
+        crate::api::apply_child_profile(policy, &session, &mut setup);
         verona_context::tool_search::install(
             &setup.preamble.base,
             setup.preamble.deferred_tools(),
@@ -798,8 +817,11 @@ impl Starting {
         )
         .map_err(ScheduleError::from)?;
         catalog::record(&mut session, &setup.tools, setup.tools.source_origins())?;
-        let catalogs = setup.tools.clone();
+        let catalogs = Arc::clone(&setup.tools);
         if session.epoch().is_none() {
+            if let Some(load) = &setup.preamble.instructions {
+                crate::scheduler::record_start(&mut session, load)?;
+            }
             session.start_epoch(&setup.preamble)?;
         } else {
             catalog::restrict_to_epoch(&mut setup);
@@ -822,6 +844,7 @@ impl Starting {
             approval_shadow: None,
             turn_shadow: None,
             file_watch: None,
+            reached: std::collections::BTreeSet::new(),
             steering: RunInput::default(),
             questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
@@ -877,6 +900,9 @@ impl AgentLoop {
 
     /// Runs the loop from the current context until the model ends its turn,
     /// stops for another reason, or reaches the iteration guard.
+    ///
+    /// A client gets one event for an error: the end of the failed invocation,
+    /// or otherwise an [`Ephemeral::Error`](verona_protocol::event::Ephemeral).
     ///
     /// # Errors
     ///
@@ -935,11 +961,19 @@ impl AgentLoop {
         };
         self.steering = RunInput::default();
         self.enter(LoopState::Idle);
-        if let Err(LoopError::Role(error)) = &stop {
-            self.events.role_error(&self.session, error);
+        let stop = match stop {
+            Ok(stop) => {
+                let observed = self.observe_stop(&mut stops, &stop, None, 0).await;
+                observed.map(|_| stop)
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &stop
+            && !error.is_journaled()
+        {
+            self.report(self.client_error(error));
         }
         let stop = stop?;
-        self.observe_stop(&mut stops, &stop, None, 0).await?;
         Ok(RunOutcome {
             stop,
             invocations,
@@ -972,6 +1006,7 @@ impl AgentLoop {
             if self.steering.interrupted() {
                 return Ok(LoopStop::Interrupted);
             }
+            self.load_reached_instructions().await?;
             self.session.include_queued_messages()?;
             let Some((input, output, attempt, policy)) = self
                 .invoke_with_retry(invocations, operations, limit)
@@ -1125,7 +1160,7 @@ impl AgentLoop {
             return Err(LoopError::InvocationActive(active.invocation_id()));
         }
         let scoped = compaction.is_none()
-            && crate::scope_tools::command(&self.setup, "scope_finish").is_some()
+            && crate::scope_tools::command(&self.setup, BuiltinTool::ScopeFinish.name()).is_some()
             && !state.context.stack()?.is_empty();
         // First measure the live path. If the status changed, include the
         // proposed entry in the estimate too. Its own cost can promote fits
@@ -1162,7 +1197,7 @@ impl AgentLoop {
             let hard = pressure.filter(|m| m.tier == PressureTier::Hard);
             if hard.is_some() && compaction.is_some() {
                 return Err(LoopError::Compaction(
-                    "the calibrated compaction request exceeds the role's input budget".into(),
+                    "the calibrated compaction request exceeds the role's input budget",
                 ));
             }
             if scoped && hard.is_none() && (notice.is_none() || shown != tier) {
@@ -1266,7 +1301,7 @@ impl AgentLoop {
         // it. The setting is opt-in, so the host chooses it per deployment.
         let placement = match dialect {
             WireDialect::Messages => {
-                placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
+                placement.with_ttl(crate::controls::recorded_cache_ttl(&settings.ambient)?)
             }
             WireDialect::Responses | WireDialect::ChatCompletions | WireDialect::Gemini => {
                 placement
@@ -1278,9 +1313,7 @@ impl AgentLoop {
                 .catalog
                 .get(&choice.provider, &choice.model)
                 .ok_or_else(|| {
-                    LoopError::Compaction(
-                        "the selected compaction model has no catalog limits".into(),
-                    )
+                    LoopError::Compaction("the selected compaction model has no catalog limits")
                 })?;
             let selection =
                 pending.selection(self, &input, &provider.adapter.info(), catalog_model)?;
@@ -1396,6 +1429,10 @@ impl AgentLoop {
             return Ok(provider.credentials.clone());
         };
         let refresh = tokio::task::spawn_blocking(move || account.access_token());
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the worker's error says that it panicked or that the runtime stops, and a panic can hold any text"
+        )]
         let token = self
             .steering
             .wait(&mut self.session, Some(invocation), refresh)
@@ -1981,7 +2018,7 @@ mod tests {
                 .register(ToolOrigin::Builtin, Arc::new(Read))
                 .expect("register read");
             tools
-                .register(ToolOrigin::Builtin, meddle.clone())
+                .register(ToolOrigin::Builtin, Arc::<Meddle>::clone(&meddle))
                 .expect("register meddle");
             let preamble = RequestPreamble::from(Preamble {
                 system: vec![SystemBlock::new(PreambleSource::System(0), "Be brief.")],
@@ -1989,7 +2026,8 @@ mod tests {
                     .definitions()
                     .into_iter()
                     .map(|tool| {
-                        let source = RequestSourceRef::preamble(PreambleSource::Tool(&tool.name));
+                        let source =
+                            RequestSourceRef::preamble(PreambleSource::Tool(tool.name.as_str()));
                         ToolDefinition::function(
                             source,
                             tool.name,
@@ -2003,7 +2041,7 @@ mod tests {
             let session = Session::create(env.clone()).expect("create");
             *meddle.target.lock().expect("lock") = Some((env.clone(), session.id()));
             let setup = LoopSetup {
-                adapter: provider.clone(),
+                adapter: Arc::<ScriptedProvider>::clone(&provider),
                 credentials: Credentials::None,
                 tools: Arc::new(tools),
                 preamble,
@@ -2380,10 +2418,9 @@ mod tests {
 
         let mut receiver = h.agent.subscribe();
         let error = h.agent.run().await.expect_err("the head moved");
-        assert!(
-            receiver.try_recv().is_err(),
-            "a refused append published a start"
-        );
+        let event = receiver.try_recv().expect("the error of the turn");
+        assert_eq!(event.kind(), "error", "a refused append published a start");
+        assert!(receiver.try_recv().is_err(), "the error came twice");
         assert!(error.is_head_conflict(), "{error}");
         assert_eq!(h.agent.state(), LoopState::Idle);
         assert_eq!(h.state(), &before);
@@ -2455,8 +2492,9 @@ mod tests {
 
     #[test]
     fn transient_oauth_refresh_errors_enter_the_transport_retry_policy() {
-        use verona_credentials::oauth::OAuthError;
-        for error in [OAuthError::Transport, OAuthError::Unavailable] {
+        use verona_credentials::oauth::{OAuthError, TransportFailure};
+        let refused = OAuthError::Transport(TransportFailure::Refused);
+        for error in [refused, OAuthError::Unavailable] {
             assert!(oauth_failure(&error).is_retryable());
         }
         for error in [OAuthError::Denied, OAuthError::Expired, OAuthError::Refresh] {

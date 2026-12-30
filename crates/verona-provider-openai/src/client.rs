@@ -1,6 +1,6 @@
 //! Authenticated, cancellable HTTP transport for the Responses API (#196).
 
-use std::{pin::pin, sync::Arc};
+use std::{fmt, pin::pin, sync::Arc};
 use verona_catalog::model::Catalog;
 
 use futures::{
@@ -54,10 +54,22 @@ pub enum ClientError {
 
 /// OpenAI Responses adapter. Clones share the HTTP connection pool. The
 /// caller supplies credentials for each invocation.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OpenAiClient {
     transport: ResponsesTransport,
     catalog: Arc<Catalog>,
+}
+
+// Summarize the catalog, whose own `Debug` lists every model (#975).
+impl fmt::Debug for OpenAiClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { transport, catalog } = self;
+        f.debug_struct("OpenAiClient")
+            .field("transport", transport)
+            .field("catalog_models", &catalog.len())
+            .field("catalog_snapshot_date", &catalog.snapshot_date())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Pooled, cancellable HTTP and SSE for a Responses deployment (#221).

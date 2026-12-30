@@ -2,13 +2,15 @@
 //! Write and parse `skill://NAME/relative/path` references (#775).
 
 use crate::{
+    scope::ManualReferences,
     skill::{SkillName, SkillNameError},
-    snapshot::{Available, Inclusion, Snapshot},
+    snapshot::{Available, Inclusion, ManualError, Snapshot},
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -21,9 +23,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-
-/// The registered capability activation tool.
-pub const NAME: &str = "load_skill";
+use verona_types::{BuiltinTool, resource::ResourceName};
 
 /// The scheme of a reference to a file bundled with a skill.
 const RESOURCE_SCHEME: &str = "skill://";
@@ -90,13 +90,57 @@ pub struct Activation {
 #[derive(Debug)]
 pub struct LoadSkill {
     catalog: Arc<Snapshot>,
+    manuals: BTreeMap<ResourceName, Arc<ManualReferences>>,
 }
 
 impl LoadSkill {
     /// Bind the dispatcher to this epoch's immutable catalog.
     #[must_use]
     pub fn new(catalog: Arc<Snapshot>) -> Self {
-        Self { catalog }
+        Self {
+            catalog,
+            manuals: BTreeMap::new(),
+        }
+    }
+
+    /// Add only the manual aliases selected and checked by the host.
+    #[must_use]
+    pub fn with_manuals(mut self, manuals: BTreeMap<ResourceName, Arc<ManualReferences>>) -> Self {
+        self.manuals = manuals;
+        self
+    }
+
+    /// Installed Agent Skills remain in a separate namespace.
+    #[must_use]
+    pub fn catalog(&self) -> &Snapshot {
+        &self.catalog
+    }
+
+    /// Resolve a manual request using the installed names. The ordinary
+    /// skill argument has its own activation and permission path.
+    ///
+    /// # Errors
+    ///
+    /// Refuses mixed arguments, unknown aliases and missing sections.
+    pub fn manual(&self, args: &Value) -> Result<Option<&[ObjectRef]>, ManualError> {
+        if args.get("manual").is_none() && args.get("section").is_none() {
+            return Ok(None);
+        }
+        let args = args.as_object().ok_or(ManualError::Missing)?;
+        if args
+            .keys()
+            .any(|key| !matches!(key.as_str(), "manual" | "section"))
+        {
+            return Err(ManualError::Missing);
+        }
+        let name = |value: &Value| {
+            ResourceName::new(value.as_str().ok_or(ManualError::Missing)?)
+                .map_err(ManualError::Name)
+        };
+        let alias = name(args.get("manual").ok_or(ManualError::Missing)?)?;
+        let section = args.get("section").map(name).transpose()?;
+        let manual = self.manuals.get(&alias).ok_or(ManualError::Missing)?;
+        manual.select(section.as_ref()).map(Some)
     }
 }
 
@@ -113,18 +157,52 @@ impl Snapshot {
 #[async_trait]
 impl Tool for LoadSkill {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::LoadSkill.name()
     }
     fn description(&self) -> &'static str {
+        if !self.manuals.is_empty() {
+            if self.catalog.available.is_empty() {
+                return "Consult a static manual by alias, optionally selecting one section. No permission is granted.";
+            }
+            return "Load an installed skill by name, or consult a static manual by alias with an optional section. Plain manuals grant no permission.";
+        }
         "Load a named installed skill's frozen instructions into the current context. Read a bundled file with the read tool using skill://NAME/relative/path. Run bundled scripts through the ordinary shell tool with the returned package directory and normal permissions."
     }
     fn input_schema(&self) -> Value {
+        if !self.manuals.is_empty() {
+            let name = json!({"type":"string","minLength":1});
+            let mut schema = json!({
+                "type":"object", "additionalProperties":false,
+                "properties":{"manual":name,"section":name},
+                "required":["manual"]
+            });
+            if !self.catalog.available.is_empty() {
+                schema["properties"]["name"] = name;
+                if let Some(object) = schema.as_object_mut() {
+                    object.remove("required");
+                }
+                schema["oneOf"] = json!([
+                    {"required":["manual"],"not":{"required":["name"]}},
+                    {"required":["name"],"not":{"required":["section"]}}
+                ]);
+            }
+            return schema;
+        }
         json!({"type":"object","properties":{"name":{"type":"string","minLength":1}},"required":["name"],"additionalProperties":false})
     }
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
     }
     async fn call(&self, _: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        if self
+            .manual(&args)
+            .map_err(|cause| ToolError::failed_with_cause("Manual or section unavailable.", cause))?
+            .is_some()
+        {
+            return Ok(ToolResult::text(
+                "Selected static guidance for the current context.",
+            ));
+        }
         let name = args["name"]
             .as_str()
             .ok_or_else(|| ToolError::failed("expected a skill name"))?;
@@ -186,13 +264,13 @@ pub fn resolve_resource(skill: &Available, relative: &Path) -> Result<PathBuf, R
     }
     let package = PathBoundary::resolve(&skill.package_root)?;
     let boundary = PathBoundary::resolve(&skill.boundary)?;
-    let location = boundary.locate(package.path())?;
-    if package.path() != skill.package_root || !matches!(location, Located::Inside(_)) {
+    let location = boundary.locate(package.path().as_path())?;
+    if package.path().as_path() != skill.package_root || !matches!(location, Located::Inside(_)) {
         return Err(ResourceError::Moved);
     }
-    let file = package.path().join(relative);
+    let file = package.path().as_path().join(relative);
     match package.locate(&file)? {
-        Located::Inside(file) if file.is_file() => Ok(file),
+        Located::Inside(file) if file.as_path().is_file() => Ok(file.into_path_buf()),
         Located::Inside(_) | Located::Outside(_) => Err(ResourceError::NotInside),
         Located::Missing(err) => Err(err.into()),
     }

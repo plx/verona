@@ -26,8 +26,8 @@ pub(super) fn fixture(filler: [usize; 2]) -> (AgentLoop, Arc<ScriptedProvider>, 
         description: format!("How to follow {name}."),
         body: format!("{}{name}-text", "rule ".repeat(filler)),
     };
-    // Only the lookup of a command's manuals reads this index.
-    let mut preamble = RequestPreamble::default();
+    // Entry checks the advertised finish route as well as the manual index.
+    let mut preamble = agent.setup.preamble.clone();
     preamble
         .index_manuals(
             agent.session.store(),
@@ -35,6 +35,32 @@ pub(super) fn fixture(filler: [usize; 2]) -> (AgentLoop, Arc<ScriptedProvider>, 
         )
         .unwrap();
     (agent, p, preamble)
+}
+
+/// A command needs the same finish route that dispatch recognizes (#1596).
+#[test]
+fn a_hidden_finish_tool_or_a_different_instance_cannot_close_a_command() {
+    let (mut agent, _) = compacting();
+    let command = verona_commands::command::Command::parse(
+        std::path::Path::new("check.md"),
+        "---\ndescription: Check\nresult_contract: {type: boolean}\n---\nCheck it.",
+    )
+    .unwrap();
+    let call = crate::commands::Prepared::new(&command, &[], None, Vec::new()).unwrap();
+    let initial = agent.session.state().context.stack().unwrap();
+    let mut rejected = |preamble: &RequestPreamble, tools: &ToolRegistry| {
+        let error = call.enter(&mut agent.session, preamble, tools).unwrap_err();
+        assert!(error.to_string().contains("scope_finish"), "{error}");
+        assert_eq!(agent.session.state().context.stack().unwrap(), initial);
+    };
+    rejected(&RequestPreamble::default(), &agent.setup.tools);
+
+    let tools = Arc::make_mut(&mut agent.setup.tools);
+    tools.unregister(Command::Finish.name()).unwrap();
+    tools
+        .register(ToolOrigin::Builtin, Arc::new(Command::Finish))
+        .unwrap();
+    rejected(&agent.setup.preamble, tools);
 }
 
 /// Opens a command with the goal `Do <name>.` and a contract titled
@@ -208,7 +234,7 @@ pub(super) fn called(agent: &AgentLoop, operation: OperationId) -> String {
     let request = state.operations.get(operation).unwrap().request_ref;
     let call: verona_content::block::ToolCallBlock =
         crate::controls::read_object(agent.session(), request).unwrap();
-    call.name
+    call.name.into()
 }
 
 /// The tool whose call the newest entry, a stated contract, names as a source.
@@ -338,7 +364,8 @@ async fn what_is_left_out_always_leaves_a_notice() {
     command(&mut agent, &preamble, "inner", "checks");
     let s = agent.session();
     let estimator = HeuristicEstimator::default();
-    let fitting = |limit| Openings::fitting(s, BaselineTokens::new(limit), &estimator).unwrap();
+    let fitting =
+        |limit| Openings::fitting(s, BaselineTokens::new(limit), &estimator, true).unwrap();
     let whole = |found: &Openings| {
         let manual = |e: &&(_, NewEntry)| matches!(e.1.body, EntryBody::Capability { .. });
         found.entries.iter().filter(manual).count()
@@ -399,7 +426,7 @@ async fn a_session_compacted_before_this_change_resumes_with_what_it_recorded() 
     assert_eq!(look(&mut resumed, &p, texts).await, [1, 1, 1]);
 }
 
-fn visible(item: &verona_provider::request::RequestItem) -> String {
+pub(super) fn visible(item: &verona_provider::request::RequestItem) -> String {
     serde_json::to_string(&item.item).unwrap()
 }
 

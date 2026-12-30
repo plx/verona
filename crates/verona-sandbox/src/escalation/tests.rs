@@ -40,7 +40,7 @@ fn a_retry_must_be_separate_from_the_worker_and_workspace() {
 
 fn answer(operation: OperationId, source: ApprovalSource) -> ApprovalOutcome {
     ApprovalOutcome {
-        id: operation.to_string().into(),
+        id: operation.into(),
         decision: ApprovalDecision::AllowOnce,
         source,
         remembered: None,
@@ -62,7 +62,7 @@ fn reject_fallbacks_mismatched_questions_retries_and_replaced_directories() {
     let (operation, other) = (test_operation_id(1), test_operation_id(2));
     let approved = answer(operation, ApprovalSource::Approver);
     for mode in PermissionMode::ALL {
-        let initial = sandbox.bind(env.clone(), mode);
+        let initial = sandbox.bind(Arc::<LocalEnvironment>::clone(&env), mode);
         assert_eq!(initial.shell.args.len(), 4);
         let grant = sandbox.approved_retry(&initial, mode, operation, &approved);
         if mode == PermissionMode::Plan {

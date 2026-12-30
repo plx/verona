@@ -8,7 +8,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-fn calls(items: &[(&str, &str, Value)]) -> String {
+pub(super) fn calls(items: &[(&str, &str, Value)]) -> String {
     let mut events = vec![
         json!({"type":"message_start","message":{"id":"activation","model":"claude-opus-5-6","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":1}}}),
     ];

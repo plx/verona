@@ -351,7 +351,9 @@ async fn batches_notifications_and_rejections_keep_their_ids_and_scopes() {
         request(json!("a"), "session/start_session", json!({"command_id":"new"})),
         request(json!("b"), "session/interrupt", json!({"command_id":"stop","session":session})),
         request(json!(6), "session/send_message", json!({"command_id":4})),
-        99
+        99,
+        request(json!(7), "session/start_session", json!({"command_id":"rel","cwd":"rel"})),
+        request(json!(8), "session/start_session", json!({"command_id":"abs","cwd":"/work"}))
     ]);
     let input = format!("{{bad\n[]\n{batch}\n[{{\"jsonrpc\":\"2.0\",\"method\":\"missing\"}}]\n");
     let result = frames(input.as_bytes(), 7).await.unwrap();
@@ -359,7 +361,7 @@ async fn batches_notifications_and_rejections_keep_their_ids_and_scopes() {
     assert_eq!(result[0]["error"]["code"], -32700);
     assert_eq!(result[1]["error"]["code"], -32600);
     let replies = result[2].as_array().unwrap();
-    assert_eq!(replies.len(), 8);
+    assert_eq!(replies.len(), 10);
     assert_eq!(replies[0]["error"]["data"]["supported"], json!([1]));
     assert_eq!(
         replies[1]["result"]["capabilities"],
@@ -380,6 +382,13 @@ async fn batches_notifications_and_rejections_keep_their_ids_and_scopes() {
     assert_eq!(replies[5]["error"]["data"]["command"], "stop");
     assert_eq!(replies[6]["error"]["code"], -32602);
     assert_eq!(replies[7]["error"]["code"], -32600);
+    assert_eq!(replies[8]["id"], 7);
+    assert_eq!(replies[8]["error"]["code"], -32602);
+    assert_eq!(
+        replies[8]["error"]["message"],
+        r#""rel" is not an absolute path"#
+    );
+    assert_eq!(replies[9]["result"]["session"], json!(session));
 }
 
 #[tokio::test]
@@ -628,7 +637,7 @@ impl WireEngine for Gated {
 async fn an_opening_session_holds_back_its_batch_and_not_other_frames() {
     use tokio::io::AsyncBufReadExt;
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let engine = Gated(gate.clone());
+    let engine = Gated(std::sync::Arc::clone(&gate));
     let session = Example.id();
     let (client, server) = tokio::io::duplex(4096);
     let (incoming, outgoing) = tokio::io::split(server);
@@ -771,7 +780,7 @@ async fn a_command_is_submitted_in_order_even_if_its_batch_waits_for_an_open() {
 #[tokio::test]
 async fn closing_the_input_still_answers_a_session_that_is_opening() {
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let engine = Gated(gate.clone());
+    let engine = Gated(std::sync::Arc::clone(&gate));
     let (client, server) = tokio::io::duplex(4096);
     let (mut input, mut output) = tokio::io::split(client);
     let (incoming, outgoing) = tokio::io::split(server);
@@ -818,7 +827,7 @@ impl Following {
         let engine = Self {
             live: verona_model::id::SystemIdGen.next_id(),
             feed: std::sync::Mutex::new(Some(feed)),
-            gate: gate.clone(),
+            gate: std::sync::Arc::clone(&gate),
         };
         (engine, send, gate)
     }

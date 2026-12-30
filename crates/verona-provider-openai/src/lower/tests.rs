@@ -3,8 +3,8 @@ use super::*;
 use crate::client::OpenAiClient;
 use proptest::prelude::*;
 use verona_catalog::model::Modality;
-use verona_content::block::{ImageBlock, OpaqueBlock, ProviderBinding, ToolCallBlock};
-use verona_content::item::{Item, Role};
+use verona_content::block::{ImageBlock, OpaqueBlock, ProviderBinding, TextBlock, ToolCallBlock};
+use verona_content::item::Item;
 use verona_provider::adapter::{Credentials, ProviderAdapter};
 use verona_provider::request::{ReasoningControls, SystemBlock, ToolDefinition};
 use verona_types::OPENAI_NAMESPACE;
@@ -19,7 +19,7 @@ fn client_tool_search_links_the_load_to_its_exact_result_and_keeps_the_prefix() 
     let mut request = CanonicalRequest::new("gpt-5.4");
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "Find",
         json!({"type":"object"}),
     ));
@@ -35,7 +35,7 @@ fn client_tool_search_links_the_load_to_its_exact_result_and_keeps_the_prefix() 
     let mut capability = RequestItem::new("load", load.manual());
     capability.tool_load = Some(load);
     let search =
-        |id: &str| ToolCallBlock::new(id, ToolLoad::SEARCH, json!({"query":"forecast"})).into();
+        |id: &str| ToolCallBlock::new(id, "tool_search", json!({"query":"forecast"})).into();
     request.items = vec![
         RequestItem::new("a", Item::assistant(vec![search("s1"), search("s2")])),
         RequestItem::new(
@@ -78,13 +78,13 @@ fn client_search_preserves_failed_call_details_beside_an_empty_success() {
     let mut request = CanonicalRequest::new("gpt-5.4");
     request.preamble.tools.push(ToolDefinition::function(
         ToolLoad::SEARCH_SOURCE,
-        ToolLoad::SEARCH,
+        "tool_search",
         "Find",
         json!({"type":"object"}),
     ));
     let tools = checked(&request).1["tools"].clone();
     let search =
-        |id: &str| ToolCallBlock::new(id, ToolLoad::SEARCH, json!({"query":"weather"})).into();
+        |id: &str| ToolCallBlock::new(id, "tool_search", json!({"query":"weather"})).into();
     let denied = ToolResultBlock::error(
         "denied",
         vec![ContentBlock::text("Search denied by policy.")],
@@ -107,7 +107,7 @@ fn client_search_preserves_failed_call_details_beside_an_empty_success() {
     assert_eq!(wire["tools"], tools);
     let input = &wire["input"];
     assert_eq!(input[0]["type"], "function_call");
-    assert_eq!(input[0]["name"], ToolLoad::SEARCH);
+    assert_eq!(input[0]["name"], "tool_search");
     assert_eq!(input[0]["call_id"], "denied");
     assert_eq!(input[1]["type"], "tool_search_call");
     assert_eq!(
@@ -363,9 +363,85 @@ fn only_an_assistant_message_holds_output_text() {
     }
 }
 
+/// Text from an answer of `provider`, with the phase of its message.
+fn phased(provider: &BindingNamespace, phase: &str, text: &str) -> ContentBlock {
+    TextBlock {
+        native: Some(crate::wire::phase_payload(provider.clone(), phase)),
+        ..TextBlock::new(text)
+    }
+    .into()
+}
+
+#[test]
+fn a_phase_labels_its_own_message_and_goes_only_to_the_provider_that_sent_it() {
+    let text = |text: &str| json!({"type":"output_text","text":text});
+    let sent = |phase: Option<&str>, content: &[Value]| {
+        let mut message = json!({"type":"message","role":"assistant","content":content});
+        if let Some(phase) = phase {
+            message["phase"] = json!(phase);
+        }
+        message
+    };
+    for from in responses_adapters() {
+        let provider = BindingNamespace::for_adapter(&from.id);
+        let answer = Item::assistant(vec![
+            phased(&provider, "commentary", "One."),
+            phased(&provider, "commentary", "Two."),
+            phased(&provider, "final_answer", "Three."),
+            ContentBlock::text("Four."),
+        ]);
+        // A copy keeps its text, and so the label of the text.
+        for item in [
+            RequestItem::new("a", answer.clone()),
+            RequestItem::copy("a", answer),
+        ] {
+            let mut r = base();
+            r.items.push(item);
+            for to in responses_adapters() {
+                let frozen = lower_for(&r, to.clone(), false).unwrap();
+                let body: Value = serde_json::from_slice(&frozen.body).unwrap();
+                let whole = [text("One."), text("Two."), text("Three."), text("Four.")];
+                let (expected, third) = if from == to {
+                    let labeled = json!([
+                        sent(Some("commentary"), &whole[..2]),
+                        sent(Some("final_answer"), &whole[2..3]),
+                        sent(None, &whole[3..]),
+                    ]);
+                    (labeled, "/input/1/content/0")
+                } else {
+                    (json!([sent(None, &whole)]), "/input/0/content/2")
+                };
+                assert_eq!(body["input"], expected, "{from:?} to {to:?}");
+                assert_eq!(frozen.source_map.resolve(third).unwrap().block, Some(2));
+                assert_eq!(frozen.unaccounted_sources(&r).len(), 0);
+                // The text is whole without the label, so nothing was lost.
+                assert_eq!(frozen.transformations, []);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_an_assistant_message_has_a_phase_and_the_sdk_reads_it() {
+    let labeled = phased(&OPENAI_NAMESPACE, "commentary", "Looking.");
+    let mut r = base();
+    r.items = vec![
+        RequestItem::new("q", Item::user(vec![labeled.clone()])),
+        RequestItem::new("a", Item::assistant(vec![labeled])),
+    ];
+    let (_, body) = checked(&r);
+    check_sdk_types(&body);
+    assert_eq!(body["input"][0].get("phase"), None);
+    let message: sdk::EasyInputMessage = serde_json::from_value(json!({
+        "type":"message","role":"assistant","content":"Looking.","phase":body["input"][1]["phase"],
+    }))
+    .unwrap();
+    assert_eq!(message.phase, Some(sdk::MessagePhase::Commentary));
+}
+
 #[test]
 fn an_assistant_message_refuses_media_and_records_what_it_changes() {
-    let mut cited = verona_content::block::TextBlock::new("Cited.");
+    let mut cited = TextBlock::new("Cited.");
     cited.citations = serde_json::from_value(
         json!([{"target":{"kind":"url","url":"https://example.org/serde"}}]),
     )
@@ -797,7 +873,8 @@ async fn a_frozen_v1_tool_pdf_survives_a_catalog_change_on_the_wire() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     // Captured from lower() at 592e7cfc before native media checks (#1048).
-    // Version 2 changed only the text of assistant messages (#1260).
+    // Version 2 changed only the text of assistant messages (#1260), and
+    // version 3 only those that had a phase (#1268).
     const V1_BODY: &str = concat!(
         r#"{"model":"gpt-5","stream":true,"store":false,"include":["reasoning.encrypted_content"],"#,
         r#""input":[{"arguments":"{\"path\":\"manual\"}","call_id":"a","name":"read","#,
@@ -808,7 +885,7 @@ async fn a_frozen_v1_tool_pdf_survives_a_catalog_change_on_the_wire() {
     let frozen = lower_with_catalog(&request, &media_catalog(Modality::Pdf)).unwrap();
     assert_eq!(
         frozen.adapter,
-        AdapterInfo::new(OPENAI_ADAPTER.clone(), "2")
+        AdapterInfo::new(OPENAI_ADAPTER.clone(), "3")
     );
     assert_eq!(frozen.headers, []);
     assert_eq!(std::str::from_utf8(&frozen.body).unwrap(), V1_BODY);
@@ -889,7 +966,12 @@ fn validation_rejects_orphan_results_control_conflicts_and_unrepresentable_conte
         OPENAI_NAMESPACE.clone(),
         Map::from_iter([("temperature".into(), json!("wrong"))]),
     );
-    assert!(matches!(lower(&r), Err(Rejection::Setting(..))));
+    // The text names the setting and does not quote its value (#1440).
+    let error = lower(&r).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unsupported Responses setting: the value of temperature is not valid"
+    );
     r.extras.insert(
         OPENAI_NAMESPACE.clone(),
         Map::from_iter([("metadata".into(), json!({"fixture":"yes"}))]),

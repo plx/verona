@@ -247,7 +247,7 @@ async fn a_claude_list_that_cannot_be_imported_is_named_with_its_source() {
             reasons.push(stderr.strip_prefix(&start).expect("an error").to_owned());
         }
         let [run, validate] = &reasons[..] else {
-            unreachable!("two commands ran");
+            panic!("two commands ran");
         };
         assert_eq!(run, validate);
         assert!(

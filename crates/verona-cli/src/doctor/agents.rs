@@ -1,12 +1,15 @@
-//! Agent files that a session would skip or import only in part (#1276).
+//! Agent files that a session would skip, import only in part or not use, because
+//! another one has the same name (#1276, #1328, #1370, #1372).
 
 use super::{Report, Status};
-use crate::run::profiles::{self, Found};
-use std::{collections::BTreeSet, path::Path};
-use verona_catalog::refresh::CatalogCache;
-use verona_commands::claude::Sources;
-use verona_config::paths::StorageLayout;
-use verona_types::error::ErrorChain;
+use crate::{
+    run::profiles,
+    settings::{ProjectFiles, catalog, providers::chat::Clients},
+};
+use std::collections::BTreeSet;
+use verona_config::{load::Config, paths::StorageLayout};
+use verona_instructions::DiscoverError;
+use verona_types::{AbsolutePath, error::ErrorChain};
 
 const NAME: &str = "layouts.agent";
 
@@ -15,15 +18,25 @@ const NAME: &str = "layouts.agent";
 ///
 /// The log hides the path, the field and the reason, so startup warnings
 /// point here for them. A field's value stays out of the report too.
-pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, claude: bool) {
+pub(super) fn check(
+    report: &mut Report,
+    cwd: &AbsolutePath,
+    layout: &StorageLayout,
+    files: &ProjectFiles,
+    host: &Config,
+    claude: bool,
+) -> Result<(), DiscoverError> {
     let sources = if claude {
-        match CatalogCache::new(layout.cache_dir()).load() {
-            Ok(loaded) => Some(Sources {
-                models: profiles::aliases(&loaded.catalog),
-                // The tools only decide what an agent may use, not whether its
-                // file loads.
-                ..Sources::default()
-            }),
+        // Only Anthropic's models have a short name, so the host's deployments
+        // do not matter here. Invalid ones have a check of their own.
+        let chat = Clients::load(host).unwrap_or_default();
+        match catalog::load(layout, &chat) {
+            // The host's tools only decide what an agent may use, not whether
+            // its file loads.
+            Ok(current) => Some(profiles::sources(
+                BTreeSet::new(),
+                profiles::aliases(&current.catalog),
+            )),
             Err(error) => {
                 let message = format!(
                     "Agent files for Claude Code are not checked, because the model catalog does not load: {}",
@@ -42,25 +55,29 @@ pub(super) fn check(report: &mut Report, cwd: &Path, layout: &StorageLayout, cla
         );
         None
     };
-    let Found { native, claude } = profiles::discover(layout, cwd, sources.as_ref());
-    let (problems, warnings) =
-        claude.map_or_default(|imported| (imported.problems, imported.warnings));
-    let skipped = native
-        .problems
-        .into_iter()
-        .chain(problems)
-        .map(|problem| (problem.path, "skipped", problem.cause.without_values()));
-    let partial = warnings.into_iter().map(|warning| {
-        let left_out = profiles::left_out(&warning.message);
-        (warning.path, "imported in part", left_out)
-    });
-    // Several tools in one list can give the same message. If the project is the
-    // home directory, a session finds its files for Claude Code twice.
+    let found = profiles::discover(layout, cwd, files, sources.as_ref())?;
+    for problem in found.native.iter().chain(&found.claude) {
+        let reason = problem.cause.without_values();
+        let message = format!("{} (skipped: {reason})", problem.path.display());
+        report.add(NAME, Status::Warning, message, None);
+    }
+    // Several tools in one list can give the same message.
     let mut shown = BTreeSet::new();
-    for (path, state, reason) in skipped.chain(partial) {
-        let message = format!("{} ({state}: {reason})", path.display());
+    for warning in &found.partial {
+        let left_out = profiles::left_out(&warning.message);
+        let message = format!("{} (imported in part: {left_out})", warning.path.display());
         if shown.insert(message.clone()) {
             report.add(NAME, Status::Warning, message, None);
         }
     }
+    // One file can replace another on purpose, so this is no warning.
+    for (path, used) in found.unused() {
+        let message = format!(
+            "{} (not used: {} has the same name)",
+            path.display(),
+            used.display()
+        );
+        report.add(NAME, Status::Ok, message, None);
+    }
+    Ok(())
 }

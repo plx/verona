@@ -1,13 +1,13 @@
 //! Translate the Messages envelope, retaining Anthropic's source map (#222).
 
 use serde_json::{Map, Value, json};
-use verona_catalog::bedrock::claude;
+use verona_catalog::{bedrock::claude, model::Catalog};
 use verona_provider::{
     adapter::{AdapterInfo, Capabilities, LoweredRequest, MediaLimits},
     error::{LowerError, ProviderError},
     request::CanonicalRequest,
 };
-use verona_provider_anthropic::lower;
+use verona_provider_anthropic::lower::{self, Route};
 use verona_types::{ModelId, ProviderRequestId};
 
 use super::error::malformed;
@@ -16,7 +16,7 @@ use super::error::malformed;
 const BODY_LIMIT: usize = 25_000_000;
 const VERSION: &str = "bedrock-2023-05-31";
 
-pub(super) fn capabilities(model: &ModelId) -> Capabilities {
+pub(super) fn capabilities(catalog: &Catalog, model: &ModelId) -> Capabilities {
     if claude(model.as_str()).is_none() {
         return Capabilities::default();
     }
@@ -24,7 +24,7 @@ pub(super) fn capabilities(model: &ModelId) -> Capabilities {
         prompt_caching: true,
         max_cache_breakpoints: u32::try_from(lower::MAX_CACHE_BREAKPOINTS).ok(),
         reasoning: true,
-        images: true,
+        images: lower::accepts_images(catalog, model),
         // The runtime's InvokeModel operations do not accept document blocks.
         documents: false,
         media_limits: Some(MediaLimits {
@@ -47,8 +47,9 @@ fn encode(error: &serde_json::Error) -> LowerError {
 }
 
 pub(super) fn prepare(
-    request: &CanonicalRequest,
     adapter: AdapterInfo,
+    catalog: &Catalog,
+    request: &CanonicalRequest,
 ) -> Result<LoweredRequest, LowerError> {
     let model = claude(request.model.as_str())
         .ok_or_else(|| unsupported("unknown Bedrock Claude model or profile"))?;
@@ -59,7 +60,7 @@ pub(super) fn prepare(
     {
         return Err(unsupported("supply Messages extras under anthropic"));
     }
-    let mut prepared = lower::lower(request)?;
+    let mut prepared = lower::lower_for(request, catalog, Route::PARTNER_OPERATED)?;
     let mut body: Map<String, Value> =
         serde_json::from_slice(&prepared.body).map_err(|e| encode(&e))?;
     if body.contains_key("anthropic_version") || body.contains_key("anthropic_beta") {
@@ -76,6 +77,9 @@ pub(super) fn prepare(
             }
             "anthropic-beta" => {
                 let flags: Vec<_> = value.split(',').map(str::trim).collect();
+                if flags.iter().any(|flag| flag.starts_with("inline-tools-")) {
+                    return Err(unsupported("Bedrock does not accept the inline-tools beta"));
+                }
                 body.insert("anthropic_beta".into(), json!(flags));
             }
             _ => return Err(unsupported("unknown Messages header")),
@@ -123,11 +127,16 @@ pub(super) fn frame(
     payload: &[u8],
     request_id: Option<&ProviderRequestId>,
 ) -> Result<Vec<u8>, ProviderError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde's error can quote the model's answer"
+    )]
     let event: Value = serde_json::from_slice(payload).map_err(|_| malformed(request_id))?;
     if event["type"].as_str().is_none() {
         return Err(malformed(request_id));
     }
     let mut data = b"data: ".to_vec();
+    #[expect(clippy::map_err_ignore, reason = "a JSON value always serializes")]
     serde_json::to_writer(&mut data, &event).map_err(|_| malformed(request_id))?;
     data.extend_from_slice(b"\n\n");
     Ok(data)

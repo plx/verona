@@ -1,0 +1,66 @@
+{
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$defs": {
+      "count": { "type": "integer", "minimum": 0, "maximum": 3, "default": 0 },
+      "reserved": { "type": "string", "description": "not part of the input" },
+      "line/~": { "type": "string", "minLength": 1, "maxLength": 4 }
+    },
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "before": { "$ref": "#/$defs/count", "description": "context", "examples": [0, 1] },
+      "format": { "type": "string", "format": "email" },
+      "type": { "type": ["string", "null"], "enum": ["text", null] },
+      "patterns": {
+        "type": "array", "items": { "$ref": "#/$defs/line~1~0" },
+        "minItems": 1, "maxItems": 2
+      },
+      "enabled": { "type": "boolean", "const": true },
+      "score": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 }
+    },
+    "required": ["format"],
+    "examples": [{ "format": "plain" }]
+  },
+  "valid": [
+    { "format": "plain" },
+    { "format": "plain", "type": null, "before": 0 },
+    { "format": "plain", "type": "text", "before": 3, "patterns": ["α", "b"], "enabled": true, "score": 0.5 }
+  ],
+  "invalid": [
+    {},
+    null,
+    "{\"format\":\"plain\"}",
+    { "format": null },
+    { "format": "plain", "before": null },
+    { "format": "plain", "before": "2" },
+    { "format": "plain", "before": -1 },
+    { "format": "plain", "before": 4 },
+    { "format": "plain", "before": 0.5 },
+    { "format": "plain", "unknown": false },
+    { "format": "plain", "patterns": [] },
+    { "format": "plain", "patterns": [""] },
+    { "format": "plain", "patterns": ["ABCDE"] },
+    { "format": "plain", "patterns": ["a", "b", "c"] },
+    { "format": "plain", "enabled": "true" },
+    { "format": "plain", "enabled": false },
+    { "format": "plain", "score": 0 },
+    { "format": "plain", "score": 1 },
+    { "format": "plain", "type": "other" }
+  ],
+  "invalid_schemas": [
+    true,
+    { "type": "object", "additionalProperties": false, "examples": [{ "surprise": true }] },
+    { "type": "object", "additionalProperties": false, "required": ["missing"] },
+    { "type": "object", "additionalProperties": true },
+    { "type": "object", "additionalProperties": false, "properties": { "a": { "type": "integer", "default": "0" } } },
+    { "type": "object", "additionalProperties": false, "patternProperties": {} },
+    { "type": "object", "additionalProperties": false, "x-unknown": true },
+    { "type": "object", "additionalProperties": false, "$schema": "http://json-schema.org/draft-07/schema#" },
+    { "type": "object", "additionalProperties": false, "x-verona": { "required": true } },
+    { "type": "object", "additionalProperties": false, "properties": { "a": { "type": ["string", "number"] } } },
+    { "type": "object", "additionalProperties": false, "$defs": { "bad": { "type": "number", "default": false } } },
+    { "type": "object", "additionalProperties": false, "$defs": { "nothing": { "type": "null" } },
+      "properties": { "a": { "$ref": "#/$defs/nothing", "examples": [0] } } }
+  ]
+}

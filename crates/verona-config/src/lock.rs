@@ -28,8 +28,10 @@ impl FileLock {
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        // Drop cannot report a failure. The lock then ends when the last
-        // descriptor closes.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drop cannot report a failure, and the lock then ends when the last descriptor closes"
+        )]
         let _ = self.0.unlock();
     }
 }

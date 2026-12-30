@@ -297,7 +297,7 @@ async fn ctrl_c_ends_a_run_that_waits_for_an_attachment() {
         .await;
     let attachment = MockServer::start().await;
     let requested = std::sync::Arc::new(tokio::sync::Notify::new());
-    let started = requested.clone();
+    let started = std::sync::Arc::clone(&requested);
     Mock::given(method("GET"))
         .respond_with(move |_: &wiremock::Request| {
             started.notify_one();

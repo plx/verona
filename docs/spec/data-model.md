@@ -1,11 +1,11 @@
 # Scoped Agent Harness: Core Data Model
-## Draft 0.3, revision 6: 16 December 2026
+## Draft 0.3, revision 7: 23 December 2026
 
 **Status:** Accepted as the basis for implementation on 10 December 2026. Type declarations and operations below are illustrative interfaces, not an implemented library. This draft supersedes 0.2. Changes from here on are made by editing this file, with the reason recorded in the change that makes them.
 
 ## 0. What changed since 0.2
 
-Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. Revision 5 fills gaps that the first implementation found: the stored form of an event (3.2), payloads for the session events (3.8), cancellation requests and the operation events (12.1, 12.2), the transfer of an operation to another session (12.2), and message presentation as a derived fact (12.3). Revision 6 records the wire dialect an invocation input was lowered in, so that replay chooses conversation rules by format and not by adapter ID (13.1). The list of changes from 0.1 to 0.2 is in draft 0.2.
+Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. Revision 5 fills gaps that the first implementation found: the stored form of an event (3.2), payloads for the session events (3.8), cancellation requests and the operation events (12.1, 12.2), the transfer of an operation to another session (12.2), and message presentation as a derived fact (12.3). Revision 6 records the wire dialect an invocation input was lowered in, so that replay chooses conversation rules by format and not by adapter ID (13.1). Revision 7 says how the message that shows the facts of a finishing decision is recorded (7), and that a retry in place of a result does not count it as work of the parent (8.5). The list of changes from 0.1 to 0.2 is in draft 0.2.
 
 - **Decided:** answered in discussion.
 - **Trial:** adopted as the starting point, with a named fallback if it goes badly (18.3).
@@ -273,7 +273,7 @@ type SessionCreated = {};          // session.created. The envelope's session_id
                                    // Nothing else: no configuration and no ambient state (3.1).
 
 type SessionProjectAssigned = {    // session.project_assigned (3.7)
-  project_id: string;              // The project's key.
+  project_id: string;              // The project ID. Names the data directory (3.7).
   basis: "origin_url" | "repository_root" | "working_directory" | "declared";
   working_directory?: string;      // Absolute path the session works in.
   source?: SourceRef;              // What the inference read, such as the origin URL.
@@ -746,6 +746,8 @@ The mode can be set separately for each kind of decision: tool permissions, life
 
 **The finishing decision.** Whether to keep going, prune and keep going, continue as a fresh attempt, or finish is one decision. It is better made with the facts in view: the current pressure tier (10.1) and the operations still outstanding under the attempt (12.2). The harness supplies both when it invites or receives such a proposal, and `informed_by` records what was shown. When to prefer each option is a question for experiments (18.3).
 
+The harness shows these facts in a **scope status message**, and adds a newer one when they change. The message is a `content` entry with the attempt as its `origin_attempt_id`. Its first source is the fixed object that marks it as a status message. Its second is an object with an `informed_by` record, and the outstanding operations follow. That record leaves out `pressure`: the message states only the tier, and the invocation that shows it names the measurement in `included_source_refs` (13.1). A reader recognizes the message by its sources, which a model cannot set, and not by its text.
+
 **Justification.** For enter and succeed, the verdict answers one question: is this goal justified by the goal beneath it? For a tool action under review, the question is the same with the action in place of the goal. Two details matter for a reviewing policy.
 
 - The stack beneath the root is authored by the model. An unjustified goal can make an unjustified action look reasonable. Reviewing pushes, and not only actions, closes that gap: each goal must chain back to a goal the user set.
@@ -925,6 +927,8 @@ Putting the lesson before `open(A2)` instead would leave it outside the region r
 Carry can intentionally remain parent-visible, but that should be an explicit choice.
 
 `retry_of` is a provenance relationship, not a placement instruction. If the parent has already progressed beyond A1's returned result, retrying at A1's old position is a rewind of that intervening parent work. Require an explicit checkpoint and show that rewind in history. A new attempt later in the context can share the same purpose without deleting anything.
+
+Some entries after the result are not such work: what the retry carries (4.6), the model output that asks for the retry, and a scope status message (7), which the harness writes and not the parent. A retry in place of the result removes the status message, because it describes the parent, and the harness adds one for the new attempt. Any other entry there still needs the rewind, even next to a status message.
 
 ### 8.6 Rewind and retroactive fold
 
@@ -1215,6 +1219,17 @@ Capabilities are tools, tool manuals, skills, rules, and other guidance. Listing
 - Because a load is an entry, it has a position and a retention class, and it leaves with its region like anything else. Opening a scope, loading what the task needs, and folding the scope is enough to scope the capabilities. No further mechanism is involved.
 - A capability created during the session enters the same way as one installed before it started. Nothing privileges what was available at session start.
 
+For a native tool input, the immutable epoch preamble keeps the canonical
+schema, its resource label and bound revision, the selected provider subset,
+the projected input and any keywords omitted from that projection. A
+mode binding also identifies its tool label, tool package revision and
+mode name. A referenced schema can belong to a different package.
+This host record does not grant access. The actual invocation request establishes
+whether the model had that tool, directly or through a load. Validate calls
+and hook edits against the original contract for that request. If the
+binding has changed, refuse the call. Older preambles without these inputs
+retain their existing schema and repair rules.
+
 The adapter maps capability entries to whatever the provider offers. On the Claude API the tool list sits at the front of the cached prefix, so editing it bills the whole request again. Tools can instead be added and removed by blocks in the message sequence, with full definitions carried inline; this is a beta at the time of writing. [6] Where no such mechanism exists, the fallback is a manual presented as content together with a generic dispatch tool.
 
 One thing to verify per adapter: whether calls retained in a trace remain valid input after the entry that loaded their tool has left the context.
@@ -1346,6 +1361,14 @@ type OperationState =
 - A settled state is final. A second settling event for the same operation is an error.
 - A cancellation request for a settled operation changes nothing. A result that arrives after a cancellation request settles the operation as whatever the result says.
 - `unknown` is recorded when the harness cannot tell what happened, for example when it finds an operation in flight after a crash. The operation stays outstanding until reconciliation records one of the three settling events.
+
+**Checked native results.** A native tool's terminal result object records the operation, the exact tool label, mode, package revision and bound success contract. These details belong to the existing `result_ref` or the `reason_ref` of an unknown outcome. Older and unstructured results need no native fields. The operation events above still determine settlement. Track what the host observed about execution separately from its certainty about effects. A refused call never started. A process can fail, return a bad value or stop responding after it has written a file. No such outcome authorizes another attempt.
+
+The host validates a successful value before choosing its presentation. It retains that value inline or as a verified complete object in the same project store (3.7). A retention limit, redaction or unavailable object must be reported as such. A prefix cannot stand for the checked value. Source version and scan completeness when known describe the operation independently of retention and omissions in the model view. The frozen request (13.1) preserves the exact presentation. The operation remains the source of evidence across folds. Reading it requires authorization and never rereads the source or executes the call again.
+
+The host applies its secret policy (3.6) before storing any value. A missing or corrupt evidence object leaves its operation receipt intact. If even the receipt or settlement cannot be committed, preserve the last committed state. Recovery cannot infer completion or a safe retry from a missing result.
+
+A checked native result can record its presentation separately from its evidence. The presentation names the selected view and revision when applicable, the byte and baseline token limits, the host's count of selected and omitted records and any fallback. These counts certify only the host's selection. The result's content holds the actual text. Historical inspection requires permission for that operation in its session. It can select a different view compatible with the original result contract and cannot alter that operation, its original presentation or any frozen invocation.
 
 **Anchoring.** Every operation is anchored to an attempt or to the session. The anchor defaults to the attempt that started the operation and can be set higher: a build started inside a discovery attempt may belong to the strategy or the task above it. Closing an attempt requires a disposition only for the operations anchored to it, and attempts below the anchor can close freely while the operation runs. So an operation may outlive the attempt that started it exactly when it is anchored above that attempt.
 

@@ -65,6 +65,10 @@ impl Cutoffs {
 const fn initial(value: f64) -> Threshold {
     match Threshold::new(value) {
         Ok(threshold) => threshold,
+        #[expect(
+            clippy::panic,
+            reason = "only a constant calls this, so this is a compile error"
+        )]
         Err(_) => panic!("an initial cutoff is between 0 and 1"),
     }
 }
@@ -139,6 +143,10 @@ impl TryFrom<Config> for Policy {
                 .ok()
                 .filter(|v| v.to_string() == s)
                 .ok_or(EvalError::Invalid("noncanonical threshold"))?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the threshold's error adds only the number, and this error says which part of the evaluation data is wrong"
+            )]
             Threshold::new(value).map_err(|_| EvalError::Invalid("policy threshold"))
         };
         Ok(policy.with_thresholds(Cutoffs {

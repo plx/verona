@@ -57,6 +57,7 @@ impl ScopeCall<'_> {
         let receiver = match resolution.verdict {
             ResolutionVerdict::UnwindTo { receiver } => Some(receiver),
             ResolutionVerdict::Escalate => None,
+            #[expect(clippy::unreachable, reason = "`resolve_default` never resumes")]
             ResolutionVerdict::Resume { .. } => unreachable!("default resolver never resumes"),
         };
         events.push(EventDraft::new(

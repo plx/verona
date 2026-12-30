@@ -264,12 +264,13 @@ builtin_sections! {
         known_keys: &[],
     };
 
-    /// Project instruction precedence and host-authorized import paths.
+    /// Project instruction precedence, whether a session loads more files
+    /// later, and host-authorized import paths.
     pub const INSTRUCTIONS: SectionSpec = SectionSpec {
         name: "instructions",
         owner: "verona-instructions",
         scope: SectionScope::Any,
-        summary: "Instruction file precedence and external imports.",
+        summary: "Instruction file precedence, nested directories and external imports.",
         known_keys: &[],
     };
 

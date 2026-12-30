@@ -152,7 +152,7 @@ fn entra(client: Azure, outcome: Outcome) -> (Azure, Arc<Fixture>) {
         outcome,
     });
     let credential = DeveloperToolsCredential::new(Some(DeveloperToolsCredentialOptions {
-        executor: Some(runner.clone()),
+        executor: Some(Arc::<Fixture>::clone(&runner)),
     }))
     .expect("SDK developer chain");
     (client.with_credential(credential), runner)
@@ -234,7 +234,7 @@ fn check_replay(server: &MockServer, client: &Azure, response: DecodedResponse) 
         wire["input"][2]["content"],
         json!([{"type":"output_text","text":"42"}])
     );
-    assert_eq!(original.adapter.version, "1-responses-2");
+    assert_eq!(original.adapter.version, "1-responses-3");
     let omitted = |prepared: LoweredRequest| {
         assert!(
             prepared

@@ -12,7 +12,8 @@ use verona_exec::{
 use crate::{Event, Handler, HandlerError, HandlerKind, Outcome, Request, SetupError, Stop};
 
 /// Verify a candidate final response with a trusted local command. A nonzero
-/// exit requests another turn with at most 4 KiB of external diagnostics.
+/// exit requests another turn with at most 4 KiB of external diagnostics,
+/// except 126 and 127, which fail the run as [`HandlerError::CheckNotRun`].
 /// The registry and the run's ordinary invocation guard bound repetition.
 #[derive(Clone)]
 pub struct VerifyUntilGreen {
@@ -74,8 +75,14 @@ impl Handler for VerifyUntilGreen {
         let ProcessExit::Code(code) = result.exit else {
             return Err(HandlerError::NoExitCode(KIND));
         };
-        if code == 0 {
-            return Ok(Outcome::Continue {});
+        match code {
+            0 => return Ok(Outcome::Continue {}),
+            // Another turn is a paid request, and the model cannot repair the
+            // settings. Only these two statuses say that a command could not
+            // run. The output does not count, because a real check can print
+            // `No such file` for good reasons (#1417).
+            126 | 127 => return Err(HandlerError::CheckNotRun(code)),
+            _ => {}
         }
         let CapturedStreams::Combined(output) = result.output else {
             return Err(HandlerError::NoOutput);

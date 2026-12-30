@@ -137,7 +137,7 @@ pub(super) fn action() -> impl Strategy<Value = Action> {
 pub(super) fn events(s: &Session) -> impl DoubleEndedIterator<Item = &apply::Event> {
     s.events.iter().map(|event| match event {
         JournalEvent::Known(event) => event,
-        JournalEvent::Raw(_) => unreachable!("the harness writes only known events"),
+        JournalEvent::Raw(_) => panic!("the harness writes only known events"),
     })
 }
 
@@ -589,7 +589,7 @@ fn redeliver(s: &mut Session, coverage: &mut Coverage) {
             Payload::MessageDispositionRecorded(handled) => {
                 ApplyError::MessageAlreadyHandled(handled.message_id)
             }
-            _ => unreachable!("not selected above"),
+            _ => panic!("not selected above"),
         };
         let received = matches!(event.data, Payload::MessageReceived(_));
         assert_eq!(s.refuse_event(event.data), expected);
@@ -837,7 +837,7 @@ fn facts(s: &mut Session, action: Action) {
             let Some(attempt_id) = top else { return };
             grant(s, control::GrantScope::Attempt { attempt_id })
         }
-        _ => unreachable!("context instruction dispatched as a fact"),
+        _ => panic!("context instruction dispatched as a fact"),
     };
     s.commit(payload).unwrap();
 }

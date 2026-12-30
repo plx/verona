@@ -28,8 +28,10 @@ use verona_model::{
     refs::EventRef,
     workspace::{Workspace, WorkspaceHistory, WorkspaceRef},
 };
-use verona_store::objects::{MemoryObjectStore, ObjectError, ObjectStore};
-use verona_types::{IgnoreFileName, MediaType, NormalizedPath, error::ErrorChain};
+use verona_store::objects::{
+    MemoryObjectStore, Object, ObjectError, ObjectMeta, ObjectStore, PutOutcome,
+};
+use verona_types::{Blake3Digest, IgnoreFileName, MediaType, NormalizedPath, error::ErrorChain};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new("git")
@@ -123,10 +125,11 @@ fn raw_worktree_edits_round_trip_without_changing_any_project_git_file() {
     let before = contents(&p.root);
     let saved = p.store().snapshot().unwrap();
     assert_eq!(contents(&p.root), before);
-    assert_eq!(saved.tree.len(), 40);
+    let tree = saved.tree.to_string();
+    assert_eq!(tree.len(), 40);
     assert_eq!(saved.skipped, Vec::<PathBuf>::new());
     let database = p.data.join("file-checkpoints.git");
-    assert_eq!(git(&database, &["cat-file", "-t", &saved.tree]), "tree");
+    assert_eq!(git(&database, &["cat-file", "-t", &tree]), "tree");
     assert_eq!(git(&database, &["for-each-ref"]), "");
     assert!(!database.join("index").exists());
     p.write("a", "edited");
@@ -266,7 +269,7 @@ fn exclusions_survive_missing_rules_and_identical_covered_trees() {
     fs::remove_file(p.root.join(".git/info/exclude")).unwrap();
     p.write("added", "later");
     let mut missing = saved.clone();
-    missing.exclusions = "a".repeat(40);
+    missing.exclusions = "a".repeat(40).parse().unwrap();
     assert!(p.store().restore(&missing).is_err());
     assert_eq!(p.read("added"), b"later");
     p.store().restore(&saved).unwrap();
@@ -365,7 +368,7 @@ fn failures_leave_additions_and_excluded_files_in_place() {
     p.write("extra", "new");
     let before = contents(&p.root);
     let mut missing = saved.clone();
-    missing.tree = "a".repeat(40);
+    missing.tree = "a".repeat(40).parse().unwrap();
     let error = store.restore(&missing).unwrap_err();
     assert!(matches!(error, CheckpointError::Objects(_)), "{error:?}");
     let error = store.restore(&saved).unwrap_err();
@@ -469,14 +472,18 @@ fn concurrent_first_captures_share_objects_and_have_independent_indexes() {
     assert!(!p.data.join("file-checkpoints.git/index").exists());
 }
 
+/// The ids that Git gives a tree and a blob with nothing in them.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
 #[test]
 fn utf8_skipped_names_keep_their_original_json() {
     let saved = Snapshot {
-        tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+        tree: EMPTY_TREE.parse().unwrap(),
         skipped: ["large", "dir/résumé.pdf"]
             .map(|name| CheckpointPath::new(name).unwrap())
             .to_vec(),
-        exclusions: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391".into(),
+        exclusions: EMPTY_BLOB.parse().unwrap(),
     };
     // Descriptors recorded before names gained a byte form read the same.
     let json = concat!(
@@ -488,11 +495,52 @@ fn utf8_skipped_names_keep_their_original_json() {
     assert_eq!(serde_json::from_str::<Snapshot>(json).unwrap(), saved);
 }
 
+/// These bytes are from before #783, when both ids were strings and each mode a
+/// number. Stored descriptors must keep them, and still restore.
+#[cfg(unix)]
+#[test]
+fn a_capture_keeps_the_stored_bytes_of_earlier_versions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let p = Project::new();
+    p.write(".veronaignore", "private\n");
+    p.write("private", "local");
+    p.write("dir/plain", "plain\n");
+    p.write("script", "#!/bin/sh\n");
+    p.write("large", vec![b'x'; 65]);
+    let script = p.root.join("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("dir/plain", p.root.join("link")).unwrap();
+    let json = concat!(
+        r#"{"tree":"5d10a28cdfda204e70f4778a65a0ba9f4dfaee56","#,
+        r#""skipped":["large"],"#,
+        r#""exclusions":"f5966a41762764bf8d4afaf8c3a274c7f9c8f498"}"#,
+    );
+    let store = p.store().with_untracked_limit(64);
+    let saved = store.snapshot().unwrap();
+    assert_eq!(serde_json::to_string(&saved).unwrap(), json);
+
+    let stored: Snapshot = serde_json::from_str(json).unwrap();
+    assert_eq!(stored, saved);
+    assert_eq!(serde_json::to_string(&stored).unwrap(), json);
+    for name in ["dir/plain", "script", "link"] {
+        fs::remove_file(p.root.join(name)).unwrap();
+    }
+    p.write("link", "a file now");
+    store.restore(&stored).unwrap();
+    assert_eq!(p.read("dir/plain"), b"plain\n");
+    assert_eq!(p.read("script"), b"#!/bin/sh\n");
+    let mode = fs::metadata(&script).unwrap().permissions().mode();
+    assert_eq!(mode & 0o100, 0o100);
+    let link = fs::read_link(p.root.join("link")).unwrap();
+    assert_eq!(link, Path::new("dir/plain"));
+}
+
 #[test]
 fn skipped_names_accept_only_well_formed_bytes() {
     let read = |skipped: &str| {
         serde_json::from_str::<Snapshot>(&format!(
-            r#"{{"tree":"t","skipped":[{skipped}],"exclusions":"e"}}"#
+            r#"{{"tree":"{EMPTY_TREE}","skipped":[{skipped}],"exclusions":"{EMPTY_BLOB}"}}"#
         ))
         .map(|snapshot| snapshot.skipped)
     };
@@ -517,10 +565,32 @@ fn skipped_names_accept_only_well_formed_bytes() {
 }
 
 #[test]
+fn a_stored_snapshot_must_name_git_objects() {
+    let read = |tree: &str, exclusions: &str| {
+        serde_json::from_str::<Snapshot>(&format!(
+            r#"{{"tree":"{tree}","skipped":[],"exclusions":"{exclusions}"}}"#
+        ))
+    };
+    assert!(read(EMPTY_TREE, EMPTY_BLOB).is_ok());
+    for (tree, exclusions) in [
+        ("main", EMPTY_BLOB),
+        (EMPTY_TREE, "main"),
+        ("", EMPTY_BLOB),
+        (EMPTY_TREE, ""),
+    ] {
+        let error = read(tree, exclusions).unwrap_err().to_string();
+        assert!(
+            error.starts_with("expected a full Git object id: "),
+            "{tree}, {exclusions}: {error}"
+        );
+    }
+}
+
+#[test]
 fn stored_skipped_names_must_stay_inside_the_workspace() {
     let read = |skipped: &str| {
         serde_json::from_str::<Snapshot>(&format!(
-            r#"{{"tree":"t","skipped":[{skipped}],"exclusions":"e"}}"#
+            r#"{{"tree":"{EMPTY_TREE}","skipped":[{skipped}],"exclusions":"{EMPTY_BLOB}"}}"#
         ))
     };
     // A restore joins each skipped name onto the workspace root, so a stored
@@ -561,6 +631,10 @@ struct ListingError {
 }
 
 impl CheckpointStore for Unavailable {
+    fn root(&self) -> &Path {
+        Path::new("/")
+    }
+
     fn snapshot(&self) -> Result<Snapshot, CheckpointError> {
         Err(CheckpointError::Backend(Box::new(ListingError {
             source: io::Error::other("device not ready"),
@@ -585,7 +659,7 @@ fn a_failed_capture_keeps_its_cause_and_records_nothing() {
     let ids = SequentialIdGen::new();
     let objects = MemoryObjectStore::new();
     let history = WorkspaceHistory::default();
-    let mut evidence = Evidence::new(&Unavailable, &objects, &history, ids.next_id());
+    let mut evidence = Evidence::new(&Unavailable, &objects, &history, ids.next_id(), &everything);
     let at = EventRef {
         session_id: ids.next_id(),
         event_id: ids.next_id(),
@@ -600,47 +674,184 @@ fn a_failed_capture_keeps_its_cause_and_records_nothing() {
     assert!(objects.is_empty());
 }
 
+/// An object store that loses what it is given.
+#[derive(Default)]
+struct Losing(MemoryObjectStore);
+
+impl ObjectStore for Losing {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+        self.0.put(media_type, bytes)
+    }
+
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
+        Err(ObjectError::NotFound(*digest))
+    }
+
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
+        Err(ObjectError::NotFound(*digest))
+    }
+
+    fn exists(&self, _: &Blake3Digest) -> Result<bool, ObjectError> {
+        Ok(false)
+    }
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it stands in for a filter that can fail"
+)]
+const fn everything(_: &CheckpointPath) -> Result<bool, EvidenceError> {
+    Ok(true)
+}
+
+fn boundary(ids: &SequentialIdGen) -> EventRef {
+    EventRef {
+        session_id: ids.next_id(),
+        event_id: ids.next_id(),
+    }
+}
+
 /// `Workspace` can say only that the paths are missing, so the host asks for
 /// the cause (#791).
 #[test]
 fn a_missing_path_list_keeps_the_first_cause() {
     let ids = SequentialIdGen::new();
-    let objects = MemoryObjectStore::new();
+    let (kept, lost) = (MemoryObjectStore::new(), Losing::default());
     let history = WorkspaceHistory::default();
-    let evidence = || Evidence::new(&Unavailable, &objects, &history, ids.next_id());
-    let names = objects
-        .put(&MediaType::JSON, br#"["large.bin"]"#)
-        .unwrap()
-        .meta
-        .object_ref();
-    let absent = ObjectRef::of(b"absent");
+    let p = Project::new();
+    p.write("large.bin", "over the limit");
+    let store = p.store().with_untracked_limit(8);
 
-    let read = evidence();
-    assert_eq!(read.skipped_paths(names), Some(vec!["large.bin".into()]));
+    let mut read = Evidence::new(&store, &kept, &history, ids.next_id(), &everything);
+    let captured = read.capture(boundary(&ids)).expect("captured workspace");
+    assert_eq!(
+        read.skipped_paths(&captured),
+        Some(vec!["large.bin".into()])
+    );
     assert!(read.paths_error().is_none());
 
-    assert_eq!(read.skipped_paths(absent), None);
+    let mut read = Evidence::new(&store, &lost, &history, ids.next_id(), &everything);
+    let captured = read.capture(boundary(&ids)).expect("captured workspace");
+    assert_eq!(read.skipped_paths(&captured), None);
     let error = read.paths_error().expect("missing object");
     assert!(
         matches!(error, EvidenceError::Read(ObjectError::NotFound(_))),
         "{error:?}"
     );
 
-    let compared = evidence();
+    let mut compared = Evidence::new(&store, &lost, &history, ids.next_id(), &everything);
+    let captured = compared
+        .capture(boundary(&ids))
+        .expect("captured workspace");
     let unrecorded = WorkspaceRef {
         id: ids.next_id(),
         kind: "git_tree".into(),
         reference: "tree".into(),
         skipped_ref: None,
-        taken_at: EventRef {
-            session_id: ids.next_id(),
-            event_id: ids.next_id(),
-        },
+        taken_at: boundary(&ids),
     };
     assert_eq!(compared.changed_paths(&unrecorded, &unrecorded), None);
-    assert_eq!(compared.skipped_paths(absent), None);
+    assert_eq!(compared.skipped_paths(&captured), None);
     let error = compared.paths_error().expect("missing descriptor");
     assert!(matches!(error, EvidenceError::Unavailable), "{error:?}");
+}
+
+/// An object store in which one Git object id of each snapshot is damaged.
+struct Damaged {
+    objects: MemoryObjectStore,
+    id: String,
+}
+
+impl ObjectStore for Damaged {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+        self.objects.put(media_type, bytes)
+    }
+
+    fn get(&self, digest: &Blake3Digest) -> Result<Object, ObjectError> {
+        let mut object = self.objects.get(digest)?;
+        let text = String::from_utf8_lossy(&object.bytes).into_owned();
+        assert!(text.contains(&self.id), "{text}");
+        object.bytes = text.replace(&self.id, "main").into_bytes();
+        Ok(object)
+    }
+
+    fn meta(&self, digest: &Blake3Digest) -> Result<ObjectMeta, ObjectError> {
+        self.objects.meta(digest)
+    }
+
+    fn exists(&self, digest: &Blake3Digest) -> Result<bool, ObjectError> {
+        self.objects.exists(digest)
+    }
+}
+
+/// The descriptor fails when it is read, whichever of its ids is damaged
+/// (#783).
+#[test]
+fn a_descriptor_with_a_damaged_id_cannot_be_decoded() {
+    let ids = SequentialIdGen::new();
+    let history = WorkspaceHistory::default();
+    let p = Project::new();
+    p.write("file", "content");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    for id in [saved.tree, saved.exclusions] {
+        let objects = Damaged {
+            objects: MemoryObjectStore::new(),
+            id: id.to_string(),
+        };
+        let mut read = Evidence::new(&store, &objects, &history, ids.next_id(), &everything);
+        let captured = read.capture(boundary(&ids)).expect("captured workspace");
+        assert_eq!(read.skipped_paths(&captured), None);
+        let error = read.paths_error().expect("damaged descriptor");
+        assert!(matches!(error, EvidenceError::Encoding(_)), "{error:?}");
+    }
+}
+
+/// Both lists go into a notice for the model (#1374). One path that nobody can
+/// judge makes the list unavailable, because leaving it out would hide a change
+/// that the model may see.
+#[test]
+fn the_path_lists_hold_only_what_the_model_may_see() {
+    let ids = SequentialIdGen::new();
+    let objects = MemoryObjectStore::new();
+    let p = Project::new();
+    p.write("large.bin", "over the limit");
+    p.write("secret.bin", "over the limit");
+    let store = p.store().with_untracked_limit(8);
+    let history = WorkspaceHistory::default();
+    let hide = |path: &CheckpointPath| match path.to_str() {
+        Some("unclear.bin") => Err(EvidenceError::IgnoreFile {
+            file: "rules".into(),
+            problem: "it is a directory".into(),
+        }),
+        name => Ok(name != Some("secret.bin")),
+    };
+    let mut evidence = Evidence::new(&store, &objects, &history, ids.next_id(), &hide);
+    let captured = evidence
+        .capture(boundary(&ids))
+        .expect("captured workspace");
+    // A person can still read every name.
+    assert_eq!(
+        captured.skipped_ref,
+        Some(ObjectRef::of(br#"["large.bin","secret.bin"]"#))
+    );
+    assert_eq!(
+        evidence.skipped_paths(&captured),
+        Some(vec!["large.bin".into()])
+    );
+    assert!(evidence.paths_error().is_none());
+
+    p.write("unclear.bin", "over the limit");
+    let mut evidence = Evidence::new(&store, &objects, &history, ids.next_id(), &hide);
+    let captured = evidence
+        .capture(boundary(&ids))
+        .expect("captured workspace");
+    assert_eq!(evidence.skipped_paths(&captured), None);
+    let error = evidence.paths_error().expect("unreadable ignore file");
+    assert_eq!(
+        ErrorChain::new(error).to_string(),
+        "reading the ignore file `rules`: it is a directory"
+    );
 }
 
 // macOS file systems reject names that are not UTF-8.
@@ -734,8 +945,13 @@ mod non_utf8 {
             objects: &dyn ObjectStore,
         ) -> WorkspaceRef {
             let event = self.ids.next_id();
-            let mut evidence =
-                Evidence::new(files, objects, &self.state.workspace, self.ids.next_id());
+            let mut evidence = Evidence::new(
+                files,
+                objects,
+                &self.state.workspace,
+                self.ids.next_id(),
+                &everything,
+            );
             let reference = evidence.capture(self.at(event));
             assert!(evidence.capture_error().is_none());
             let reference = reference.expect("captured workspace");
@@ -793,6 +1009,7 @@ mod non_utf8 {
             &objects,
             &session.state.workspace,
             session.ids.next_id(),
+            &everything,
         );
         assert_eq!(
             evidence.changed_paths(&before, &now),
@@ -807,8 +1024,26 @@ mod non_utf8 {
             ObjectRef::of("[\"big\u{fffd}.bin\",\"large.bin\"]".as_bytes())
         );
         assert_eq!(
-            evidence.skipped_paths(skipped),
+            evidence.skipped_paths(&now),
             Some(vec!["big\u{fffd}.bin".to_owned(), "large.bin".to_owned()])
+        );
+        // The host judges the exact names, since a pattern can match only those.
+        let hidden = [name(BIG), name(b"note\xfe.txt")];
+        let shown = |path: &CheckpointPath| Ok(!hidden.iter().any(|name| path == name));
+        let evidence = Evidence::new(
+            &store,
+            &objects,
+            &session.state.workspace,
+            session.ids.next_id(),
+            &shown,
+        );
+        assert_eq!(
+            evidence.changed_paths(&before, &now),
+            Some(vec!["plain.txt".to_owned()])
+        );
+        assert_eq!(
+            evidence.skipped_paths(&now),
+            Some(vec!["large.bin".to_owned()])
         );
         // The descriptor keeps the exact name, so restore leaves it alone.
         fs::write(p.root.join(name(BIG)), "tiny").unwrap();
@@ -920,12 +1155,12 @@ fn a_restore_with_other_ignore_files_keeps_what_the_capture_excluded() {
     assert_eq!(p.read("added"), b"after");
 }
 
-/// The paths that `store` captures now, without the ignore files.
+/// The paths that `store` captures now, without the files that hold patterns.
 fn captured(store: &GitCheckpoints, empty: &Snapshot) -> Vec<String> {
     let saved = store.snapshot().unwrap();
     let paths = store.changed_paths(empty, &saved).unwrap();
     let names = paths.iter().map(|path| path.to_str().unwrap().to_owned());
-    names.filter(|path| !path.contains("ignore")).collect()
+    names.filter(|path| !path.starts_with('.')).collect()
 }
 
 /// A checkpoint leaves out what the file tools hide, also when the case or the
@@ -1092,6 +1327,281 @@ fn an_earlier_checkpoint_restores_all_but_the_files_that_are_hidden_now() {
     assert_eq!(p.read("file"), b"after");
 }
 
+/// A `!` line brings nothing back from an excluded directory, as for Git and
+/// the file tools. It does bring back a file that a pattern for files excludes.
+#[test]
+fn an_excluded_directory_excludes_everything_in_it() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    let store = p.store();
+    let empty = store.snapshot().unwrap();
+    p.write(
+        ".veronaignore",
+        "secrets/\ndrafts/*\n!*.md\n!/secrets/deep/\n!secrets/key\n",
+    );
+    p.write("secrets/tracked.md", "before");
+    git(&p.root, &["add", "."]);
+    for name in [
+        "drafts/a.md",
+        "drafts/a.txt",
+        "drafts/deep/b.md",
+        "notes.md",
+        "secrets/a.md",
+        "secrets/deep/b",
+        "secrets/key",
+        "sub/secrets/c.md",
+    ] {
+        p.write(name, "before");
+    }
+    // `drafts/*` excludes the directory `drafts/deep` too.
+    assert_eq!(captured(&store, &empty), ["drafts/a.md", "notes.md"]);
+
+    let saved = store.snapshot().unwrap();
+    for name in ["notes.md", "secrets/a.md", "secrets/tracked.md"] {
+        p.write(name, "after");
+    }
+    fs::remove_file(p.root.join("secrets/key")).unwrap();
+    p.write("secrets/added.md", "after");
+    p.write("added.md", "after");
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("notes.md"), b"before");
+    assert!(!p.root.join("added.md").exists());
+    for name in ["secrets/a.md", "secrets/tracked.md", "secrets/added.md"] {
+        assert_eq!(p.read(name), b"after", "{name}");
+    }
+    assert!(!p.root.join("secrets/key").exists());
+}
+
+/// `*/` names every directory, and the root is not one of them.
+#[test]
+fn no_pattern_excludes_the_root() {
+    for patterns in ["*/\n", "**/\n", "*/\n!plain/\n"] {
+        let p = Project::new();
+        let empty = p.store().snapshot().unwrap();
+        p.write(".veronaignore", patterns);
+        for name in ["file", "plain/file", "other/file"] {
+            p.write(name, "x");
+        }
+        let mut expected = vec!["file"];
+        if patterns.contains('!') {
+            expected.push("plain/file");
+        }
+        assert_eq!(captured(&p.store(), &empty), expected, "{patterns:?}");
+    }
+}
+
+/// Earlier versions let a `!` line bring a file back from an excluded
+/// directory, so their checkpoints can hold one. Case counted in some of them.
+#[test]
+fn an_earlier_checkpoint_restores_all_but_the_files_in_a_directory_that_is_excluded() {
+    for (patterns, ignores_case) in [
+        ("secrets/\n!*.md\n", false),
+        ("secrets/\n!*.md\n", true),
+        ("Secrets/\n!*.md\n", true),
+        // Only a version that ignored case took these.
+        ("secrets/\n!*.MD\n", true),
+        // Only a version for which case counted took these.
+        ("secrets/\n!*.md\n*.MD\n", true),
+    ] {
+        let p = Project::new();
+        p.write(".veronaignore", patterns);
+        for name in ["secrets/changed.md", "secrets/removed.md", "file"] {
+            p.write(name, "before");
+        }
+        // Without ignore files, this takes what an earlier version did.
+        let earlier = p.store().with_ignore_files(Vec::new());
+        let saved = earlier.snapshot().unwrap();
+        p.write("secrets/changed.md", "after");
+        fs::remove_file(p.root.join("secrets/removed.md")).unwrap();
+        for name in ["secrets/added.md", "secrets/key", "file", "added"] {
+            p.write(name, "after");
+        }
+        let store = p.store().case_insensitive(ignores_case);
+        store.restore(&saved).unwrap();
+        assert_eq!(p.read("file"), b"before", "{patterns:?}");
+        assert!(!p.root.join("added").exists(), "{patterns:?}");
+        // Nothing in the directory is replaced, created or removed.
+        for name in ["secrets/changed.md", "secrets/added.md", "secrets/key"] {
+            assert_eq!(p.read(name), b"after", "{patterns:?}: {name}");
+        }
+        assert!(!p.root.join("secrets/removed.md").exists(), "{patterns:?}");
+
+        if patterns.starts_with("Secrets/") {
+            // A version for which case counted took `secrets/key` too.
+            continue;
+        }
+        // No version did with these patterns. So they changed after a capture
+        // that holds it, and the restore stops.
+        let saved = earlier.snapshot().unwrap();
+        p.write("file", "after");
+        p.write("secrets/key", "later");
+        let error = store.restore(&saved).unwrap_err();
+        let key = Path::new("secrets/key");
+        assert!(
+            matches!(&error, CheckpointError::Obstructed { path } if path == key),
+            "{patterns:?}: {error:?}"
+        );
+        assert_eq!(p.read("file"), b"after", "{patterns:?}");
+    }
+}
+
+/// The `ignore` crate and Git read some lines differently. A checkpoint leaves
+/// out what either one excludes (#1475), as the file tools hide it.
+#[test]
+fn a_pattern_excludes_what_either_reading_of_it_does() {
+    for ignores_case in [false, true] {
+        let p = Project::new();
+        let store = p.store().case_insensitive(ignores_case);
+        let empty = store.snapshot().unwrap();
+        p.write(
+            ".veronaignore",
+            "secret{1}.txt\n*.{pem,key}\n*.md\n!{a,b}.md\nsingle{\n",
+        );
+        for name in [
+            "a.md",
+            "secret1.txt",
+            "secret{1}.txt",
+            "server.key",
+            "server.{pem,key}",
+            "single",
+            "single{",
+            "sub/secret{1}.txt/file",
+            "{a,b}.md",
+        ] {
+            p.write(name, "x");
+        }
+        assert_eq!(captured(&store, &empty), ["single"], "{ignores_case}");
+    }
+}
+
+/// Earlier versions took a file that only Git's reading excludes. The rest of
+/// such a checkpoint is restored.
+#[test]
+fn an_earlier_checkpoint_restores_all_but_the_files_that_only_git_excludes() {
+    for ignores_case in [false, true] {
+        let p = Project::new();
+        p.write(".veronaignore", "secret{1}*\n*.md\n!{a,b}.md\n");
+        let hidden = ["secret{1}", "a.md"];
+        for name in hidden.into_iter().chain(["secret{1}-gone", "file"]) {
+            p.write(name, "before");
+        }
+        // Without ignore files, this takes what an earlier version did.
+        let earlier = p.store().with_ignore_files(Vec::new());
+        let saved = earlier.snapshot().unwrap();
+        for name in hidden.into_iter().chain(["file", "added", "secret{1}-new"]) {
+            p.write(name, "after");
+        }
+        fs::remove_file(p.root.join("secret{1}-gone")).unwrap();
+        let store = p.store().case_insensitive(ignores_case);
+        store.restore(&saved).unwrap();
+        assert_eq!(p.read("file"), b"before");
+        assert!(!p.root.join("added").exists());
+        for name in hidden.into_iter().chain(["secret{1}-new"]) {
+            assert_eq!(p.read(name), b"after", "{name}");
+        }
+        assert!(!p.root.join("secret{1}-gone").exists());
+
+        // Every version excludes this one, so the rules changed after the
+        // capture, and the restore stops.
+        p.write("secret1", "before");
+        let saved = earlier.snapshot().unwrap();
+        p.write("file", "after");
+        let error = store.restore(&saved).unwrap_err();
+        assert!(
+            matches!(&error, CheckpointError::Obstructed { path } if path == Path::new("secret1")),
+            "{error:?}"
+        );
+        assert_eq!(p.read("file"), b"after");
+    }
+}
+
+/// `.worktreeinclude` keeps nothing away, so braces mean there what they always
+/// have. A line that only Git can use counts all the same.
+#[test]
+fn braces_in_the_list_of_included_files_are_alternatives() {
+    let p = Project::new();
+    let store = p.store();
+    let empty = store.snapshot().unwrap();
+    p.write(".gitignore", "*.log\n");
+    p.write(".worktreeinclude", "{a,b}.log\nc{.log\n\\{d,e\\}.log\n");
+    for name in ["a.log", "{a,b}.log", "c{.log", "d.log", "{d,e}.log"] {
+        p.write(name, "x");
+    }
+    assert_eq!(captured(&store, &empty), ["a.log", "c{.log", "{d,e}.log"]);
+}
+
+/// With `*/`, an earlier version left out the files at the root and recorded
+/// that. Its checkpoint restores none of them, and a file added since is a
+/// covered addition now.
+#[test]
+fn an_earlier_checkpoint_without_the_files_at_the_root_restores_none_of_them() {
+    let p = Project::new();
+    p.write(".veronaignore", "*/\n");
+    // This leaves out and records every file, as `*/` did.
+    p.write(".everything", "*\n");
+    p.write("file", "before");
+    p.write("sub/file", "before");
+    let earlier = vec![IgnoreFileName::new(".everything").unwrap()];
+    let saved = p.store().with_ignore_files(earlier).snapshot().unwrap();
+    for name in ["file", "added", "sub/file", "sub/added"] {
+        p.write(name, "after");
+    }
+    p.store().restore(&saved).unwrap();
+    assert!(!p.root.join("added").exists());
+    for name in ["file", "sub/file", "sub/added"] {
+        assert_eq!(p.read(name), b"after", "{name}");
+    }
+}
+
+/// In `.worktreeinclude`, a `!` line takes something back out of a directory.
+/// There, too, no line matches the root.
+#[test]
+fn an_included_directory_leaves_out_what_a_later_line_takes_out() {
+    let p = Project::new();
+    let store = p.store();
+    let empty = store.snapshot().unwrap();
+    p.write(".gitignore", "build/\n*.log\n");
+    p.write(
+        ".worktreeinclude",
+        "build/\n!build/cache/\n!*.key\nbuild/cache/keep\n",
+    );
+    for name in [
+        "build/out",
+        "build/a.key",
+        "build/cache/x",
+        "build/cache/keep",
+    ] {
+        p.write(name, "before");
+    }
+    p.write("root.log", "before");
+    p.write("sub/deep.log", "before");
+    assert_eq!(captured(&store, &empty), ["build/cache/keep", "build/out"]);
+
+    // For `*/`, an earlier version took `root.log` as well. Its checkpoint
+    // still restores that file.
+    p.write(".worktreeinclude", "*.log\n");
+    let saved = store.snapshot().unwrap();
+    p.write(".worktreeinclude", "*/\n");
+    assert_eq!(
+        captured(&store, &empty),
+        [
+            "build/a.key",
+            "build/cache/keep",
+            "build/cache/x",
+            "build/out",
+            "sub/deep.log",
+        ]
+    );
+    for name in ["root.log", "sub/deep.log", "added.log"] {
+        p.write(name, "after");
+    }
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("root.log"), b"before");
+    assert_eq!(p.read("sub/deep.log"), b"before");
+    // Nothing covers this one, so it is no covered addition.
+    assert_eq!(p.read("added.log"), b"after");
+}
+
 /// The default on a real disk. CI runs this on macOS, where Git lists a
 /// tracked file as its index spells it and the disk has another case.
 #[test]
@@ -1137,4 +1647,330 @@ fn a_checkpoint_follows_the_case_rule_of_the_disk() {
     ] {
         assert_eq!(p.read(name), expected.as_bytes(), "{name}");
     }
+}
+
+/// The names in a directory as the disk spells them.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .expect("list fixture directory")
+        .map(|child| child.expect("fixture entry").file_name())
+        .map(|name| name.into_string().expect("fixture name"))
+        .filter(|name| name != ".git")
+        .collect();
+    names.sort();
+    names
+}
+
+/// Whether the fixture's disk finds a file under a name in another case.
+fn disk_ignores_case(p: &Project) -> bool {
+    p.write("case probe", "");
+    let found = p.root.join("CASE PROBE").exists();
+    fs::remove_file(p.root.join("case probe")).expect("remove probe");
+    found
+}
+
+/// Renames by way of another name, since the two are one on some disks.
+fn respell(p: &Project, from: &str, to: &str) {
+    fs::rename(p.root.join(from), p.root.join("moving")).expect("rename fixture");
+    fs::rename(p.root.join("moving"), p.root.join(to)).expect("rename fixture");
+}
+
+/// `git mv readme.md README.md` leaves one file on a disk that ignores case,
+/// and CI runs this on one on macOS. The results are the same on every disk.
+#[test]
+fn a_rename_that_changes_only_the_case_is_undone() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    for name in ["readme.md", "same.md", "Docs/guide/a.md", "Docs/b.md"] {
+        p.write(name, "before");
+    }
+    git(&p.root, &["add", "."]);
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+
+    git(&p.root, &["mv", "readme.md", "README.md"]);
+    git(&p.root, &["mv", "same.md", "Same.md"]);
+    git(&p.root, &["mv", "Docs", "moving"]);
+    git(&p.root, &["mv", "moving", "docs"]);
+    git(&p.root, &["mv", "docs/guide/a.md", "docs/guide/A.md"]);
+    p.write("README.md", "after");
+    p.write("docs/guide/A.md", "after");
+    p.write("docs/added.md", "after");
+    let index = git(&p.root, &["ls-files", "-s"]);
+    store.restore(&saved).unwrap();
+
+    for name in ["readme.md", "same.md", "Docs/guide/a.md", "Docs/b.md"] {
+        assert_eq!(p.read(name), b"before", "{name}");
+    }
+    let mut expected = vec!["Docs", "readme.md", "same.md"];
+    if !disk_ignores_case(&p) {
+        // Another directory there. A restore leaves an empty one.
+        assert!(contents(&p.root.join("docs")).is_empty());
+        expected.insert(1, "docs");
+    }
+    assert_eq!(names(&p.root), expected);
+    assert_eq!(names(&p.root.join("Docs")), ["b.md", "guide"]);
+    assert_eq!(names(&p.root.join("Docs/guide")), ["a.md"]);
+    assert_eq!(git(&p.root, &["ls-files", "-s"]), index);
+}
+
+/// Without a Git index, the names come from the disk. A second restore has
+/// nothing left to do.
+#[test]
+fn a_restored_plain_directory_has_the_captured_tree_after_a_case_rename() {
+    let p = Project::new();
+    for name in ["notes.txt", "Sub/one", "Sub/\u{e9}tude"] {
+        p.write(name, "before");
+    }
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    respell(&p, "notes.txt", "Notes.TXT");
+    respell(&p, "Sub/\u{e9}tude", "Sub/\u{c9}tude");
+    respell(&p, "Sub", "SUB");
+    p.write("SUB/one", "after");
+    for _ in 0..2 {
+        store.restore(&saved).unwrap();
+        assert_eq!(store.snapshot().unwrap().tree, saved.tree);
+    }
+}
+
+/// A file can take the place of a directory whose name differs only in case,
+/// and the other way around.
+#[test]
+fn a_file_and_a_directory_in_another_case_replace_each_other() {
+    let p = Project::new();
+    p.write("One", "before");
+    p.write("Two/file", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    fs::remove_file(p.root.join("One")).unwrap();
+    fs::remove_dir_all(p.root.join("Two")).unwrap();
+    p.write("one/file", "after");
+    p.write("two", "after");
+    store.restore(&saved).unwrap();
+    assert_eq!(store.snapshot().unwrap().tree, saved.tree);
+}
+
+/// The captured path has two more names below the one that is no directory now.
+#[test]
+fn a_directory_comes_back_when_a_file_or_a_link_took_its_place() {
+    let p = Project::new();
+    p.write("dir/sub/file", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    let outside = p.data.join("outside");
+    fs::create_dir_all(outside.join("sub")).unwrap();
+    fs::write(outside.join("sub/file"), "external").unwrap();
+    let dir = p.root.join("dir");
+    for link in [false, true] {
+        fs::remove_dir_all(&dir).unwrap();
+        if link {
+            std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        } else {
+            p.write("dir", "after");
+        }
+        store.restore(&saved).unwrap();
+        assert_eq!(store.snapshot().unwrap(), saved);
+        assert_eq!(p.read("dir/sub/file"), b"before");
+    }
+    assert_eq!(fs::read(outside.join("sub/file")).unwrap(), b"external");
+}
+
+/// Git can list one file under two names. The second is no covered addition.
+#[test]
+fn a_second_name_for_a_captured_file_in_the_index_does_not_remove_it() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write("Makefile", "before");
+    git(&p.root, &["add", "."]);
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    let blob = git(&p.root, &["hash-object", "Makefile"]);
+    let entry = format!("100644,{blob},makefile");
+    git(&p.root, &["update-index", "--add", "--cacheinfo", &entry]);
+    assert_eq!(git(&p.root, &["ls-files"]), "Makefile\nmakefile");
+    let both = store.snapshot().unwrap();
+
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("Makefile"), b"before");
+
+    // The checkpoint can have the two names as well.
+    git(&p.root, &["rm", "-q", "--cached", "Makefile"]);
+    p.write("Makefile", "after");
+    if disk_ignores_case(&p) {
+        store.restore(&both).unwrap();
+        assert_eq!(p.read("Makefile"), b"before");
+        assert_eq!(names(&p.root), ["Makefile"]);
+    }
+}
+
+/// A file that the capture left out is still left alone when its name has
+/// another case now and Git tracks it.
+#[test]
+fn a_skipped_or_excluded_file_stays_after_a_case_rename() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write(".git/info/exclude", "Build/\n");
+    p.write("large.bin", "more than eight bytes");
+    p.write("Build/out", "mine");
+    let store = p.store().with_untracked_limit(8);
+    let saved = store.snapshot().unwrap();
+    assert_eq!(saved.skipped.len(), 1);
+    if !disk_ignores_case(&p) {
+        // They would be additions there.
+        return;
+    }
+    respell(&p, "large.bin", "Large.bin");
+    respell(&p, "Build", "build");
+    p.write("added", "after");
+    git(&p.root, &["add", "-f", "."]);
+    store.restore(&saved).unwrap();
+    assert_eq!(names(&p.root), ["Large.bin", "build"]);
+    assert_eq!(p.read("Large.bin"), b"more than eight bytes");
+    assert_eq!(p.read("build/out"), b"mine");
+}
+
+/// Git keeps the name in its index when only the disk has another case, so a
+/// checkpoint does not know the name on the disk. The restore leaves it.
+#[test]
+fn a_name_that_git_spells_as_the_checkpoint_does_stays_on_the_disk() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write("Plain", "before");
+    p.write("Sub/file", "before");
+    git(&p.root, &["add", "."]);
+    if !disk_ignores_case(&p) {
+        // Git sees a deletion and an addition there.
+        return;
+    }
+    respell(&p, "Plain", "plain");
+    respell(&p, "Sub", "sub");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    p.write("plain", "after");
+    fs::remove_file(p.root.join("sub/file")).unwrap();
+    p.write("sub/other", "after");
+    git(&p.root, &["add", "sub/other"]);
+    store.restore(&saved).unwrap();
+    assert_eq!(p.read("plain"), b"before");
+    assert_eq!(p.read("sub/file"), b"before");
+    assert_eq!(names(&p.root), ["plain", "sub"]);
+    assert_eq!(names(&p.root.join("sub")), ["file"]);
+}
+
+/// Where case counts, two names are two files, even when they are links to one
+/// file, and each has its own place in the checkpoint.
+#[test]
+fn a_disk_that_keeps_case_apart_keeps_two_names_apart() {
+    let p = Project::new();
+    if disk_ignores_case(&p) {
+        return;
+    }
+    p.write("readme", "before");
+    p.write("README", "BEFORE");
+    p.write("linked", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    p.write("readme", "after");
+    p.write("README", "AFTER");
+    fs::hard_link(p.root.join("linked"), p.root.join("Linked")).unwrap();
+    store.restore(&saved).unwrap();
+    assert_eq!(names(&p.root), ["README", "linked", "readme"]);
+    assert_eq!(p.read("README"), b"BEFORE");
+    assert_eq!(p.read("readme"), b"before");
+    assert_eq!(p.read("linked"), b"before");
+
+    // An excluded file under the other name is not in the way.
+    fs::remove_file(p.root.join("linked")).unwrap();
+    p.write(".veronaignore", "/Linked\n");
+    p.write("Linked", "mine");
+    store.case_insensitive(false).restore(&saved).unwrap();
+    assert_eq!(p.read("linked"), b"before");
+    assert_eq!(p.read("Linked"), b"mine");
+}
+
+/// The restore looks for the name on the disk in the list of the directory. A
+/// directory can refuse the list and still give access to its files.
+#[cfg(unix)]
+#[test]
+fn a_restore_reaches_a_file_in_a_directory_that_it_cannot_list() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write("closed/file", "before");
+    git(&p.root, &["add", "."]);
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    p.write("closed/file", "after");
+    let closed = p.root.join("closed");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o311)).unwrap();
+    let result = store.restore(&saved);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    result.unwrap();
+    assert_eq!(p.read("closed/file"), b"before");
+}
+
+/// An excluded file can be in a directory that has closed since the capture.
+/// The restore has nothing to do there. A process with every right gets in.
+#[cfg(unix)]
+#[test]
+fn a_closed_directory_with_excluded_files_does_not_stop_a_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write(".git/info/exclude", "private/\n");
+    p.write("private/deep/file", "mine");
+    p.write("covered", "before");
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    let private = p.root.join("private");
+    // Neither the list nor the files, and then the list alone.
+    for mode in [0o000, 0o600] {
+        p.write("covered", "after");
+        p.write("added", "after");
+        fs::set_permissions(&private, fs::Permissions::from_mode(mode)).unwrap();
+        let result = store.restore(&saved);
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+        assert_eq!(p.read("covered"), b"before");
+        assert_eq!(names(&p.root), ["covered", "private"]);
+        assert_eq!(p.read("private/deep/file"), b"mine");
+    }
+}
+
+/// The renamed file is never gone, not even when the restore fails before it
+/// gets to it. A process with every right gets past the failure.
+#[cfg(unix)]
+#[test]
+fn a_restore_that_fails_does_not_lose_a_file_renamed_in_case() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    // Restored before `README.md`, by the order of the names.
+    p.write("Locked/file", "before");
+    p.write("readme.md", "before");
+    git(&p.root, &["add", "."]);
+    let store = p.store();
+    let saved = store.snapshot().unwrap();
+    if !disk_ignores_case(&p) {
+        return;
+    }
+    git(&p.root, &["mv", "readme.md", "README.md"]);
+    p.write("README.md", "after");
+    p.write("Locked/file", "after");
+    let locked = p.root.join("Locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = store.restore(&saved);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if let Err(error) = result {
+        assert!(matches!(error, CheckpointError::Io(_)), "{error:?}");
+        assert_eq!(p.read("Locked/file"), b"after");
+        assert_eq!(p.read("README.md"), b"after");
+        store.restore(&saved).unwrap();
+    }
+    assert_eq!(p.read("readme.md"), b"before");
+    assert_eq!(names(&p.root), ["Locked", "readme.md"]);
 }

@@ -46,7 +46,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use endpoint::Publisher;
 pub use endpoint::{GcpProject, Location};
@@ -57,6 +57,7 @@ use google_cloud_auth::credentials::{
 use http::{Extensions, HeaderMap, header::AUTHORIZATION};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use verona_catalog::model::Catalog;
 use verona_provider::{
     adapter::{
         AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
@@ -99,6 +100,7 @@ pub struct Vertex {
     credentials: GoogleCredentials,
     http: HttpClient,
     quota: QuotaScope,
+    catalog: Arc<Catalog>,
 }
 
 impl fmt::Debug for Vertex {
@@ -128,10 +130,28 @@ impl Vertex {
     /// # }
     /// ```
     ///
+    /// The same code with the arguments in order compiles, so the example
+    /// above fails only at the call:
+    ///
+    /// ```no_run
+    /// use verona_provider_cloud::vertex::{GcpProject, Location, Vertex};
+    ///
+    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let project = GcpProject::new("my-project-1")?;
+    /// let location = Location::new("global")?;
+    /// let vertex = Vertex::new(&project, &location)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// # Errors
     /// Rejects SDK configuration or HTTP initialization.
     pub fn new(project: &GcpProject, location: &Location) -> Result<Self, ClientError> {
         let root = endpoint::root(project, location)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error can quote the credentials file"
+        )]
         let credentials = Builder::default()
             .with_scopes(["https://www.googleapis.com/auth/cloud-platform"])
             .build()
@@ -164,13 +184,35 @@ impl Vertex {
         credentials: GoogleCredentials,
         config: HttpConfig,
     ) -> Result<Self, ClientError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an HttpError can hold a proxy's URL with its password"
+        )]
         let http = HttpClient::single_request(config).map_err(|_| ClientError::Transport)?;
         Ok(Self {
             root,
             credentials,
             http,
             quota: QuotaScope::new(format!("vertex/{project}")),
+            catalog: lower::bundled_catalog(),
         })
+    }
+
+    /// Read what Claude models accept from `catalog` instead of the bundled
+    /// snapshot: which of them take image and document input, and the
+    /// request-wide image and PDF page limit.
+    /// [`capabilities`](ProviderAdapter::capabilities) reports them and
+    /// [`lower`](ProviderAdapter::lower) enforces them. Gemini models do not
+    /// use the catalog.
+    ///
+    /// A host that registers this transport binds it with
+    /// `RoleProviders::bind_catalog`, as `HeadlessProviders::load` does for the
+    /// built-in providers, so that a resumed session gets the catalog it
+    /// recorded.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<Catalog>) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     async fn authorize(&self) -> Result<HeaderMap, ProviderError> {
@@ -246,10 +288,18 @@ impl Vertex {
             }
             _ => return Err(protocol::invalid()),
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "reqwest's error can quote the URL, which names the project"
+        )]
         let mut post = post
             .body(request.body.clone())
             .build()
             .map_err(|_| protocol::invalid())?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, as this error does"
+        )]
         let headers = tokio::time::timeout(Duration::from_secs(30), self.authorize())
             .await
             .map_err(|_| ProviderError::Network {
@@ -295,9 +345,11 @@ impl ProviderAdapter for Vertex {
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         match Publisher::for_model(model) {
-            Some(Publisher::Claude) => {
-                AnthropicClient::with_http(self.http.clone()).capabilities(model)
-            }
+            Some(Publisher::Claude) => protocol::claude_capabilities(
+                AnthropicClient::with_http(self.http.clone())
+                    .with_catalog(Arc::clone(&self.catalog))
+                    .capabilities(model),
+            ),
             Some(Publisher::Gemini) => gemini::capabilities_for(model),
             None => Capabilities::default(),
         }
@@ -313,7 +365,7 @@ impl ProviderAdapter for Vertex {
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        protocol::prepare(self.info(), request)
+        protocol::prepare(self.info(), &self.catalog, request)
     }
 
     fn stream(

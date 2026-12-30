@@ -57,16 +57,16 @@ fn workspace() -> tempfile::TempDir {
 }
 
 /// The file tools, each with `visibility`, and a shell.
-fn tools(root: &Path, visibility: &PathVisibility) -> Vec<Arc<dyn Tool>> {
+pub(super) fn tools(root: &Path, visibility: &PathVisibility) -> Vec<Arc<dyn Tool>> {
     let files = Arc::new(FileStateTracker::new());
     let seen = || visibility.clone();
     let lsp = SymbolTool::new(Registry::new(BTreeMap::new()).unwrap(), root).unwrap();
     vec![
-        Arc::new(read::ReadTool::new(files.clone()).with_visibility(seen())),
-        Arc::new(image::ViewImageTool::new(files.clone()).with_visibility(seen())),
-        Arc::new(edit::EditTool::new(files.clone()).with_visibility(seen())),
-        Arc::new(edit::MultiEditTool::new(files.clone()).with_visibility(seen())),
-        Arc::new(write::WriteTool::new(files.clone()).with_visibility(seen())),
+        Arc::new(read::ReadTool::new(Arc::clone(&files)).with_visibility(seen())),
+        Arc::new(image::ViewImageTool::new(Arc::clone(&files)).with_visibility(seen())),
+        Arc::new(edit::EditTool::new(Arc::clone(&files)).with_visibility(seen())),
+        Arc::new(edit::MultiEditTool::new(Arc::clone(&files)).with_visibility(seen())),
+        Arc::new(write::WriteTool::new(Arc::clone(&files)).with_visibility(seen())),
         Arc::new(PatchTool::new(files).with_visibility(seen())),
         Arc::new(glob::GlobTool::with_config(glob::GlobConfig {
             visibility: seen(),
@@ -133,7 +133,7 @@ async fn run(
     agent.scheduler.diagnostics =
         crate::diagnostics::DiagnosticFeedback::configured(servers, root).unwrap();
     agent.scheduler.approvals =
-        ApprovalFlow::interactive(ApprovalConfig::default(), person.clone());
+        ApprovalFlow::interactive(ApprovalConfig::default(), Arc::<Person>::clone(&person));
     if let Some(rule) = rule {
         agent.scheduler.rules.push(Layer::User, rule);
     }
@@ -154,7 +154,7 @@ async fn own_refusal(agent: &AgentLoop, tool: &str, arguments: &Value) -> String
     let handle = if tool == "apply_patch" {
         let hidden = env.roots().primary().join("vault/key.txt");
         let paths = BTreeMap::from([(PathBuf::from("vault/key.txt"), hidden)]);
-        EnvironmentHandle::new(PatchAccess::new(env.clone(), paths))
+        EnvironmentHandle::new(PatchAccess::new(Arc::clone(env), paths))
     } else {
         agent.setup.environment.clone().unwrap()
     };
@@ -268,7 +268,7 @@ async fn gets_diagnostics(agent: &AgentLoop, path: &str) -> bool {
             PermissionMode::Default,
         )
         .await;
-    target.unwrap().readable
+    target.unwrap().readable()
 }
 
 /// The answer does not say whether a hidden file or directory exists, though

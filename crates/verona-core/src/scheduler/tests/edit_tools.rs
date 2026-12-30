@@ -27,8 +27,8 @@ pub(super) fn policy() -> EditPolicy {
 pub(super) fn tools() -> [Arc<dyn Tool>; 3] {
     let files = Arc::new(FileStateTracker::default());
     [
-        Arc::new(EditTool::new(files.clone())),
-        Arc::new(MultiEditTool::new(files.clone())),
+        Arc::new(EditTool::new(Arc::clone(&files))),
+        Arc::new(MultiEditTool::new(Arc::clone(&files))),
         Arc::new(PatchTool::new(files)),
     ]
 }
@@ -173,7 +173,7 @@ async fn an_edit_call_fails_the_run_when_its_offer_cannot_be_read() {
         if let Some(damage) = damage {
             let env = agent.session.env().clone();
             let store = Arc::new(Damaged {
-                inner: env.store.clone(),
+                inner: Arc::clone(&env.store),
                 damage,
             });
             agent.session = Session::open(SessionEnv { store, ..env }, agent.session.id()).unwrap();

@@ -1,0 +1,5 @@
+{{ result.path }}
+{% for w in result.windows[:presentation.shown_windows] %}
+Lines {{ w.start_line }}-{{ w.end_line }} (hits {{ w.match_lines | join(',') }})
+{{ w.text }}
+{% endfor %}

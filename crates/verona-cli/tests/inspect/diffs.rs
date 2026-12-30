@@ -21,14 +21,17 @@ use verona_model::{
     scope::{ClosureDisposition, Declaration},
     transition::{Append, ContextTransition, NewEntry, Succeed, append, succeed},
 };
-use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::FsObjectStore};
 use verona_types::MediaType;
 
 use super::{Fixture, NoProtocolGroups, accepted, enter, finish, outcome, scope};
 
 pub(super) fn session(store: &Arc<ProjectStore>) -> Session {
-    let mut session = Session::create(SessionEnv::new(store.clone(), store.objects().clone()))
-        .expect("create fixture session");
+    let mut session = Session::create(SessionEnv::new(
+        Arc::<ProjectStore>::clone(store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    ))
+    .expect("create fixture session");
     session
         .start_epoch(&RequestPreamble::default())
         .expect("start fixture epoch");

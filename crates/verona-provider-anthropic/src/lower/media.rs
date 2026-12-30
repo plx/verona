@@ -3,7 +3,7 @@
 //! [PDF](https://platform.claude.com/docs/en/build-with-claude/pdf-support) and
 //! [Files API](https://platform.claude.com/docs/en/build-with-claude/files) references.
 
-use super::{Draft, Violation, base_model_id};
+use super::{Draft, Route, Violation, base_model_id};
 use crate::wire::{CitationConfig, ContentBlockParam, DocumentParam, ImageParam, MediaSourceParam};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use imagesize::{ImageSize, ImageType};
@@ -15,6 +15,11 @@ use verona_types::{BilledTokens, MediaType};
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// The longest image side in pixels, in a request with at most
+/// [`MANY_IMAGES`] images and in one with more.
+const MAX_SIDE: usize = 8000;
+const MAX_SIDE_OF_MANY: usize = 3000;
+const MANY_IMAGES: usize = 20;
 
 /// The image media types the Messages API accepts, each with the header its
 /// bytes must have. The API reference lists them as lowercase literals, so
@@ -201,9 +206,11 @@ impl MediaInput {
         &self,
         drafts: &[Draft],
         request: &CanonicalRequest,
+        route: Route,
         errors: &mut Vec<Violation>,
     ) {
         let mut images = Vec::new();
+        let mut documents = 0;
         for draft in drafts {
             for (wire, &(item, position)) in draft.content.iter().zip(&draft.origins) {
                 let origin = (&request.items[item].source, position);
@@ -214,12 +221,14 @@ impl MediaInput {
                 for b in blocks {
                     match b {
                         ContentBlockParam::Image(img) => images.push((origin, Some(&img.source))),
-                        // Retained native blocks also count toward the request-wide limit.
-                        ContentBlockParam::Raw(raw)
-                            if raw.get("type").and_then(serde_json::Value::as_str)
-                                == Some("image") =>
-                        {
-                            images.push((origin, None));
+                        ContentBlockParam::Document(_) => documents += 1,
+                        // Retained native blocks also count toward the request-wide limits.
+                        ContentBlockParam::Raw(raw) => {
+                            match raw.get("type").and_then(serde_json::Value::as_str) {
+                                Some("image") => images.push((origin, None)),
+                                Some("document") => documents += 1,
+                                _ => {}
+                            }
                         }
                         _ => {}
                     }
@@ -238,7 +247,16 @@ impl MediaInput {
                 },
             );
         }
-        let max_side = if images.len() > 20 { 3000 } else { 8000 };
+        let counted = if route.documents_count_as_images {
+            images.len() + documents
+        } else {
+            images.len()
+        };
+        let max_side = if counted > MANY_IMAGES {
+            MAX_SIDE_OF_MANY
+        } else {
+            MAX_SIDE
+        };
         for (origin, source) in images {
             if let Some(MediaSourceParam::Base64 { media_type, data }) = source
                 && let Err(reason) = image_size(media_type, data, max_side)
@@ -310,11 +328,11 @@ fn image_size(media_type: &str, data: &str, max_side: usize) -> Result<(), Media
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Rejection, bundled_catalog, lower, lower_with_catalog};
+    use super::super::{Rejection, bundled_catalog, lower, lower_for, lower_with_catalog};
     use super::*;
     use proptest::prelude::*;
     use verona_content::{
-        block::{DocumentBlock, ImageBlock, ToolCallBlock, ToolResultBlock},
+        block::{DocumentBlock, ImageBlock, OpaqueBlock, ToolCallBlock, ToolResultBlock},
         item::Item,
     };
     use verona_provider::request::RequestItem;
@@ -707,6 +725,71 @@ mod tests {
             lower_with_catalog(&images, &bundled).unwrap_err(),
             lower(&images).unwrap_err()
         );
+    }
+
+    #[test]
+    fn documents_count_toward_the_large_image_threshold_where_the_route_says_so() {
+        let text = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Text {
+                media_type: MediaType::TEXT_PLAIN,
+                text: "Notes".into(),
+            },
+            title: None,
+            context: None,
+            enable_citations: false,
+        });
+        let native = ContentBlock::Opaque(OpaqueBlock::new(
+            ANTHROPIC_NAMESPACE.clone(),
+            serde_json::json!({"type": "document", "source": {
+                "type": "text", "media_type": "text/plain", "data": "Notes",
+            }}),
+        ));
+        let catalog = bundled_catalog();
+        for (side, documents, on_the_claude_api, on_a_partner) in [
+            (3001, 19, true, true),
+            (3001, 20, true, false),
+            (3000, 20, true, true),
+            (8001, 0, false, false),
+        ] {
+            for (document, nested) in [(&text, false), (&text, true), (&native, false)] {
+                let mut req = request("claude-opus-5-5", vec![inline_image(side, 1)]);
+                let documents = vec![document.clone(); documents];
+                if nested {
+                    let call = ToolCallBlock::new("read1", "read", serde_json::json!({}));
+                    let result = ToolResultBlock::new("read1", documents);
+                    req.items.extend([
+                        RequestItem::new("call", Item::assistant(vec![call.into()])),
+                        RequestItem::new("result", Item::user(vec![result.into()])),
+                    ]);
+                } else {
+                    req.items[0].item.content.extend(documents);
+                }
+                for (route, accepted) in [
+                    (Route::CLAUDE_API, on_the_claude_api),
+                    (Route::PARTNER_OPERATED, on_a_partner),
+                ] {
+                    let lowered = lower_for(&req, &catalog, route);
+                    if accepted {
+                        lowered.expect("within the limits");
+                        continue;
+                    }
+                    let limit = if side == 3001 { 3000 } else { 8000 };
+                    assert_eq!(
+                        lowered.unwrap_err(),
+                        Rejection::Violations(vec![Violation::Media {
+                            at: "user".into(),
+                            block: 0,
+                            reason: MediaError::Limit {
+                                kind: "longest image side in pixels",
+                                actual: side.into(),
+                                limit,
+                            },
+                        }]),
+                        "{route:?}"
+                    );
+                }
+            }
+        }
     }
 
     proptest! {

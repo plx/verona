@@ -291,7 +291,7 @@ impl Rig {
                 project_id: "one".into(),
                 basis: ProjectBasis::Declared,
                 source: None,
-                working_directory: Some("/src/one".into()),
+                working_directory: serde_json::from_value(json!("/src/one")).unwrap(),
             },
             config: Vec::new(),
             title: Some("Build".into()),
@@ -327,8 +327,8 @@ impl Rig {
             projected: AtomicBool::new(false),
         });
         let env = SessionEnv {
-            journal: writer.clone(),
-            store: tap.clone(),
+            journal: Arc::<Writer>::clone(&writer),
+            store: Arc::<Tap>::clone(&tap),
             ..SessionEnv::for_project(&tap.store)
         };
         (writer, Session::open(env, id).unwrap())

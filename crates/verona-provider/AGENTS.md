@@ -24,11 +24,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   out of `LoweredRequest.headers`, URLs and `ErrorDetail`.
 - Keep the serde form of what `verona-core` stores: `AdapterInfo`,
   `SourceMap`, `Transformation`, `DecodedResponse`.
+- Lowering records each omitted block and maps each sent one by position.
 - Override `ProviderAdapter::uses_inline_media_types` when inline
-  image files require the model's image capability.
-- Read the wall clock from the `HttpClient`'s `Clock`
-  (`HttpClient::with_clock`), never from `SystemTime`: a `retry-after`
-  date and a rate-limit reset are measured against it.
+  image files need image capability.
+- Read the wall clock from the `HttpClient`'s `Clock` (`with_clock`), not
+  `SystemTime`: `retry-after` dates and resets count from it.
 - Put a WebSocket error's causes in its message with `failed`
   (`crates/verona-provider/src/ws.rs`), without the URL.
 

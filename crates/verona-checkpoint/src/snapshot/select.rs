@@ -21,6 +21,21 @@
 //! the disk, and it applies its own `core.ignoreCase` to the patterns in
 //! `.gitignore`. Case always counts for `.worktreeinclude`.
 //!
+//! Where the `ignore` crate and Git read a line differently, as in
+//! `{a,b}.env`, a path is left out when either reading excludes it (#1475). Only
+//! the crate's reading counts for `.worktreeinclude`, as before. Its lines keep
+//! nothing away, and a checkpoint that covers a file must go on covering it to
+//! be restored.
+//!
+//! An excluded directory excludes everything below it, whatever a `!` line says
+//! about something in it, as for Git and the file tools (#1373). The tools get
+//! there by reading the ignore file of each directory on the way down. Here
+//! there is one file of each name, so [`Exclusions`] asks it about every name on
+//! the way. `.worktreeinclude` is not a list of exclusions, and there the
+//! deepest name with a match decides: `build/` and `!build/cache/` cover
+//! `build` without its cache. The root itself is no entry, so no line in either
+//! kind of file matches it.
+//!
 //! Selection asks nothing of the links in a path, so it does not use
 //! [`verona_types::links`]: it stores a link as a link and skips a path whose
 //! parent is one.
@@ -31,13 +46,15 @@ use std::{
     path::Path,
 };
 
-use verona_config::ignore_patterns::{IgnorePatterns, ignores_case_in};
+use verona_config::ignore_patterns::{IgnorePatterns, Reading, ignores_case_in};
 use verona_types::{IgnoreFileName, layout::GIT_MARKER};
 
-use super::{CheckpointError, CheckpointPath, GitCheckpoints, metadata, tree};
+use super::{
+    CheckpointError, CheckpointPath, Files, GitCheckpoints, metadata, tree, tree::FileMode,
+};
 
 pub(super) struct Selection {
-    pub(super) files: BTreeMap<CheckpointPath, u32>,
+    pub(super) files: BTreeMap<CheckpointPath, FileMode>,
     pub(super) skipped: Vec<CheckpointPath>,
     pub(super) excluded: BTreeSet<CheckpointPath>,
     /// What the ignore files excluded from `files`. A restore asks this and
@@ -47,7 +64,10 @@ pub(super) struct Selection {
 }
 
 impl GitCheckpoints {
-    pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection, CheckpointError> {
+    /// The files that a checkpoint covers now. A restore gives the files of its
+    /// `target`. Only a capture, which has none, records what is excluded.
+    pub(super) fn select(&self, target: Option<&Files>) -> Result<Selection, CheckpointError> {
+        let record_exclusions = target.is_none();
         let exclusions = self.exclusions()?;
         let include = patterns(&self.root, ".worktreeinclude", false)?;
         let git = metadata(&self.root.join(GIT_MARKER))?.is_some();
@@ -60,7 +80,14 @@ impl GitCheckpoints {
         let mut excluded = BTreeSet::new();
         if record_exclusions || !include.is_empty() {
             for path in self.paths(git, &["--others", "--ignored", "--exclude-standard"])? {
-                if !include.is_empty() && matches(&include, &path) {
+                let included = deepest_match(&include, &path).unwrap_or_else(|| {
+                    // Before #1373 a line such as `*/` matched the root, and so
+                    // took every file there. A checkpoint that holds one still
+                    // restores it.
+                    target.is_some_and(|files| files.contains_key(&path))
+                        && include.excludes(Path::new(""), true, Reading::Crate) == Some(true)
+                });
+                if included {
                     paths.insert(path);
                 } else if record_exclusions {
                     excluded.insert(path);
@@ -175,9 +202,25 @@ impl GitCheckpoints {
 pub(super) struct Exclusions(Vec<IgnorePatterns>);
 
 impl Exclusions {
-    /// Whether any one file excludes `path`.
+    /// Whether any one file excludes `path` or a directory above it, in any
+    /// reading of its lines.
     pub(super) fn exclude(&self, path: &Path) -> bool {
-        self.0.iter().any(|file| matches(file, path))
+        let excludes = |file: &IgnorePatterns, reading| {
+            names(path).any(|(name, is_dir)| file.excludes(name, is_dir, reading) == Some(true))
+        };
+        self.0.iter().any(|file| {
+            Reading::ALL
+                .into_iter()
+                .any(|reading| excludes(file, reading))
+        })
+    }
+
+    /// Whether they excluded `path` in every earlier version. Before #1373 a `!`
+    /// line for a file brought it back from an excluded directory, and before
+    /// #1475 only the `ignore` crate's reading of a line counted.
+    pub(super) fn excluded_before(&self, path: &Path) -> bool {
+        let excludes = |file| deepest_match(file, path) == Some(true);
+        self.0.iter().any(excludes)
     }
 }
 
@@ -204,26 +247,32 @@ fn patterns(
     })
 }
 
-/// Whether `patterns` match the file `path`, relative to the root. The deepest
-/// name with a match decides, the file's own first and then those of the
-/// directories above it.
-fn matches(patterns: &IgnorePatterns, path: &Path) -> bool {
-    path.ancestors()
-        .enumerate()
-        .find_map(|(above, name)| patterns.excludes(name, above > 0))
-        .unwrap_or(false)
+/// What the deepest name of the file `path` with a match says, its own first
+/// and then those of the directories above it, with the lines as the `ignore`
+/// crate reads them. `None` when nothing matches.
+fn deepest_match(patterns: &IgnorePatterns, path: &Path) -> Option<bool> {
+    names(path).find_map(|(name, is_dir)| patterns.excludes(name, is_dir, Reading::Crate))
 }
 
-fn mode(meta: &fs::Metadata) -> u32 {
+/// The file `path`, relative to the root, and the directories above it from the
+/// deepest up, each with whether it is a directory. The root is not among them.
+fn names(path: &Path) -> impl Iterator<Item = (&Path, bool)> {
+    path.ancestors()
+        .take_while(|name| !name.as_os_str().is_empty())
+        .enumerate()
+        .map(|(above, name)| (name, above > 0))
+}
+
+fn mode(meta: &fs::Metadata) -> FileMode {
     if meta.is_symlink() {
-        return tree::SYMLINK;
+        return FileMode::Symlink;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o100 != 0 {
-            return tree::EXECUTABLE;
+            return FileMode::Executable;
         }
     }
-    tree::REGULAR
+    FileMode::Regular
 }

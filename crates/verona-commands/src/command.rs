@@ -1,6 +1,8 @@
 //! Parse native command definitions and render their versioned scope templates (#180),
 //! and the validated command name (#775).
 
+pub mod typed;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -166,6 +168,10 @@ impl From<UnclosedFrontMatter> for CommandError {
 
 /// Parses a definition file's stem as a name: a [`CommandName`] for a
 /// command, an [`AgentName`](crate::agent::AgentName) for an agent.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the name's error only states the rule for a name, as Name does"
+)]
 pub(crate) fn definition_name<N: FromStr>(path: &Path) -> Result<N, CommandError> {
     path.file_stem()
         .and_then(|s| s.to_str())

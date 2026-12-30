@@ -82,7 +82,7 @@ fn revocation_reactivation_and_source_changes_cannot_repurpose_a_grant() {
     };
     let permit: Permit = serde_json::from_slice(&serde_json::to_vec(&permit).unwrap()).unwrap();
     let policy = Policy {
-        ceilings: BTreeMap::from([(skill.path.clone(), rules)]),
+        ceilings: BTreeMap::from([(skill.path.clone().try_into().unwrap(), rules)]),
         untrusted_workspace: None,
     };
     let mut catalog = Snapshot {
@@ -148,7 +148,7 @@ fn manifest(allowed: &str) -> (Available, Manual) {
 fn a_valid_manifest_within_its_ceiling_is_issued_a_permit() {
     let (skill, manual) = manifest("Read Bash(printf a)");
     let policy = Policy {
-        ceilings: BTreeMap::from([(skill.path.clone(), requests(&[0]))]),
+        ceilings: BTreeMap::from([(skill.path.clone().try_into().unwrap(), requests(&[0]))]),
         untrusted_workspace: None,
     };
     let activation = SystemIdGen.next_id();

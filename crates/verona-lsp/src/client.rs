@@ -22,6 +22,7 @@ use verona_exec::process::{ChildWrapper, CommandWrap};
 
 use crate::position::document_end;
 use crate::transport::{Connection, read_frame, write_frames};
+use crate::uri::FileKey;
 mod incoming;
 use incoming::Activity;
 
@@ -81,6 +82,10 @@ pub enum ClientError {
     /// The server or caller violated the protocol.
     #[error("{0}")]
     Protocol(&'static str),
+    /// The last diagnostics that the server published for the document do not
+    /// decode. The connection is still open.
+    #[error("could not decode the diagnostics that the server published")]
+    Diagnostics(#[source] Arc<serde_json::Error>),
 }
 
 /// The first failure that ended the connection to a server.
@@ -93,10 +98,13 @@ pub enum CloseReason {
     /// that exits also ends the connection this way.
     #[error("the server closed its output")]
     OutputClosed,
-    /// The server broke the framing or JSON-RPC rules.
+    /// The server broke the framing or JSON-RPC rules, so nobody knows which
+    /// request the message answers, if any.
     #[error("{0}")]
     Protocol(&'static str),
-    /// The server sent a message that does not decode.
+    /// The server sent a message that is not JSON, so nobody knows which
+    /// request it answers, if any. JSON that does not decode as the message it
+    /// should be costs only that message.
     #[error("could not decode a message from the server")]
     Decode(#[from] serde_json::Error),
     /// Reading the server's output failed.
@@ -130,7 +138,7 @@ pub struct Client {
     _tasks: [AbortOnDropHandle<()>; 2],
     limit: Duration,
     capabilities: ServerCapabilities,
-    documents: HashMap<Uri, String>,
+    documents: HashMap<FileKey, String>,
     // Sequence shared across documents so reopened URIs never reuse a version.
     last_version: i32,
 }
@@ -167,8 +175,9 @@ impl Client {
             .ok_or(ClientError::Protocol("missing server stdout"))?;
         let (connection, mut outgoing) = Connection::new();
         let (activity, _) = watch::channel(Activity::default());
-        let tx = connection.clone();
+        let tx = Arc::clone(&connection);
         let status = activity.clone();
+        #[expect(clippy::disallowed_methods, reason = "held in an AbortOnDropHandle")]
         let writer = tokio::spawn(async move {
             // `tx` keeps the queue open, so only a failed write ends this task.
             // Record the failure before dropping `outgoing`, so that a sender
@@ -178,9 +187,10 @@ impl Client {
                 status.send_modify(|a| a.closed = true);
             }
         });
-        let rx = connection.clone();
+        let rx = Arc::clone(&connection);
         let status = activity.clone();
         let folders = options.folders.clone();
+        #[expect(clippy::disallowed_methods, reason = "held in an AbortOnDropHandle")]
         let reader = tokio::spawn(async move {
             let mut input = BufReader::new(stdout);
             let reason = loop {
@@ -297,17 +307,18 @@ impl Client {
     /// # Errors
     ///
     /// Fails for a duplicate open, an exhausted version range or an unavailable transport.
-    pub fn open(&mut self, uri: Uri, language_id: &str, text: String) -> Result<(), ClientError> {
-        if self.documents.contains_key(&uri) {
+    pub fn open(&mut self, uri: &Uri, language_id: &str, text: String) -> Result<(), ClientError> {
+        let file = FileKey::from(uri);
+        if self.documents.contains_key(&file) {
             return Err(ClientError::Protocol("document is already open"));
         }
         let version = self.next_version()?;
         let params = self.sync_options().0.then(
             || json!({"textDocument":{"uri":uri,"languageId":language_id,"version":version,"text":text}}),
         );
-        self.update_activity("textDocument/didOpen", params, |a| a.edited(&uri, version))?;
+        self.update_activity("textDocument/didOpen", params, |a| a.edited(&file, version))?;
         self.last_version = version;
-        self.documents.insert(uri, text);
+        self.documents.insert(file, text);
         Ok(())
     }
 
@@ -320,7 +331,7 @@ impl Client {
         text: &str,
     ) -> Result<(), ClientError> {
         loop {
-            match self.open(uri.clone(), language, text.to_owned()) {
+            match self.open(uri, language, text.to_owned()) {
                 Err(ClientError::Busy) => self.connection.writable().await?,
                 result => return result,
             }
@@ -336,9 +347,10 @@ impl Client {
     /// exhausted version/position range or an unavailable transport.
     pub fn replace(&mut self, uri: &Uri, text: String) -> Result<(), ClientError> {
         let (_, sync) = self.sync_options();
+        let file = FileKey::from(uri);
         let doc = self
             .documents
-            .get(uri)
+            .get(&file)
             .ok_or(ClientError::Protocol("document is not open"))?;
         let version = self.next_version()?;
         let change = match sync {
@@ -357,10 +369,10 @@ impl Client {
         let params =
             json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[change]});
         self.update_activity("textDocument/didChange", Some(params), |a| {
-            a.edited(uri, version);
+            a.edited(&file, version);
         })?;
         self.last_version = version;
-        self.documents.insert(uri.clone(), text);
+        self.documents.insert(file, text);
         Ok(())
     }
 
@@ -370,7 +382,8 @@ impl Client {
     ///
     /// Reports an unopened document or an unavailable transport.
     pub fn close(&mut self, uri: &Uri) -> Result<(), ClientError> {
-        if !self.documents.contains_key(uri) {
+        let file = FileKey::from(uri);
+        if !self.documents.contains_key(&file) {
             return Err(ClientError::Protocol("document is not open"));
         }
         let params = self
@@ -378,11 +391,11 @@ impl Client {
             .0
             .then(|| json!({"textDocument":{"uri":uri}}));
         self.update_activity("textDocument/didClose", params, |a| {
-            a.versions.remove(uri);
-            a.diagnostics.remove(uri);
+            a.versions.remove(&file);
+            a.diagnostics.remove(&file);
             a.changed = Instant::now();
         })?;
-        self.documents.remove(uri);
+        self.documents.remove(&file);
         Ok(())
     }
 
@@ -419,10 +432,14 @@ impl Client {
         sent
     }
 
-    /// Most recent diagnostics published for this document.
+    /// Most recent diagnostics published for this document, or `None` if there
+    /// are none or they do not decode. [`Self::wait_for_diagnostics`] tells
+    /// these apart.
     #[must_use]
     pub fn diagnostics(&self, uri: &Uri) -> Option<PublishDiagnosticsParams> {
-        self.activity.borrow().diagnostics.get(uri).cloned()
+        let file = FileKey::from(uri);
+        // Diagnostics that do not decode were logged when they came.
+        self.activity.borrow().diagnostics.get(&file)?.clone().ok()
     }
 
     /// Wait for all reported work tokens to finish and for a quiet interval
@@ -442,22 +459,30 @@ impl Client {
     /// # Errors
     ///
     /// Reports a disconnect or a timeout, including for servers that do not
-    /// publish push diagnostics.
+    /// publish push diagnostics. If the last publication for this document does
+    /// not decode, returns [`ClientError::Diagnostics`]. One whose URI does not
+    /// decode may be for any document, so it does not end the wait.
     pub async fn wait_for_diagnostics(
         &self,
         uri: &Uri,
         quiet: Duration,
     ) -> Result<PublishDiagnosticsParams, ClientError> {
-        self.settle(quiet, |a| a.diagnostics.get(uri).cloned())
-            .await
+        let file = FileKey::from(uri);
+        self.settle(quiet, |a| a.diagnostics.get(&file).cloned())
+            .await?
+            .map_err(ClientError::Diagnostics)
     }
 
-    async fn settle<T>(
+    async fn settle<T: Send>(
         &self,
         quiet: Duration,
-        ready: impl Fn(&Activity) -> Option<T>,
+        ready: impl Fn(&Activity) -> Option<T> + Send + Sync,
     ) -> Result<T, ClientError> {
         let mut events = self.activity.subscribe();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with what it was for"
+        )]
         timeout(self.limit, async {
             loop {
                 let deadline = {
@@ -476,6 +501,10 @@ impl Client {
                         .checked_add(quiet)
                         .filter(|at| a.active.is_empty() && *at > now)
                 };
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a closed channel's error says only that, and `closed` gives the reason that the connection recorded"
+                )]
                 if let Some(deadline) = deadline {
                     tokio::select! {
                         changed = events.changed() => changed.map_err(|_| self.connection.closed())?,
@@ -501,6 +530,10 @@ impl Client {
     pub async fn shutdown(mut self) -> Result<(), ClientError> {
         self.request::<lsp_types::request::Shutdown>(()).await?;
         self.notify::<lsp_types::notification::Exit>(())?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with what it was for"
+        )]
         let status = timeout(self.limit, self.child.wait())
             .await
             .map_err(|_| ClientError::Timeout("exit"))??;

@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
-futures = { workspace = true }
 htmd = { workspace = true }
 http = { workspace = true }
 serde = { workspace = true }
@@ -26,6 +25,7 @@ verona-types = { workspace = true }
 proptest = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 wiremock = { workspace = true }
+verona-tools = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -1,8 +1,10 @@
 //! The host builds the preamble of a new session for the model that it starts on,
-//! for a child (#1294) and for a session that a client starts (#1329).
+//! for a child (#1294) and for a session that a client starts (#1329). A child
+//! that may not load tools starts with all of its tools (#1328).
 use super::*;
-use std::sync::Mutex;
+use std::{collections::BTreeSet, sync::Mutex};
 use verona_commands::agent::Agent;
+use verona_context::tool_catalog::DeferredTools;
 use verona_core::{
     api::{ChildRole, ChildStatus, NewSession},
     controls::ModelOverride,
@@ -12,15 +14,29 @@ use verona_model::id::ObjectRef;
 use verona_protocol::event::ErrorInfo;
 use verona_provider::{
     error::{ErrorDetail, ProviderError},
-    request::SystemBlock,
+    request::{CanonicalRequest, Preamble, SystemBlock},
 };
 
-/// What the host was asked to build a preamble for, in order.
-type Built = Arc<Mutex<Vec<(String, bool)>>>;
+/// The model and the tools that the host was asked to build each preamble for,
+/// in order.
+type Built = Arc<Mutex<Vec<(String, Option<BTreeSet<String>>)>>>;
 
 /// An engine whose `child` role is on another provider than `main`, which is
 /// also the fallback of `main`.
-fn builder(f: &Fixture, main: &ScriptedProvider, child: &ScriptedProvider) -> EngineBuilder {
+pub(super) fn builder(
+    f: &Fixture,
+    main: &ScriptedProvider,
+    child: &ScriptedProvider,
+) -> EngineBuilder {
+    builder_with_roles(main, child, |main| f.builder_with_provider(main))
+}
+
+/// The same for an engine from `build`.
+fn builder_with_roles(
+    main: &ScriptedProvider,
+    child: &ScriptedProvider,
+    build: impl FnOnce(ScriptedProvider) -> EngineBuilder,
+) -> EngineBuilder {
     let mut roles = RoleProviders::new(verona_catalog::model::Catalog::default());
     // Sessions share what they learn about an outage of a provider in here.
     roles.register("scripted", Arc::new(main.clone()), Credentials::None);
@@ -44,21 +60,19 @@ fn builder(f: &Fixture, main: &ScriptedProvider, child: &ScriptedProvider) -> En
         })
         .load()
         .expect("configure two providers");
-    f.builder_with_provider(main.clone())
-        .roles(roles)
-        .config(config)
+    build(main.clone()).roles(roles).config(config)
 }
 
 /// Has the engine record the preambles that it builds. Each one names the model
 /// of its session.
 fn recording(builder: EngineBuilder) -> (EngineBuilder, Built) {
     let built = Built::default();
-    let log = built.clone();
+    let log = Arc::clone(&built);
     let builder = builder.preambles(move |session: NewSession<'_>| {
         let model = session.model.model.to_string();
         log.lock()
             .expect("build log")
-            .push((model.clone(), session.loads_deferred_tools));
+            .push((model.clone(), session.tools.cloned()));
         let mut preamble = RequestPreamble::default();
         preamble.push_system(SystemBlock::new("family", model));
         Ok(preamble)
@@ -78,7 +92,7 @@ async fn preambles(handle: &SessionHandle) -> Vec<ObjectRef> {
     records.map(|record| record.input.preamble_ref).collect()
 }
 
-async fn resume(engine: &Engine, session: SessionId) -> SessionHandle {
+pub(super) async fn resume(engine: &Engine, session: SessionId) -> SessionHandle {
     let command = Command::ResumeSession { session };
     let command = ClientCommand::new(format!("resume/{session}"), command);
     engine.open(command).await.expect("resume the session")
@@ -136,7 +150,7 @@ async fn a_child_gets_the_preamble_for_the_model_it_starts_on_and_keeps_it() {
         "child-model",
         "parent-model",
     ];
-    let expected = models.map(|model| (model.to_owned(), true));
+    let expected = models.map(|model| (model.to_owned(), None));
     assert_eq!(*built.lock().unwrap(), expected);
     let mut requests = main.canonical_requests();
     requests.extend(other.canonical_requests());
@@ -195,43 +209,357 @@ async fn a_child_without_a_usable_model_starts_and_a_failed_build_stops_it() {
     assert_eq!(error.message, "the prompt has no template");
 }
 
+fn agent(name: &str, tools: &str) -> Agent {
+    let text = format!("---\ndescription: Works.\ntools: {tools}\n---\nWork as {name}.");
+    let file = format!("{name}.md");
+    Agent::parse(std::path::Path::new(&file), &text).expect("agent profile")
+}
+
+/// Has the model delegate a task to each of these agents.
+fn delegate(agents: &[&str]) -> Turn {
+    agents.iter().fold(Turn::new(), |turn, agent| {
+        let task = json!({"task":"Work.","agent":agent});
+        turn.tool_call(format!("call-{agent}"), "child_spawn", task)
+    })
+}
+
 #[tokio::test]
-async fn the_host_learns_whether_a_child_can_load_deferred_tools() {
+async fn the_host_learns_which_tools_a_child_is_limited_to() {
     let f = Fixture::new();
-    let profiles = [
-        ("any", ""),
-        ("reader", "tools: [change]"),
-        ("searcher", "tools: [change, tool_search]"),
-        ("loader", "tools: [change, tool_search, call_tool]"),
-    ];
-    let agents = profiles.map(|(name, tools)| {
-        let text = format!("---\ndescription: Works.\n{tools}\n---\nWork.");
-        let file = format!("{name}.md");
-        Agent::parse(std::path::Path::new(&file), &text).expect("agent profile")
-    });
-    let calls = profiles.iter().fold(Turn::new(), |turn, (name, _)| {
-        turn.tool_call(*name, "child_spawn", json!({"task":"Work.","agent":name}))
-    });
-    let main = ScriptedProvider::new(Script::new().turn(calls).turn(Turn::new().text("Done.")));
-    let other = answers(profiles.len());
+    let answer = || Turn::new().text("Done.");
+    let main = ScriptedProvider::new(Script::new().turn(delegate(&["lead"])).turn(answer()));
+    // The lead delegates before it answers.
+    let script = Script::new().turn(delegate(&["reader"]));
+    let other = ScriptedProvider::new(script.turn(answer()).turn(answer()));
     let (engine, built) = recording(builder(&f, &main, &other));
+    let agents = [
+        agent("lead", "[change, child_spawn]"),
+        agent("reader", "[change, read]"),
+    ];
     let engine = engine.with_child_tools(agents).build();
     let parent = engine.open(start()).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     parent.wait_idle().await.unwrap();
-    let loads: Vec<_> = built.lock().unwrap().iter().map(|(_, l)| *l).collect();
-    // The first one is the parent, which has no tool list.
-    assert_eq!(loads, [true, true, false, false, true]);
+    let children = replayed(&parent).await.session.children;
+    let lead = children.keys().next().expect("a child");
+    if let Some(lead) = engine.active(*lead) {
+        lead.wait_idle().await.unwrap();
+    }
+
+    // The limit names the tools for loading a deferred tool too (#1328).
+    let limited = |tools: &[&str]| {
+        let tools = tools.iter().chain(&["tool_search", "call_tool"]);
+        Some(tools.map(|t| (*t).to_owned()).collect())
+    };
+    let expected = [
+        ("main-model".to_owned(), None),
+        (
+            "child-model".to_owned(),
+            limited(&["change", "child_spawn"]),
+        ),
+        ("child-model".to_owned(), limited(&["change"])),
+    ];
+    assert_eq!(*built.lock().unwrap(), expected);
 }
 
-fn start_with(controls: Vec<Control>) -> ClientCommand {
+/// The host defers `change`. A child whose list has it gets the tools to load
+/// it, although the list leaves them out. No other child gets them (#1330).
+#[tokio::test]
+async fn a_child_gets_a_way_to_load_tools_only_if_one_on_its_list_is_deferred() {
+    let f = Fixture::new();
+    let names = ["first", "second", "planner", "talker"];
+    let main = ScriptedProvider::new(
+        Script::new()
+            .turn(delegate(&names))
+            .turn(Turn::new().text("Done.")),
+    );
+    let other = answers(names.len());
+    let mut tools = ToolRegistry::new();
+    let plan = Arc::new(verona_tools_session::plan::PlanTool);
+    let change = Arc::new(Change(f.root.clone()));
+    tools.register(ToolOrigin::Builtin, plan).unwrap();
+    tools.register(ToolOrigin::Builtin, change).unwrap();
+    let engine = builder_with_roles(&main, &other, |main| {
+        f.builder_with_tools(main, tools.clone(), true, &[], None)
+    });
+    let engine = engine.preambles(move |_| {
+        let prompt = SystemPrompt { blocks: vec![] };
+        let mut preamble =
+            RequestPreamble::assemble_with_deferred(&prompt, &tools, |t| t.name() == "change");
+        preamble.declare_scope_tools();
+        Ok(preamble)
+    });
+    let engine = engine.with_child_tools([
+        agent("first", "[change, update_plan]"),
+        agent("second", "[change, update_plan]"),
+        agent("planner", "[update_plan, scope_note]"),
+        agent("talker", "[]"),
+    ]);
+    let engine = engine.build();
+    let parent = engine.open(start()).await.unwrap();
+    parent.submit(message(&parent)).await.unwrap();
+    parent.wait_idle().await.unwrap();
+    let state = replayed(&parent).await;
+    for id in state.session.children.keys() {
+        if let Some(child) = engine.active(*id) {
+            child.wait_idle().await.unwrap();
+        }
+    }
+
+    let requests = other.canonical_requests();
+    let sent = |name: &str| {
+        let prompt = format!("Work as {name}.");
+        let of = |blocks: &[SystemBlock]| blocks.last().is_some_and(|b| b.text.trim() == prompt);
+        let mut sent = requests.iter().filter(|r| of(&r.preamble.system));
+        let mut preamble = sent.next().expect("a request").preamble.clone();
+        preamble.system.pop();
+        preamble
+    };
+    let names = |preamble: &Preamble| -> Vec<_> {
+        let names = preamble.tools.iter().map(|tool| tool.spec.name());
+        names.map(str::to_owned).collect()
+    };
+    let first = sent("first");
+    assert_eq!(names(&first), ["update_plan", "tool_search", "call_tool"]);
+    let [index] = &first.system[..] else {
+        panic!("{:?}", first.system);
+    };
+    assert_eq!(index.text, DeferredTools::INDEX);
+    assert_eq!(sent("second"), first);
+    let planner = sent("planner");
+    assert_eq!(names(&planner), ["update_plan", "scope_note"]);
+    assert_eq!(planner.system, []);
+    assert_eq!(sent("talker"), Preamble::default());
+}
+
+/// The child's tool list controls both the discovery cue and the call, even
+/// if it knows a parent's spelling for the matching reader (#1597).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_matching_reader_needs_the_named_mode_in_the_child_profile() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use verona_content::block::ContentBlock;
+
+    for (list, allowed) in [("[read]", false), ("[read, read.matches]", true)] {
+        let fixture = resources::review_fixture();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let main = ScriptedProvider::new(
+            Script::new()
+                .turn(delegate(&["examiner"]))
+                .turn(Turn::new().text("Done.")),
+        );
+        let other = ScriptedProvider::new(
+            Script::new()
+                .turn(Turn::new().tool_call("find", "tool_search", json!({"query":"read.matches"})))
+                .turn(Turn::new().tool_call(
+                    "inspect",
+                    "read_matches",
+                    json!({"path":"src/retry.rs","patterns":["retry"]}),
+                ))
+                .turn(Turn::new().text("Checked.")),
+        );
+        let engine = builder_with_roles(&main, &other, |parent| {
+            resources::with_deferred_reader(&fixture, parent, &calls)
+        })
+        .with_child_tools([agent("examiner", list)])
+        .build();
+        let parent = engine.open(start()).await.unwrap();
+        parent.submit(message(&parent)).await.unwrap();
+        parent.wait_idle().await.unwrap();
+        let children = replayed(&parent).await.session.children;
+        assert_eq!(children.len(), 1);
+        let id = children.keys().next().unwrap();
+        if let Some(child) = engine.active(*id) {
+            child.wait_idle().await.unwrap();
+        }
+        main.assert_finished();
+        other.assert_finished();
+        let sent = other.canonical_requests();
+        assert_eq!(sent.len(), 3);
+        let initial = &sent[0].preamble;
+        let offered = |name| initial.tools.iter().any(|tool| tool.spec.name() == name);
+        assert!(offered("read"));
+        assert_eq!(offered("tool_search"), allowed);
+        assert_eq!(offered("call_tool"), allowed);
+        assert!(!offered("read_matches"));
+        assert_eq!(
+            initial
+                .system
+                .iter()
+                .any(|block| block.text.contains("read.matches")),
+            allowed
+        );
+        let loads: Vec<_> = sent[1]
+            .items
+            .iter()
+            .filter_map(|item| item.tool_load.as_ref().map(|load| load.name.as_str()))
+            .collect();
+        assert_eq!(loads, if allowed { &["read_matches"][..] } else { &[] });
+        let result = sent[2]
+            .items
+            .iter()
+            .flat_map(|item| item.item.tool_results())
+            .find(|result| result.call_id.as_str() == "inspect")
+            .unwrap();
+        assert_eq!(result.is_error, !allowed);
+        let shows_match = result.content.iter().any(|block| {
+            matches!(block, ContentBlock::Text(text) if text.text.contains("if !retry() { break; }"))
+        });
+        assert_eq!(shows_match, allowed);
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(allowed));
+    }
+}
+
+/// A host can use one preamble for all sessions, with its own manuals and
+/// installed skills in the same index. Only the latter depend on the child's
+/// access to the skill loader (#1403).
+#[tokio::test]
+async fn a_child_without_the_skill_tool_keeps_the_hosts_other_manuals() {
+    let f = Fixture::new();
+    let skills = scoped_skills::install(&f, 0);
+    #[cfg(unix)]
+    let packages = Some(scoped_skills::native(&f));
+    #[cfg(not(unix))]
+    let packages = None;
+    let manual = verona_model::capability::Manual {
+        name: "overview".into(),
+        description: "Host guide.".into(),
+        body: "Read this before making changes.".into(),
+    };
+    let main = ScriptedProvider::new(
+        Script::new()
+            .turn(delegate(&["reader"]))
+            .turn(Turn::new().text("Done.")),
+    );
+    let other = answers(1);
+    let engine = builder_with_roles(&main, &other, |main| {
+        f.builder_with_resources(
+            main,
+            f.fixture_tools(),
+            true,
+            &[manual],
+            Some(&skills),
+            packages.as_ref(),
+        )
+    })
+    .with_child_tools([agent("reader", "[scope_enter, scope_finish]")])
+    .build();
+    let parent = engine.open(start()).await.unwrap();
+    ask(&parent, 1).await;
+    let children = replayed(&parent).await.session.children;
+    let id = children.keys().next().expect("reader");
+    if let Some(reader) = engine.active(*id) {
+        reader.wait_idle().await.unwrap();
+    }
+    let listing = |request: &CanonicalRequest| {
+        let blocks = &request.preamble.system;
+        let index = blocks
+            .iter()
+            .find(|block| block.text.starts_with("Available capabilities:"));
+        index.expect("capability index").text.clone()
+    };
+    if packages.is_some() {
+        let listed = |request: &CanonicalRequest| {
+            request
+                .preamble
+                .system
+                .iter()
+                .any(|block| block.text.contains("Native window guide."))
+        };
+        assert!(listed(&main.canonical_requests()[0]));
+        assert!(!listed(&other.canonical_requests()[0]));
+        assert!(
+            other.canonical_requests()[0]
+                .preamble
+                .tools
+                .iter()
+                .all(|tool| tool.spec.name() != "load_skill")
+        );
+    }
+    assert_eq!(
+        listing(&main.canonical_requests()[0]),
+        "Available capabilities:\nguide: Test package\noverview: Host guide."
+    );
+    assert_eq!(
+        listing(&other.canonical_requests()[0]),
+        "Available capabilities:\noverview: Host guide."
+    );
+}
+
+/// A profile's denial of a tool for loading others holds for its child and for
+/// the children of that child. The host then defers nothing, so that each child
+/// starts with every tool on its list (#1328).
+#[tokio::test]
+async fn a_child_that_may_not_load_tools_starts_with_all_of_its_tools() {
+    for denied in ["tool_search", "call_tool"] {
+        let f = Fixture::new();
+        let answer = || Turn::new().text("Done.");
+        let main = ScriptedProvider::new(Script::new().turn(delegate(&["lead"])).turn(answer()));
+        // The lead delegates to an agent that denies nothing.
+        let script = Script::new().turn(delegate(&["reader"]));
+        let other = ScriptedProvider::new(script.turn(answer()).turn(answer()));
+        let mut tools = ToolRegistry::new();
+        let change = Arc::new(Change(f.root.clone()));
+        tools.register(ToolOrigin::Builtin, change).unwrap();
+        let engine = builder_with_roles(&main, &other, |main| {
+            f.builder_with_tools(main, tools.clone(), true, &[], None)
+        });
+        let engine = engine.preambles(move |session| {
+            let defers = session.loads_deferred_tools();
+            let prompt = SystemPrompt { blocks: vec![] };
+            Ok(RequestPreamble::assemble_with_deferred(
+                &prompt,
+                &tools,
+                |tool| defers && tool.name() == "change",
+            ))
+        });
+        let mut lead = agent("lead", "[change, child_spawn]");
+        lead.denied_tools = [denied.to_owned()].into();
+        let engine = engine.with_child_tools([lead, agent("reader", "[change]")]);
+        let engine = engine.build();
+        let parent = engine.open(start()).await.unwrap();
+        parent.submit(message(&parent)).await.unwrap();
+        parent.wait_idle().await.unwrap();
+        let children = replayed(&parent).await.session.children;
+        let lead = children.keys().next().expect("a child");
+        if let Some(lead) = engine.active(*lead) {
+            lead.wait_idle().await.unwrap();
+            let children = replayed(&lead).await.session.children;
+            let reader = children.keys().next().expect("a child of the child");
+            if let Some(reader) = engine.active(*reader) {
+                reader.wait_idle().await.unwrap();
+            }
+        }
+
+        let names = |request: &CanonicalRequest| -> Vec<_> {
+            let tools = request.preamble.tools.iter();
+            tools.map(|tool| tool.spec.name().to_owned()).collect()
+        };
+        // The parent has no limit and can load `change`.
+        let parent = names(&main.canonical_requests()[0]);
+        assert!(!parent.contains(&"change".to_owned()), "{parent:?}");
+        assert!(parent.contains(&denied.to_owned()), "{parent:?}");
+        for request in other.canonical_requests() {
+            let last = request.preamble.system.last().expect("a prompt");
+            let expected: &[&str] = if last.text.contains("Work as lead") {
+                &["change", "child_spawn"]
+            } else {
+                &["change"]
+            };
+            assert_eq!(names(&request), expected, "{denied}");
+        }
+        assert_eq!(other.canonical_requests().len(), 3, "{denied}");
+    }
+}
+
+pub(super) fn start_with(controls: Vec<Control>) -> ClientCommand {
     let id = format!("start/{controls:?}");
     let cwd = None;
     ClientCommand::new(id, Command::StartSession { cwd, controls })
 }
 
 /// Has `session` answer its message number `count`.
-async fn ask(session: &SessionHandle, count: usize) {
+pub(super) async fn ask(session: &SessionHandle, count: usize) {
     let mut message = message(session);
     message.id = format!("ask/{count}").into();
     session.submit(message).await.expect("send a message");
@@ -258,7 +586,7 @@ async fn a_session_gets_the_preamble_for_the_model_its_client_chose_and_keeps_it
         sessions.push(session);
     }
     let models = ["main-model", "child-model", "child-model"];
-    let expected = models.map(|model| (model.to_owned(), true));
+    let expected = models.map(|model| (model.to_owned(), None));
     assert_eq!(*built.lock().unwrap(), expected);
     let mut first = Vec::new();
     for session in &sessions {
@@ -312,7 +640,7 @@ async fn a_session_that_starts_during_an_outage_gets_the_preamble_for_the_fallba
     ask(&second, 1).await;
 
     let models = ["main-model", "fallback-model"];
-    let expected = models.map(|model| (model.to_owned(), true));
+    let expected = models.map(|model| (model.to_owned(), None));
     assert_eq!(*built.lock().unwrap(), expected);
     // The first session found out about the outage in its turn.
     for (request, preamble) in other.canonical_requests().iter().zip(models) {
@@ -352,7 +680,7 @@ async fn a_session_pinned_to_a_provider_that_is_out_gets_the_preamble_for_its_mo
         let error = session.wait_idle().await.unwrap_err();
         assert!(error.message.contains(reason), "{error:?}");
     }
-    let expected = ("child-model".to_owned(), true);
+    let expected = ("child-model".to_owned(), None);
     assert_eq!(*built.lock().unwrap(), [expected.clone(), expected]);
 
     let id = engine.open(pin("second")).await.unwrap().id();

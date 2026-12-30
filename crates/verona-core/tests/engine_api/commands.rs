@@ -14,6 +14,7 @@ use verona_testkit::scripted::Matcher;
 
 mod decision_evaluation;
 mod telemetry;
+mod typed_commands;
 
 const REVIEW: &str = "---\ndescription: Review one branch\nrole: reviewer\ncapabilities: [guide]\ntool_grants: [change]\nresult_contract: {type: object, required: [passed], properties: {passed: {type: boolean}}}\n---\nReview {{ args[0] }}.";
 
@@ -149,7 +150,8 @@ async fn contracted_command_loads_its_manual_uses_an_expiring_grant_and_validate
     let handle = engine.open(start()).await.unwrap();
     let cmd = invoke(&handle, "review/1", "review", &["change"]);
     handle.submit(cmd.clone()).await.unwrap();
-    approve_lifecycle(&handle, &["scope_finish", "scope_finish"]).await;
+    // Only the good finish. The bad one is refused without a question (#1453).
+    approve_lifecycle(&handle, &["scope_finish"]).await;
     handle.wait_idle().await.unwrap();
     reviewer.assert_finished();
     outer.assert_finished();
@@ -225,7 +227,7 @@ fn scoped_engine(
     outer: &ScriptedProvider,
     reviewer: &ScriptedProvider,
 ) -> verona_core::api::Engine {
-    engine_with_catalog(fixture, outer, reviewer, Catalog::default())
+    engine_with_catalog(fixture, outer, reviewer, Catalog::default(), None)
 }
 
 fn engine_with_catalog(
@@ -233,6 +235,7 @@ fn engine_with_catalog(
     outer: &ScriptedProvider,
     reviewer: &ScriptedProvider,
     catalog: Catalog,
+    packages: Option<&verona_core::prepare::packages::FrozenPackages>,
 ) -> verona_core::api::Engine {
     let mut roles = verona_core::roles::RoleProviders::new(catalog);
     roles.register("outer", Arc::new(outer.clone()), Credentials::None);
@@ -268,7 +271,14 @@ fn engine_with_catalog(
             .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
     }
     fixture
-        .builder_with_manuals(outer.clone(), true, &[manual])
+        .builder_with_resources(
+            outer.clone(),
+            fixture.fixture_tools(),
+            true,
+            &[manual],
+            None,
+            packages,
+        )
         .with_commands(registry(&[("review", REVIEW), ("check", CHECK)]))
         .permissions(scheduler)
         .roles(roles)
@@ -278,11 +288,21 @@ fn engine_with_catalog(
 }
 
 pub(super) async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str]) {
+    approve_lifecycle_with_timeout(handle, expected, Duration::from_secs(5)).await;
+}
+
+/// Some experiments issue several tools and an isolated process before the
+/// first approval. The original short deadline remains for direct calls.
+pub(super) async fn approve_lifecycle_with_timeout(
+    handle: &SessionHandle,
+    expected: &[&str],
+    timeout: Duration,
+) {
     let mut approvals = handle.approvals();
     let mut answered = std::collections::BTreeSet::new();
     for tool in expected {
         let question = tokio::time::timeout(
-            Duration::from_secs(5),
+            timeout,
             approvals.wait_for(|q| q.iter().any(|r| !answered.contains(r.id.as_str()))),
         )
         .await
@@ -299,7 +319,7 @@ pub(super) async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str])
                 format!("approve/{}", question.id.as_str()),
                 Command::AnswerApproval {
                     session: handle.id(),
-                    approval: question.id.as_str().into(),
+                    approval: question.id.clone(),
                     answer: ApprovalAnswer::AllowOnce,
                 },
             ))
@@ -310,6 +330,67 @@ pub(super) async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str])
 
 fn finish(call: &str, structured: &Value) -> Turn {
     Turn::new().tool_call(call, "scope_finish", json!({ "structured": structured }))
+}
+
+#[tokio::test]
+async fn a_nested_command_restores_omitted_guidance_and_keeps_complete_placements() {
+    use verona_content::item::{Item, Role};
+    use verona_core::capabilities::manual_item;
+    use verona_model::entry::CapabilityAction;
+    use verona_provider::request::RequestSourceRef;
+
+    for truncate in [false, true] {
+        let fixture = Fixture::new();
+        let manual = |name: &str| Manual {
+            name: name.into(),
+            description: "Short summary".into(),
+            body: format!("Frozen {name} guidance."),
+        };
+        let manuals = [manual("missing"), manual("visible")];
+        let [missing, visible] = manuals
+            .each_ref()
+            .map(|m| manual_item(m, CapabilityAction::Add));
+        let provider = ScriptedProvider::new(
+            Script::new()
+                .turn(Turn::new().text("Keep this attempt open."))
+                .turn(Turn::new().text("Checked.")),
+        );
+        let sources = [(
+            "check",
+            "---\ndescription: Check\ncapabilities: [missing, visible]\nresult_contract: {type: boolean}\n---\nCheck this.",
+        )];
+        let mut adapter = omitting::Omitting::new(provider.clone(), missing.clone());
+        adapter.truncate = truncate;
+        let engine = fixture
+            .builder_with_resources(adapter, fixture.fixture_tools(), true, &manuals, None, None)
+            .with_commands(registry(&sources))
+            .build();
+        let handle = engine.open(start()).await.unwrap();
+        for id in ["outer", "inner"] {
+            handle
+                .submit(invoke(&handle, id, "check", &[]))
+                .await
+                .unwrap();
+            handle.wait_idle().await.unwrap();
+        }
+        provider.assert_finished();
+        let requests = provider.canonical_requests();
+        let placements = |index: usize, target: &Item| {
+            requests[index]
+                .items
+                .iter()
+                .filter(|i| &i.item == target)
+                .map(|i| i.source.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(placements(0, &missing), Vec::<RequestSourceRef>::new());
+        assert_eq!(placements(1, &missing).len(), 1);
+        assert_eq!(placements(0, &visible).len(), 1);
+        assert_eq!(placements(1, &visible), placements(0, &visible));
+        let prefix = Item::text(Role::User, "Capability");
+        assert_eq!(placements(0, &prefix).len(), usize::from(truncate));
+        assert_eq!(placements(1, &prefix), Vec::<RequestSourceRef>::new());
+    }
 }
 
 #[tokio::test]
@@ -482,7 +563,7 @@ async fn a_command_keeps_its_manual_and_contract_through_a_compaction_and_a_retr
         None,
     )
     .unwrap();
-    let engine = engine_with_catalog(&fixture, &outer, &reviewer, catalog);
+    let engine = engine_with_catalog(&fixture, &outer, &reviewer, catalog, None);
     let handle = engine.open(start()).await.unwrap();
     handle
         .submit(invoke(&handle, "review/1", "review", &[]))

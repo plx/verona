@@ -65,4 +65,5 @@ In this crate "provider" always means the registration key, `ProviderId`.
 - **Availability and model info**: `ProviderAvailability` and `ModelCatalog`
   (`crates/verona-roles/src/resolve.rs`) are what the resolver asks a host.
   `ModelInfo` there is the resolver's view of a model, not the catalog's
-  `Model`.
+  `Model`. `ModelCatalog::model_id` turns an alias into the model's id, which is
+  what a `Resolution` has.

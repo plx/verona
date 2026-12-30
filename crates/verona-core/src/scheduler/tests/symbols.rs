@@ -45,6 +45,7 @@ fn each_failure_logs_its_category_without_server_text_or_paths() {
             PathViolation::SymlinkLoop { path: path() }.into(),
             "path_unresolved",
         ),
+        (ManagerError::Uri(path()), "path_unsupported"),
         (ManagerError::Install(TEXT.into()), "server_unavailable"),
         (io_error().into(), "server_unavailable"),
         (ClientError::Io(io_error()).into(), "server_unavailable"),
@@ -64,6 +65,10 @@ fn each_failure_logs_its_category_without_server_text_or_paths() {
         ),
         (
             ClientError::Json(undecodable()).into(),
+            "server_protocol_error",
+        ),
+        (
+            ClientError::Diagnostics(Arc::new(undecodable())).into(),
             "server_protocol_error",
         ),
         (ClientError::Protocol(TEXT).into(), "server_protocol_error"),

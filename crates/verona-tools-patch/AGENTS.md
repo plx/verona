@@ -33,7 +33,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   Messages state it as `ByteSize::from_len(MAX_BYTES)`, never a literal.
 - `EditStyle` names and `EditPolicy` are stored in every epoch, so a change
   to `EditPolicy::select` or its `gpt` default changes reopened sessions.
-  Today `EditStyle::offers` matches tool names as strings (#765).
 
 ## Types
 

@@ -122,6 +122,10 @@ pub fn pdf_page_count(data: &str) -> Result<usize, ToolError> {
     Ok(info.page_count as usize)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the error adds only the place of the bad character, which does not help the model"
+)]
 fn inline_bytes(data: &str) -> Result<Vec<u8>, ToolError> {
     if data.len() > MAX_INPUT_BYTES.div_ceil(3) * 4 {
         return Err(too_large());
@@ -172,9 +176,7 @@ pub fn pdf_text_matches(
     if pages.len() > PAGE_LIMIT {
         return Err(ToolError::failed("PDF text window exceeds 100 pages"));
     }
-    let count =
-        u32::try_from(pages.len()).map_err(|_| ToolError::failed("PDF contains too many pages"))?;
-    for page in 1..=count {
+    for (page, _) in (1..).zip(&pages) {
         let part = doc
             .extract_text_with_limit(&[page], MAX_DECODED_STREAM_BYTES)
             .map_err(|e| failed(&format!("Cannot extract PDF page {page}"), &e))?;

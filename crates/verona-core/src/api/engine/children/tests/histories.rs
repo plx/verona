@@ -241,7 +241,11 @@ type Added = Option<(Side, EventKind)>;
 fn open_store(dir: &Path, ids: &Arc<SequentialIdGen>) -> Arc<ProjectStore> {
     let store = ProjectStore::open(dir, Arc::new(ModelIndexer)).unwrap();
     let clock = Arc::new(ManualClock::default());
-    Arc::new(store.with_ids(ids.clone()).with_clock(clock))
+    Arc::new(
+        store
+            .with_ids(Arc::<SequentialIdGen>::clone(ids))
+            .with_clock(clock),
+    )
 }
 
 impl World {

@@ -60,7 +60,7 @@ pub(super) fn configured_agent(
         )])
         .unwrap();
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         credentials: Credentials::None,
         preamble: RequestPreamble::default(),
         tools: Arc::new(ToolRegistry::new()),
@@ -70,7 +70,11 @@ pub(super) fn configured_agent(
     .with_scope_tools()
     .unwrap();
     let mut providers = RoleProviders::new(catalog);
-    providers.register("scripted", provider.clone(), Credentials::None);
+    providers.register(
+        "scripted",
+        Arc::<ScriptedProvider>::clone(&provider),
+        Credentials::None,
+    );
     let mut agent =
         AgentLoop::start_with_providers(session, setup, Some(settings), providers).unwrap();
     for name in ["scope_enter", "scope_finish"] {
@@ -92,7 +96,7 @@ fn enter() -> Turn {
 #[tokio::test]
 async fn staged_counts_follow_roles_and_replay_starts_cold() {
     use crate::prepare::RequestCosts;
-    use verona_provider::adapter::{AdapterInfo, WireDialect};
+    use verona_provider::adapter::{AdapterInfo, OmittedBlocks, WireDialect};
     use verona_tokens::estimator::EstimatorRegistry;
 
     // The transport stays scripted. Its identity selects real offline vocabularies.
@@ -133,7 +137,7 @@ async fn staged_counts_follow_roles_and_replay_starts_cold() {
         let request: &verona_provider::request::CanonicalRequest = &requests[index];
         let estimator =
             registry.estimator_for(&verona_types::OPENAI_ADAPTER, request.model.as_str());
-        RequestCosts::count(request, estimator.as_ref())
+        RequestCosts::count(request, &OmittedBlocks::default(), estimator.as_ref())
             .total_tokens()
             .get()
     };
@@ -219,7 +223,7 @@ async fn a_revision_cannot_strand_an_outstanding_operation() {
     .await;
 }
 
-fn start_operation(
+pub(super) fn start_operation(
     session: &mut Session,
     attempt: verona_model::id::AttemptId,
 ) -> verona_model::id::OperationId {

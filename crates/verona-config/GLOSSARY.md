@@ -5,6 +5,16 @@ Shared terms and the Types table are in the
 
 ## Terms
 
+- **Package inventory** holds the exact files read at registration, under
+  logical package names. `PackageInventory` (`crates/verona-config/src/packages.rs`)
+  keeps the original directory separately for provenance. Each root's
+  `PackageProvenance` records the selected boundary, candidates and policy.
+  Restoration checks the same manifest rules against stored bytes.
+- **Resource binding** gives a native alias one public target of the
+  requested kind. `ResourceBindings` (`crates/verona-config/src/resources.rs`)
+  extends the selected parent's aliases with fresh names. Only references
+  from a declaration in the same package can reach its private exports.
+
 - **Layer**: one source of configuration, `Layer`
   (`crates/verona-config/src/layer.rs`), lowest precedence first: `default`,
   `user`, `project`, `personal`, `local`, `env` and `flags`. The personal
@@ -45,6 +55,11 @@ Shared terms and the Types table are in the
   replacing it. `Config::get` still returns the highest layer's value alone.
   `IgnorePatterns` (`crates/verona-config/src/ignore_patterns.rs`) matches the
   lines of one such file for both crates.
+- **Reading** (of an ignore file): `Reading`
+  (`crates/verona-config/src/ignore_patterns.rs`), one of the two ways to
+  understand its lines, as the `ignore` crate does or as Git does. `{a,b}` is
+  `a` or `b` for the crate and a name with braces for Git. A path is excluded
+  when either reading excludes it.
 - **Profile**: a table under `[profiles.<name>]` that a layer applies after
   its own keys. A `profile=<name>` flag, `Loader::profile` or
   `VERONA_PROFILE` selects it, in that order of precedence
@@ -58,11 +73,9 @@ Shared terms and the Types table are in the
   `VERONA_HOME` puts all five under one directory.
 - **Project identity**: `ProjectIdentity`
   (`crates/verona-config/src/personal.rs`), the path the project root has in
-  its repository's main checkout. Its `key` names the personal file and
-  equals the state directory's
-  [project key](../../GLOSSARY.md#session-project-and-workspace), except in
-  a linked worktree, which shares its main checkout's personal file but has
-  its own state directory.
+  its repository's main checkout. Its `key`, a
+  [project key](../../GLOSSARY.md#session-project-and-workspace), names the
+  personal file, so a linked worktree shares its main checkout's file.
 - **Project source**: `ProjectSource` (`crates/verona-config/src/paths.rs`),
   what the project id is derived from: `Origin`, `RepositoryRoot` or
   `WorkingDirectory`. For a repository with no `.git/config`,
@@ -71,7 +84,11 @@ Shared terms and the Types table are in the
 - **Path boundary**: `PathBoundary` (`crates/verona-config/src/boundary.rs`),
   a directory that a discovered file must stay inside once every link is
   followed. `verona-commands` and `verona-skills` check what they load with
-  it. `Located` says where a path leads: inside, outside or nowhere.
+  it. `Located` says where a path leads: inside, outside or nowhere. The
+  boundary and the paths inside and outside it are each a `CanonicalPath`
+  (`crates/verona-config/src/canonical.rs`), and only this crate makes one.
+  Before opening a definition, discovery also asks the host's
+  [discovery gate](../../GLOSSARY.md#paths) about the route to that path.
 - **Project root**: the directory whose `.verona/` holds the project and
   local files (`Loader::project_root`, `crates/verona-config/src/load.rs`).
-  The CLI passes the [config root](../../GLOSSARY.md#paths).
+  It is a `ConfigRoot`, the [config root](../../GLOSSARY.md#paths).

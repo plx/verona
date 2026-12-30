@@ -59,14 +59,17 @@ fn json(command: &mut Command, code: i32) -> Value {
 }
 
 #[test]
-fn bundled_catalog_is_sorted_and_independent_of_configuration_or_credentials() {
+fn without_a_home_directory_the_bundled_catalog_is_listed_in_order() {
     let project = Project::new();
+    // A relative HOME gives no home directory.
     let results = json(
         project
             .models(&["list"])
-            .env("VERONA_HOME", "invalid-relative-home"),
+            .env_remove("VERONA_HOME")
+            .env("HOME", "relative/home"),
         0,
     );
+    assert_eq!(results["catalog"]["source"], "bundled");
     let models = results["models"].as_array().expect("models");
     assert_eq!(
         models.len(),
@@ -86,6 +89,30 @@ fn bundled_catalog_is_sorted_and_independent_of_configuration_or_credentials() {
             .expect("list text")
             .contains("anthropic/claude-opus-5-5")
     );
+}
+
+#[test]
+fn a_relative_verona_home_is_an_error_in_each_view_that_reads_the_settings() {
+    const ERROR: &str = "VERONA_HOME must be an absolute path, got \"relative/home\"";
+    let p = Project::new();
+    for args in [&["list"][..], &["roles"], &["resolve", "main"]] {
+        let command = || {
+            let mut command = p.models(args);
+            command.env("VERONA_HOME", "relative/home");
+            command
+        };
+        let text = output(&mut command(), 1);
+        assert_eq!(text.stdout, b"", "{args:?}");
+        assert_eq!(
+            String::from_utf8(text.stderr).expect("error text"),
+            format!("verona models: {ERROR}\n"),
+            "{args:?}"
+        );
+        let report = output(command().arg("--json"), 1);
+        assert_eq!(report.stderr, b"", "{args:?}");
+        let report: Value = serde_json::from_slice(&report.stdout).expect("single JSON result");
+        assert_eq!(report, serde_json::json!({"error": ERROR}), "{args:?}");
+    }
 }
 
 #[test]
@@ -453,6 +480,52 @@ async fn refresh_changes_offline_listing_and_keeps_the_previous_version_after_fa
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_name_in_a_refused_feed_cannot_add_a_line_to_the_error_of_refresh() {
+    use hostile::{NAME, SHOWN, printed};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let project = Project::new();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({NAME:{"models":{NAME:{"kind":NAME}}}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = output(
+        &mut project.models(&["refresh", "--source", &server.uri()]),
+        1,
+    );
+    assert_eq!(printed(out.stdout), "");
+    let shown = printed(out.stderr);
+    let expected = format!("model {SHOWN}/{SHOWN} is invalid: unknown variant `{SHOWN}`");
+    assert!(shown.contains(&expected), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_body_of_a_failed_refresh_cannot_add_a_line_to_the_error() {
+    use hostile::{NAME, SHOWN, printed};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let project = Project::new();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404).set_body_string(NAME))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = output(
+        &mut project.models(&["refresh", "--source", &server.uri()]),
+        1,
+    );
+    assert_eq!(printed(out.stdout), "");
+    assert_eq!(
+        printed(out.stderr),
+        format!("verona models: HTTP 404 Not Found: {SHOWN}\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn refresh_follows_a_mirror_that_redirects() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
     let project = Project::new();
@@ -502,7 +575,7 @@ fn each_view_says_which_catalog_it_uses_and_why_it_passed_over_a_saved_one() {
             let report: Value = serde_json::from_slice(&out.stdout).expect("single JSON result");
             assert_eq!(
                 report["catalog"],
-                serde_json::json!({"source": source, "passed_over": passed_over}),
+                serde_json::json!({"source": source, "passed_over": passed_over, "overrides": null}),
                 "{view:?}"
             );
         }

@@ -81,7 +81,7 @@ fn hosted_with(script: Script, config: LoopConfig) -> (AgentLoop, Arc<ScriptedPr
         )])
         .unwrap();
     let setup = LoopSetup {
-        adapter: provider.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&provider),
         config,
         ..setup
     }
@@ -109,7 +109,7 @@ pub(super) fn allow_scopes(agent: &mut AgentLoop, rule: Option<Rule>) {
 }
 
 pub(super) fn deny_search() -> Rule {
-    Rule::deny(ToolSelector::name(WEB_SEARCH))
+    Rule::deny(ToolSelector::name("web_search"))
 }
 
 /// What each request offered, and how many thoughts it replayed.
@@ -173,7 +173,7 @@ fn the_offer_is_read_from_a_request_body_in_every_dialect() {
             "message",
             Item::text(Role::User, "Use web_search."),
         ));
-        for name in ["read", WEB_SEARCH] {
+        for name in ["read", "web_search"] {
             let schema = json!({"type":"object","properties":{}});
             let offer = |request: &CanonicalRequest| {
                 let body = adapter.lower(request).unwrap().body;
@@ -184,13 +184,13 @@ fn the_offer_is_read_from_a_request_body_in_every_dialect() {
                 .preamble
                 .tools
                 .push(ToolDefinition::function(name, name, "Sample", schema));
-            let declared = if name == WEB_SEARCH {
+            let declared = if name == "web_search" {
                 Offer::Local
             } else {
                 Offer::Absent
             };
             assert_eq!(offer(&request), declared, "{model}");
-            if name == WEB_SEARCH {
+            if name == "web_search" {
                 let registration = search.registration();
                 registration.select(&mut request, &adapter.info().id, true);
                 assert_eq!(offer(&request), Offer::of(&request), "{model}");
@@ -375,7 +375,16 @@ async fn a_withdrawn_retry_is_replaced_at_the_same_provider() {
     let script = Script::new().turn(busy()).turn(Turn::new().text("Done."));
     let (mut agent, provider) = hosted(script);
     let started = tokio::time::Instant::now();
+    let check = crate::diagnostics::tests::observe_retries();
     let stop = run_into_plan_mode(&mut agent, &provider).await.unwrap();
+    // The user withdrew the retry, so nobody gave up on the provider.
+    let retry = json!({
+        "message": "attempt failed, retry allowed",
+        "attempt": 1,
+        "delay": 3_000_000_000_u64,
+        "source": "RetryAfter",
+    });
+    check(&[retry], &["busy"]);
     assert_eq!(stop, LoopStop::EndTurn);
     // The new request keeps the wait that the provider asked for.
     assert!(started.elapsed() >= Duration::from_secs(3));

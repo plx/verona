@@ -527,6 +527,17 @@ impl PathPolicy {
         &self.workspace
     }
 
+    /// The same policy, which also admits reads of `path`, a canonical file or
+    /// directory. Its protected patterns still apply there.
+    #[must_use]
+    pub fn admit_reads(mut self, path: PathBuf) -> Self {
+        self.allowed.push(AllowedRoot {
+            path,
+            access: RootAccess::ReadOnly,
+        });
+        self
+    }
+
     /// Checks whether `access` to `path` is allowed, at every hop of its
     /// resolution.
     ///
@@ -539,8 +550,12 @@ impl PathPolicy {
     /// Returns a [`PathViolation`] saying why the access is refused, or why
     /// the path could not be resolved.
     pub fn check(&self, path: &Path, access: Access) -> Result<CheckedPath, PathViolation> {
-        let followed = self.follow(&self.workspace.join(path))?;
-        self.check_followed(followed, access)
+        let path = self.workspace.join(path);
+        let followed = self.follow(&path);
+        if access == Access::Read && !followed.as_ref().is_ok_and(|followed| followed.exists) {
+            check_spelling(&path)?;
+        }
+        self.check_followed(followed?, access)
     }
 
     /// Authorize a target which may become reachable after an earlier unlink.
@@ -589,6 +604,89 @@ impl PathPolicy {
             hop.rest.push(suffix);
         }
         self.check_followed(followed, access)
+    }
+
+    /// The violation for a name of `path`, whatever is behind that name: the
+    /// first protected name on the way, the path as given first, or else the
+    /// path as given when a read-only root holds it. `None` when `path` has no
+    /// such name.
+    ///
+    /// This is for a caller that words a refusal by [`check`](Self::check) for
+    /// someone who may not learn what is at a path. `check` looks at the end
+    /// of the path first, so its answer for a link that it refuses depends on
+    /// where that link leads. This one is the same whether a file, a link or
+    /// nothing is there. `None` authorizes nothing.
+    #[must_use]
+    pub fn refused_by_name(&self, path: &Path, access: Access) -> Option<PathViolation> {
+        let path = self.workspace.join(path);
+        // `check` returns the error of a path that cannot be followed to its
+        // end. The names up to there count here.
+        let (walk, _) = walk_links(&path, self.root_of(&path).map(|(root, _)| root));
+        let hops = walk.finish().hops;
+        hops.iter()
+            .filter(|hop| hop.kind != HopKind::Final)
+            .flat_map(Hop::names)
+            .find_map(|name| self.check_protection(&name, access).err())
+            .or_else(|| {
+                // A path in no root can be another name for one.
+                self.root_of(&path)?;
+                self.check_boundary(&path, access).err()
+            })
+    }
+
+    /// Where `path` goes on below a file, what [`check`](Self::check) would say
+    /// with nothing at that file. `None` when `path` is not below a file.
+    ///
+    /// This is for a caller that words a refusal, as
+    /// [`refused_by_name`](Self::refused_by_name) is, and authorizes nothing.
+    /// It is also `None` for a link that leaves the file with `..`. For a link
+    /// whose own target goes on below the file, the names are the error that
+    /// `check` returns with the file there.
+    #[must_use]
+    pub fn below_file(&self, path: &Path, access: Access) -> Option<BelowFile> {
+        let path = self.workspace.join(path);
+        // `check` refuses such a spelling whatever is there.
+        check_spelling(&path).ok()?;
+        let (walk, followed) = walk_links(&path, self.root_of(&path).map(|(root, _)| root));
+        if !matches!(&followed, Err(PathViolation::Unresolvable { source, .. })
+            if source.kind() == io::ErrorKind::NotADirectory)
+        {
+            return None;
+        }
+        let walked = walk.finish();
+        let below = walked.missing;
+        if !below
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        {
+            return None;
+        }
+        let without = Followed {
+            // absent-ok: for a caller that only words a refusal, a file that is
+            // gone by now is as good as none.
+            canonical: std::fs::canonicalize(&walked.existing).ok()?.join(&below),
+            exists: false,
+            hops: walked.hops,
+        };
+        let path_names = self.check_followed(without, access).map(|checked| {
+            let mut names = vec![checked.canonical];
+            names.extend(checked.route);
+            names
+        });
+        let file_names: Vec<PathBuf> = path_names
+            .iter()
+            .flatten()
+            .filter(|name| name.ends_with(&below))
+            .filter_map(|name| name.ancestors().nth(below.components().count()))
+            .map(Path::to_path_buf)
+            .collect();
+        Some(BelowFile {
+            is_protected: file_names
+                .iter()
+                .any(|name| self.check_protection(name, access).is_err()),
+            file_names,
+            path_names,
+        })
     }
 
     /// Follows `path`, an absolute path, from below the root that holds it.
@@ -676,17 +774,10 @@ impl PathPolicy {
     /// it, so this differs only where one directory has several spellings
     /// without links, as letter case gives it on macOS.
     fn location(&self, link: &Path) -> Result<PathBuf, PathViolation> {
-        let (None, Some(parent), Some(name)) =
-            (self.root_of(link), link.parent(), link.file_name())
-        else {
+        if self.root_of(link).is_some() {
             return Ok(link.to_path_buf());
-        };
-        let parent =
-            std::fs::canonicalize(parent).map_err(|source| PathViolation::Unresolvable {
-                path: link.to_path_buf(),
-                source,
-            })?;
-        Ok(parent.join(name))
+        }
+        stored_name(link)
     }
 
     fn check_boundary(&self, path: &Path, access: Access) -> Result<(), PathViolation> {
@@ -726,6 +817,21 @@ impl PathPolicy {
     }
 }
 
+/// A path that goes on below a file, as [`PathPolicy::below_file`] finds it.
+///
+/// The names are absolute, the canonical one first and then those on the way,
+/// as [`CheckedPath::route`] has them.
+#[derive(Debug)]
+pub struct BelowFile {
+    /// Whether a protected pattern refuses the file under one of its names.
+    pub is_protected: bool,
+    /// The names of the file.
+    pub file_names: Vec<PathBuf>,
+    /// The names of the whole path, or why the policy would refuse it with
+    /// nothing at the file.
+    pub path_names: Result<Vec<PathBuf>, PathViolation>,
+}
+
 /// Where a path leads, and how it gets there.
 struct Followed {
     canonical: PathBuf,
@@ -752,20 +858,85 @@ struct Followed {
 /// Returns [`PathViolation::ParentOfMissing`], [`PathViolation::SymlinkLoop`],
 /// or [`PathViolation::Unresolvable`].
 pub fn resolve(path: &Path) -> Result<(PathBuf, bool), PathViolation> {
-    let followed = if path.is_absolute() {
-        follow(path, None)?
-    } else {
-        let cwd = std::env::current_dir().map_err(|source| PathViolation::Unresolvable {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        follow(&cwd.join(path), None)?
-    };
+    let followed = follow_from_cwd(path)?;
     Ok((followed.canonical, followed.exists))
 }
 
-/// Follows `path`, an absolute path, from below `root` when that holds it.
-fn follow(path: &Path, root: Option<&Path>) -> Result<Followed, PathViolation> {
+/// Follows `path`, which can be relative to the process's current directory.
+fn follow_from_cwd(path: &Path) -> Result<Followed, PathViolation> {
+    if path.is_absolute() {
+        return follow(path, None);
+    }
+    let cwd = std::env::current_dir().map_err(|source| PathViolation::Unresolvable {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    follow(&cwd.join(path), None)
+}
+
+/// The first name on the way to `path` that lies in `dir`, a canonical
+/// directory. `None` when the way does not lead into it.
+///
+/// Whoever can change what is in `dir` decides where the path leads from that
+/// name on. What counts is where each symlink is and where the path ends, not
+/// how a link spells its target. The name is either a symlink in `dir`, with
+/// the rest of the path below it, or the canonical path.
+///
+/// This asks nothing about access. A policy checks the name that it returns.
+/// A relative `path` is taken as [`resolve`] takes it.
+///
+/// # Errors
+///
+/// Returns the errors of [`resolve`], when the way cannot be followed.
+pub fn first_inside(path: &Path, dir: &Path) -> Result<Option<PathBuf>, PathViolation> {
+    let followed = follow_from_cwd(path)?;
+    for hop in followed.hops {
+        let at = match hop.kind {
+            HopKind::Link => stored_name(&hop.path)?,
+            HopKind::Final => followed.canonical.clone(),
+            HopKind::Spelled | HopKind::Target => continue,
+        };
+        if at.starts_with(dir) {
+            let whole = hop.rest.as_os_str().is_empty();
+            return Ok(Some(if whole { at } else { at.join(hop.rest) }));
+        }
+    }
+    Ok(None)
+}
+
+/// Where the symlink `link` really is, when no link is left above it. This
+/// gives its directory the stored letter case.
+fn stored_name(link: &Path) -> Result<PathBuf, PathViolation> {
+    let (Some(parent), Some(name)) = (link.parent(), link.file_name()) else {
+        return Ok(link.to_path_buf());
+    };
+    let parent = std::fs::canonicalize(parent).map_err(|source| PathViolation::Unresolvable {
+        path: link.to_path_buf(),
+        source,
+    })?;
+    Ok(parent.join(name))
+}
+
+/// Refuses a `path` that the system does not look up at all, because it is too
+/// long or has a NUL byte in it. The walk notices that only where it finds
+/// something on the way, so its answer would show whether something is there.
+fn check_spelling(path: &Path) -> Result<(), PathViolation> {
+    use io::ErrorKind::{InvalidFilename, InvalidInput};
+    match std::fs::symlink_metadata(path) {
+        Err(source) if matches!(source.kind(), InvalidFilename | InvalidInput) => {
+            Err(PathViolation::Unresolvable {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+        // absent-ok: the walk has reported any other error, or the tool will.
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
+/// Walks the symlinks in `path`, an absolute path, from below `root` when that
+/// holds it. Returns the walk up to where it ended, and why it could not go on.
+fn walk_links(path: &Path, root: Option<&Path>) -> (LinkWalk, Result<(), PathViolation>) {
     let unresolvable = |source| PathViolation::Unresolvable {
         path: path.to_path_buf(),
         source,
@@ -780,20 +951,32 @@ fn follow(path: &Path, root: Option<&Path>) -> Result<Followed, PathViolation> {
             // No directory to leave. Any other name below a file fails when
             // the walk asks about it.
             Ok((None, false)) if walk.rest().starts_with("..") => {
-                return Err(unresolvable(io::ErrorKind::NotADirectory.into()));
+                let source = io::ErrorKind::NotADirectory.into();
+                return (walk, Err(unresolvable(source)));
             }
             Ok((target, _)) => {
-                walk.found(target)
-                    .map_err(|TooManyLinks| PathViolation::SymlinkLoop {
-                        path: path.to_path_buf(),
-                    })?;
+                if let Err(TooManyLinks) = walk.found(target) {
+                    let path = path.to_path_buf();
+                    return (walk, Err(PathViolation::SymlinkLoop { path }));
+                }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => break,
             // The entry may be a link, and what it leads to is unknown. The
             // access would fail anyway.
-            Err(err) => return Err(unresolvable(err)),
+            Err(err) => return (walk, Err(unresolvable(err))),
         }
     }
+    (walk, Ok(()))
+}
+
+/// Follows `path`, an absolute path, from below `root` when that holds it.
+fn follow(path: &Path, root: Option<&Path>) -> Result<Followed, PathViolation> {
+    let (walk, followed) = walk_links(path, root);
+    followed?;
+    let unresolvable = |source| PathViolation::Unresolvable {
+        path: path.to_path_buf(),
+        source,
+    };
     let walked = walk.finish();
     // No link is left to follow. This gives a name its stored letter case on
     // a file system that ignores case.
@@ -875,6 +1058,31 @@ mod tests {
     }
 
     #[test]
+    fn an_admitted_file_can_be_read_and_nothing_beside_it() {
+        let (_tmp, ws, outside) = fixture();
+        fs::write(outside.join("other.txt"), "o").expect("write");
+        fs::write(outside.join(".env"), "e").expect("write");
+        let policy = policy(&ws)
+            .admit_reads(outside.join("secret.txt"))
+            .admit_reads(outside.join(".env"));
+
+        let secret = outside.join("secret.txt");
+        policy.check(&secret, Access::Read).expect("read allowed");
+        assert!(matches!(
+            policy.check(&secret, Access::Write),
+            Err(PathViolation::ReadOnlyRoot { .. })
+        ));
+        assert!(matches!(
+            policy.check(&outside.join("other.txt"), Access::Read),
+            Err(PathViolation::OutsideWorkspace { .. })
+        ));
+        assert!(matches!(
+            policy.check(&outside.join(".env"), Access::Read),
+            Err(PathViolation::Protected { .. })
+        ));
+    }
+
+    #[test]
     fn refuses_paths_outside_the_workspace() {
         let (_tmp, ws, outside) = fixture();
         let policy = policy(&ws);
@@ -914,6 +1122,29 @@ mod tests {
                 ),
                 "{path}: {err}"
             );
+        }
+    }
+
+    /// A read gets the same answer for a path that the system never looks up,
+    /// with and without a file on the way.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_refuses_a_spelling_that_cannot_be_looked_up_whatever_is_there() {
+        let (_tmp, ws, _) = fixture();
+        let long = vec!["n".repeat(200); 25].join("/");
+        for (below, kind) in [
+            ("a\0b", io::ErrorKind::InvalidInput),
+            (long.as_str(), io::ErrorKind::InvalidFilename),
+        ] {
+            for place in ["missing", "src/main.rs"] {
+                let path = Path::new(place).join(below);
+                let err = policy(&ws).check(&path, Access::Read).expect_err(place);
+                assert!(
+                    matches!(&err, PathViolation::Unresolvable { source, .. } if source.kind() == kind),
+                    "{place}: {err}"
+                );
+                assert!(policy(&ws).below_file(&path, Access::Read).is_none());
+            }
         }
     }
 
@@ -1331,6 +1562,112 @@ mod tests {
             );
         }
 
+        #[test]
+        fn the_first_protected_name_does_not_depend_on_what_is_behind_it() {
+            let (_tmp, ws, outside) = fixture();
+            let policy = policy(&ws);
+            symlink("server.key", ws.join("door")).expect("symlink");
+            fs::write(ws.join("other.pem"), "").expect("write");
+            let protected = |path: &str| {
+                let found = policy.refused_by_name(Path::new(path), Access::Read);
+                found.map(|violation| match violation {
+                    PathViolation::Protected { path, pattern, .. } => (path, pattern),
+                    other => panic!("{other}"),
+                })
+            };
+            let expected = Some((ws.join("server.key"), "**/*.key".to_owned()));
+            let key = ws.join("server.key");
+            for target in [
+                None,
+                Some(outside.join("secret.txt")),
+                Some(ws.join("other.pem")),
+                Some(ws.join("src/main.rs")),
+                Some(ws.join("src/main.rs/below")),
+                Some(key.clone()),
+            ] {
+                if let Some(target) = &target {
+                    symlink(target, &key).expect("symlink");
+                }
+                assert_eq!(protected("server.key"), expected, "{target:?}");
+                assert_eq!(protected("src/../server.key"), expected, "{target:?}");
+                assert_eq!(protected("door"), expected, "{target:?}");
+                if target.is_some() {
+                    fs::remove_file(&key).expect("remove");
+                }
+            }
+            assert_eq!(protected("src/main.rs"), None);
+            // Git internals are readable.
+            assert_eq!(protected(".git/config"), None);
+        }
+
+        #[test]
+        fn a_path_below_a_file_has_the_names_of_one_with_nothing_there() {
+            let (_tmp, ws, outside) = fixture();
+            let policy = policy(&ws);
+            fs::write(ws.join(".env"), "").expect("write");
+            symlink(".env", ws.join("link")).expect("symlink");
+            symlink("src/main.rs/../lib.rs", ws.join("climb")).expect("symlink");
+            symlink(outside.join("secret.txt"), ws.join("out")).expect("symlink");
+            let below = |path: &str| policy.below_file(Path::new(path), Access::Read);
+            for (path, files, is_protected) in [
+                (".env/x/y", vec![".env"], true),
+                ("link/x/y", vec![".env", "link"], true),
+                ("src/main.rs/x/y", vec!["src/main.rs"], false),
+            ] {
+                let found = below(path).expect(path);
+                let files: Vec<PathBuf> = files.iter().map(|file| ws.join(file)).collect();
+                let whole: Vec<PathBuf> = files.iter().map(|file| file.join("x/y")).collect();
+                assert_eq!(found.is_protected, is_protected, "{path}");
+                assert_eq!(found.file_names, files, "{path}");
+                assert_eq!(found.path_names.expect(path), whole, "{path}");
+            }
+            assert!(matches!(
+                below("out/x").expect("below a file").path_names,
+                Err(PathViolation::OutsideWorkspace { path }) if path == outside.join("secret.txt/x")
+            ));
+            for path in [".env", "src/new.rs", "missing/x", "climb"] {
+                assert!(below(path).is_none(), "{path}");
+            }
+
+            // Letter case counts as it does for the protected names.
+            fs::write(ws.join("API.KEY"), "").expect("write");
+            for ignores_case in [false, true] {
+                let policy = PathPolicy::builder(&ws).case_insensitive(ignores_case);
+                let found = policy
+                    .build()
+                    .expect("policy")
+                    .below_file(Path::new("API.KEY/x"), Access::Read);
+                assert_eq!(found.expect("below a file").is_protected, ignores_case);
+            }
+        }
+
+        #[test]
+        fn a_name_in_a_read_only_root_refuses_a_write_whatever_is_behind_it() {
+            let (_tmp, ws, outside) = fixture();
+            let policy = PathPolicy::builder(&ws)
+                .allow_root(&outside, RootAccess::ReadOnly)
+                .build()
+                .expect("policy");
+            symlink(ws.join("src"), outside.join("back")).expect("symlink");
+            symlink("loop", outside.join("loop")).expect("symlink");
+            symlink(&outside, ws.join("out")).expect("symlink");
+            for name in ["new.txt", "back/new.txt", "loop"] {
+                let path = outside.join(name);
+                policy.check(&path, Access::Write).expect_err(name);
+                match policy.refused_by_name(&path, Access::Write) {
+                    Some(PathViolation::ReadOnlyRoot { path: at, root }) => {
+                        assert_eq!((at, root), (path.clone(), outside.clone()));
+                    }
+                    other => panic!("{name}: {other:?}"),
+                }
+                assert!(policy.refused_by_name(&path, Access::Read).is_none());
+            }
+            // What is behind these names decides, or no root has them.
+            for path in [ws.join("out/new.txt"), ws.join("../elsewhere")] {
+                assert!(policy.refused_by_name(&path, Access::Write).is_none());
+            }
+        }
+
         /// A root may be reached through links of its own, as `/var` is on
         /// macOS. Another name for it does not leave it, in the path as given
         /// or in a link inside it.
@@ -1576,6 +1913,42 @@ mod tests {
                 policy.check(Path::new(&over), Access::Read),
                 Err(PathViolation::SymlinkLoop { path }) if path == ws.join(&over)
             ));
+        }
+
+        /// Where the way enters the directory, whatever it does before and
+        /// after that.
+        #[test]
+        fn finds_the_first_name_inside_a_directory() {
+            let (_tmp, ws, outside) = fixture();
+            let file = ws.join("src/main.rs");
+            let secret = outside.join("secret.txt");
+            let link = |target: &Path, at: PathBuf| {
+                symlink(target, &at).expect("symlink");
+                at
+            };
+            // Out of the directory again, and through a directory in it.
+            let out = link(&secret, ws.join("out"));
+            let dir = link(&outside, ws.join("dir"));
+            let into = link(&file, outside.join("into"));
+            let through = link(&out, outside.join("through"));
+            let whole = link(&ws, outside.join("ws"));
+            for (path, expected) in [
+                (file.clone(), Some(file.clone())),
+                (ws.join("new.rs"), Some(ws.join("new.rs"))),
+                (into, Some(file.clone())),
+                (whole.join("src/main.rs"), Some(file)),
+                (out.clone(), Some(out.clone())),
+                (through, Some(out)),
+                (dir.join("secret.txt"), Some(dir.join("secret.txt"))),
+                (secret, None),
+                (whole.join("../secret.txt"), None),
+            ] {
+                let found = first_inside(&path, &ws).expect("the way can be followed");
+                assert_eq!(found, expected, "{}", path.display());
+            }
+            let end = link(Path::new("loop"), outside.join("loop"));
+            let failed = first_inside(&end, &ws);
+            assert!(matches!(failed, Err(PathViolation::SymlinkLoop { .. })));
         }
 
         #[test]
