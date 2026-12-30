@@ -2,6 +2,7 @@
 
 use std::{error::Error, io, num::ParseIntError, path::PathBuf, str::Utf8Error};
 
+use verona_config::ignore_patterns::IgnorePatternsError;
 use verona_process::RunError;
 
 use crate::git::GitCommandError;
@@ -36,7 +37,7 @@ pub enum CheckpointError {
     /// A Git object, object id or path could not be read or written.
     #[error("accessing checkpoint objects")]
     Objects(#[from] gix::Error),
-    /// A file's metadata could not be read.
+    /// A file's metadata, or the text of an ignore file, could not be read.
     #[error("inspecting {}", path.display())]
     Inspect {
         /// The file.
@@ -62,9 +63,15 @@ pub enum CheckpointError {
         /// The file's name.
         name: String,
     },
-    /// An ignore file at the workspace root could not be read or parsed.
-    #[error("reading checkpoint ignore rules")]
-    IgnoreRules(#[from] ignore::Error),
+    /// An ignore file at the workspace root holds a line that is not a
+    /// pattern.
+    #[error("reading checkpoint ignore rules in {name}")]
+    IgnoreRules {
+        /// The file's name.
+        name: String,
+        /// The line, and what is wrong with it.
+        source: IgnorePatternsError,
+    },
     /// A selected path is not a file or a symbolic link.
     #[error("unsupported checkpoint file {}", path.display())]
     UnsupportedFile {

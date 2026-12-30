@@ -7,6 +7,7 @@
 //! | Command | Issue |
 //! | --- | --- |
 //! | `run` | #118 |
+//! | `tui` | #1633 |
 //! | `sessions` | #294 |
 //! | `inspect` | #114 |
 //! | `models` | #198 |
@@ -21,6 +22,7 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use verona_commands::command::CommandName;
 use verona_config::layer::Override;
+use verona_model::id::SessionId;
 use verona_telemetry::export::OtlpEndpoint;
 use verona_types::{
     HttpEndpoint, InvalidEndpoint, ModelId, RoleId,
@@ -57,6 +59,12 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Run the agent once on a prompt, without an interactive UI.
     Run(RunArgs),
+    /// Inspect recordings offline or start a live session explicitly.
+    ///
+    /// Press n to start or R to resume the selected recording at its current
+    /// head. Live setup reads provider credentials only after confirmation.
+    /// Use --log-file for diagnostics while the screen is open.
+    Tui(TuiArgs),
     /// Serve the session JSON-RPC protocol over stdio or a local socket.
     Serve(crate::serve::ServeArgs),
     /// List, show, and resume sessions.
@@ -88,6 +96,7 @@ impl Command {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Run(_) => "run",
+            Self::Tui(_) => "tui",
             Self::Serve(_) => "serve",
             Self::Sessions(_) => "sessions",
             Self::Commands(_) => "commands",
@@ -202,7 +211,7 @@ impl<P: EndpointPolicy + Send + Sync + 'static> TypedValueParser for EndpointPar
 
 /// The error for a value that breaks `rule`. It names the flag and the rule,
 /// not the value.
-fn rejected(cmd: &clap::Command, arg: Option<&clap::Arg>, rule: &str) -> clap::Error {
+pub(crate) fn rejected(cmd: &clap::Command, arg: Option<&clap::Arg>, rule: &str) -> clap::Error {
     let message = match arg {
         Some(arg) => format!("invalid value for '{arg}': {rule}"),
         None => format!("invalid value: {rule}"),
@@ -434,6 +443,30 @@ impl From<PermissionMode> for verona_types::PermissionMode {
 /// configuration layer decides how to interpret it for the key.
 pub(crate) type ConfigOverride = Override;
 
+/// Arguments for `verona tui`.
+#[derive(Debug, Args)]
+pub(crate) struct TuiArgs {
+    /// Inspect this working directory (defaults to the current one).
+    #[arg(short = 'C', long = "cwd", value_name = "DIR")]
+    pub(crate) cwd: Option<PathBuf>,
+    /// Open a recorded session for read-only inspection.
+    #[arg(long, value_name = "ID")]
+    pub(crate) session: Option<SessionId>,
+    /// Request this model when starting a new session.
+    #[arg(short, long, value_name = "MODEL")]
+    pub(crate) model: Option<ModelId>,
+    /// For new sessions, choose default (interactive), plan (read only),
+    /// accept-edits (allow workspace edits) or bypass (only inside a sandbox).
+    #[arg(long, value_name = "MODE", hide_possible_values = true)]
+    pub(crate) permission_mode: Option<PermissionMode>,
+    /// Override a live setting. Repeatable. Inspection stays offline.
+    #[arg(short = 'c', long, value_name = "KEY=VALUE", value_parser = OverrideParser)]
+    pub(crate) config: Vec<ConfigOverride>,
+    /// Enable offline command previews from this directory under the project configuration root.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) packages: Option<verona_config::packages::PackageFile>,
+}
+
 /// Arguments for `verona doctor`.
 #[derive(Debug, Clone, Args)]
 pub(crate) struct DoctorArgs {
@@ -508,7 +541,7 @@ mod tests {
             "inspect"
         );
         assert_eq!(parse(&["models", "list"]).unwrap().command.name(), "models");
-        for name in ["run", "sessions", "doctor"] {
+        for name in ["run", "tui", "sessions", "doctor"] {
             let cli = parse(&[name]).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert_eq!(cli.command.name(), name);
         }
@@ -849,6 +882,7 @@ mod tests {
     fn help_snapshot_for_each_command() {
         for name in [
             "run",
+            "tui",
             "serve",
             "sessions",
             "commands",

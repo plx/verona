@@ -74,12 +74,16 @@ pub struct Report {
 
 impl Report {
     /// Human and model readable text for the notice or explicit tool response.
+    /// `shown` names the file, the way the host's tools show it to the model.
     #[must_use]
-    pub fn text(&self) -> String {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
+    pub fn text(&self, shown: &str) -> String {
         use std::fmt::Write;
         let mut text = format!(
-            "New language-server diagnostics for {}:\n{}",
-            self.path.display(),
+            "New language-server diagnostics for {shown}:\n{}",
             self.messages.join("\n")
         );
         if self.omitted > 0 {
@@ -96,6 +100,9 @@ impl Report {
 /// [`EditDiagnostics::before`] and [`EditDiagnostics::after`] return `Ok(None)`.
 #[derive(Debug, thiserror::Error)]
 pub enum CollectionError {
+    /// Whether a server handles the file could not be found out.
+    #[error("could not find out whether a language server handles the file")]
+    Route(#[source] ManagerError),
     /// The file's metadata could not be read.
     #[error("could not read the file's metadata")]
     Metadata(#[source] std::io::Error),
@@ -108,7 +115,8 @@ pub enum CollectionError {
     /// The language server was gone after the document was synchronized.
     #[error("could not reach the language server after synchronizing the document")]
     Client(#[source] ManagerError),
-    /// The server disconnected or did not settle a publication for the document.
+    /// The server disconnected, did not settle a publication for the document
+    /// or published one that does not decode.
     #[error("did not receive settled diagnostics from the language server")]
     Wait(#[source] ClientError),
     /// The collection did not finish within the configured deadline.
@@ -148,12 +156,17 @@ impl EditDiagnostics {
     /// an empty baseline.
     ///
     /// # Errors
-    /// Reports why a file that expects a report has no baseline: an unreadable
-    /// file, a server that could not start, accept the document or publish its
-    /// diagnostics, or the configured deadline. `Ok(None)` means no report is
-    /// expected; [`CollectionError`] lists those cases.
+    /// Reports why a file that expects a report has no baseline: a path that
+    /// cannot be resolved or named to a server, an unreadable file, a server
+    /// that could not start, accept the document or publish its diagnostics,
+    /// or the configured deadline. `Ok(None)` means no report is expected;
+    /// [`CollectionError`] lists those cases.
     pub async fn before(&mut self, path: PathBuf) -> Result<Option<Baseline>, CollectionError> {
-        if !self.manager.handles(&path) {
+        if !self
+            .manager
+            .handles(&path)
+            .map_err(CollectionError::Route)?
+        {
             return Ok(None);
         }
         let diagnostics = self.bounded(&path, true).await?;
@@ -184,6 +197,10 @@ impl EditDiagnostics {
         before_edit: bool,
     ) -> Result<Option<Vec<Diagnostic>>, CollectionError> {
         let deadline = self.settings.deadline();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a timeout's error says only that it passed, which Timeout says with its length"
+        )]
         tokio::time::timeout(deadline, self.snapshot(path, before_edit))
             .await
             .map_err(|_| CollectionError::Timeout(deadline))?

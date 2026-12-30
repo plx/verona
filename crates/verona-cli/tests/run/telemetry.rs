@@ -1,4 +1,4 @@
-//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071, #1234).
+//! Local committed spans, OTLP/HTTP flush, MCP propagation and CLI warnings (#631, #263, #1066, #1071, #1234, #1275, #1333).
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -6,26 +6,35 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod retry;
 
 // Give only stderr a real terminal (#1064), preserving the caller's pipes
-// for command results or JSON-RPC. Linux reports a closed PTY as EIO.
+// for command results or JSON-RPC.
 #[cfg(unix)]
 pub(super) fn terminal(fixture: &Fixture, url: &str) -> Command {
+    let mut command = on_terminal(fixture, url, "stderr");
+    command.env(verona_types::LOG_PRIVATE_ENV_VAR, "1");
+    command
+}
+
+/// The binary with a real terminal as `stream`, `stdout` or `stderr`, and what
+/// it writes there passed on. The terminal ends each line with `\r\n`. Linux
+/// reports a closed PTY as EIO.
+#[cfg(unix)]
+pub(super) fn on_terminal(fixture: &Fixture, url: &str, stream: &str) -> Command {
     const WRAPPER: &str = r"
 import errno, os, subprocess, sys
+stream = sys.argv[1]
 reader, writer = os.openpty()
-child = subprocess.Popen(sys.argv[1:], stderr=writer)
+child = subprocess.Popen(sys.argv[2:], **{stream: writer})
 os.close(writer)
 try:
     while chunk := os.read(reader, 4096):
-        sys.stderr.buffer.write(chunk)
+        getattr(sys, stream).buffer.write(chunk)
 except OSError as error:
     if error.errno != errno.EIO:
         raise
 sys.exit(child.wait())
 ";
     let mut command = fixture.process(url, std::ffi::OsStr::new("python3"));
-    command
-        .args(["-c", WRAPPER, env!("CARGO_BIN_EXE_verona")])
-        .env(verona_types::LOG_PRIVATE_ENV_VAR, "1");
+    command.args(["-c", WRAPPER, stream, env!("CARGO_BIN_EXE_verona")]);
     command
 }
 
@@ -81,9 +90,9 @@ async fn only_standalone_terminal_logging_warns_even_when_quiet() {
 }
 
 pub(super) const PROFILE_WARNINGS: [&str; 3] = [
-    "skipping invalid child agent profile",
-    "skipping invalid Claude subagent",
-    "partially imported Claude subagent",
+    "skipping invalid child agent profile; run `verona doctor` for details",
+    "skipping invalid Claude subagent; run `verona doctor` for details",
+    "partially imported Claude subagent; run `verona doctor` for details",
 ];
 
 pub(super) fn profile_fixture() -> Fixture {
@@ -244,15 +253,21 @@ async fn profile_warnings_keep_the_run_answer_separate_and_respect_quiet() {
     }
 }
 
-/// How many of `AGENT_KEYS`, from the first, could be a misspelled tool limit.
-const MISSPELLED: usize = 2;
+/// How many of `AGENT_KEYS`, from the first, could be a misspelled limit.
+const MISSPELLED: usize = 8;
 
 /// The keys in the files that `agent_field_fixture` writes, in the order that
 /// discovery reads them, and the field that the log names for each.
-/// Claude Code documents all but the first two and the last.
-const AGENT_KEYS: [(&str, &str); 11] = [
+/// Claude Code documents all but the first `MISSPELLED` and the last.
+const AGENT_KEYS: [(&str, &str); 17] = [
     ("tool", "Tools"),
     ("disalowedTools", "DisallowedTools"),
+    ("pemissionMode", "PermissionMode"),
+    ("isolaton", "Isolation"),
+    ("hook", "Hooks"),
+    ("maxTurn", "MaxTurns"),
+    ("mcp_servers", "McpServers"),
+    ("skill", "Skills"),
     ("autoCompactWindow", "AutoCompactWindow"),
     ("background", "Background"),
     ("color", "Color"),
@@ -264,7 +279,7 @@ const AGENT_KEYS: [(&str, &str); 11] = [
     ("fixture-key", "Unrecognized"),
 ];
 
-/// Claude agents `fixture-00` to `fixture-10`, each with one of `AGENT_KEYS`.
+/// Claude agents `fixture-00` to `fixture-16`, each with one of `AGENT_KEYS`.
 fn agent_field_fixture() -> Fixture {
     let fixture = Fixture::new();
     let agents = fixture.root.join(".claude/agents");
@@ -279,7 +294,7 @@ fn agent_field_fixture() -> Fixture {
 }
 
 #[tokio::test]
-async fn a_misspelled_tool_limit_skips_the_agent_and_another_unused_field_only_warns() {
+async fn a_misspelled_limit_skips_the_agent_and_another_unused_field_only_warns() {
     let fixture = agent_field_fixture();
     let model = MockServer::start().await;
     Mock::given(method("POST"))
@@ -314,7 +329,7 @@ async fn a_misspelled_tool_limit_skips_the_agent_and_another_unused_field_only_w
     let expected = AGENT_KEYS.iter().enumerate().map(|(index, (_, field))| {
         if index < MISSPELLED {
             json!({
-                "message": "skipping invalid Claude subagent",
+                "message": "skipping invalid Claude subagent; run `verona doctor` for details",
                 "source": "Claude",
                 "path": hidden,
                 "field": field,
@@ -326,7 +341,7 @@ async fn a_misspelled_tool_limit_skips_the_agent_and_another_unused_field_only_w
                 documented => documented.to_owned(),
             };
             json!({
-                "message": "partially imported Claude subagent",
+                "message": "partially imported Claude subagent; run `verona doctor` for details",
                 "source": "Claude",
                 "path": hidden,
                 "field": field,
@@ -830,4 +845,68 @@ async fn invalid_endpoint_never_echoes_credentials_or_sends_a_request() {
         assert!(!stderr.contains("private-url"));
     }
     assert!(model.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_trace_export_warns_on_stderr_and_leaves_the_run_and_its_json_alone() {
+    let f = Fixture::new();
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .mount(&model)
+        .await;
+    let down = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        listener.local_addr().expect("its address").to_string()
+    };
+    let refusing = MockServer::start().await;
+    Mock::given(header("x-api-key", "synthetic-collector-key"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("synthetic-collector-key"))
+        .mount(&refusing)
+        .await;
+    for (collector, failure) in [
+        (down, "connection refused"),
+        (refusing.address().to_string(), "HTTP status 401"),
+    ] {
+        // The default log level, because the warning is for a user who set none.
+        let out = f
+            .command(&model.uri())
+            .env(
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+                "x-api-key=synthetic-collector-key",
+            )
+            .args([
+                "--otel-traces-endpoint",
+                &format!("http://{collector}/v1/traces"),
+                "--log-format",
+                "json",
+                "--output-format",
+                "json",
+                "Hello",
+            ])
+            .output()
+            .await
+            .expect("run the CLI");
+        let stderr = String::from_utf8(out.stderr).expect("UTF-8 log");
+        assert!(out.status.success(), "{stderr}");
+        let result: Value = serde_json::from_slice(&out.stdout).expect("one JSON result");
+        assert!(result["session"].is_string(), "{result}");
+        let [line] = stderr.lines().collect::<Vec<_>>()[..] else {
+            panic!("not one line: {stderr}");
+        };
+        let event: Value = serde_json::from_str(line).expect("a JSON log event");
+        assert_eq!(event["level"], "WARN");
+        assert_eq!(
+            event["fields"],
+            json!({
+                "message": "traces are not reaching the OpenTelemetry collector",
+                "failure": failure,
+                "failed_exports": 1,
+                "rejected_spans": 0,
+            })
+        );
+        for private in ["synthetic-collector-key", collector.as_str(), "/v1/traces"] {
+            assert!(!stderr.contains(private), "{stderr}");
+        }
+    }
 }

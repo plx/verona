@@ -132,7 +132,8 @@ pub struct DataPolicy {
     pub retention: RetentionPolicy,
     /// Models that the provider serves to this organization with zero data
     /// retention, whatever the catalog records, because the provider has
-    /// approved it. Each is named as `model` in a preference names it.
+    /// approved it. Each is named by its id. An alias of the catalog approves
+    /// nothing.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub zero_retention_models: BTreeSet<ModelId>,
 }

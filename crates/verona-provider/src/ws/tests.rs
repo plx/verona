@@ -247,6 +247,81 @@ async fn cancellation_stops_pending_upgrade_or_receive_without_retry() {
     assert!(events.next().await.is_none());
 }
 
+/// The error of a request to `url` that never gets a response.
+async fn refused(url: Url) -> ProviderError {
+    client()
+        .send(
+            url,
+            HeaderMap::new(),
+            PAYLOAD.into(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("no connection")
+}
+
+#[tokio::test]
+async fn a_failed_connection_keeps_its_cause_and_leaves_out_the_url() {
+    let (listener, mut url) = bind().await;
+    drop(listener);
+    url.set_query(Some("key=private"));
+    let error = refused(url).await;
+    assert!(matches!(error, ProviderError::Network { .. }));
+    assert!(error.is_retryable());
+    let text = error.to_string();
+    assert!(
+        text.starts_with("network error: WebSocket connection failed: "),
+        "{text}"
+    );
+    let refusal = std::io::Error::from(std::io::ErrorKind::ConnectionRefused).to_string();
+    assert!(
+        text.to_lowercase().contains(&refusal.to_lowercase()),
+        "{text}"
+    );
+    assert!(
+        !format!("{error:?} {text}").contains("private"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_connection_lost_without_a_close_frame_keeps_its_cause() {
+    let (response, peer, _) = pair().await;
+    drop(peer);
+    let error = response
+        .into_events()
+        .try_next()
+        .await
+        .expect_err("the peer is gone");
+    let detail = error.detail().expect("a detail");
+    assert_eq!(detail.request_id, Some("fixture".into()));
+    let cause = detail
+        .message
+        .strip_prefix("WebSocket read failed: ")
+        .expect("a cause");
+    assert_eq!(
+        cause,
+        "WebSocket protocol error: Connection reset without closing handshake"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_write_keeps_its_cause() {
+    let (mut response, mut peer, _) = pair().await;
+    peer.close(None).await.expect("close");
+    assert_eq!(response.receive().await, Ok(None));
+    let error = response
+        .connection
+        .send("private".into(), CancellationToken::new())
+        .await
+        .expect_err("the connection is closed");
+    let detail = error.detail().expect("a detail");
+    assert_eq!(detail.request_id, Some("fixture".into()));
+    let cause = detail.message.strip_prefix("WebSocket write failed: ");
+    assert!(cause.is_some_and(|cause| !cause.is_empty()), "{error:?}");
+    assert!(!format!("{error:?}").contains("private"));
+}
+
 async fn reject(reply: &str) -> ProviderError {
     reject_with(client(), reply).await
 }
@@ -418,31 +493,38 @@ async fn oversized_message_is_rejected_before_waiting_for_its_body() {
     let result = timeout(Duration::from_secs(5), events.try_next())
         .await
         .expect("no body required");
-    assert_eq!(
-        result,
-        Err(network("WebSocket read failed", Some(&"fixture".into())))
+    let expected = format!(
+        "WebSocket read failed: Space limit exceeded: Message too long: {} > {MAX_MESSAGE_BYTES}",
+        MAX_MESSAGE_BYTES + 1
     );
+    assert_eq!(result, Err(network(expected, Some(&"fixture".into()))));
     assert!(events.next().await.is_none());
 }
 
 #[tokio::test]
 async fn invalid_data_and_abnormal_close_end_the_stream_with_one_error() {
-    for message in [
-        Message::binary(vec![0xff]),
-        Message::Close(Some(CloseFrame {
-            code: CloseCode::Error,
-            reason: "private".into(),
-        })),
+    for (message, expected) in [
+        (
+            Message::binary([b"private", &[0xff][..]].concat()),
+            "non-UTF-8 WebSocket message: UTF-8 encoding error: \
+             invalid utf-8 sequence of 1 bytes from index 7",
+        ),
+        (
+            Message::Close(Some(CloseFrame {
+                code: CloseCode::Error,
+                reason: "private".into(),
+            })),
+            "abnormal WebSocket close",
+        ),
     ] {
         let (response, mut peer, _) = pair().await;
         peer.send(message).await.expect("write");
         let mut events = response.into_events();
         let err = events.try_next().await.expect_err("malformed or closed");
         assert!(matches!(err, ProviderError::Network { .. }));
-        assert_eq!(
-            err.detail().expect("error").request_id,
-            Some("fixture".into())
-        );
+        let detail = err.detail().expect("error");
+        assert_eq!(detail.request_id, Some("fixture".into()));
+        assert_eq!(detail.message, expected);
         assert!(!format!("{err:?}").contains("private"));
         assert!(events.next().await.is_none());
     }

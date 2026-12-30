@@ -5,7 +5,10 @@ use crate::{
         BuiltRequest, PrepareInput, PreparedInvocation, RequestCosts, entry_source, fit_thresholds,
         sequence,
     },
-    scope_tools::materialize::{StoreMaterializer, recorded_dialect},
+    scope_tools::{
+        Openings, goals_readable,
+        materialize::{StoreMaterializer, recorded_dialect},
+    },
     session::{EventDraft, Session},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,10 +27,10 @@ use verona_model::{
     pressure::{Measurement, PressureMeasured, PressureTier},
     proposal::{Decision, Proposal, ProposalKind, ProposalSurface, Verdict},
     refs::{ActorRef, EntryRef, EventRef, SourceRef},
-    transition::LifecycleDecision,
+    transition::{ContextTransition, LifecycleDecision},
 };
 use verona_provider::{
-    adapter::WireDialect,
+    adapter::{OmittedBlocks, WireDialect},
     event::{DecodedResponse, StopReason},
     request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice},
 };
@@ -47,9 +50,13 @@ pub(crate) struct Pending {
     dialect: WireDialect,
     /// The main model's input budget, from the pressure measurement.
     budget: BilledTokens,
-    /// The offline count of the request without the summarized entries.
+    /// The offline count of the rebuilt request without the summary.
     retained: BaselineTokens,
-    main_estimate: InputEstimate,
+    /// What the open scopes show again after the rebuild, counted in `retained`.
+    openings: Openings,
+    /// The estimate of what the rebuild keeps of the pressured request. It is
+    /// made against the last observed request, like that of the next request.
+    kept: InputEstimate,
     bound: Vec<EntryRef>,
     focus: ObjectRef,
     focus_excerpt: Option<(EntryId, String)>,
@@ -67,6 +74,7 @@ impl AgentLoop {
     ) -> Result<(InputEstimate, Option<PressureMeasured>), LoopError> {
         let estimate = self.input_estimate(
             &prepared.request,
+            &prepared.lowered.omitted_blocks(),
             provider,
             adapter,
             prepared.input.preamble_ref,
@@ -109,7 +117,7 @@ impl AgentLoop {
     pub(crate) fn hard_pressure(
         &mut self,
         prepared: &PreparedInvocation,
-        estimate: &InputEstimate,
+        provider: &ProviderId,
         measurement: PressureMeasured,
     ) -> Result<Pending, LoopError> {
         debug_assert_eq!(measurement.tier, PressureTier::Hard);
@@ -128,18 +136,21 @@ impl AgentLoop {
         Pending::from_pressure(
             self,
             prepared,
-            estimate,
+            provider,
             BilledTokens::new(measurement.budget_tokens),
             self.session.event_ref(measured),
         )
     }
 }
 
+const NO_ROOM: &str = "the immutable preamble and retained inputs leave no room for a handoff, or \
+                       there are no working entries to summarize";
+
 impl Pending {
     fn from_pressure(
         agent: &AgentLoop,
         prepared: &PreparedInvocation,
-        main_estimate: &InputEstimate,
+        provider: &ProviderId,
         budget: BilledTokens,
         pressure: EventRef,
     ) -> Result<Self, LoopError> {
@@ -154,7 +165,7 @@ impl Pending {
             .with_state(s.state())
             .with_dialect(dialect);
         let items = sequence::materialize(&entries, path.epoch_id(), &mat)
-            .map_err(|(_, e)| LoopError::Compaction(e.to_string()))?;
+            .map_err(|(_, e)| LoopError::CompactionInput(e))?;
         let estimator = EstimatorRegistry::default()
             .estimator_for(&input.adapter_id, prepared.request.model.as_str());
         let mut kept = prepared.request.clone();
@@ -192,7 +203,7 @@ impl Pending {
                         item.request.item.role.as_str(),
                         visible(&item.request.item.content)
                     ));
-                } else if !e.body.is_scope_marker() {
+                } else if compaction::is_carried(e) {
                     if let Some(content) =
                         crate::inputs::user_message_content(&s.state().inbox, &e.body)
                     {
@@ -205,12 +216,23 @@ impl Pending {
                 excerpts.push((e.id(), lines.join("\n")));
             }
         }
-        let retained = agent
-            .request_counts
-            .measure(&kept, estimator.as_ref())
-            .total_tokens();
-        if main_estimate.at_baseline(retained) >= budget || excerpts.is_empty() {
-            return Err(LoopError::Compaction("the immutable preamble and retained inputs leave no room for a handoff, or there are no working entries to summarize".into()));
+        let kept = agent.input_estimate(
+            &kept,
+            &prepared.lowered.omitted_blocks(),
+            provider,
+            &prepared.lowered.adapter,
+            input.preamble_ref,
+            false,
+        )?;
+        // Half of the room at most, so that the summary and new work fit too.
+        // The room is a difference, so it converts one to one.
+        let room = budget.saturating_sub(kept.estimated);
+        let limit = BaselineTokens::new(room.as_marginal_baseline().get() / 2);
+        let openings =
+            Openings::fitting(s, limit, estimator.as_ref(), goals_readable(&agent.setup))?;
+        let retained = kept.baseline.saturating_add(openings.tokens);
+        if kept.at_baseline(retained) >= budget || excerpts.is_empty() {
+            return Err(LoopError::Compaction(NO_ROOM));
         }
         let (focus, focus_excerpt) = match focus {
             Some((object, entry, goal)) => (
@@ -228,7 +250,8 @@ impl Pending {
             budget,
             dialect,
             retained,
-            main_estimate: main_estimate.clone(),
+            openings,
+            kept,
             bound,
             focus,
             focus_excerpt,
@@ -284,7 +307,7 @@ impl Pending {
     pub(crate) fn output_limit(&self) -> BilledTokens {
         let remaining = self
             .budget
-            .saturating_sub(self.main_estimate.at_baseline(self.retained));
+            .saturating_sub(self.kept.at_baseline(self.retained));
         BilledTokens::new((remaining.get() / 2).clamp(1, 2048))
     }
     pub(crate) fn selection(
@@ -334,8 +357,10 @@ impl Pending {
             });
             entries.push(*entry);
         }
+        // The instruction and the focus are text, which every adapter sends.
         let fixed = agent.input_estimate(
             &request,
+            &OmittedBlocks::default(),
             &model.provider,
             adapter,
             input.epoch.preamble_ref,
@@ -345,7 +370,7 @@ impl Pending {
         let inputs = fit_excerpts(&self.excerpts, remaining, est.as_ref());
         if inputs.is_empty() {
             return Err(LoopError::Compaction(
-                "the selected compaction role cannot fit any source excerpt".into(),
+                "the selected compaction role cannot fit any source excerpt",
             ));
         }
         for (entry, item) in inputs {
@@ -394,18 +419,12 @@ impl AgentLoop {
         )
         .caused_by(observed)
         .attributed(attribution.clone());
-        let transition = self.handoff(plan, input, &output.response, at);
+        let rebuilt = self
+            .handoff(plan, input, &output.response, at)
+            .and_then(|t| self.rebuilt(plan, &receipt, t, &attribution));
         let mut drafts = vec![receipt];
-        match transition {
-            Ok(t) => drafts.push(
-                EventDraft::new(
-                    t.revision.defined_by.event_id,
-                    ActorRef::Harness,
-                    Payload::ContextTransitionCommitted(Box::new(t)),
-                )
-                .caused_by(at)
-                .attributed(attribution),
-            ),
+        match rebuilt {
+            Ok(events) => drafts.extend(events),
             Err(e) => {
                 self.commit_completion(drafts, invocation, &output.response)?;
                 return Err(e);
@@ -415,16 +434,39 @@ impl AgentLoop {
         Ok(())
     }
 
+    /// The rebuild, and the load that shows the open scopes' openings again.
+    /// Both commit with `receipt`, so no reader sees one without the other.
+    fn rebuilt(
+        &self,
+        plan: &Pending,
+        receipt: &EventDraft,
+        transition: ContextTransition,
+        attribution: &Attribution,
+    ) -> Result<Vec<EventDraft>, LoopError> {
+        let at = transition.revision.defined_by;
+        let rebuild = EventDraft::new(
+            at.event_id,
+            ActorRef::Harness,
+            Payload::ContextTransitionCommitted(Box::new(transition)),
+        )
+        .caused_by(self.session.event_ref(receipt.id))
+        .attributed(attribution.clone());
+        let state = self.session.preview(&[receipt.clone(), rebuild.clone()])?;
+        let load = plan.openings.draft(&self.session, &state)?;
+        let load = load.map(|load| load.caused_by(at).attributed(attribution.clone()));
+        Ok(std::iter::once(rebuild).chain(load).collect())
+    }
+
     fn handoff(
         &self,
         plan: &Pending,
         input: &InvocationInput,
         response: &DecodedResponse,
         completed: EventRef,
-    ) -> Result<verona_model::transition::ContextTransition, LoopError> {
+    ) -> Result<ContextTransition, LoopError> {
         if !plan.is_current(&self.session) {
             return Err(LoopError::Compaction(
-                "the source revision changed during summarization".into(),
+                "the source revision changed during summarization",
             ));
         }
         let summary = response
@@ -444,17 +486,17 @@ impl AgentLoop {
                 .any(|b| matches!(b, ContentBlock::ToolCall(_)))
         {
             return Err(LoopError::Compaction(
-                "the compaction role must return a completed text handoff".into(),
+                "the compaction role must return a completed text handoff",
             ));
         }
         let item = summary_item(&self.session, input, &summary);
         let baseline = plan
             .retained
             .saturating_add(RequestCosts::item_tokens(&item, plan.estimator.as_ref()));
-        let rebill = plan.main_estimate.at_baseline(baseline);
+        let rebill = plan.kept.at_baseline(baseline);
         if rebill > plan.budget {
             return Err(LoopError::Compaction(
-                "the summary and retained inputs exceed the original model's budget".into(),
+                "the summary and retained inputs exceed the original model's budget",
             ));
         }
         let s = &self.session;

@@ -47,6 +47,7 @@ vertex = [
     "dep:tokio",
     "dep:tokio-util",
     "dep:url",
+    "dep:verona-catalog",
     "dep:verona-provider",
     "dep:verona-provider-anthropic",
     "dep:verona-provider-compat",

@@ -96,8 +96,10 @@ impl FromStr for Mention {
 /// Parses the `2-L7` or `2` that follows `#L` in a selection.
 fn line_range(range: &str) -> Result<LineRange, AttachmentError> {
     let (start, end) = range.split_once("-L").unwrap_or((range, range));
-    // `Range` names no cause: text that is not a number, line 0 and a
-    // reversed range are all the same mistake to the user.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "Range names no cause: text that is not a number, line 0 and a reversed range are all the same mistake to the user"
+    )]
     let line = |text: &str| {
         let number = text.parse().map_err(|_| AttachmentError::Range)?;
         LineNumber::new(number).map_err(|ZeroLineNumber| AttachmentError::Range)
@@ -211,6 +213,10 @@ fn entries_within(text_bytes: ByteSize) -> usize {
     text_bytes.to_usize().unwrap_or(usize::MAX) / 4
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "Url says the whole rule for what the user typed"
+)]
 fn checked_url(raw: &str) -> Result<Url, AttachmentError> {
     let url = Url::parse(raw).map_err(|_| AttachmentError::Url)?;
     if !matches!(url.scheme(), "http" | "https")
@@ -289,11 +295,11 @@ impl<'a> AttachmentResolver<'a> {
                 let resolved = self.environment.resolve(path)?;
                 let label = resolved
                     .to_str()
-                    .ok_or_else(|| AttachmentError::Path(resolved.clone()))?
+                    .ok_or_else(|| AttachmentError::Path(resolved.to_path_buf()))?
                     .to_owned();
                 let origin = Origin::Workspace {
                     environment: self.environment.id().as_str().into(),
-                    path: resolved.clone(),
+                    path: resolved.to_path_buf(),
                 };
                 let meta = self.environment.metadata(&resolved).await?;
                 let body = match meta.kind {
@@ -312,7 +318,7 @@ impl<'a> AttachmentResolver<'a> {
                         let bytes = self.environment.read_prefix(&resolved, limit).await?;
                         content::body(bytes, mention, self.limits)?
                     }
-                    _ => return Err(AttachmentError::Path(resolved)),
+                    _ => return Err(AttachmentError::Path(resolved.into_path_buf())),
                 };
                 (origin, label, body)
             }

@@ -7,9 +7,10 @@ Discover and invoke user-facing slash commands
 Usage: verona commands [OPTIONS] <COMMAND>
 
 Commands:
-  list    List commands with their origin and argument hints
-  invoke  Invoke a command and print its help, rendered template, or MCP messages
-  help    Print this message or the help of the given subcommand(s)
+  list     List commands with their origin and argument hints
+  invoke   Invoke a command and print its help, rendered template, or MCP messages
+  preview  Check and render a package command offline, with no loads or grants
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
       --json

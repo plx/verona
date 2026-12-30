@@ -18,6 +18,10 @@ definitions, provider preferences and the resolver.
   is never allowed silently. The skip reason names the setting.
   `anthropic_alone_serves_every_role_with_zero_data_retention`
   (`src/defaults.rs`) keeps the built-in preferences usable. (#1258)
+- A `Resolution` has the id that `ModelCatalog::model_id` gives for the name in
+  a preference or an override, and every check is about that id. An alias of
+  the catalog therefore never reaches a provider, avoids a data policy or
+  approves a model in `zero_retention_models`. (#1391)
 - A change to `defaults/roles.toml` updates the built-in roles table in
   [docs/roles.md](../../docs/roles.md#built-in-roles). Every model it names
   stays in the bundled catalog, not deprecated and fit for its role (tests
@@ -25,7 +29,8 @@ definitions, provider preferences and the resolver.
 - A configuration error names the key and the file and line that set it, and a
   reference that is only suspicious is a `RolesWarning` (`src/config.rs`).
   `RolesConfigError::location` returns that location, and `Error::source`
-  stays the underlying error.
+  stays the underlying error. Errors show a name through `Escaped::line`, so
+  that a line break in it cannot add a line (#1262).
 - A role's or preference's `params` can hold a token. Errors and warnings take
   their source through `locate` (`src/config.rs`), which drops the text of a
   `-c` argument. `UnknownFallback` also leaves out the name it rejects,

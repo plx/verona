@@ -1,0 +1,12 @@
+version: 1
+assets: [report.sh]
+resources:
+  command:
+    kind: command
+    source: COMMAND.md
+    public: true
+    dependencies:
+      - {kind: manual, label: "@builtin//read:manual"}
+  parameters: {kind: schema, source: parameters.json}
+  findings: {kind: schema, source: findings.json}
+  report: {kind: tool, source: tool.yaml, public: true}

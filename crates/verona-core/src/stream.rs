@@ -50,34 +50,30 @@ impl InvocationEvents {
     pub(crate) fn preview(&self, session: &crate::session::Session, event: Ephemeral) {
         let preview: ClientEvent = EphemeralEvent::new(session.id(), event).into();
         if session.notices.receiver_count() != 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens any more"
+            )]
             let _ = session.notices.send(crate::api::Notice::Preview {
                 at: session.head(),
                 event: std::sync::Arc::new(preview.clone()),
             });
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody listens"
+        )]
         let _ = self.0.send(preview);
-    }
-
-    pub(crate) fn role_error(
-        &self,
-        session: &crate::session::Session,
-        error: &crate::roles::RoleError,
-    ) {
-        self.preview(
-            session,
-            Ephemeral::Error {
-                error: ErrorInfo::new(
-                    ErrorKind::RoleResolution,
-                    ErrorChain::new(error).to_string(),
-                ),
-            },
-        );
     }
 
     pub(crate) fn durable(&self, row: &RawEvent, build: impl FnOnce() -> Durable) {
         if self.0.receiver_count() != 0 {
             let event =
                 DurableEvent::new(row.session_id, row.seq, row.id, row.recorded_at, build());
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when nobody listens any more"
+            )]
             let _ = self.0.send(event.into());
         }
     }
@@ -133,6 +129,7 @@ fn live_update(
         },
         ProviderEvent::ResponseStart { .. }
         | ProviderEvent::ReasoningMetadata { .. }
+        | ProviderEvent::TextMetadata { .. }
         | ProviderEvent::Stop { .. }
         | ProviderEvent::Passthrough(_) => return None,
     })
@@ -249,7 +246,7 @@ fn output_part(block: &ContentBlock) -> OutputPart {
         },
         ContentBlock::ToolCall(call) => OutputPart::ToolCall {
             call: call.id.clone(),
-            tool: call.name.clone(),
+            tool: call.name.to_string(),
             arguments: call.arguments.clone(),
         },
         other => OutputPart::Other {

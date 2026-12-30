@@ -39,7 +39,11 @@
 //! system directly. It measures a `retry-after` date and a rate-limit reset
 //! time against that clock, so a test can fix the times it sees.
 
+pub mod proxy;
+
+use std::error::Error;
 use std::fmt;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,12 +53,14 @@ use futures::stream::BoxStream;
 use http::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderValue, LOCATION, RETRY_AFTER};
 use http::{Method, StatusCode};
 
+use self::proxy::ProxyVariableError;
 use crate::adapter::Credentials;
 use crate::ratelimit::{
     QuotaScope, RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget,
 };
 use crate::retry::Retryable;
 use verona_types::ProviderRequestId;
+use verona_types::escape::Escaped;
 use verona_types::secret::{ExposeSecret, Secret};
 use verona_types::time::{Clock, SystemClock, Timestamp};
 
@@ -120,17 +126,20 @@ pub const SHOULD_RETRY_HEADER: &str = "x-should-retry";
 pub const RETRY_AFTER_MS_HEADER: &str = "retry-after-ms";
 
 /// How the client chooses a proxy.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub enum ProxyConfig {
     /// Use `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` from the
     /// environment (and the system proxy settings where the platform has
-    /// them).
+    /// them). A client connects to nothing while one of the first three holds
+    /// an address that cannot be read ([`Self::check`]).
     #[default]
     Environment,
     /// Connect directly, ignoring the environment.
     Disabled,
-    /// Send every request through this proxy URL.
-    Url(String),
+    /// Send every request through the proxy at this address, which can hold a
+    /// user name and a password. No client is built with an address that
+    /// cannot be read ([`HttpError::ProxyAddress`]).
+    Url(Secret),
 }
 
 /// Configuration for an [`HttpClient`].
@@ -176,6 +185,10 @@ impl Default for HttpConfig {
 }
 
 /// A non-success HTTP response, with the details retry and adapters need.
+///
+/// The fields hold what the server sent. The message shows the request id and
+/// the body through [`Escaped::line`], so neither can add a line to it or
+/// control a terminal (#1404). Classify by the fields, never by the message.
 #[derive(Debug, Clone)]
 pub struct HttpStatusError {
     /// The response status.
@@ -199,10 +212,10 @@ impl fmt::Display for HttpStatusError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "HTTP {}", self.status)?;
         if let Some(id) = &self.request_id {
-            write!(f, " (request id {id})")?;
+            write!(f, " (request id {})", Escaped::line(id))?;
         }
         if !self.body.is_empty() {
-            write!(f, ": {}", self.body)?;
+            write!(f, ": {}", Escaped::line(&self.body))?;
         }
         Ok(())
     }
@@ -217,9 +230,22 @@ pub enum HttpError {
     /// The client could not be built from its configuration.
     #[error("invalid HTTP client configuration")]
     Config(#[source] reqwest::Error),
+    /// The address in [`ProxyConfig::Url`] cannot be read, so no client was
+    /// built. This has no part of the address and no source, which could quote
+    /// it with its password.
+    #[error(
+        "cannot read the proxy address in the HTTP client's configuration; use an address such \
+         as http://proxy.example:3128, with `/`, `?` and `#` percent-encoded in a user name or \
+         password"
+    )]
+    ProxyAddress,
     /// The request could not be built, for example because of a bad URL.
     #[error("invalid HTTP request")]
     Request(#[source] reqwest::Error),
+    /// The client uses the proxy variables of the environment and cannot read
+    /// one, so it did not connect. Nothing was sent.
+    #[error(transparent)]
+    Proxy(#[from] ProxyVariableError),
     /// The connection could not be established.
     #[error("could not connect")]
     Connect(#[source] reqwest::Error),
@@ -264,7 +290,9 @@ impl HttpError {
             }
             Self::Admission(_)
             | Self::Config(_)
+            | Self::ProxyAddress
             | Self::Request(_)
+            | Self::Proxy(_)
             | Self::Connect(_)
             | Self::FirstByteTimeout { .. } => None,
         }
@@ -280,7 +308,9 @@ impl HttpError {
     }
 
     fn from_send(error: reqwest::Error) -> Self {
-        if error.is_builder() {
+        if let Some(refused) = ProxyVariableError::find(&error) {
+            Self::Proxy(refused.clone())
+        } else if error.is_builder() {
             Self::Request(error)
         } else if error.is_connect() {
             Self::Connect(error)
@@ -291,6 +321,19 @@ impl HttpError {
             }
         }
     }
+}
+
+/// Whether the operating system refused the connection.
+#[must_use]
+pub fn is_refused(error: &reqwest::Error) -> bool {
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<io::Error>() {
+            return error.kind() == io::ErrorKind::ConnectionRefused;
+        }
+        cause = error.source();
+    }
+    false
 }
 
 /// An error from reading a whole response body within a size limit, as
@@ -330,7 +373,11 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
 impl Retryable for HttpError {
     fn is_retryable(&self) -> bool {
         match self {
-            Self::Admission(_) | Self::Config(_) | Self::Request(_) => false,
+            Self::Admission(_)
+            | Self::Config(_)
+            | Self::ProxyAddress
+            | Self::Request(_)
+            | Self::Proxy(_) => false,
             Self::Connect(_)
             | Self::FirstByteTimeout { .. }
             | Self::IdleTimeout { .. }
@@ -356,7 +403,9 @@ impl Retryable for HttpError {
 /// rustls, the connect timeout, the user agent and the proxy choice from an
 /// [`HttpConfig`]. It runs after the caller's own settings, so they cannot
 /// drop or override it. Evaluates to the builder, or returns
-/// [`HttpError::Config`] from the enclosing function for a bad proxy URL.
+/// [`HttpError::ProxyAddress`] from the enclosing function for a proxy address
+/// that cannot be read. An unreadable proxy variable is no error yet. The
+/// client then refuses each connection with a [`ProxyVariableError`].
 macro_rules! client_policy {
     ($builder:expr, $config:expr) => {{
         let config: &HttpConfig = $config;
@@ -365,10 +414,15 @@ macro_rules! client_policy {
             .connect_timeout(config.connect_timeout)
             .user_agent(config.user_agent.as_str());
         match &config.proxy {
-            ProxyConfig::Environment => builder,
+            ProxyConfig::Environment => match config.proxy.check() {
+                Ok(()) => builder,
+                // Without the proxy, whose address could hold a part of a
+                // password (#1504). `Debug` of the client would show it.
+                Err(error) => builder.no_proxy().connector_layer(proxy::refuse(error)),
+            },
             ProxyConfig::Disabled => builder.no_proxy(),
-            ProxyConfig::Url(url) => {
-                builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(HttpError::Config)?)
+            ProxyConfig::Url(address) => {
+                builder.proxy(proxy::from_address(address).ok_or(HttpError::ProxyAddress)?)
             }
         }
     }};
@@ -391,8 +445,9 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
-    /// for example an unparsable proxy URL or user agent.
+    /// Returns [`HttpError::ProxyAddress`] if the address in
+    /// [`ProxyConfig::Url`] cannot be read, and [`HttpError::Config`] if
+    /// reqwest rejects the configuration, for example the user agent.
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
         Self::with_redirect_policy(config, reqwest::redirect::Policy::none())
     }
@@ -556,6 +611,7 @@ impl HttpClient {
     ///
     /// # Errors
     ///
+    /// [`HttpError::Proxy`] if the client cannot read a proxy variable,
     /// [`HttpError::Connect`] if no connection could be made,
     /// [`HttpError::FirstByteTimeout`] if the headers did not arrive in time,
     /// [`HttpError::Status`] for a non-success status, and
@@ -571,6 +627,10 @@ impl HttpClient {
     ) -> Result<HttpResponse, HttpError> {
         let send = self.inner.execute(request);
         let response = match self.config.first_byte_timeout {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a timeout's error says only that it passed, which FirstByteTimeout says with its length"
+            )]
             Some(after) => tokio::time::timeout(after, send)
                 .await
                 .map_err(|_| HttpError::FirstByteTimeout { after })?,
@@ -629,8 +689,9 @@ impl BlockingHttpClient {
     ///
     /// # Errors
     ///
-    /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
-    /// for example an unparsable proxy URL or user agent.
+    /// Returns [`HttpError::ProxyAddress`] if the address in
+    /// [`ProxyConfig::Url`] cannot be read, and [`HttpError::Config`] if
+    /// reqwest rejects the configuration, for example the user agent.
     #[expect(
         clippy::disallowed_methods,
         reason = "BlockingHttpClient is where blocking reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
@@ -1107,6 +1168,26 @@ mod tests {
     }
 
     #[test]
+    fn the_message_of_a_status_error_escapes_what_the_server_sent() {
+        let body = "é\u{1b}[2J\u{202e}\r\n\tForged line";
+        let error = HttpError::Status(Box::new(HttpStatusError {
+            status: StatusCode::NOT_FOUND,
+            headers: HeaderMap::new(),
+            request_id: Some("req\t1".into()),
+            retry_after: None,
+            should_retry: None,
+            body: body.to_owned(),
+        }));
+        assert_eq!(
+            error.to_string(),
+            r"HTTP 404 Not Found (request id req\t1): é\u001B[2J\u202E\r\n\tForged line"
+        );
+        // An adapter classifies the response by its fields.
+        assert_eq!(error.request_id(), Some(&"req\t1".into()));
+        assert!(matches!(&error, HttpError::Status(response) if response.body == body));
+    }
+
+    #[test]
     fn fits_counts_to_the_limit_without_overflowing() {
         // At the limit, in one chunk or after earlier ones.
         assert!(fits(0, 16, 16));
@@ -1207,7 +1288,7 @@ mod tests {
         for proxy in [
             ProxyConfig::Environment,
             ProxyConfig::Disabled,
-            ProxyConfig::Url("http://127.0.0.1:9".to_owned()),
+            ProxyConfig::Url("http://127.0.0.1:9".into()),
         ] {
             let config = HttpConfig {
                 proxy,
@@ -1219,6 +1300,10 @@ mod tests {
 
     /// A loopback server that answers one request with a redirect, and the
     /// request head it read.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the server thread answers one request, reports it and ends"
+    )]
     fn redirecting_server() -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
 
@@ -1280,7 +1365,7 @@ mod tests {
         for proxy in [
             ProxyConfig::Environment,
             ProxyConfig::Disabled,
-            ProxyConfig::Url("http://127.0.0.1:9".to_owned()),
+            ProxyConfig::Url("http://127.0.0.1:9".into()),
         ] {
             let config = HttpConfig {
                 proxy,

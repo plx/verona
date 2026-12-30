@@ -41,6 +41,14 @@ async fn declared(body: &[u8]) -> (MockServer, HttpResponse) {
 /// with no `content-length`, so its length is known only once it has been
 /// read. After the last chunk the server ends the body, or, if `stall`, goes
 /// quiet.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the server thread sends one body and ends by itself, after holding the connection open"
+)]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "a client that has closed the connection fails the test itself"
+)]
 async fn chunked(chunks: &[&[u8]], stall: bool, config: HttpConfig) -> HttpResponse {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("local addr");

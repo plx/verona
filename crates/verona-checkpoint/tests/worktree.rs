@@ -14,6 +14,7 @@ use std::{
     thread,
 };
 
+use serde_json::json;
 use tempfile::{TempDir, tempdir};
 use verona_checkpoint::git::InspectError;
 use verona_checkpoint::worktree::{WorktreeError, create_session, remove};
@@ -29,6 +30,7 @@ use verona_store::{
     layout::ProjectStore,
     sessions::{SessionError, SessionStart},
 };
+use verona_types::error::ErrorChain;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -96,12 +98,8 @@ impl Fixture {
                 project_id: "fixture".into(),
                 basis: ProjectBasis::Declared,
                 source: None,
-                working_directory: Some(
-                    self.checkout
-                        .to_str()
-                        .expect("UTF-8 fixture path")
-                        .to_owned(),
-                ),
+                working_directory: serde_json::from_value(json!(self.checkout))
+                    .expect("UTF-8 fixture path"),
             },
             config: Vec::new(),
             title: Some("Independent edit".into()),
@@ -111,7 +109,7 @@ impl Fixture {
     fn create(&self, store: &ProjectStore, id: SessionId) -> PathBuf {
         let state = create_session(store, &self.checkout, id, self.start())
             .expect("create worktree session");
-        assert_eq!(state.session.project_id(), Some("fixture"));
+        assert_eq!(state.session.project_id(), Some(&"fixture".into()));
         assert_eq!(state.session.title.as_deref(), Some("Independent edit"));
         path(&state)
     }
@@ -122,12 +120,8 @@ impl Fixture {
 }
 
 fn path(state: &SessionState) -> PathBuf {
-    PathBuf::from(
-        state
-            .session
-            .working_directory()
-            .expect("recorded session root"),
-    )
+    let root = state.session.working_directory();
+    root.expect("recorded session root").into_path_buf()
 }
 
 #[test]
@@ -304,6 +298,56 @@ fn failed_journal_creation_rolls_back_and_duplicate_session_keeps_its_checkout()
     remove(&store, id).unwrap();
 }
 
+/// If the journal cannot be read after a failed creation, the session may
+/// exist. Both failures are reported and the checkout stays (#791).
+#[test]
+fn a_journal_that_cannot_be_read_after_a_failed_creation_keeps_both_errors() {
+    let f = Fixture::new();
+    let store = f.open();
+    let id = SystemIdGen.next_id();
+    // Git runs this filter while it fills the new checkout, after the session's
+    // journal was seen to be empty and before the session is created.
+    git(
+        &f.checkout,
+        &[
+            "config",
+            "filter.damage.smudge",
+            &format!(
+                "cat && echo damaged > '{}'",
+                store.session_path(&id).display()
+            ),
+        ],
+    );
+    let info = f.checkout.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("attributes"), "shared filter=damage\n").unwrap();
+    let mut start = f.start();
+    start.config.push(ConfigApplied {
+        layer: ConfigLayer::Project,
+        values_ref: ObjectRef::of(b"absent"),
+        source: None,
+    });
+    let error = create_session(&store, &f.checkout, id, start).unwrap_err();
+    let WorktreeError::Uncertain { creation, source } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(matches!(creation, SessionError::Object(_)), "{creation:?}");
+    assert_eq!(
+        ErrorChain::new(&error).to_string(),
+        format!(
+            "session creation failed ({}), cannot tell whether the session exists, \
+             worktree retained: {}",
+            ErrorChain::new(creation),
+            ErrorChain::new(source)
+        )
+    );
+    let root = f.data.join("session-worktrees").join(id.to_string());
+    assert_eq!(
+        fs::read_to_string(root.join("shared")).unwrap(),
+        "committed"
+    );
+}
+
 #[test]
 fn unmanaged_or_replaced_checkouts_are_never_removed() {
     let f = Fixture::new();
@@ -324,6 +368,37 @@ fn unmanaged_or_replaced_checkouts_are_never_removed() {
         Err(WorktreeError::MissingRecord(_))
     ));
     assert!(root.join("shared").is_file());
+}
+
+/// Markers from before #783 have the same bytes. One whose commit is not a Git
+/// object id cannot be read, and the checkout stays.
+#[test]
+fn a_marker_keeps_its_stored_bytes_and_must_name_a_commit() {
+    let f = Fixture::new();
+    let store = f.open();
+    let id = SystemIdGen.next_id();
+    let root = f.create(&store, id);
+    let base = git(&f.checkout, &["rev-parse", "HEAD"]);
+    let marker = f
+        .checkout
+        .join(".git/worktrees")
+        .join(id.to_string())
+        .join("verona-session.json");
+    let stored = fs::read_to_string(&marker).unwrap();
+    let recorded = serde_json::to_string(&root).unwrap();
+    assert_eq!(
+        stored,
+        format!(r#"{{"id":"{id}","root":{recorded},"base":"{base}"}}"#)
+    );
+
+    fs::write(&marker, stored.replace(&base, "main")).unwrap();
+    let error = remove(&store, id).unwrap_err();
+    assert!(matches!(error, WorktreeError::Record(_)), "{error:?}");
+    assert!(root.join("shared").is_file());
+
+    fs::write(&marker, stored).unwrap();
+    remove(&store, id).unwrap();
+    assert!(!root.exists());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::{
     io::{self, BufRead, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use anyhow::{Context, Result, bail};
@@ -14,10 +14,11 @@ use verona_config::{
     schema::{BUILTIN_SECTIONS, PERMISSIONS, SectionScope},
 };
 use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
-use verona_types::layout::PROJECT_MCP_MANIFEST;
+use verona_types::{AbsolutePath, layout::PROJECT_MCP_MANIFEST};
 
 use crate::{
     args::{OutputFormat, RunArgs},
+    output::shown_after,
     settings,
 };
 
@@ -37,14 +38,12 @@ pub(crate) struct TrustArgs {
     revoke: bool,
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "`verona trust` reports the resulting status on stdout"
-)]
-pub(crate) fn run(args: &TrustArgs) -> Result<()> {
+pub(crate) fn run(args: &TrustArgs, out: &mut impl Write) -> Result<()> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let workspace = settings::workspace_trust(&cwd, &StorageLayout::from_env()?)?;
-    if !args.status {
+    if args.status {
+        report(&workspace, out)
+    } else {
         let decision = if args.yes || args.revoke {
             Some(args.yes)
         } else {
@@ -60,18 +59,22 @@ pub(crate) fn run(args: &TrustArgs) -> Result<()> {
         workspace
             .decide(answer)
             .context("saving the checkout's trust decision")?;
+        shown_after("saved the trust decision", "it", report(&workspace, out))
     }
+}
+
+fn report(workspace: &WorkspaceTrust, out: &mut impl Write) -> Result<()> {
     let status = match workspace.status()? {
         TrustStatus::Trusted => "trusted",
         TrustStatus::Declined => "declined",
         TrustStatus::Unknown => "untrusted (no decision)",
     };
-    println!("{} is {status}.", quoted_root(&workspace));
+    writeln!(out, "{} is {status}.", quoted_root(workspace))?;
     Ok(())
 }
 
 pub(crate) fn before_run(
-    cwd: &Path,
+    cwd: &AbsolutePath,
     layout: &StorageLayout,
     config: &mut Config,
     host: &Config,
@@ -186,7 +189,7 @@ fn the_trust_prompt_checks_only_for_a_manifest_at_the_checkout_root() {
     std::fs::create_dir_all(root.join(".git")).unwrap();
     std::fs::create_dir(&nested).unwrap();
     std::fs::write(nested.join(".mcp.json"), "{}").unwrap();
-    let workspace = settings::workspace_trust(&nested, &layout).unwrap();
+    let workspace = settings::workspace_trust(&nested.try_into().unwrap(), &layout).unwrap();
     assert!(!has_project_manifest(&workspace));
     std::fs::write(root.join(".mcp.json"), "unparsed until trusted").unwrap();
     assert!(has_project_manifest(&workspace));
@@ -219,7 +222,8 @@ fn a_checkout_asks_for_trust_when_it_sets_a_section_that_needs_it() {
 fn the_trust_prompt_names_what_trust_turns_on() {
     let dir = tempfile::tempdir().unwrap();
     let layout = StorageLayout::under_home(dir.path().join("host"));
-    let workspace = settings::workspace_trust(dir.path(), &layout).unwrap();
+    let cwd = dir.path().to_owned().try_into().unwrap();
+    let workspace = settings::workspace_trust(&cwd, &layout).unwrap();
     let mut prompt = Vec::new();
     assert_eq!(
         ask(&workspace, &mut &b"y\n"[..], &mut prompt).unwrap(),

@@ -112,8 +112,11 @@ before they ask for review.
   `git_state` in [CLI setup](crates/verona-cli/src/run/setup.rs) distinguishes
   `GitFacts::NoRepository` from `GitFacts::Unavailable`.
 - A deliberate discard says why at the site, in a comment or an
-  `#[expect(.., reason = "...")]`. Today most do not.
-  ([#791](https://github.com/plx/verona/issues/791))
+  `#[expect(.., reason = "...")]`. Clippy finds `map_err(|_| ..)` and
+  `let _ =`, and the conventions test an `.ok()` or `Err(_) =>` on a file,
+  object-store or Git read. No check finds the other forms, such as
+  `let Ok(..) else`, or judges a reason.
+  ([R14](crates/verona-core/tests/conventions/rules/r14.rs))
 - An error keeps its cause as `source()`. Its message describes only its own
   layer and does not interpolate the value `source()` returns. A wrapper that
   adds nothing is `#[error(transparent)]`. Code that shows an error to a
@@ -122,10 +125,10 @@ before they ask for review.
 - A library crate's public functions and public trait methods return a
   `thiserror` type, not `anyhow::Error`, `String` or `&'static str`. `anyhow`
   is for `verona-cli` only, which the `[bans]` list in [deny.toml](deny.toml)
-  enforces. Today `verona-hooks`, `verona-skills` and `PromptClient::get` in
-  `verona-commands` return strings.
+  enforces. The conventions test finds a string, also behind a type alias. It
+  does not see a function that a macro generates.
   ([AGENTS.md](AGENTS.md#working-agreement),
-  [#790](https://github.com/plx/verona/issues/790))
+  [R10](crates/verona-core/tests/conventions/rules/r10.rs))
 
 ## Async code
 
@@ -136,8 +139,16 @@ before they ask for review.
   blocking pool. It polls each writer turn there with `off_workers` and
   uses `run` for individual operations such as opening a session
   ([engine blocking helpers](crates/verona-core/src/api/engine/blocking.rs)).
-  Check other callers separately
-  ([#793](https://github.com/plx/verona/issues/793)).
+  Check other callers separately. [clippy.toml](clippy.toml) bans `File::lock`
+  and `File::lock_shared`, so each `#[expect]` for them says what keeps the
+  wait off a worker.
+- The reason on each `#[expect]` for `tokio::spawn` or `std::thread::spawn`
+  is true of the code: it names what awaits, joins or aborts the work, or why
+  nothing needs to. ([AGENTS.md](AGENTS.md#working-agreement),
+  [clippy.toml](clippy.toml))
+- A new entry in [R11's list](crates/verona-core/tests/conventions/rules/r11.rs)
+  of code that builds a Tokio runtime says why `#[tokio::test]` or
+  `crates/verona-cli/src/runtime.rs` cannot serve there.
 
 ## Paths
 
@@ -255,10 +266,11 @@ before they ask for review.
 - Each behavior the PR claims, including each failure and refusal path, has
   a test that fails without the change.
   ([#718](https://github.com/plx/verona/issues/718))
-- A `compile_fail` doctest has a compiling twin that differs only in the
-  failing line, as in `crates/verona-types/src/newtype.rs`. Stable rustdoc does
-  not check why an example fails, and CI's pinned-nightly job checks only its
-  error code. ([AGENTS.md](AGENTS.md#working-agreement), #729, #849)
+- A `compile_fail` doctest names its error code, as in `compile_fail,E0308`,
+  and has a compiling twin that differs only in the failing line, as in
+  `crates/verona-types/src/newtype.rs`. Stable rustdoc does not check why an
+  example fails, and CI's `compile-fail-codes` job, on a pinned nightly, checks
+  only its error code. ([AGENTS.md](AGENTS.md#working-agreement), #729, #849)
 - A test that needs a directory uses `tempfile`, not a new hand-written
   `TempDir`. ([#756](https://github.com/plx/verona/issues/756))
 
@@ -359,8 +371,8 @@ back here. A crate with no specific risks says so in one line.
   inspection, stored descriptors, worktree removal.
 - [`verona-config`](crates/verona-config/REVIEW.md): registered sections,
   section errors, host and trusted settings, stable project ids, identity
-  errors, config root, personal file and owner-only storage, environment
-  variables.
+  errors, config root, path boundary, personal file and owner-only storage,
+  environment variables.
 - [`verona-mcp`](crates/verona-mcp/REVIEW.md): approved declarations,
   value-free errors, child environment and process tree, HTTP client and
   bearer scope, no replayed calls, untrusted server text, description ids
@@ -373,7 +385,7 @@ back here. A crate with no specific risks says so in one line.
   bounded handlers, command-free errors, production hook points.
 - [`verona-commands`](crates/verona-commands/REVIEW.md): fail-closed Claude
   import, Claude tool groups, requested grants, template identity, MCP
-  prompt names, precedence, copies shared with skills.
+  prompt names, precedence, discovery boundary.
 - [`verona-script`](crates/verona-script/REVIEW.md): host-owned calls,
   limits that only shrink, snapshot format version, snapshot key, stub
   fingerprint, worker process, CI-only worker check.

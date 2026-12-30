@@ -10,6 +10,9 @@ mod events;
 mod fields;
 #[cfg(test)]
 mod local_tests;
+#[cfg(test)]
+mod otlp_tests;
+mod report;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -21,7 +24,7 @@ use opentelemetry::{
     propagation::TextMapPropagator,
     trace::{TraceContextExt, TracerProvider},
 };
-use opentelemetry_otlp::WithExportConfig;
+use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::{
     Resource,
     propagation::TraceContextPropagator,
@@ -32,11 +35,13 @@ use verona_model::{
     id::{AttemptId, InvocationId, ObjectRef, OperationId, ScopeId, SessionId},
     scope::ScopeAttempt,
 };
+use verona_provider::http::{BlockingHttpClient, HttpConfig};
 use verona_types::{HttpEndpoint, endpoint::Otlp};
 
 use crate::span::{self, InvocationFields, OperationKind, OperationName, Outcome};
 pub use events::Batch;
 use events::Change;
+use report::{ReportingExporter, WatchedClient};
 
 /// A configured provider, shared by a host's session writers.
 #[derive(Debug, Clone)]
@@ -58,8 +63,39 @@ pub enum ExporterError {
 /// invalid value fails with [`verona_types::InvalidEndpoint`], which never repeats it.
 pub type OtlpEndpoint = HttpEndpoint<Otlp>;
 
+/// The longest wait for the collector's answer, and then for each read of its
+/// body. The SDK also stops retrying an export once this time has passed.
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Verona's blocking client policy for the SDK's worker thread. Redirects are
+/// off, so the spans and the headers from the environment, which often hold
+/// the collector's key, reach only the checked endpoint (#1307).
+fn http_client() -> Result<reqwest::blocking::Client, ExporterError> {
+    // A host can build its exporter on an async runtime, where a debug build
+    // of reqwest panics when it makes a blocking client.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a cause can hold a proxy's URL from the environment, and ExporterError shows nothing from there"
+    )]
+    std::thread::Builder::new()
+        .spawn(|| {
+            BlockingHttpClient::new(
+                HttpConfig::default(),
+                reqwest::redirect::Policy::none(),
+                TIMEOUT,
+            )
+            .map(|client| client.reqwest().clone())
+        })
+        .map_err(|_| ExporterError::Exporter)?
+        .join()
+        .map_err(|_| ExporterError::Exporter)?
+        .map_err(|_| ExporterError::Exporter)
+}
+
 impl Exporter {
     /// Use an existing SDK provider, for example with an in-memory collector.
+    /// Its owner reports its failed exports and rejected spans. Verona logs
+    /// only those of [`Self::otlp`].
     #[must_use]
     pub fn new(provider: SdkTracerProvider) -> Self {
         Self(provider)
@@ -67,17 +103,30 @@ impl Exporter {
 
     /// Send batched OTLP/HTTP protobuf requests to the supplied full endpoint.
     /// The SDK's dedicated worker owns network I/O and drains on shutdown.
+    /// The exporter follows no redirect: a 3xx answer is a failed export,
+    /// which is not retried. A failed export, or one of which the collector
+    /// rejects some spans, is logged as a warning, at most once in ten
+    /// minutes, and never reaches the caller. Spans that the SDK drops because
+    /// its queue is full are not reported.
     ///
     /// # Errors
     /// Returns [`ExporterError::Exporter`] when the SDK cannot initialize its
     /// exporter. The endpoint was already checked when it was parsed.
     pub fn otlp(endpoint: &OtlpEndpoint) -> Result<Self, ExporterError> {
-        let exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_http()
-            .with_endpoint(endpoint.as_str())
-            .with_timeout(Duration::from_secs(2))
-            .build()
-            .map_err(|_| ExporterError::Exporter)?;
+        let client = WatchedClient::new(http_client()?);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a cause can hold the endpoint or a header from the environment, and ExporterError shows neither"
+        )]
+        let exporter = ReportingExporter::build(client, |client| {
+            opentelemetry_otlp::SpanExporter::builder()
+                .with_http()
+                .with_endpoint(endpoint.as_str())
+                .with_timeout(TIMEOUT)
+                .with_http_client(client)
+                .build()
+        })
+        .map_err(|_| ExporterError::Exporter)?;
         let provider = SdkTracerProvider::builder()
             .with_resource(
                 Resource::builder_empty()

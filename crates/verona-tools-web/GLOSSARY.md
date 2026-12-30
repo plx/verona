@@ -6,7 +6,7 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 ## Terms
 
 - **Hosted and harness web search**: both are the tool `web_search`
-  (`WEB_SEARCH`, `crates/verona-tools-web/src/search.rs`). Hosted search is
+  (`BuiltinTool::WebSearch`). Hosted search is
   a [server tool](../../GLOSSARY.md#tool-names) the provider runs, declared
   as a `ToolSpec::Native`. Harness search is `WebSearch`, which queries the
   host's SearXNG endpoint. A request offers at most one of them.
@@ -29,6 +29,3 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   Markdown, without scripts, navigation and the other tags in `CHROME`. It
   makes one request and follows no redirect, so approving one URL never
   approves a second.
-- **Tool name constants**: `WEB_SEARCH` is defined here, but `WEB_FETCH` is in
-  `crates/verona-permissions/src/domain.rs`, with the domain rules that match
-  fetch calls. #765 adds `BuiltinTool`.

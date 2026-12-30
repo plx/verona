@@ -3,8 +3,17 @@
 mod approval_timeout;
 #[path = "acp_compaction.rs"]
 mod compaction;
+#[path = "acp_errors.rs"]
+mod errors;
 #[path = "acp_mcp.rs"]
 mod mcp;
+#[cfg(unix)]
+#[path = "acp_notices.rs"]
+mod notices;
+#[path = "acp_second_approval.rs"]
+mod second_approval;
+#[path = "acp_setup_errors.rs"]
+mod setup_errors;
 use super::{
     Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with,
     stop_sequence_response,
@@ -50,12 +59,11 @@ impl Editor {
     }
 
     fn start_with(fixture: &Fixture, url: &str, args: &[&str]) -> Self {
-        let mut child = fixture
-            .subcommand(url, "serve")
-            .arg("--acp")
-            .args(args)
-            .spawn()
-            .expect("launch ACP agent");
+        Self::launch(fixture.subcommand(url, "serve").arg("--acp").args(args))
+    }
+
+    fn launch(command: &mut tokio::process::Command) -> Self {
+        let mut child = command.spawn().expect("launch ACP agent");
         Self {
             stdin: child.stdin.take().expect("piped input"),
             lines: BufReader::new(child.stdout.take().expect("piped output")).lines(),
@@ -72,13 +80,13 @@ impl Editor {
             .expect("send ACP frame");
     }
 
-    async fn until(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+    async fn until(&mut self, test: impl Fn(&Value) -> bool + Send + Sync) -> Value {
         let frame = self.until_or_error(test).await;
         assert!(frame.get("error").is_none(), "{frame}");
         frame
     }
 
-    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool + Send + Sync) -> Value {
         timeout(Duration::from_secs(20), async {
             loop {
                 let line = self
@@ -297,6 +305,34 @@ async fn editor_can_approve_an_actual_tool_see_its_diff_and_reload_the_saved_ses
     restored.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_editor_session_goes_without_files_that_read_could_not_show_unasked() {
+    use super::serve::startup_instructions::{check, plant};
+
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let fixture = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    plant(&fixture.root, outside.path());
+    let cwd = fixture.root.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let opened = editor
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await;
+    let prompt = json!([{"type":"text","text":"Greet me."}]);
+    let prompt = json!({"sessionId":opened["sessionId"],"prompt":prompt});
+    editor.request(3, "session/prompt", prompt).await;
+    editor.close().await;
+    let requests = provider.received_requests().await.unwrap();
+    check(&requests[0].body_json().unwrap());
+}
+
 #[tokio::test]
 async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() {
     let provider = write_provider(1).await;
@@ -439,7 +475,7 @@ async fn slow_attachment_can_be_cancelled_while_the_same_editor_opens_another_se
     let provider = write_provider(0).await;
     let attachment = MockServer::start().await;
     let requested = std::sync::Arc::new(tokio::sync::Notify::new());
-    let started = requested.clone();
+    let started = std::sync::Arc::clone(&requested);
     Mock::given(method("GET"))
         .respond_with(move |_: &wiremock::Request| {
             started.notify_one();

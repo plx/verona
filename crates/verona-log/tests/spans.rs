@@ -307,6 +307,7 @@ fn explicit_parents_select_their_dispatcher_before_filtering() {
 
 // The unrelated span must survive the handoff. Each event logged after
 // returning from the original dispatcher must reach this worker again.
+#[expect(clippy::disallowed_methods, reason = "the function joins the thread")]
 fn on_worker(restored_events: usize, work: impl FnOnce() + Send + 'static) {
     thread::spawn(move || {
         let worker = Probe::default();

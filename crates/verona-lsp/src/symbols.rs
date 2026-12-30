@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use verona_types::BuiltinTool;
 
 use async_trait::async_trait;
 use lsp_types::Uri;
@@ -25,7 +26,7 @@ use verona_exec::env::Roots;
 use verona_permissions::paths::{Access, CheckedPath, PathPolicy};
 use verona_tools::{
     context::{ReadPathFilter, ToolContext},
-    meta::ToolMeta,
+    meta::{FileAccess, ToolMeta},
     result::{ToolError, ToolResult},
     tool::Tool,
 };
@@ -36,10 +37,9 @@ use crate::{
     manager::{Manager, ManagerError},
     registry::Registry,
     source::{self, Source, SourceError},
+    uri,
 };
 
-/// Built-in name used by the permission scheduler.
-pub const NAME: &str = "lsp";
 const DESCRIPTION: &str = "Query a language server by path and symbol. Use path to select a server even for workspace_symbols. Omit symbol for document_symbols and formatting. Use occurrence to select a one-based textual match. Rename, code actions and formatting return edit previews only.";
 const RESULT_BYTES: usize = 128 * 1024;
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -89,10 +89,11 @@ impl AuthorizedFile {
 
 /// A lazy language-server pool and a symbol-level tool for one local workspace.
 ///
-/// When the server fails a query, the model sees only a fixed text. The
-/// [`ToolError`]'s `source()` is then the [`ManagerError`], which can name host
-/// paths and quote the server. When the source file cannot be read, it is the
-/// [`SourceError`].
+/// When the server fails a query, or Verona cannot find out which server
+/// handles the file, the model sees only a fixed text. The [`ToolError`]'s
+/// `source()` is then the [`ManagerError`], which can name host paths and quote
+/// the server. When the source file cannot be read or found again after the
+/// read, it is the [`SourceError`].
 #[derive(Debug)]
 pub struct SymbolTool {
     root: PathBuf,
@@ -156,9 +157,8 @@ struct Arguments {
 
 impl Arguments {
     fn parse(value: Value) -> Result<Self, ToolError> {
-        let args: Self = serde_json::from_value(value).map_err(|_| {
-            ToolError::invalid_arguments("Expected a valid LSP operation and path.")
-        })?;
+        let args: Self = serde_json::from_value(value)
+            .map_err(|error| ToolError::invalid_arguments(error.to_string()))?;
         let name =
             |s: &String| !s.trim().is_empty() && s.len() <= 1024 && !s.contains(['\0', '\n', '\r']);
         let named = !matches!(
@@ -202,17 +202,14 @@ impl Scope {
         off_runtime(move || build(&scope)).await?
     }
 
+    /// The path to show for a location, or `None` to leave the location out.
     fn visible(&self, uri: &Uri) -> Option<String> {
-        let url = url::Url::parse(uri.as_str()).ok()?;
-        if url.scheme() != "file"
-            || url.host_str().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return None;
-        }
-        let path = url.to_file_path().ok()?;
+        let path = uri::to_path(uri)?;
         path.strip_prefix(&self.root).ok()?;
+        // absent-ok: where an unresolved location leads cannot be checked
+        // against the ignore files, so treat it as hidden and leave it out. Say
+        // nothing of it: a note or a count would tell that a file which may be
+        // hidden mentions the symbol (`REVIEW.md`).
         let real = path.canonicalize().ok()?;
         let relative = real.strip_prefix(&self.root).ok()?;
         if (path != self.file || real != self.file)
@@ -299,16 +296,16 @@ impl SymbolTool {
                 .visibility
                 .refusal(&shown, exclusion, access, false));
         }
-        if !manager.handles(approved) {
+        if !manager.handles(approved).map_err(unavailable)? {
             return Err(ToolError::failed(
                 "No managed language server handles this file.",
             ));
         }
         let text = source_text(source::read(approved).await)?;
-        if named.canonicalize().ok().as_deref() != Some(approved)
-            || approved.canonicalize().ok().as_deref() != Some(approved)
-        {
-            return Err(denied());
+        for path in [&named, approved] {
+            if !source::leads_to(path, approved).map_err(unreadable)? {
+                return Err(denied());
+            }
         }
         let scope = Scope {
             root: self.root.clone(),
@@ -344,6 +341,10 @@ struct OpenBuffer<'a> {
 }
 impl Drop for OpenBuffer<'_> {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drop cannot report a failure, and `synchronize` replaces the text of a buffer that stayed open"
+        )]
         let _ = self.manager.close(self.path);
     }
 }
@@ -357,23 +358,25 @@ async fn off_runtime<T: Send + 'static>(
         .map_err(|panicked| ToolError::failed_with_cause("The query failed.", panicked))
 }
 
-// The model learns which of the cases it met. The operating system's reason
-// for a failed read is for the host, so it stays in the source.
+/// What the model reads when nothing is at the path of the source file.
+const MISSING: &str = "The source file does not exist. Check the path.";
+
+// The model learns which of the cases it met.
 fn source_text(read: Result<Source, SourceError>) -> Result<String, ToolError> {
     match read {
         Ok(Source::Text(text)) => Ok(text),
-        Ok(Source::Missing) => Err(ToolError::failed(
-            "The source file does not exist. Check the path.",
-        )),
+        Ok(Source::Missing) => Err(ToolError::failed(MISSING)),
         Ok(Source::Unsupported) => Err(ToolError::failed(format!(
             "Expected a UTF-8 source file of at most {}.",
             source::LIMIT
         ))),
-        Err(error) => Err(ToolError::failed_with_cause(
-            "The source file could not be read.",
-            error,
-        )),
+        Err(error) => Err(unreadable(error)),
     }
+}
+
+// The operating system's reason is for the host, so it stays in the source.
+fn unreadable(error: SourceError) -> ToolError {
+    ToolError::failed_with_cause("The source file could not be read.", error)
 }
 
 // The model sees a fixed text, because the error can name host paths and
@@ -401,7 +404,7 @@ fn too_many() -> ToolError {
 #[async_trait]
 impl Tool for SymbolTool {
     fn name(&self) -> &'static str {
-        NAME
+        BuiltinTool::Lsp.name()
     }
 
     fn description(&self) -> &str {
@@ -424,7 +427,11 @@ impl Tool for SymbolTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Symbols)
+    }
+
+    fn missing_path_text(&self, _given: &str, _displayed: &str) -> Option<String> {
+        Some(MISSING.to_owned())
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -433,8 +440,14 @@ impl Tool for SymbolTool {
         tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
-            result = tokio::time::timeout(DEADLINE, self.execute(ctx, &args)) =>
-                result.map_err(|_| timed_out())?,
+            result = tokio::time::timeout(DEADLINE, self.execute(ctx, &args)) => {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a timeout's error says only that it passed, which the tool's error says with its length"
+                )]
+                let answered = result.map_err(|_| timed_out())?;
+                answered
+            }
         }
     }
 }

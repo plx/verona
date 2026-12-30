@@ -3,6 +3,10 @@
 //! A file that the model may not see has no report: the scheduler asks its
 //! filter (`SchedulerConfig::visibility`, #869) before it reads the file, and
 //! before it shows a report collected earlier.
+//!
+//! The log says why an edited file has no report, also when its path cannot be
+//! resolved (#1434). Only a file that no language server handles is left out
+//! without a word, and one that is too large or is not text ([`CollectionError`]).
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -22,18 +26,17 @@ use verona_lsp::{
     registry::{Registry, RegistryError},
 };
 use verona_model::id::SessionId;
+use verona_permissions::paths::PathViolation;
 use verona_tools::{
     context::{EnvironmentHandle, ToolContext},
-    meta::ToolMeta,
+    meta::{FileAccess, ToolMeta},
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-
-/// Name of the tool which delivers the most recent edit report for one file.
-pub const TOOL: &str = "lsp_diagnostics";
+use verona_types::BuiltinTool;
 
 #[derive(Clone, Copy)]
-enum EditPhase {
+pub(crate) enum EditPhase {
     Before,
     After,
 }
@@ -57,10 +60,16 @@ impl Loggable for DiagnosticFailure<'_> {
     type Policy = Rules<Public>;
 
     fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
-        use CollectionError::{Client, Metadata, Read, Synchronize, Timeout, Wait};
+        use CollectionError::{Client, Metadata, Read, Route, Synchronize, Timeout, Wait};
         out.text(match self.0 {
             Metadata(_) => "file_metadata",
             Read(_) => "file_read",
+            Route(ManagerError::Path(_))
+            | Synchronize(ManagerError::Path(_))
+            | Client(ManagerError::Path(_)) => "path_unresolved",
+            Route(ManagerError::Uri(_))
+            | Synchronize(ManagerError::Uri(_))
+            | Client(ManagerError::Uri(_)) => "path_unsupported",
             Synchronize(ManagerError::Registry(RegistryError::Missing(_)))
             | Client(ManagerError::Registry(RegistryError::Missing(_))) => {
                 "server_executable_missing"
@@ -76,10 +85,40 @@ impl Loggable for DiagnosticFailure<'_> {
             {
                 "server_protocol_error"
             }
+            Wait(ClientError::Diagnostics(_)) => "server_protocol_error",
             Synchronize(_) => "synchronization",
-            Client(_) => "server_unavailable",
+            Route(_) | Client(_) => "server_unavailable",
             Wait(_) => "diagnostics_unsettled",
         })
+    }
+}
+
+/// Why an edited file gets no diagnostics.
+#[derive(Debug)]
+pub(crate) enum Omission {
+    /// They could not be collected.
+    Failed(CollectionError),
+    /// The model may edit the file, but not read it without asking.
+    NotReadable,
+    /// The path leads to another file than the one that was checked.
+    PathChanged,
+}
+
+impl From<PathViolation> for Omission {
+    fn from(violation: PathViolation) -> Self {
+        Self::Failed(CollectionError::Route(violation.into()))
+    }
+}
+
+impl Loggable for Omission {
+    type Policy = Rules<Public>;
+
+    fn write_visible(&self, out: &mut Visible<'_>) -> RenderResult {
+        match self {
+            Self::Failed(error) => DiagnosticFailure(error).write_visible(out),
+            Self::NotReadable => out.text("not_readable"),
+            Self::PathChanged => out.text("path_changed"),
+        }
     }
 }
 
@@ -88,6 +127,7 @@ impl Loggable for DiagnosticFailure<'_> {
 pub struct DiagnosticFeedback {
     mode: Mode,
     root: PathBuf,
+    registry: Registry,
     monitor: tokio::sync::Mutex<EditDiagnostics>,
     timeout: std::time::Duration,
     reports: Mutex<BTreeMap<(SessionId, PathBuf), Report>>,
@@ -106,10 +146,11 @@ impl DiagnosticFeedback {
         }
         let root = cwd.canonicalize()?;
         let timeout = registry.diagnostics().deadline();
-        let monitor = EditDiagnostics::new(registry, [root.clone()])?;
+        let monitor = EditDiagnostics::new(registry.clone(), [root.clone()])?;
         Ok(Some(Arc::new(Self {
             mode,
             root,
+            registry,
             timeout,
             monitor: tokio::sync::Mutex::new(monitor),
             reports: Mutex::default(),
@@ -122,10 +163,9 @@ impl DiagnosticFeedback {
         self.mode == Mode::OnRequest
     }
 
-    pub(crate) fn path(&self, args: &Value) -> Option<PathBuf> {
-        let candidate = self.root.join(args.get("path")?.as_str()?);
-        let (path, _) = verona_permissions::paths::resolve(&candidate).ok()?;
-        path.starts_with(&self.root).then_some(path)
+    /// Whether `path`, a canonical path, is in the workspace.
+    pub(crate) fn covers(&self, path: &Path) -> bool {
+        path.starts_with(&self.root)
     }
 
     pub(crate) async fn before(&self, path: PathBuf) -> Option<Baseline> {
@@ -187,19 +227,38 @@ impl DiagnosticFeedback {
         collected: Result<Option<T>, CollectionError>,
     ) -> Option<T> {
         collected.unwrap_or_else(|error| {
-            let path = path.strip_prefix(&self.root).unwrap_or(path);
-            verona_log::warn!("could not collect language-server diagnostics";
-                path, edit, failure = DiagnosticFailure(&error)
-            );
+            self.warn(path, edit, &Omission::Failed(error));
             None
         })
     }
 
-    pub(crate) fn access(self: &Arc<Self>, session: SessionId, path: PathBuf) -> EnvironmentHandle {
+    /// Log why the edited file at `path` was not given to its language server.
+    /// No server handles some files, which then miss nothing.
+    pub(crate) fn omitted(&self, path: &Path, edit: EditPhase, why: &Omission) {
+        // `Manager::handles` would follow the path again, and that can be what
+        // failed. The caller already knows where the file is.
+        if self.covers(path) && self.registry.detect(path).is_some() {
+            self.warn(path, edit, why);
+        }
+    }
+
+    fn warn(&self, path: &Path, edit: EditPhase, failure: &Omission) {
+        let path = path.strip_prefix(&self.root).unwrap_or(path);
+        verona_log::warn!("could not collect language-server diagnostics"; path, edit, failure);
+    }
+
+    /// The report on `path` for the tool, which names the file as `shown`.
+    pub(crate) fn access(
+        self: &Arc<Self>,
+        session: SessionId,
+        path: PathBuf,
+        shown: String,
+    ) -> EnvironmentHandle {
         EnvironmentHandle::new(ScopedReports {
-            feedback: self.clone(),
+            feedback: Arc::clone(self),
             session,
             path,
+            shown,
         })
     }
 }
@@ -209,6 +268,8 @@ struct ScopedReports {
     feedback: Arc<DiagnosticFeedback>,
     session: SessionId,
     path: PathBuf,
+    /// The path as the model sees it.
+    shown: String,
 }
 
 /// Read-only access to the last settled edit report for an authorized path.
@@ -218,7 +279,7 @@ pub struct DiagnosticsTool;
 #[async_trait]
 impl Tool for DiagnosticsTool {
     fn name(&self) -> &'static str {
-        TOOL
+        BuiltinTool::LspDiagnostics.name()
     }
     fn description(&self) -> &'static str {
         "Read the new language-server diagnostics from the last edit to a file in this session."
@@ -227,7 +288,7 @@ impl Tool for DiagnosticsTool {
         json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})
     }
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Diagnostics)
     }
     async fn call(&self, ctx: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
@@ -245,7 +306,7 @@ impl Tool for DiagnosticsTool {
                     if r.messages.is_empty() {
                         "No new diagnostics from the last edit.".into()
                     } else {
-                        r.text()
+                        r.text(&access.shown)
                     }
                 },
             );
@@ -264,6 +325,12 @@ pub(crate) mod tests {
 
     /// Every event of this crate, whatever its target.
     pub(crate) const ALL_EVENTS: &str = "verona_core=debug";
+
+    /// Keeps `report` as one that an earlier edit in `session` left.
+    pub(crate) fn keep(feedback: &DiagnosticFeedback, session: SessionId, report: Report) {
+        let key = (session, report.path.clone());
+        feedback.reports.lock().unwrap().insert(key, report);
+    }
 
     // Keep the scoped dispatcher on this thread through the last observation.
     // Neither sink has a scrubber that could conceal an unsafe field.
@@ -306,13 +373,31 @@ pub(crate) mod tests {
                         name == "message" || line.contains(&format!("{name}=")),
                         "{line}"
                     );
-                    assert!(line.contains(value.as_str().unwrap()), "{line}");
+                    let shown = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    assert!(line.contains(&shown), "{line}");
                 }
             }
         }
     }
 
-    fn warning(edit: &str, failure: &str) -> Value {
+    /// Observes what a provider request's retry schedule decides.
+    pub(crate) fn observe_retries() -> impl FnOnce(&[Value], &[&str]) {
+        const TARGET: &str = "verona_provider::retry";
+        observe("verona_provider::retry=debug", TARGET, "DEBUG")
+    }
+
+    /// The event of a schedule that gives up because no retry can succeed.
+    pub(crate) fn not_retryable(attempt: u32) -> Value {
+        json!({
+            "message": "attempt failed, giving up",
+            "attempt": attempt,
+            "reason": "NotRetryable",
+        })
+    }
+
+    pub(crate) fn warning(edit: &str, failure: &str) -> Value {
         json!({
             "message": "could not collect language-server diagnostics",
             "path": verona_types::secret::REDACTED,
@@ -472,6 +557,12 @@ pub(crate) mod tests {
                 "diagnostics_unsettled",
             ),
             (client(ClientError::Closed(None)), "server_unavailable"),
+            (
+                CollectionError::Wait(ClientError::Diagnostics(Arc::new(
+                    serde_json::from_value::<u8>(json!(TEXT)).unwrap_err(),
+                ))),
+                "server_protocol_error",
+            ),
             // These protocol errors did not close the connection.
             (synchronize(ClientError::Protocol(TEXT)), "synchronization"),
             (
@@ -496,6 +587,56 @@ pub(crate) mod tests {
         check(
             &expected,
             &[TEXT, "private.diag", "disconnected", "could not decode"],
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_no_server_can_be_chosen_for_logs_what_is_wrong_with_its_path() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let root = dir.path().canonicalize().expect("resolve workspace");
+        let definitions = serde_json::from_value(
+            json!({"test":{"command":"unused","languages":{"fixture":["diag"]}}}),
+        )
+        .expect("server definition");
+        let feedback = auto_feedback(Registry::new(definitions).expect("valid registry"), &root);
+        std::fs::write(root.join("private"), "unique_file_body").expect("a regular file");
+        let check = observe(ALL_EVENTS, "verona_core::diagnostics", "WARN");
+        for path in ["private/main.diag", "private.txt"] {
+            assert!(feedback.before(root.join(path)).await.is_none());
+        }
+        let path = root.join("private.diag");
+        // No path on Unix is known to have this failure, so make it here.
+        let unsupported = || ManagerError::Uri(root.join("private"));
+        let error = Err(CollectionError::Route(unsupported()));
+        let settled = feedback.settle::<Report>(&path, EditPhase::Before, error);
+        assert!(settled.is_none());
+        // The path can also change while the document is being synchronized.
+        let unresolved = || {
+            ManagerError::from(PathViolation::SymlinkLoop {
+                path: root.join("private"),
+            })
+        };
+        for error in [
+            CollectionError::Synchronize(unresolved()),
+            CollectionError::Client(unresolved()),
+            CollectionError::Synchronize(unsupported()),
+            CollectionError::Client(unsupported()),
+        ] {
+            let settled = feedback.settle::<Report>(&path, EditPhase::After, Err(error));
+            assert!(settled.is_none());
+        }
+        // No server handles `private.txt`, which is not a failure.
+        check(
+            &[
+                warning("before", "path_unresolved"),
+                warning("before", "path_unsupported"),
+                warning("after", "path_unresolved"),
+                warning("after", "path_unresolved"),
+                warning("after", "path_unsupported"),
+                warning("after", "path_unsupported"),
+            ],
+            &["private", "language server", &root.to_string_lossy()],
         );
     }
 
@@ -527,6 +668,52 @@ pub(crate) mod tests {
                 &root.to_string_lossy(),
             ],
         );
+    }
+
+    // `/bin/sh` finds `python3` on the inherited `PATH` and starts the scripted
+    // server that the `verona-lsp` tests use.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn messages_that_do_not_decode_are_logged_without_their_uris() {
+        const PEER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../verona-lsp/tests/server.py");
+        for (target, expected) in [
+            // The client says what it lost, and the edit why it has no report.
+            (
+                "verona_lsp::client::incoming",
+                ["Request", "Diagnostics"]
+                    .map(|kind| {
+                        json!({
+                            "message": "ignored a language server's message that does not decode",
+                            "kind": kind,
+                        })
+                    })
+                    .to_vec(),
+            ),
+            (
+                "verona_core::diagnostics",
+                vec![warning("before", "server_protocol_error")],
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("workspace");
+            let root = dir.path().canonicalize().expect("resolve workspace");
+            let definitions = serde_json::from_value(json!({"test":{
+                "command":"/bin/sh",
+                "args":["-c", r#"exec python3 "$1" --edit-diagnostics --bad-uris"#, "sh", PEER],
+                "languages":{"fixture":["diag"]},
+            }}))
+            .expect("server definition");
+            let feedback =
+                auto_feedback(Registry::new(definitions).expect("valid registry"), &root);
+            let path = root.join("private.diag");
+            std::fs::write(&path, "bad_type\n").expect("source file");
+            let filter = format!("{target}=warn");
+            let check = observe(&filter, target, "WARN");
+            assert!(feedback.before(path).await.is_none());
+            check(
+                &expected,
+                &["private", "href", "unexpected", &root.to_string_lossy()],
+            );
+        }
     }
 
     // The paused clock stands still while the first collection looks for the

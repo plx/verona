@@ -3,12 +3,21 @@
 //! A host owns one [`Checkpoints`] per live session and workspace. On restart
 //! open the same project database and start with an empty cache. Journal
 //! replay projects the evidence without running a capture or a restore.
+//!
+//! A rewind notice names changed files to the model. [`PathVisibility`] says
+//! which ones it may see, as it does for the file tools (#1374).
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde_json::json;
 use verona_checkpoint::{
-    journal::{self, Evidence, EvidenceError},
-    snapshot::{CheckpointError, CheckpointStore},
+    journal::{self, Evidence, EvidenceError, VisiblePaths},
+    snapshot::{CheckpointError, CheckpointPath, CheckpointStore},
 };
+use verona_exec::env::Roots;
 use verona_model::{
     apply::Payload,
     cut::{CutError, LegalCut},
@@ -20,7 +29,12 @@ use verona_model::{
     transition::TransitionError,
     workspace::{Tracker, WorkspaceCheckpoint, WorkspaceRef, WorkspaceRefRecorded},
 };
-use verona_types::MediaType;
+use verona_tools_fs::visibility::{AgentExclusion, PathVisibility};
+use verona_types::{
+    MediaType,
+    error::ErrorChain,
+    links::{Hop, LinkWalk, TooManyLinks},
+};
 
 use crate::{
     scope_tools::materialize::StoreMaterializer,
@@ -60,11 +74,18 @@ pub enum CheckpointsError {
         operation: OperationId,
     },
     /// Files may have changed but settlement could not be committed. Reconcile
-    /// the outstanding operation before deciding whether to try again.
-    #[error("could not record the outcome of file restore {operation}")]
+    /// the outstanding operation before deciding whether to try again. The
+    /// journal failure is the source, so the message has the restore's own
+    /// failure with its causes (#791).
+    #[error(
+        "could not record the outcome of file restore {operation}{}",
+        .restore.as_ref().map_or_default(|e| format!(" ({})", ErrorChain::new(&**e)))
+    )]
     Unsettled {
         /// Operation committed before attempting file changes.
         operation: OperationId,
+        /// Why the files could not be restored, if that failed too.
+        restore: Option<Box<Self>>,
         /// Journal or object storage error.
         source: SessionError,
     },
@@ -104,25 +125,27 @@ impl Observation<'_> {
 // A backend may attach arbitrary paths or command output to its error.
 // Preserve typed distinctions without interpreting or printing that text.
 #[derive(verona_log::Loggable)]
-enum CaptureFailure {
+enum EvidenceFailure {
     Io(std::io::ErrorKind),
     ObjectStore,
     Encoding,
     Snapshot,
+    IgnoreFile,
 }
 
-impl From<&EvidenceError> for CaptureFailure {
+impl From<&EvidenceError> for EvidenceFailure {
     fn from(error: &EvidenceError) -> Self {
         match error {
             EvidenceError::Files(files) => files.into(),
             EvidenceError::Store(_) | EvidenceError::Read(_) => Self::ObjectStore,
             EvidenceError::Encoding(_) => Self::Encoding,
             EvidenceError::Unavailable | EvidenceError::Mismatch => Self::Snapshot,
+            EvidenceError::IgnoreFile { .. } => Self::IgnoreFile,
         }
     }
 }
 
-impl From<&CheckpointError> for CaptureFailure {
+impl From<&CheckpointError> for EvidenceFailure {
     fn from(error: &CheckpointError) -> Self {
         match error {
             CheckpointError::Workspace(io)
@@ -139,7 +162,7 @@ impl From<&CheckpointError> for CaptureFailure {
             | CheckpointError::Git(_)
             | CheckpointError::Path(_)
             | CheckpointError::IgnoreFile { .. }
-            | CheckpointError::IgnoreRules(_)
+            | CheckpointError::IgnoreRules { .. }
             | CheckpointError::UnsupportedFile { .. }
             | CheckpointError::IncompleteExclusions
             | CheckpointError::Tree(_)
@@ -156,16 +179,21 @@ impl From<&CheckpointError> for CaptureFailure {
 #[derive(Debug)]
 pub struct Checkpoints<S> {
     files: S,
+    visibility: PathVisibility,
     cache: Cache,
 }
 
 impl<S: CheckpointStore> Checkpoints<S> {
     /// Start observing a live workspace. Earlier checkpoints remain available
     /// through the supplied session's journal projection.
+    ///
+    /// Pass the `visibility` that the session's file tools have. A rewind
+    /// notice leaves out each path that it hides now.
     #[must_use]
-    pub fn new(files: S) -> Self {
+    pub fn new(files: S, visibility: PathVisibility) -> Self {
         Self {
             files,
+            visibility,
             cache: Cache::default(),
         }
     }
@@ -184,6 +212,7 @@ impl<S: CheckpointStore> Checkpoints<S> {
             session.store(),
             &state.workspace,
             session.next_id(),
+            self,
         );
         // Treat any operation as a potential edit. Never reuse an observation
         // across a running or uncertain operation, even when the count is stable.
@@ -203,7 +232,7 @@ impl<S: CheckpointStore> Checkpoints<S> {
             // The journal records only that the reference is missing.
             verona_log::warn!("workspace capture failed; recording no workspace reference";
                 operation = public!("capture", "Fixed workspace operation"),
-                failure = CaptureFailure::from(error));
+                failure = EvidenceFailure::from(error));
         }
         Observation {
             cache,
@@ -279,6 +308,12 @@ impl<S: CheckpointStore> Checkpoints<S> {
             &observation.evidence,
             &session.env().ids.as_ref(),
         )?;
+        if let Some(error) = observation.evidence.paths_error() {
+            // The notice in the journal says less, and never why.
+            verona_log::warn!("workspace paths unavailable; leaving them out of the rewind notice";
+                operation = public!("compare", "Fixed workspace operation"),
+                failure = EvidenceFailure::from(error));
+        }
         if let Some(bytes) = notice {
             session.put(&MediaType::JSON, &bytes)?;
         }
@@ -369,11 +404,61 @@ impl<S: CheckpointStore> Checkpoints<S> {
                 "capture_unavailable"
             }
         });
-        settle(session, operation, id, started, failure)
-            .map_err(|source| CheckpointsError::Unsettled { operation, source })?;
-        outcome?;
-        Ok(operation)
+        match settle(session, operation, id, started, failure) {
+            Ok(()) => outcome.map(|()| operation),
+            Err(source) => Err(CheckpointsError::Unsettled {
+                operation,
+                restore: outcome.err().map(Box::new),
+                source,
+            }),
+        }
     }
+}
+
+/// Asks the filter of the file tools about each name that a path has on the way
+/// to its file, as they do.
+impl<S: CheckpointStore> VisiblePaths for Checkpoints<S> {
+    fn shows(&self, path: &CheckpointPath) -> Result<bool, EvidenceError> {
+        if self.visibility.hides_nothing() {
+            return Ok(true);
+        }
+        let root = self.files.root();
+        let roots = Roots::new(root).map_err(|error| CheckpointError::Backend(error.into()))?;
+        let Ok(hops) = link_hops(root, &root.join(path)) else {
+            return Ok(false);
+        };
+        let names: Vec<_> = hops.iter().flat_map(Hop::names).collect();
+        let names = names.iter().map(PathBuf::as_path);
+        match self.visibility.exclusion_of(&roots, names) {
+            None => Ok(true),
+            Some(AgentExclusion::UnreadableFile { file, problem }) => {
+                Err(EvidenceError::IgnoreFile { file, problem })
+            }
+            Some(
+                AgentExclusion::Path
+                | AgentExclusion::Target
+                | AgentExclusion::Route
+                | AgentExclusion::TooManyLinks,
+            ) => Ok(false),
+        }
+    }
+}
+
+/// Follows the links in `path` as they are on the disk now. An entry that is
+/// missing or cannot be looked at ends the walk, as it does in
+/// [`verona_tools_fs::visibility::link_hops`]: no tool gets past it either.
+fn link_hops(root: &Path, path: &Path) -> Result<Vec<Hop>, TooManyLinks> {
+    let mut walk = LinkWalk::new(path, Some(root));
+    while let Some(entry) = walk.entry() {
+        let target = match fs::symlink_metadata(entry) {
+            Ok(meta) if meta.is_symlink() => fs::read_link(entry).map(Some),
+            Ok(_) => Ok(None),
+            Err(error) => Err(error),
+        };
+        let Ok(target) = target else { break };
+        walk.found(target)?;
+    }
+    Ok(walk.finish().hops)
 }
 
 fn settle(

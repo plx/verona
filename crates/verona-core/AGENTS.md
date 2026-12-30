@@ -9,57 +9,55 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - Update root `AGENTS.md` with any rule change in
   `crates/verona-core/tests/workspace_layout.rs` or
   `crates/verona-core/tests/conventions/`.
-- Does not own the qualified tool name grammar (`ToolOrigin`,
-  `crates/verona-tools/src/registry.rs`): never spell `mcp__` by hand.
-  Today `crates/verona-core/src/prepare.rs` does (#767).
+- Use `verona_types::tool_name` and registered `ToolOrigin`.
+  Resolve modes via `Presented::resolve_mode`.
 
 ## Rules
 
-- Commit journal changes only through `Session::commit`. Return
-  `SessionError::HeadMoved`; never retry it. Journal a frozen request
-  before sending it.
+- Journal only via `Session::commit`. Return `SessionError::HeadMoved`
+  without retry. Journal a frozen request before sending it.
 - Take a command's `Place` (`crates/verona-core/src/api/engine/order.rs`)
   before any await. Let answers and interrupts pass waiting commands.
 - Choose a request's edit tools and search only in `select_tools`.
-- Keep store calls, file locks, replays and process work off runtime
-  workers and outside `std::sync::Mutex` guards. From async code, read a
-  session through `SessionReader::offload`.
-- Take the times and ids the journal records from `SessionEnv`. Today
-  `SessionHandle::notify` and `send_interruptible_prompt` mint client
+- Keep store calls, file locks, replay and processes off workers and outside
+  `std::sync::Mutex` guards. Use `SessionReader::offload` in async code.
+- Gate projects and `PackagePlan` with `SchedulerConfig::discovery_gate`.
+- Use `PreparedPackages::bind_schema` and `RequestPreamble::with_native_input`.
+- Bind modes with `FrozenPackages::register_tool` and
+  `RequestPreamble::with_native_mode`.
+- Bind executables through `PackagedTool`.
+- Take journal times and ids from `SessionEnv`. Today
+  `engine_command_id` (`crates/verona-core/src/api/engine.rs`) mints client
   command ids from `SystemIdGen` (no issue yet).
-- Choose adapter behavior from what the adapter declares, such as
-  `ProviderAdapter::dialect`, never from its id. Take a recorded
-  invocation's dialect from `recorded_dialect`.
-- Recognize a tool by its registered instance or metadata, never by name
-  alone. Today `tool_info`, `changed_file`, `edit_denial` and
-  `AgentLoop::observe_local_file` match name literals (#765, #766).
-- Pass every `ToolResult` through `redact::result` before the journal or
-  the spill store sees it.
-- Decide whether a run completed in one place: `StopReason::ends_turn`.
-- Log edit, capture and symbol-query failure kinds, without paths or causes.
+- Use `ProviderAdapter::dialect` for live requests and `recorded_dialect`
+  for past ones. Never infer behavior from adapter ids.
+- Bind views and commands with `CheckedTemplate`.
+- Identify tools by registration or metadata, never just names.
+  Use `RegisteredTool::builtin_files` for file access.
+- Apply `redact::result` before journaling or spilling any `ToolResult`.
+- Authorize evidence with `SessionReader::inspect_result`.
+- Use only `StopReason::ends_turn` for completion.
+- Log edit, capture, compare, hook, login and symbol-query failure kinds,
+  without paths or causes.
 - Carry `verona_log::Span::current()` across task and worker hops.
-- Keep a failure's cause. Today `edit_denial` reports a failed object read
-  as "was not offered" (#791).
+- Propagate `controls::read_object` and `read_stored_object` errors.
+  Use `FrozenPackages::for_invocation`. Verify the preview epoch.
 
 ## Types
 
-- Record and recognize `verona_hooks::HandlerName` with `hook_actor` and
-  `actor_handler` in `crates/verona-core/src/hooks.rs`. Other external
-  actors keep arbitrary names.
+- Use `hook_actor` and `actor_handler` (`crates/verona-core/src/hooks.rs`)
+  for `verona_hooks::HandlerName`. Other external actors keep arbitrary names.
 - `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
-  An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
-  ids (`SessionEnv::for_project`).
-- The client's command id is `verona-protocol`'s `CommandId`, imported as
-  `ClientCommandId`, and `Approvals` keys approvals by `String`. #780 types
-  both.
+  Share the `ProjectStore` clock and ids via `SessionEnv::for_project`.
+- Use `verona_protocol::command::ClientCommandId` and give each approval its own
+  `verona_model::id::ApprovalId`, never from text.
 - Use `BilledTokens` and `Millis` in `Quota`.
 
 ## Tests
 
-- `crates/verona-core/tests/`. The `e2e` test and
-  `tests/engine_api/decision_evaluation.rs` compile sources from
-  `crates/verona-testkit/tests/`; `wire_stdio` runs an engine as a child
-  process.
+- `crates/verona-core/tests/`. `e2e` and `engine_api/decision_evaluation.rs`
+  compile `crates/verona-testkit/tests/` sources. `wire_stdio` runs a child
+  engine.
 - `cargo test -p verona-core`
 - `cargo clippy -p verona-core --all-targets -- -D warnings`
 

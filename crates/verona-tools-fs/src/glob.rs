@@ -26,24 +26,26 @@
 
 use std::cmp::Reverse;
 use std::fmt::Write as _;
+use std::iter;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
 use globset::{GlobBuilder, GlobMatcher};
+use ignore::Error;
 use serde::{Deserialize, Deserializer, de};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, ResolvedPath, Roots};
 use verona_tools::context::ToolContext;
-use verona_tools::meta::ToolMeta;
+use verona_tools::meta::{FileAccess, ToolMeta};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::BuiltinTool;
 
 use crate::ignore::IgnoreOptions;
 use crate::visibility::{PathVisibility, VisibleWalk};
-use verona_types::error::ErrorChain;
 
 /// The order glob results are reported in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -180,7 +182,7 @@ directories.";
 #[async_trait]
 impl Tool for GlobTool {
     fn name(&self) -> &'static str {
-        "glob"
+        BuiltinTool::Glob.name()
     }
 
     fn description(&self) -> &'static str {
@@ -232,10 +234,7 @@ impl Tool for GlobTool {
                     "type": "boolean",
                     "description": "Whether some matching paths were left out.",
                 },
-                "incomplete": {
-                    "type": "boolean",
-                    "description": "Whether the walk stopped early, so `total` and `excluded` are lower bounds.",
-                },
+                "incomplete": incomplete_schema(),
                 "excluded": excluded_schema(),
                 "sort": {"type": "string", "enum": ["path", "modified"]},
             },
@@ -244,9 +243,17 @@ impl Tool for GlobTool {
     }
 
     fn meta(&self) -> ToolMeta {
-        ToolMeta::read_only()
+        ToolMeta::read_only().with_files(FileAccess::Walk)
     }
 
+    fn missing_path_text(&self, given: &str, _displayed: &str) -> Option<String> {
+        Some(missing(given))
+    }
+
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args: GlobArgs = parse_args(args)?;
         let pattern = normalize_pattern(&args.pattern)?;
@@ -265,11 +272,8 @@ impl Tool for GlobTool {
         let path_arg = args.path.as_deref().unwrap_or(".");
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
         let ignore = walk_options(&self.config.ignore, args.include_ignored);
-        let visible = self
-            .config
-            .visibility
-            .walk(env.as_ref(), &dir, path_arg)
-            .await?;
+        let filter = &self.config.visibility;
+        let visible = unless_cancelled(ctx, filter.walk(env.as_ref(), &dir, path_arg)).await?;
         ctx.check_cancelled()?;
 
         let scan = GlobScan {
@@ -283,7 +287,7 @@ impl Tool for GlobTool {
             max_scanned: self.config.max_scanned,
         };
         let cancel = ctx.cancellation().clone();
-        let found = run_blocking(move || scan.run(&cancel)).await?;
+        let found = unless_cancelled(ctx, run_blocking(move || scan.run(&cancel))).await?;
 
         let paths: Vec<String> = found
             .paths
@@ -323,7 +327,13 @@ impl Tool for GlobTool {
         if let Some(notice) = visible.notice(found.excluded) {
             let _ = write!(text, "\n\n[{notice}]");
         }
-        if let Some(notice) = walk_errors_notice(found.errors, found.first_error.as_deref()) {
+        let unreadable = visible.unreadable_notice();
+        for notice in visible.unread_rules_notice().iter().chain(&unreadable) {
+            let _ = write!(text, "\n\n[{notice}]");
+        }
+        if let Some(notice) =
+            walk_errors_notice(env.roots(), found.errors, found.first_error.as_ref())
+        {
             let _ = write!(text, "\n\n{notice}");
         }
 
@@ -331,7 +341,7 @@ impl Tool for GlobTool {
             "paths": paths,
             "total": found.total,
             "truncated": truncated,
-            "incomplete": found.incomplete,
+            "incomplete": found.incomplete || unreadable.is_some(),
             "excluded": found.excluded,
             "sort": args.sort.as_str(),
         })))
@@ -402,23 +412,26 @@ struct GlobFound {
     excluded: usize,
     /// How many errors the walk met.
     errors: usize,
-    /// The first error's message.
-    first_error: Option<String>,
+    /// The first of them.
+    first_error: Option<Error>,
 }
 
 impl GlobScan {
     fn run(self, cancel: &CancellationToken) -> Result<GlobFound, ToolError> {
-        let mut builder = self.ignore.filtered_walk(&self.visible, self.read_filter);
-        builder
-            .follow_links(false)
-            .max_depth(self.max_depth)
-            .sort_by_file_name(Ord::cmp);
+        let walk = self
+            .ignore
+            .filtered_walk(&self.visible, self.read_filter, |builder| {
+                builder
+                    .follow_links(false)
+                    .max_depth(self.max_depth)
+                    .sort_by_file_name(Ord::cmp);
+            })?;
 
         let mut found = GlobFound::default();
         // Matches with their modification times, for `GlobSort::Modified`.
         let mut by_time: Vec<(Option<SystemTime>, PathBuf)> = Vec::new();
         let mut scanned = 0_usize;
-        for entry in builder.build() {
+        for entry in walk {
             if cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
@@ -426,7 +439,7 @@ impl GlobScan {
                 Ok(entry) => entry,
                 Err(err) => {
                     found.errors += 1;
-                    found.first_error.get_or_insert_with(|| err.to_string());
+                    found.first_error.get_or_insert(err);
                     continue;
                 }
             };
@@ -457,6 +470,8 @@ impl GlobScan {
                     }
                 }
                 GlobSort::Modified => {
+                    // absent-ok: a file without a known time sorts as the
+                    // oldest.
                     let modified = entry.metadata().ok().and_then(|meta| meta.modified().ok());
                     by_time.push((modified, entry.into_path()));
                     if by_time.len() >= self.limit.saturating_mul(2).max(64) {
@@ -567,14 +582,25 @@ pub(crate) fn environment(ctx: &ToolContext) -> Result<Arc<dyn Environment>, Too
     Ok(Arc::clone(env))
 }
 
+/// What `glob`, `list` and `grep` say about a path with nothing there.
+pub(crate) fn missing(shown: &str) -> String {
+    format!("`{shown}` does not exist.")
+}
+
 /// Resolves the directory a call walks, checking that it is within the
 /// environment's roots and is a directory.
-pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<PathBuf, ToolError> {
+pub(crate) async fn resolve_dir(
+    env: &dyn Environment,
+    path: &str,
+) -> Result<ResolvedPath, ToolError> {
     let fail = |err: EnvError| match err {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
-            ToolError::permission_denied(format!("`{path}` is outside the workspace ({err})."))
+            ToolError::permission_denied(format!(
+                "`{path}` is outside the workspace ({}).",
+                err.describe(env.roots())
+            ))
         }
-        EnvError::NotFound { .. } => ToolError::failed(format!("`{path}` does not exist.")),
+        EnvError::NotFound { .. } => ToolError::failed(missing(path)),
         EnvError::InvalidPath { reason, .. } => {
             ToolError::invalid_arguments(format!("`path` is invalid: {reason}"))
         }
@@ -586,7 +612,7 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
         | EnvError::Backend(_)
         | EnvError::Process(_)) => ToolError::failed(format!(
             "Cannot open `{path}`: {}.",
-            ErrorChain::new(&other)
+            other.describe(env.roots())
         )),
     };
     let resolved = env.resolve(Path::new(path)).map_err(fail)?;
@@ -608,6 +634,13 @@ pub(crate) fn excluded_schema() -> Value {
     })
 }
 
+pub(crate) fn incomplete_schema() -> Value {
+    json!({
+        "type": "boolean",
+        "description": "Whether the walk stopped early, or left out a directory whose ignore file cannot be read, so `total` and `excluded` are lower bounds.",
+    })
+}
+
 /// The search rules for one call: the configured ones, or with
 /// `include_ignored`, only the version-control filter.
 pub(crate) fn walk_options(base: &IgnoreOptions, include_ignored: bool) -> IgnoreOptions {
@@ -622,6 +655,17 @@ pub(crate) fn walk_options(base: &IgnoreOptions, include_ignored: bool) -> Ignor
     } else {
         base.clone()
     }
+}
+
+/// Waits for `step`, or until the call is cancelled. A step that waits for the
+/// file system cannot look at the token. Its blocking thread is then left
+/// behind and stops once it can, so `step` must change nothing.
+pub(crate) async fn unless_cancelled<T>(
+    ctx: &ToolContext,
+    step: impl Future<Output = Result<T, ToolError>>,
+) -> Result<T, ToolError> {
+    let ended = ctx.cancellation().run_until_cancelled(step).await;
+    ended.unwrap_or(Err(ToolError::Cancelled))
 }
 
 /// Runs a walk on a blocking thread, so it does not stall the runtime.
@@ -649,9 +693,39 @@ pub(crate) fn slash_path(relative: &Path) -> String {
     out
 }
 
+/// An error met during a walk: the entry's display path and what went wrong.
+/// The `ignore` crate's own text has the absolute path, twice.
+pub(crate) fn walk_error(roots: &Roots, error: &Error) -> String {
+    match error {
+        Error::WithPath { path, err } => {
+            format!("{}: {}", roots.display(path), walk_error(roots, err))
+        }
+        Error::WithDepth { err, .. } => walk_error(roots, err),
+        Error::Io(error) => {
+            // This wraps an error that names the path again. The system's own
+            // error is the last cause.
+            let error: &dyn std::error::Error = error;
+            let causes = iter::successors(Some(error), |error| error.source());
+            causes.last().unwrap_or(error).to_string()
+        }
+        // No walk gives these: none follows a link into a loop, and what is
+        // wrong in an ignore file stays with the entry.
+        Error::Loop { .. }
+        | Error::Partial(_)
+        | Error::WithLineNumber { .. }
+        | Error::Glob { .. }
+        | Error::UnrecognizedFileType(_)
+        | Error::InvalidDefinition => error.to_string(),
+    }
+}
+
 /// A notice about errors met during a walk, or `None` when there were none.
-pub(crate) fn walk_errors_notice(errors: usize, first: Option<&str>) -> Option<String> {
-    let first = first?;
+pub(crate) fn walk_errors_notice(
+    roots: &Roots,
+    errors: usize,
+    first: Option<&Error>,
+) -> Option<String> {
+    let first = walk_error(roots, first?);
     let what = if errors == 1 {
         "1 problem".to_owned()
     } else {
@@ -671,6 +745,8 @@ pub(crate) mod tests {
     use verona_tools::context::{EnvironmentHandle, test_operation_id};
 
     use super::*;
+    #[cfg(unix)]
+    use crate::visibility::tests::SPOILED;
 
     /// A temporary workspace, removed on drop.
     pub(crate) struct Workspace(tempfile::TempDir);
@@ -697,6 +773,15 @@ pub(crate) mod tests {
 
     /// The end of a listing whose walk met one hidden entry.
     pub(crate) const ONE_LEFT_OUT: &str = "[Left out 1 entry that a .veronaignore file excludes.]";
+
+    /// The end of a listing whose walk came to one unreadable ignore file.
+    #[cfg(unix)]
+    pub(crate) fn one_unread(file: &str, problem: &str) -> String {
+        format!(
+            "[Left out everything in 1 directory, because its ignore file cannot be read. \
+             `{file}`: {problem}. Ask the user to fix or remove it.]"
+        )
+    }
 
     /// Ignore options that do not depend on the machine's Git configuration.
     pub(crate) fn hermetic() -> IgnoreOptions {
@@ -833,6 +918,49 @@ pub(crate) mod tests {
         }
     }
 
+    /// One unreadable ignore file does not fail a walk that starts above it.
+    /// The walk leaves out what is in that directory, and says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_ignore_file_below_the_start_leaves_out_its_directory() {
+        for (problem, spoil) in SPOILED {
+            let repo = sample_repo();
+            spoil(&repo.path().join("src/a/.veronaignore"));
+            let notice = one_unread("src/a/.veronaignore", problem);
+            let result = glob(repo.path(), json!({"pattern": "src/**/*.rs"})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!("src/a-b.rs\nsrc/lib.rs\nsrc/main.rs\n\n{ONE_LEFT_OUT}\n\n{notice}")
+            );
+            let structured = result.structured.expect("structured result");
+            assert_eq!(structured["incomplete"], true);
+            assert_eq!(structured["excluded"], 1);
+
+            // A walk that does not go into the directory does not need it.
+            let result = glob(repo.path(), json!({"pattern": "src/*.rs"})).await;
+            assert_eq!(
+                result.joined_text(),
+                format!("src/a-b.rs\nsrc/lib.rs\nsrc/main.rs\n\n{ONE_LEFT_OUT}")
+            );
+            assert_eq!(
+                result.structured.expect("structured result")["incomplete"],
+                false
+            );
+
+            // A walk that starts there does.
+            let result = glob(repo.path(), json!({"pattern": "*", "path": "src/a"})).await;
+            let text = result.joined_text();
+            assert!(result.is_error, "{text}");
+            assert!(
+                text.starts_with(&format!(
+                    "Permission denied: `src/a` cannot be checked, because the ignore file \
+                     `src/a/.veronaignore` cannot be read: {problem}."
+                )),
+                "{text}"
+            );
+        }
+    }
+
     /// The count is of what the walk left out, not of what matched, so a
     /// pattern cannot be used to guess the name of a hidden file.
     #[tokio::test]
@@ -884,6 +1012,24 @@ pub(crate) mod tests {
             .expect("runs");
         assert_eq!(result.joined_text(), "server.pem");
         assert_eq!(result.structured.expect("structured")["excluded"], 0);
+    }
+
+    /// The walk reads an ignore file with the `ignore` crate, too, which cannot
+    /// use each line (#1475). The listing says nothing about that.
+    #[tokio::test]
+    async fn a_listing_leaves_out_names_with_braces_and_quotes_no_pattern() {
+        let repo = Workspace::new();
+        repo.write(".veronaignore", "hidden{\nsecret{1}.txt\n!shown.log\n");
+        repo.write(".ignore", "*.log\n");
+        for name in ["hidden{", "secret{1}.txt", "secret1.txt", "shown.log", "x"] {
+            repo.write(name, "x\n");
+        }
+        let result = glob(repo.path(), json!({"pattern": "*"})).await;
+        assert_eq!(paths(&result), ["shown.log", "x"]);
+        assert_eq!(
+            result.joined_text(),
+            "shown.log\nx\n\n[Left out 3 entries that a .veronaignore file excludes.]"
+        );
     }
 
     #[tokio::test]
@@ -1040,6 +1186,10 @@ pub(crate) mod tests {
                 "`README.md` is a file, not a directory.",
             ),
             (
+                json!({"pattern": "*", "path": "./README.md/x"}),
+                "Cannot open `./README.md/x`: `README.md/x` is not a directory.",
+            ),
+            (
                 json!({"pattern": "*", "path": "/"}),
                 "Permission denied: `/` is outside the workspace",
             ),
@@ -1053,6 +1203,104 @@ pub(crate) mod tests {
                 result.joined_text()
             );
         }
+    }
+
+    /// The error has the shape that a directory gives which cannot be opened,
+    /// for a user of any rights.
+    #[test]
+    fn a_walk_error_has_the_display_path_once() {
+        let repo = sample_repo();
+        let env = LocalEnvironment::new(repo.path()).expect("environment");
+        let gone = env.roots().primary().join("src/gone");
+        let error = ignore::WalkBuilder::new(&gone)
+            .build()
+            .find_map(Result::err)
+            .expect("nothing to walk");
+        let cause = fs::metadata(&gone).expect_err("nothing there");
+        assert_eq!(
+            walk_error(env.roots(), &error),
+            format!("src/gone: {cause}")
+        );
+    }
+
+    /// Each walking tool names a directory that it cannot list, but not one
+    /// that is hidden. A superuser can list them all, and then none is named.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unlistable_directory_is_named_by_its_display_path() {
+        use crate::grep::{GrepConfig, GrepTool};
+        use crate::list::{ListConfig, ListTool};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let repo = sample_repo();
+        repo.mkdir("src/locked");
+        repo.mkdir("secrets");
+        let set = |mode| {
+            for dir in ["src/locked", "secrets"] {
+                let dir = repo.path().join(dir);
+                fs::set_permissions(dir, fs::Permissions::from_mode(mode)).expect("permissions");
+            }
+        };
+        // The walk may look for an ignore file in it, but not list it.
+        set(0o100);
+        let is_listable = fs::read_dir(repo.path().join("src/locked")).is_ok();
+        let list = ListTool::with_config(ListConfig {
+            ignore: hermetic(),
+            ..ListConfig::default()
+        });
+        let grep = GrepTool::with_config(GrepConfig {
+            ignore: hermetic(),
+            ..GrepConfig::default()
+        });
+        let met = "Met 1 problem while walking, such as unreadable directories or invalid \
+                   ignore rules. First";
+        let calls: [(&dyn Tool, _, _); 3] = [
+            (&tool(), json!({"pattern": "**"}), met),
+            (&list, json!({"depth": 3}), met),
+            (
+                &grep,
+                json!({"pattern": "x"}),
+                "Could not search 1 file. First error",
+            ),
+        ];
+        let mut results = Vec::new();
+        for (tool, args, notice) in calls {
+            let result = tool.call(&context(repo.path()), args).await;
+            results.push((tool.name(), result, notice));
+        }
+        // So that the workspace can be removed.
+        set(0o700);
+        for (name, result, notice) in results {
+            let text = result.expect("walks").joined_text();
+            let expected = format!("[{notice}: src/locked: Permission denied (os error 13)]");
+            let start = format!("[{notice}: ");
+            let met_error = text.lines().find(|line| line.starts_with(&start));
+            assert_eq!(
+                met_error,
+                (!is_listable).then_some(expected.as_str()),
+                "{name}: {text}"
+            );
+        }
+    }
+
+    /// A link out of the workspace is named as the model sees it, and where it
+    /// leads by the full path.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_directory_link_out_of_the_workspace_is_refused_by_its_display_path() {
+        let repo = sample_repo();
+        let outside = Workspace::new();
+        std::os::unix::fs::symlink(outside.path(), repo.path().join("src/out")).expect("link");
+        let result = glob(repo.path(), json!({"pattern": "*", "path": "src/out"})).await;
+        let target = outside.path().canonicalize().expect("canonical");
+        assert_eq!(
+            result.joined_text(),
+            format!(
+                "Permission denied: `src/out` is outside the workspace (`src/out` leads to \
+                 `{}`, outside the environment's roots).",
+                target.display()
+            )
+        );
     }
 
     #[tokio::test]
@@ -1083,6 +1331,7 @@ pub(crate) mod tests {
     #[test]
     #[should_panic(expected = "walk defaults and ceilings must be positive")]
     fn walk_limits_reject_a_zero_host_ceiling_before_registration() {
+        #[expect(clippy::let_underscore_must_use, reason = "the call panics")]
         let _ = GlobTool::with_config(GlobConfig {
             max_limit: 0,
             ..GlobConfig::default()
@@ -1092,8 +1341,11 @@ pub(crate) mod tests {
     #[test]
     fn definition_is_read_only_and_schema_matches_config() {
         let definition = tool().definition();
-        assert_eq!(definition.name, "glob");
-        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(definition.name.as_str(), "glob");
+        assert_eq!(
+            definition.meta,
+            ToolMeta::read_only().with_files(FileAccess::Walk)
+        );
         assert_eq!(
             definition.input_schema["properties"]["limit"]["maximum"],
             usize::MAX

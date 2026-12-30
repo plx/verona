@@ -97,6 +97,7 @@ async fn run(f: &Fixture, url: &str) -> SessionId {
         .expect("valid session ID")
 }
 
+/// The snapshots of MCP servers. A session also records its instructions.
 fn snapshots(store: &ProjectStore, id: SessionId) -> Vec<SnapshotRecorded> {
     store
         .read_events(&id, Seq::ZERO)
@@ -104,6 +105,7 @@ fn snapshots(store: &ProjectStore, id: SessionId) -> Vec<SnapshotRecorded> {
         .into_iter()
         .filter(|e| e.kind.as_str() == "snapshot.recorded")
         .map(|e| serde_json::from_value(e.data).expect("snapshot record"))
+        .filter(|snapshot: &SnapshotRecorded| snapshot.source.starts_with("mcp:"))
         .collect()
 }
 
@@ -255,7 +257,12 @@ fn verify(store: &ProjectStore, id: SessionId, records: &[SnapshotRecorded]) {
     let previous: Snapshot = object(store, records[0].snapshot_ref);
     let latest: Snapshot = object(store, records[1].snapshot_ref);
     assert_eq!(previous.offered.len(), 73);
-    assert!(previous.offered.iter().any(|tool| tool.name == "filtered"));
+    assert!(
+        previous
+            .offered
+            .iter()
+            .any(|tool| tool.name.as_str() == "filtered")
+    );
     assert_eq!(previous.enabled.len(), 72);
     assert!(!previous.enabled.contains("filtered"));
     assert!(!previous.enabled.contains("added"));

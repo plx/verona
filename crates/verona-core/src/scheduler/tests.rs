@@ -2,13 +2,22 @@
 
 mod arguments;
 mod assessments;
+mod diagnostics;
 mod edit_tools;
+mod file_facts;
 mod handoff;
 mod hidden;
+mod instructions;
 #[cfg(unix)]
 mod links;
+#[cfg(unix)]
+mod native;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod packaged;
 mod progress;
 mod refusals;
+#[cfg(unix)]
+mod refused_paths;
 mod scripts;
 mod search;
 mod shadow_capture;
@@ -16,6 +25,7 @@ mod stored_grants;
 mod symbols;
 mod web_deadline;
 mod web_search;
+mod web_summary_cost;
 
 use std::sync::Mutex;
 
@@ -53,6 +63,7 @@ struct Timeline {
 }
 
 struct Probe {
+    meta: ToolMeta,
     name: &'static str,
     timeline: Arc<Timeline>,
 }
@@ -69,11 +80,7 @@ impl Tool for Probe {
         json!({"type":"object"})
     }
     fn meta(&self) -> ToolMeta {
-        if self.name == "change" {
-            ToolMeta::conservative()
-        } else {
-            ToolMeta::read_only()
-        }
+        self.meta
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let label = args["label"].as_str().unwrap_or(self.name);
@@ -113,8 +120,13 @@ fn probes(timeline: &Arc<Timeline>) -> Vec<Arc<dyn Tool>> {
     ["probe", "change"]
         .map(|name| -> Arc<dyn Tool> {
             Arc::new(Probe {
+                meta: if name == "change" {
+                    ToolMeta::conservative()
+                } else {
+                    ToolMeta::read_only()
+                },
                 name,
-                timeline: timeline.clone(),
+                timeline: Arc::clone(timeline),
             })
         })
         .into()
@@ -174,6 +186,30 @@ fn two_turns(turn: Turn, last: &str) -> Script {
             .expect(RequestMatcher::tool_result(last))
             .text("done"),
     )
+}
+
+fn unknown_recorded(agent: &AgentLoop, id: OperationId) -> Value {
+    use verona_model::apply::AnyEvent;
+    let events = agent
+        .session
+        .env()
+        .journal
+        .read_events(&agent.session.id(), Seq::ZERO)
+        .unwrap();
+    let reference = events
+        .into_iter()
+        .find_map(|row| {
+            if let AnyEvent::Known(event) = AnyEvent::from_raw(row).unwrap()
+                && let Payload::OperationOutcomeUnknown(reason) = event.data
+                && reason.operation_id == id
+            {
+                return reason.reason_ref;
+            }
+            None
+        })
+        .unwrap();
+    let object = agent.session.store().get(reference.as_digest()).unwrap();
+    serde_json::from_slice(&object.bytes).unwrap()
 }
 
 fn recorded(agent: &AgentLoop, id: OperationId) -> Value {
@@ -378,7 +414,7 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
         serde_json::from_value(large["truncation"]["handle"].clone()).unwrap();
     assert!(kept.len() <= 300 && kept.contains(&handle.to_string()));
     let spiller = Spiller::new(
-        agent.session.env().store.clone(),
+        Arc::clone(&agent.session.env().store),
         Arc::new(HeuristicEstimator::default()),
         SpillPolicy::default(),
     );
@@ -613,7 +649,7 @@ async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_c
         let config = Loader::new()
             .user_file(home.user_file())
             .personal_file(home.personal_file(&project))
-            .project_root(&root)
+            .project_root(&verona_testkit::checkout::config_root(&root))
             .load()
             .unwrap();
         let saved: Vec<Rule> = config
@@ -795,7 +831,7 @@ fn a_resumed_spill_reader_keeps_the_frozen_description() {
         .base
         .tools
         .iter_mut()
-        .find(|tool| tool.spec.name() == spill_reader::NAME)
+        .find(|tool| tool.spec.name() == "read_spill")
         .unwrap();
     let ToolSpec::Function { description, .. } = &mut reader.spec else {
         panic!("expected a function tool");
@@ -806,7 +842,7 @@ fn a_resumed_spill_reader_keeps_the_frozen_description() {
     let cold = Session::open(session.env().clone(), session.id()).unwrap();
     let resumed = AgentLoop::start(cold, setup).unwrap();
     assert_eq!(resumed.setup.preamble, old.preamble);
-    assert!(resumed.setup.tools.contains(spill_reader::NAME));
+    assert!(resumed.setup.tools.contains("read_spill"));
 }
 
 struct SpillSession {
@@ -824,7 +860,7 @@ impl SpillSession {
             RequestPreamble::assemble,
         );
         let provider = Arc::new(ScriptedProvider::new(Script::new()));
-        setup.adapter = provider.clone();
+        setup.adapter = Arc::<ScriptedProvider>::clone(&provider);
         setup.config.max_iterations = std::num::NonZeroUsize::MIN;
         let mut agent = AgentLoop::start(session, setup).unwrap();
         // Force a real spill even for short examples. Only the reader's
@@ -1062,6 +1098,11 @@ async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer(
             .state,
         OperationState::Unknown
     );
+    assert!(
+        unknown_recorded(&agent, outcome.operations[0])["is_error"]
+            .as_bool()
+            .unwrap()
+    );
     let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
         .unwrap()
         .subscribe(after)
@@ -1131,8 +1172,10 @@ async fn interrupts_and_mode_changes_take_effect_while_waiting_for_approval() {
             None,
         );
         let approver = Arc::new(DelayedApproval::default());
-        agent.scheduler.approvals =
-            ApprovalFlow::interactive(ApprovalConfig::default(), approver.clone());
+        agent.scheduler.approvals = ApprovalFlow::interactive(
+            ApprovalConfig::default(),
+            Arc::<DelayedApproval>::clone(&approver),
+        );
         let steer = agent.steering();
         let (run, ()) = tokio::join!(agent.run(), async {
             approver.waiting.notified().await;

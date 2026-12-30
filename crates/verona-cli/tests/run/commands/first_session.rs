@@ -70,7 +70,7 @@ confidence = 1.0
     tmp
 }
 
-fn cli(root: &Path) -> Command {
+pub(crate) fn cli(root: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -82,7 +82,7 @@ fn cli(root: &Path) -> Command {
     cmd
 }
 
-async fn json(cmd: &mut Command) -> Value {
+pub(crate) async fn json(cmd: &mut Command) -> Value {
     let output = tokio::time::timeout(Duration::from_secs(45), cmd.output())
         .await
         .expect("CLI deadline")
@@ -95,7 +95,7 @@ async fn json(cmd: &mut Command) -> Value {
     serde_json::from_slice(&output.stdout).expect("CLI JSON")
 }
 
-fn call(id: &str, name: &str, args: &Value) -> String {
+pub(crate) fn call(id: &str, name: &str, args: &Value) -> String {
     response_with(
         &json!({"type":"tool_use","id":id,"name":name,"input":{}}),
         &json!({"type":"input_json_delta","partial_json":args.to_string()}),
@@ -145,7 +145,7 @@ async fn model() -> MockServer {
     server
 }
 
-async fn exercise(granted: bool) -> (TempDir, Value) {
+pub(crate) async fn exercise(granted: bool) -> (TempDir, Value) {
     let tmp = project();
     let root = tmp.path();
     if !granted {

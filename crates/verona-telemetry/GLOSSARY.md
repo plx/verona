@@ -46,14 +46,15 @@ words.
   ([core glossary](../verona-core/GLOSSARY.md)).
 - **Exporter** behavior is configured by `Exporter::otlp`. It sends spans to
   one `OtlpEndpoint`, an alias for `HttpEndpoint<Otlp>` checked when the
-  host or CLI parses the URL. The private `export::remote` adapter limits
-  names and attributes to reviewed metadata even during development disclosure.
+  host or CLI parses the URL, and follows no redirect. The private
+  `export::remote` adapter limits names and attributes to reviewed metadata
+  even during development disclosure.
 - **Trace parent**: `Writer::traceparent`, the W3C `traceparent` of one live
   operation's exported span, which the scheduler hands to the tool
   (`crates/verona-core/src/scheduler.rs`).
 - **Usage report**: `UsageReport` (`crates/verona-telemetry/src/usage.rs`),
   billed counts and catalog cost by project, session, role, provider and
   model. It files projects under their
-  [project id](../../GLOSSARY.md#session-project-and-workspace), not their
-  project key, and its role, provider and model keys are `RoleId`,
-  `ProviderId` and `ModelId`.
+  [project id](../../GLOSSARY.md#session-project-and-workspace), a
+  `ProjectId`, not their project key, and its role, provider and model keys
+  are `RoleId`, `ProviderId` and `ModelId`.

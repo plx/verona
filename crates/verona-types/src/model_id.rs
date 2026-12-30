@@ -6,16 +6,16 @@
 //! [`ModelIdParts`] splits any provider model id into its routing prefix,
 //! platform prefix, base id and suffix, and a Claude id's name into its
 //! model line, version and date ([`ClaudeParts`]). The catalog's base ids,
-//! its Bedrock check, the model family and the Claude token estimator all
-//! read ids through it.
+//! its Bedrock check, the model family, the Claude token estimator and
+//! Vertex's choice of publisher all read ids through it.
 //!
 //! # Rules
 //!
 //! - Code in any crate that needs a part of a model id, such as a prefix,
 //!   the base id, or a Claude id's line, version or date, reads it through
 //!   [`ModelIdParts`] rather than slicing the text.
-//! - A change to the grammar changes how the catalog, the family selection
-//!   and the Claude tokenizer read every model id. The table test in this
+//! - A change to the grammar changes how the catalog, the family selection,
+//!   the Claude tokenizer and Vertex read every model id. The table test in this
 //!   file keeps a row for each provider's form, and a PR that changes the
 //!   grammar says which ids now parse differently.
 

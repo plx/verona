@@ -12,7 +12,7 @@ use verona_permissions::{
     matcher::{Matcher, PathBases, ToolInfo},
     rule::{ArgPattern, Effect, Layer, Rule, RuleSet, ToolSelector},
 };
-use verona_types::PermissionMode;
+use verona_types::{BuiltinTool, PermissionMode};
 
 fn matcher(rules: Vec<Rule>) -> Matcher {
     let mut set = RuleSet::new();
@@ -184,12 +184,23 @@ fn tool_lists_and_rules_share_the_named_groups() {
     assert_eq!(rule_tools("Edit"), Some(EDIT_RULE_TOOLS));
     assert_eq!(builtin_tools("Read"), Some(READ_TOOLS));
     assert_eq!(rule_tools("Read"), Some(READ_TOOLS));
-    assert_eq!(builtin_tools("Write"), Some(&["write"][..]));
+    assert_eq!(builtin_tools("Write"), Some(&[BuiltinTool::Write][..]));
     assert_eq!(rule_tools("Unknown"), None);
+    for (name, tool) in [
+        ("Skill", BuiltinTool::LoadSkill),
+        ("ToolSearch", BuiltinTool::ToolSearch),
+    ] {
+        assert_eq!(builtin_tools(name), Some(&[tool][..]));
+        assert_eq!(rule_tools(name), None);
+        for effect in [Effect::Allow, Effect::Ask, Effect::Deny] {
+            let rule = import_rules(effect, SettingsSource::Workspace, [name]);
+            assert!(rule.is_err(), "{effect} {name}");
+        }
+    }
     // A rule covers at least the tool that a tool list names.
     assert!(EDIT_TOOLS.iter().all(|tool| EDIT_RULE_TOOLS.contains(tool)));
     assert!(READ_TOOLS.iter().all(|tool| READ_ASK_TOOLS.contains(tool)));
-    assert!(!EDIT_TOOLS.contains(&"write"));
+    assert!(!EDIT_TOOLS.contains(&BuiltinTool::Write));
 }
 
 #[test]

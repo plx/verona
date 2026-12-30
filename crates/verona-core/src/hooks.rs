@@ -1,10 +1,12 @@
 //! Journal-backed host lifecycle hooks on the ordinary agent loop (#261).
 
 mod events;
+mod failure;
 mod runner;
 
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
+use failure::Failures;
 use runner::Directive;
 use verona_content::block::ToolCallBlock;
 use verona_hooks::{Event, HandlerName, Point, Registry, Stop};
@@ -42,6 +44,7 @@ pub(crate) struct Hooks {
     fresh: bool,
     registry: Option<Arc<Registry>>,
     cursor: Seq,
+    failures: Failures,
 }
 
 /// Only tentative turn endings can resume. Keep the allowance within
@@ -53,11 +56,12 @@ pub(crate) struct Stops {
 }
 
 impl Hooks {
-    pub(crate) const fn new(fresh: bool) -> Self {
+    pub(crate) fn new(fresh: bool) -> Self {
         Self {
             fresh,
             registry: None,
             cursor: Seq::ZERO,
+            failures: Failures::default(),
         }
     }
 
@@ -262,6 +266,7 @@ impl AgentLoop {
         calls: &mut Cow<'_, [ToolCallBlock]>,
         invocation_id: InvocationId,
         cause: EventRef,
+        eligible: impl Fn(usize) -> bool,
         refusals: &mut BTreeMap<usize, String>,
     ) -> Result<BTreeMap<usize, HandlerName>, LoopError> {
         let mut edited = BTreeMap::new();
@@ -271,6 +276,9 @@ impl AgentLoop {
         for i in 0..calls.len() {
             if self.steering.interrupted() {
                 break;
+            }
+            if !eligible(i) {
+                continue;
             }
             let mut event = Event::BeforeTool {
                 invocation_id,

@@ -1,9 +1,10 @@
 //! Complete scripted sessions driven by client commands alone (#116, #693).
+//! `anthropic_faults` (#537) and `store_crash` (#536) work below that API.
 
 #![cfg(test)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the crash test reruns this binary as a writer child"
+    reason = "the crash test reruns this binary as a writer child, each thread that stands in for another process or a server does one job and ends, at the latest with the test process, and each task is awaited, aborted or ends with the test's runtime"
 )]
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -93,11 +94,15 @@ impl Fixture {
         manuals: &[verona_model::capability::Manual],
         skills: Option<&verona_skills::discover::Discovery>,
     ) -> EngineBuilder {
+        self.builder_with_tools(provider, self.fixture_tools(), scope_tools, manuals, skills)
+    }
+
+    fn fixture_tools(&self) -> ToolRegistry {
         let mut tools = ToolRegistry::new();
         tools
             .register(ToolOrigin::Builtin, Arc::new(Change(self.root.clone())))
             .expect("register tool");
-        self.builder_with_tools(provider, tools, scope_tools, manuals, skills)
+        tools
     }
 
     fn builder_with_tools(
@@ -108,10 +113,20 @@ impl Fixture {
         manuals: &[verona_model::capability::Manual],
         skills: Option<&verona_skills::discover::Discovery>,
     ) -> EngineBuilder {
-        let store = Arc::new(
-            ProjectStore::open(self.root.join("data"), Arc::new(ModelIndexer))
-                .expect("open project"),
-        );
+        self.builder_with_resources(provider, tools, scope_tools, manuals, skills, None)
+    }
+
+    /// Freeze native packages alongside the other session inputs (#1586).
+    fn builder_with_resources(
+        &self,
+        provider: impl verona_provider::adapter::ProviderAdapter + 'static,
+        tools: ToolRegistry,
+        scope_tools: bool,
+        manuals: &[verona_model::capability::Manual],
+        skills: Option<&verona_skills::discover::Discovery>,
+        packages: Option<&verona_core::prepare::packages::FrozenPackages>,
+    ) -> EngineBuilder {
+        let store = self.project_store();
         let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools);
         if !manuals.is_empty() {
             preamble
@@ -122,6 +137,35 @@ impl Fixture {
             preamble
                 .index_skills(store.objects().as_ref(), skills, 8192)
                 .expect("freeze installed skills");
+        }
+        self.builder_with_preamble(provider, tools, scope_tools, store, preamble, packages)
+    }
+
+    fn project_store(&self) -> Arc<ProjectStore> {
+        Arc::new(
+            ProjectStore::open(self.root.join("data"), Arc::new(ModelIndexer))
+                .expect("open project"),
+        )
+    }
+
+    fn builder_with_preamble(
+        &self,
+        provider: impl verona_provider::adapter::ProviderAdapter + 'static,
+        tools: ToolRegistry,
+        scope_tools: bool,
+        store: Arc<ProjectStore>,
+        mut preamble: RequestPreamble,
+        packages: Option<&verona_core::prepare::packages::FrozenPackages>,
+    ) -> EngineBuilder {
+        if let Some(packages) = packages {
+            preamble
+                .pin_packages(store.objects().as_ref(), packages)
+                .expect("freeze fixture packages");
+            for mode in tools.iter().filter_map(|tool| tool.native_mode()) {
+                preamble = preamble
+                    .with_native_mode(mode, &verona_tools::schema::SchemaSubset::full("scripted"))
+                    .unwrap();
+            }
         }
         let setup = LoopSetup {
             adapter: Arc::new(provider),
@@ -148,7 +192,7 @@ impl Fixture {
             SessionProjectAssigned {
                 project_id: "demo".into(),
                 basis: ProjectBasis::Declared,
-                working_directory: Some(self.root.to_string_lossy().into_owned()),
+                working_directory: serde_json::from_value(json!(self.root)).unwrap(),
                 source: None,
             },
             setup,
@@ -267,6 +311,45 @@ async fn suspending_prevents_new_work_and_leaves_idle_sessions_resumable() {
     assert!(resumed.reader().head().unwrap() > head);
 }
 
+#[tokio::test]
+async fn an_engine_that_replaces_another_keeps_its_active_sessions() {
+    let fixture = Fixture::new();
+    let resume = |id| ClientCommand::new("reopen", Command::ResumeSession { session: id });
+    let first = fixture
+        .builder(Script::new().turn(Turn::new().text("first")))
+        .build();
+    let old = first.open(start()).await.unwrap();
+    let second = fixture
+        .builder(Script::new().turn(Turn::new().text("second")))
+        .build_replacing(&first);
+    assert!(second.active(old.id()).is_some());
+
+    // The writer is not opened again, and keeps the setup it started with.
+    let same = second.open(resume(old.id())).await.unwrap();
+    same.submit(message(&same)).await.unwrap();
+    assert!(old.wait_idle().await.unwrap().is_some());
+    let start = Command::StartSession {
+        cwd: None,
+        controls: vec![],
+    };
+    let new = second
+        .open(ClientCommand::new("start/2", start))
+        .await
+        .unwrap();
+    assert_ne!(new.id(), old.id());
+    new.submit(message(&new)).await.unwrap();
+    assert!(new.wait_idle().await.unwrap().is_some());
+
+    // Stopping the engine in use stops the sessions of the other one too.
+    second.suspend().await.unwrap();
+    for handle in [&old, &new] {
+        let mut late = message(handle);
+        late.id = "msg/late".into();
+        let rejected = handle.submit(late).await.unwrap_err();
+        assert_eq!(rejected.error.message, "the host is stopping");
+    }
+}
+
 // Models another process that is starting a session in this project. It
 // holds the start lock until the returned sender is dropped, or for ten
 // seconds, so an open that blocks the test's own thread fails, not hangs.
@@ -284,6 +367,10 @@ fn hold_start_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
             .expect("open the start lock");
         lock.lock().expect("take the start lock");
         locked.send(()).expect("report the held lock");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a dropped sender and a wait that is over both release the lock"
+        )]
         let _ = released.recv_timeout(Duration::from_secs(10));
         drop(lock);
     });
@@ -310,7 +397,7 @@ async fn opens_waiting_for_another_process_leave_the_worker_free() {
     });
     let ticks = Arc::new(AtomicUsize::new(0));
     let timer = tokio::spawn({
-        let ticks = ticks.clone();
+        let ticks = Arc::clone(&ticks);
         async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -370,10 +457,18 @@ fn hold_catalog_lock(f: &Fixture) -> std::sync::mpsc::Sender<()> {
         let index = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {
             locked.send(()).expect("report the held lock");
             let released = released.lock().expect("the release channel");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a dropped sender and a wait that is over both release the lock"
+            )]
             let _ = released.recv_timeout(Duration::from_secs(10));
             Err("the other process stopped".into())
         };
         let other = std::path::Path::new("other.db");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the index function fails on purpose, to roll back"
+        )]
         let _ = catalog.catch_up(&session, other, &journal, &index);
     });
     wait.recv().expect("the catalog lock is held");
@@ -388,7 +483,7 @@ async fn the_only_worker_stays_free() {
 
     let ticks = Arc::new(AtomicUsize::new(0));
     let timer = tokio::spawn({
-        let ticks = ticks.clone();
+        let ticks = Arc::clone(&ticks);
         async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -476,8 +571,16 @@ fn hold_session_lock(f: &Fixture, session: SessionId) -> std::sync::mpsc::Sender
     std::thread::spawn(move || {
         let journal = SqliteJournal::open(&path).expect("open the session's journal");
         let head = journal.head(&session).expect("the session's head");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the append fails on purpose, to roll back"
+        )]
         let _ = journal.append_with(&session, head, &[], &mut |_, _| {
             locked.send(()).expect("report the held lock");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a dropped sender and a wait that is over both release the lock"
+            )]
             let _ = released.recv_timeout(Duration::from_secs(10));
             Err(JournalError::OutOfRange("the other process stopped"))
         });
@@ -698,7 +801,7 @@ async fn an_approval_answer_reaches_the_active_writer_and_a_late_client_sees_the
         "answer-1",
         Command::AnswerApproval {
             session: handle.id(),
-            approval: questions[0].id.as_str().into(),
+            approval: questions[0].id.clone(),
             answer: ApprovalAnswer::Deny {
                 message: Some("No".into()),
             },
@@ -839,7 +942,7 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
     let bad = ClientCommand::new(
         "bad-start",
         Command::StartSession {
-            cwd: Some(f.root.join("elsewhere")),
+            cwd: Some(f.root.join("elsewhere").try_into().unwrap()),
             controls: vec![],
         },
     );
@@ -890,6 +993,59 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
 }
 
 #[tokio::test]
+async fn a_start_takes_the_configured_workspace_also_with_a_dot_component() {
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    for (id, cwd) in [("same", f.root.clone()), ("dotted", f.root.join("."))] {
+        let cwd = Some(cwd.try_into().unwrap());
+        let controls = vec![];
+        let start = Command::StartSession { cwd, controls };
+        engine.open(ClientCommand::new(id, start)).await.unwrap();
+    }
+}
+
+/// A host could record a relative directory before #770.
+#[tokio::test]
+async fn a_session_with_a_relative_working_directory_resumes_and_runs() {
+    use verona_store::journal::Journal as _;
+
+    let f = Fixture::new();
+    let store = ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).unwrap();
+    let session = SystemIdGen.next_id();
+    let relative = verona_store::sessions::SessionStart {
+        project: SessionProjectAssigned {
+            project_id: "demo".into(),
+            basis: ProjectBasis::Declared,
+            working_directory: serde_json::from_value(json!("work/demo")).unwrap(),
+            source: None,
+        },
+        config: vec![],
+        title: None,
+    };
+    store.create_session(session, relative).unwrap();
+    let stored = |store: &ProjectStore| store.read_events(&session, Seq::ZERO).unwrap()[1].clone();
+    let before = stored(&store);
+
+    let engine = f
+        .builder(Script::new().turn(Turn::new().text("done")))
+        .build();
+    let handle = engine
+        .open(ClientCommand::new(
+            "reopen",
+            Command::ResumeSession { session },
+        ))
+        .await
+        .unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    assert!(handle.wait_idle().await.unwrap().is_some());
+    let state = replayed(&handle).await;
+    assert_eq!(state.session.working_directory(), None);
+    let recorded = state.session.recorded_working_directory().unwrap();
+    assert_eq!(recorded.as_str(), "work/demo");
+    assert_eq!(stored(&store), before);
+}
+
+#[tokio::test]
 async fn startup_controls_and_config_select_a_registered_provider() {
     let f = Fixture::new();
     let selected = Arc::new(ScriptedProvider::new(
@@ -897,7 +1053,11 @@ async fn startup_controls_and_config_select_a_registered_provider() {
     ));
     let mut providers =
         verona_core::roles::RoleProviders::new(verona_catalog::model::Catalog::default());
-    providers.register("alternate", selected.clone(), Credentials::None);
+    providers.register(
+        "alternate",
+        Arc::<ScriptedProvider>::clone(&selected),
+        Credentials::None,
+    );
     let config = verona_config::load::Loader::new()
         .defaults(toml::toml! {
             [roles.secondary]
@@ -1013,6 +1173,9 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
         "a live writer retains ownership"
     );
     child.kill().await.unwrap();
+    // Check a copy of what the writer left, so that the engine below still
+    // finds the original (#536).
+    store_crash::check_copy_of(fixture.root.join("data"), id).await;
     let handle = engine.open(resume.clone()).await.unwrap();
     let state = replayed(&handle).await;
     let ops: Vec<_> = state.operations.records().map(|op| op.state).collect();
@@ -1143,7 +1306,7 @@ async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
                 format!("answer-{i}"),
                 Command::AnswerApproval {
                     session: handle.id(),
-                    approval: question.id.as_str().into(),
+                    approval: question.id.clone(),
                     answer: ApprovalAnswer::AllowOnce,
                 },
             ))
@@ -1318,11 +1481,117 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
     assert_eq!(attachment.mention, "readme".parse().unwrap());
 }
 
+/// The error that a client gets when it subscribes to `session` and when it
+/// resumes it, which must be the same.
+async fn refused(engine: &verona_core::api::Engine, session: SessionId) -> (ErrorKind, String) {
+    use verona_protocol::wire::{Subscribe, WireEngine};
+
+    let request = Subscribe {
+        session,
+        after: Seq::ZERO,
+    };
+    let subscribed = engine.subscribe(request, false).await.err();
+    let subscribed = subscribed.expect("the subscription is refused");
+    let resume = ClientCommand::new("resume", Command::ResumeSession { session });
+    let resumed = engine.open(resume).await.expect_err("refused").error;
+    assert_eq!(subscribed, resumed);
+    (resumed.kind, resumed.message)
+}
+
+#[tokio::test]
+async fn a_client_can_tell_an_unfinished_session_from_a_damaged_one() {
+    use verona_model::event::EventKind;
+    use verona_protocol::wire::{Subscribe, WireEngine};
+    use verona_store::journal::{Journal, NewEvent, SqliteJournal};
+    use verona_types::time::Timestamp;
+
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    let store = ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).unwrap();
+
+    // A killed process leaves an empty file, or one that has only the tables.
+    let [empty, tables, damaged] = std::array::from_fn(|_| SystemIdGen.next_id::<SessionId>());
+    std::fs::write(store.session_path(&empty), "").unwrap();
+    drop(SqliteJournal::open(&store.session_path(&tables)).unwrap());
+    for session in [empty, tables] {
+        let expected = format!("session {session} has no events");
+        assert_eq!(
+            refused(&engine, session).await,
+            (ErrorKind::UnknownSession, expected)
+        );
+    }
+    assert_eq!(std::fs::read(store.session_path(&empty)).unwrap(), b"");
+
+    std::fs::write(store.session_path(&damaged), "not a database").unwrap();
+    let (kind, message) = refused(&engine, damaged).await;
+    assert_eq!(kind, ErrorKind::Storage);
+    assert!(
+        message.starts_with(&format!("reading session {damaged}: ")),
+        "{message}"
+    );
+
+    // The system refuses to open a socket, for root too, and cannot say what
+    // is behind a link to itself.
+    #[cfg(unix)]
+    {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+
+        let sockets = tempfile::tempdir().unwrap();
+        let socket = sockets.path().join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let [refusing, looping] = std::array::from_fn(|_| SystemIdGen.next_id::<SessionId>());
+        symlink(&socket, store.session_path(&refusing)).unwrap();
+        let link = store.session_path(&looping);
+        symlink(&link, &link).unwrap();
+        for (session, reason) in [
+            (refusing, "unable to open database file"),
+            (looping, "cannot check whether the session's file exists: "),
+        ] {
+            let (kind, message) = refused(&engine, session).await;
+            assert_eq!(kind, ErrorKind::Storage, "{message}");
+            assert!(
+                message.starts_with(&format!("reading session {session}: ")),
+                "{message}"
+            );
+            assert!(message.contains(reason), "{message}");
+            assert!(!message.contains('/'), "{message}");
+        }
+    }
+
+    // If one event is damaged, the subscription opens and its feed fails.
+    let session = SystemIdGen.next_id::<SessionId>();
+    let event = NewEvent {
+        id: SystemIdGen.next_id(),
+        kind: EventKind::SessionCreated,
+        schema_version: 1,
+        recorded_at: Timestamp::from_millis(1),
+        payload: b"not an event".to_vec(),
+    };
+    store.append(&session, Seq::ZERO, &[event]).unwrap();
+    let request = Subscribe {
+        session,
+        after: Seq::ZERO,
+    };
+    let subscription = engine.subscribe(request, false).await.expect("opens");
+    let read = subscription.feed.try_collect::<Vec<_>>().await;
+    let error = read.expect_err("the feed fails");
+    assert_eq!(error.kind, ErrorKind::Storage);
+    assert!(
+        error
+            .message
+            .starts_with(&format!("reading session {session}: ")),
+        "{}",
+        error.message
+    );
+}
+
 #[path = "engine_api/child_tools.rs"]
 mod child_tools;
 #[path = "engine_api/children.rs"]
 mod children;
 
+#[path = "engine_api/anthropic_faults.rs"]
+mod anthropic_faults;
 #[path = "engine_api/archive.rs"]
 mod archive;
 
@@ -1332,7 +1601,20 @@ mod bundle;
 mod command_order;
 #[path = "engine_api/commands.rs"]
 mod commands;
+#[path = "engine_api/cooldown.rs"]
+mod cooldown;
+#[path = "manuals/omitting.rs"]
+mod omitting;
 #[path = "engine_api/proposals.rs"]
 mod proposals;
+
+#[cfg(unix)]
+#[path = "engine_api/reader.rs"]
+mod reader;
+#[cfg(unix)]
+#[path = "engine_api/resources.rs"]
+mod resources;
 #[path = "engine_api/scoped_skills.rs"]
 mod scoped_skills;
+#[path = "engine_api/store_crash.rs"]
+mod store_crash;

@@ -26,8 +26,9 @@ pub const REDIRECTS: [StatusCode; 3] = [
     StatusCode::PERMANENT_REDIRECT,
 ];
 
-/// The secret in the query of each redirect's target.
-const TARGET_SECRET: &str = "redirect-target-secret";
+/// The secret in the query of each redirect's target. [`refused`] looks for it
+/// in the error, and a caller can look for it in a log.
+pub const TARGET_SECRET: &str = "redirect-target-secret";
 
 /// Runs `call` once for each of [`REDIRECTS`], with the address of a server
 /// that redirects every request to a second server, and returns each status
@@ -73,6 +74,10 @@ pub async fn refused<T: Debug, E: Error>(
         let sent = received(first.received_requests().await);
         assert_eq!(sent, 1, "{status}: the first server got {sent} requests");
         let error = match result {
+            #[expect(
+                clippy::panic,
+                reason = "a call that succeeds must fail the test, as the documentation says"
+            )]
             Ok(value) => panic!("{status}: the call succeeded with {value:?}"),
             Err(error) => error,
         };
@@ -95,7 +100,7 @@ pub async fn refused<T: Debug, E: Error>(
     reason = "the caller passes a request that its adapter can lower"
 )]
 pub async fn refused_by_adapter<A: ProviderAdapter>(
-    build: impl Fn(&str) -> A,
+    build: impl Fn(&str) -> A + Send + Sync,
     request: &CanonicalRequest,
     credentials: &Credentials,
 ) {
@@ -113,6 +118,10 @@ pub async fn refused_by_adapter<A: ProviderAdapter>(
     })
     .await;
     for (status, error) in errors {
+        #[expect(
+            clippy::panic,
+            reason = "another error must fail the test, as the documentation says"
+        )]
         let ProviderError::InvalidRequest(detail) = &error else {
             panic!("{status}: {error:?}");
         };

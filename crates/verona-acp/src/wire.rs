@@ -109,10 +109,18 @@ impl Peer {
     }
     async fn write(&self, frame: &Value) -> io::Result<()> {
         let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "ACP output closed");
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a semaphore fails only once it is closed, which the message says"
+        )]
         let slot = Arc::clone(&self.slots)
             .acquire_owned()
             .await
             .map_err(|_| closed())?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a send fails only once the writer is gone, which the message says, and its error holds the frame"
+        )]
         self.output
             .send(Line::new(frame, Some(slot))?)
             .map_err(|_| closed())
@@ -122,6 +130,10 @@ impl Peer {
     fn queue(&self, frame: &Value) {
         // A closed writer has no editor left to tell.
         if let Ok(line) = Line::new(frame, None) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a closed writer has no editor left to tell"
+            )]
             let _ = self.output.send(line);
         }
     }
@@ -151,6 +163,10 @@ impl Peer {
             .insert(question.id.clone(), tx);
         self.write(&json!({"jsonrpc":"2.0","id":question.id,"method":"session/request_permission","params":params})).await?;
         question.asked = true;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the reply fails only when its sender is gone, which the message says"
+        )]
         rx.await
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "permission connection closed"))
     }
@@ -171,6 +187,10 @@ impl Peer {
             } else {
                 Value::Null
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the send fails only when the request was withdrawn, and nobody waits for the reply"
+            )]
             let _ = tx.send(result);
         }
     }
@@ -414,6 +434,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the server")]
     async fn a_prompt_reading_its_start_position_leaves_the_reader_dispatching() {
         let session = SystemIdGen.next_id::<SessionId>();
         let attached = Attached {
@@ -423,7 +444,7 @@ mod tests {
         };
         let project = Arc::new(Project {
             host: Arc::new(Stalled),
-            cwd: PathBuf::from("/"),
+            cwd: PathBuf::from("/").try_into().unwrap(),
             initialized: AtomicBool::new(true),
             loads: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(BTreeMap::from([(session, Arc::new(attached))])),
@@ -453,11 +474,44 @@ mod tests {
         server.await.unwrap().unwrap();
     }
 
+    #[tokio::test]
+    async fn a_session_opens_only_with_an_absolute_path_to_the_workspace() {
+        let workspace = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let project = Arc::new(Project {
+            host: Arc::new(Stalled),
+            cwd: workspace.clone().try_into().unwrap(),
+            initialized: AtomicBool::new(true),
+            loads: tokio::sync::Mutex::new(()),
+            sessions: Mutex::default(),
+        });
+        let refused = "session cwd must match the configured Verona workspace";
+        // The host answers a request that passes the check with this error.
+        let passed = "sessions are attached";
+        let (peer, _lines) = Peer::connect(1);
+        for (cwd, message) in [
+            (workspace.clone(), passed),
+            (workspace.join("src/.."), passed),
+            // This leads to the workspace too, but only from the directory
+            // that this process runs in.
+            (PathBuf::from("."), refused),
+            (PathBuf::new(), refused),
+            (workspace.join("src"), refused),
+            (workspace.join("missing"), refused),
+        ] {
+            let request = serde_json::from_value(json!({"cwd": cwd, "mcpServers": []})).unwrap();
+            let Err(error) = project.open_session(request, false, &peer).await else {
+                panic!("{} opened a session", cwd.display());
+            };
+            assert_eq!(error.message, message, "{}", cwd.display());
+        }
+    }
+
     fn cancellation(request: &Value) -> Value {
         json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":request["id"]}})
     }
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the writer")]
     async fn withdrawing_a_permission_during_a_partial_write_preserves_every_frame() {
         let (output, mut input) = tokio::io::duplex(1);
         let (peer, receiver) = Peer::connect(2);

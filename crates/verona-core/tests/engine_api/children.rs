@@ -1,4 +1,12 @@
 //! End-to-end child session and message delivery scenarios (#283).
+#[path = "children/alias.rs"]
+mod alias;
+#[path = "children/inherit.rs"]
+mod inherit;
+#[path = "children/instructions.rs"]
+mod instructions;
+#[path = "children/preamble.rs"]
+mod preamble;
 #[path = "children/reply.rs"]
 mod reply;
 
@@ -351,14 +359,20 @@ async fn assert_plan_history(child: &SessionHandle) {
         .offload(move |reader| reader.settings_at(Seq::new(task.get() - 1)))
         .await
         .expect("before the task");
-    assert_eq!(before.permission_mode(), PermissionMode::Default);
+    assert_eq!(
+        before.permission_mode(),
+        verona_types::PermissionMode::Default
+    );
     assert!(before.ambient().is_empty());
     for at in [task, reader.head().expect("child head")] {
         let settings = reader
             .offload(move |reader| reader.settings_at(at))
             .await
             .expect("parent-limited settings");
-        assert_eq!(settings.permission_mode(), PermissionMode::Plan);
+        assert_eq!(
+            settings.permission_mode(),
+            verona_types::PermissionMode::Plan
+        );
         assert_eq!(
             settings.ambient()["permissions"]["default_mode"].as_str(),
             Some("plan")

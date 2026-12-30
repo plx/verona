@@ -2,6 +2,8 @@
 //!
 //! Install an [`OutputContract`] on [`LoopConfig`](crate::loop::LoopConfig). A completed
 //! turn returns its validated JSON value through [`RunOutcome`](crate::loop::RunOutcome).
+//! An engine starts its child sessions with that configuration too. To leave them out, use
+//! [`EngineBuilder::output_contract`](crate::api::EngineBuilder::output_contract).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

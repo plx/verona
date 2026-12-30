@@ -14,10 +14,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   wins; the others stay in `shadowed`. Invoking one returns an
   `Invocation`.
 - **Command name**: `CommandName` (`crates/verona-commands/src/command.rs`):
-  not empty, with no `/`, `\` or whitespace. A native file's stem is one, an
-  imported Claude command joins its subdirectories with `:`, and an MCP
-  prompt is `mcp__{server}__{prompt}`. A user may type one leading `/`,
-  which `without_slash` strips. Agent names follow the same rule
+  not empty, with no `/`, `\`, whitespace or control characters. A native
+  file's stem is one, an imported Claude command joins its subdirectories
+  with `:`, and an MCP prompt is `mcp__{server}__{prompt}`. A user may type
+  one leading `/`, which `without_slash` strips. Agent names follow the same rule
   (`AgentName`, `crates/verona-commands/src/agent.rs`).
 - **Native command**: `Command`, a Markdown file in `.verona/commands/` or
   `<config>/commands/` (`Origin`: `project` or `user`,
@@ -37,8 +37,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   the colon-separated name for commands.
 - **Agent definition**: `Agent` (`crates/verona-commands/src/agent.rs`), a
   child-agent profile selected by its `AgentName`: a prompt, a `role` (default `child`), an optional
-  `ModelPin`, `inherit_overrides`, and `tools`, an exact allow list.
-  `ModelPin.provider` is a `ProviderId`, a
+  `AgentModel`, `inherit_overrides`, and `tools`, an exact allow list.
+  An `AgentModel` is a `ModelPin` or the model of the parent, which only an
+  imported file can ask for. `ModelPin.provider` is a `ProviderId`, a
   [registration key](../../GLOSSARY.md#provider).
 - **Claude import**: `claude::command` and `claude::agent`
   (`crates/verona-commands/src/claude.rs`) read Claude Code files into the

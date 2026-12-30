@@ -22,16 +22,16 @@ crate's words. The engine side is in the
   [loop stop](../verona-core/GLOSSARY.md) to it, a stop sequence to
   `end_turn`, and answers an error for a provider stop it does not map, such
   as a pause (`wait_turn`, `crates/verona-cli/src/serve/acp.rs`).
-- **ACP tool call id**: the `toolCallId` of a session update is the Verona
-  operation id's text for a started call (`crates/verona-acp/src/events.rs`)
-  and the approval id's text for a permission request
-  (`crates/verona-acp/src/prompt.rs`). The engine mints the approval id from
-  the operation id, so both name one call. It is never the provider's
+- **ACP tool call id**: the `toolCallId` of a session update or a permission
+  request is the Verona operation id's text. The engine makes each approval id
+  from an operation id, and `tool_call` (`crates/verona-acp/src/events.rs`)
+  reads it back, so the two questions that a scope tool can ask belong to one
+  call. It is never the provider's
   [tool call id](../../GLOSSARY.md#tool-call-ids).
 - **Tool kind**: ACP's `kind` of a tool call. `tool_kind`
   (`crates/verona-acp/src/events.rs`) maps built-in tool names to `read`,
-  `edit`, `search`, `execute` or `fetch`, and anything else to `other`; #766
-  lets tools declare it instead.
+  `edit`, `search`, `execute`, `fetch` or `other`. It assigns `other` to
+  unknown names. This mapping affects only the client display.
 - **Permission request**: `session/request_permission`, sent for each
   pending approval with two options, allow once and deny; an error or
   malformed reply denies. Structured questions are not asked; the
@@ -50,7 +50,7 @@ crate's words. The engine side is in the
   attached.
 - **Command and request ids**: every command goes out as a `ClientCommand`
   whose id is `acp/` followed by a fresh `verona_model::id::CommandId`
-  (`command`, `crates/verona-acp/src/lib.rs`), and each permission request
+  (`acp_command_id`, `crates/verona-acp/src/lib.rs`), and each permission request
   has the JSON-RPC id `permission/` followed by another (`Peer::permission`,
   `crates/verona-acp/src/wire.rs`). Neither is the `cmd_` id the engine
   puts on its own events.

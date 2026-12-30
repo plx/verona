@@ -25,6 +25,7 @@
 //! session a database of its own and routes the same trait to it.
 
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -110,6 +111,10 @@ impl StoredEvent {
     /// not a valid ID. No stored event can hold such an ID, so the row is
     /// corrupt.
     pub fn columns(&self) -> Result<EventColumns, StoredFormError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the id's error repeats the text and the form of an id, and ColumnMismatch has both"
+        )]
         let id: EventId = self
             .id
             .parse()
@@ -231,6 +236,11 @@ pub enum JournalError {
     /// Statements run inside an append failed for a reason of the caller's.
     #[error("statements inside the append failed")]
     Within(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    /// The system could not say whether the session has a file. If the file
+    /// does not exist, the session was never created, and that is no error.
+    #[error("cannot check whether the session's file exists")]
+    Check(#[source] io::Error),
 
     /// The database could not be opened, configured, or migrated.
     #[error(transparent)]
@@ -447,6 +457,22 @@ impl SqliteJournal {
         Ok(Self::from_prepared(schema::open_read_only(path, options)?))
     }
 
+    /// As [`Self::open_read_only`], for a session database that a scan of the
+    /// project found. Returns `None` if no session was ever created in it,
+    /// for example because the process that was creating one was killed (see
+    /// [`crate::schema`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened for reading or its
+    /// schema version cannot be read.
+    pub fn open_if_created(
+        path: &Path,
+        options: &StoreOptions,
+    ) -> Result<Option<Self>, JournalError> {
+        Ok(schema::open_if_created(path, options)?.map(Self::from_prepared))
+    }
+
     /// Opens a private in-memory journal that disappears when dropped.
     ///
     /// # Errors
@@ -524,6 +550,10 @@ where
             seq: seq_from_sql(seq, STORED_SEQ)?,
             id,
             kind,
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the conversion error says only that the number does not fit, which the caller's error says with what it is"
+            )]
             schema_version: u32::try_from(schema_version)
                 .map_err(|_| out_of_range("stored schema version"))?,
             recorded_at: Timestamp::from_millis(recorded_at),
@@ -666,11 +696,19 @@ pub(crate) struct NegativeSeq {
 /// [`UnstorableSeq`] and [`NegativeSeq`], so each caller keeps its own error
 /// variant and message.
 pub(crate) fn seq_to_sql(seq: Seq) -> Result<i64, UnstorableSeq> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the number does not fit, as UnstorableSeq does"
+    )]
     i64::try_from(seq.get()).map_err(|_| UnstorableSeq)
 }
 
 /// The [`Seq`] a stored integer holds. `what` names the number in the error.
 pub(crate) fn seq_from_sql(value: i64, what: &'static str) -> Result<Seq, NegativeSeq> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the number does not fit, which NegativeSeq says with the number and its name"
+    )]
     u64::try_from(value)
         .map(Seq::new)
         .map_err(|_| NegativeSeq { what, value })
@@ -1001,11 +1039,15 @@ mod tests {
         let reader = SqliteJournal::open(&db(&dir)).expect("open reader");
         let s = session(1);
 
-        let _ = writer.append_with(&s, Seq::ZERO, &[event(1)], &mut |_, _| {
+        let abandoned = writer.append_with(&s, Seq::ZERO, &[event(1)], &mut |_, _| {
             // While the transaction is open, another connection sees nothing.
             assert_eq!(reader.head(&s).expect("head"), Seq::ZERO);
             Err(JournalError::Within("abandon".into()))
         });
+        assert!(
+            matches!(abandoned, Err(JournalError::Within(_))),
+            "{abandoned:?}"
+        );
         drop(writer);
 
         let reopened = SqliteJournal::open(&db(&dir)).expect("reopen");
@@ -1067,6 +1109,7 @@ mod tests {
 
     /// Runs `rounds` races. In each, every writer reads the same head and then
     /// tries to extend it. Returns how many writers won each round.
+    #[expect(clippy::disallowed_methods, reason = "the function joins every writer")]
     fn race(journals: &[Arc<SqliteJournal>], rounds: u64) -> Vec<usize> {
         let barrier = Arc::new(Barrier::new(journals.len()));
         let writers = u64::try_from(journals.len()).expect("writers fit u64");

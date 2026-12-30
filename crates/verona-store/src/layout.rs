@@ -49,7 +49,7 @@ use crate::journal::{
     Appended, Journal, JournalError, NewEvent, Seq, SqliteJournal, StoredEvent, WithinAppend,
 };
 use crate::objects::FsObjectStore;
-use crate::schema::StoreOptions;
+use crate::schema::{self, StoreOptions};
 
 /// The directory, inside a project directory, that holds session databases.
 pub const SESSIONS_DIR: &str = "sessions";
@@ -111,10 +111,12 @@ pub fn catalog_file(project: &Path) -> PathBuf {
 /// An error from opening or scanning a project's files.
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {
-    /// A filesystem operation failed.
-    #[error("{action} {path:?}")]
+    /// A filesystem operation failed. The message leaves out the path, which
+    /// a client of `verona serve` must not see. A caller that may show it
+    /// takes it from the field.
+    #[error("cannot {action}")]
     Io {
-        /// What was being done, such as "create directory".
+        /// What was being done, such as "open the object store".
         action: &'static str,
         /// The path the operation was on.
         path: PathBuf,
@@ -209,7 +211,7 @@ impl ProjectStore {
             create_dir(path)?;
         }
         let objects = FsObjectStore::open(&objects_root).map_err(|source| LayoutError::Io {
-            action: "open object store",
+            action: "open the object store",
             path: objects_root,
             source,
         })?;
@@ -330,8 +332,11 @@ impl ProjectStore {
         journal
     }
 
-    /// The journal of one session if its database exists. Unlike
-    /// [`ProjectStore::session`], this never creates a file.
+    /// The journal of one session if it was ever created. Unlike
+    /// [`ProjectStore::session`], this never creates a file. Nor does it
+    /// migrate one in which no session was created yet, because that is left
+    /// to the process that creates it. A file that cannot be checked or read
+    /// is an error, because it may hold a session.
     fn existing_session(
         &self,
         session: &SessionId,
@@ -339,16 +344,24 @@ impl ProjectStore {
         if let Some(journal) = self.open_sessions().get(session) {
             return Ok(Some(Arc::clone(journal)));
         }
-        if self.session_path(session).is_file() {
-            self.session(session).map(Some)
-        } else {
-            Ok(None)
+        let path = self.session_path(session);
+        if !path.try_exists().map_err(JournalError::Check)?
+            || schema::open_if_created(&path, &self.options)?.is_none()
+        {
+            return Ok(None);
         }
+        self.session(session).map(Some)
     }
 
     /// Every session with a database in the project, ordered by ID. Reads
     /// the directory, not the databases. Files whose names are not session
     /// databases are skipped.
+    ///
+    /// A database can be one that an interrupted creation left, or that
+    /// another process is still creating. Open each one with
+    /// [`SqliteJournal::open_if_created`] or
+    /// [`projections::open_if_created`](crate::projections::open_if_created),
+    /// and pass over it if they return `None`.
     ///
     /// # Errors
     ///
@@ -357,8 +370,8 @@ impl ProjectStore {
         Self::session_ids_in(&self.dir)
     }
 
-    /// Lists session database IDs in an existing project without opening a
-    /// writer or initializing the project's catalog or object store.
+    /// As [`ProjectStore::session_ids`], in an existing project, without
+    /// opening a writer or initializing the project's catalog or object store.
     ///
     /// # Errors
     ///
@@ -366,7 +379,7 @@ impl ProjectStore {
     pub fn session_ids_in(project: &Path) -> Result<Vec<SessionId>, LayoutError> {
         let dir = sessions_dir(project);
         let io_error = |source| LayoutError::Io {
-            action: "read sessions directory",
+            action: "read the sessions directory",
             path: dir.clone(),
             source,
         };
@@ -445,11 +458,12 @@ impl ProjectStore {
     /// Returns [`LayoutError`] if the sessions directory or a journal cannot
     /// be read, or the catalog cannot be written.
     pub fn rebuild_catalog(&self) -> Result<(), LayoutError> {
-        let sessions = self
-            .session_ids()?
-            .into_iter()
-            .map(|id| Ok((id, session_file(&id), self.session(&id)?)))
-            .collect::<Result<Vec<_>, JournalError>>()?;
+        let mut sessions = Vec::new();
+        for id in self.session_ids()? {
+            if let Some(journal) = self.existing_session(&id)? {
+                sessions.push((id, session_file(&id), journal));
+            }
+        }
         let sources = sessions.iter().map(|(id, file, journal)| CatalogSource {
             session_id: *id,
             file,
@@ -523,7 +537,7 @@ impl Journal for ProjectStore {
 /// [`create_private_dir`], reporting a failure as [`LayoutError::Io`].
 fn create_dir(dir: &Path) -> Result<(), LayoutError> {
     create_private_dir(dir).map_err(|source| LayoutError::Io {
-        action: "create directory",
+        action: "create a directory for the project's data",
         path: dir.to_path_buf(),
         source,
     })
@@ -840,6 +854,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test joins the two waiting opens, and recv_timeout bounds its wait for the other"
+    )]
     fn a_first_open_that_waits_stalls_only_its_own_session() {
         use std::sync::mpsc;
         use std::time::Duration;
@@ -860,7 +878,7 @@ mod tests {
             .execute_batch("BEGIN EXCLUSIVE")
             .expect("lock the file");
         let opening = [(); 2].map(|()| {
-            let store = store.clone();
+            let store = Arc::clone(&store);
             std::thread::spawn(move || store.session(&slow))
         });
         // Give both opens time to start waiting.
@@ -868,7 +886,7 @@ mod tests {
 
         let (opened, open) = mpsc::channel();
         std::thread::spawn({
-            let store = store.clone();
+            let store = Arc::clone(&store);
             move || opened.send(store.session(&fast).map(|_| ()))
         });
         open.recv_timeout(Duration::from_secs(10))
@@ -890,6 +908,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test joins each thread")]
     fn a_failed_first_open_keeps_the_gate_for_the_callers_queued_on_it() {
         use std::sync::Weak;
         use std::thread::JoinHandle;
@@ -919,7 +938,7 @@ mod tests {
         );
         let session: SessionId = SequentialIdGen::new().next_id();
         let open = || -> JoinHandle<Result<Arc<SqliteJournal>, JournalError>> {
-            let store = store.clone();
+            let store = Arc::clone(&store);
             std::thread::spawn(move || store.session(&session))
         };
         // The map's own count plus one for each caller holding the gate.

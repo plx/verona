@@ -1,4 +1,4 @@
-//! Import Claude Code command files and subagent profiles into Verona definitions (#238).
+//! Import Claude Code command files and subagent profiles into Verona definitions (#238, #1234, #1275, #1276, #1328, #1371, #1383).
 
 mod arguments;
 mod discovery;
@@ -7,7 +7,7 @@ pub(crate) use arguments::Arguments;
 pub use discovery::{Report, Warning, discover_agents, discover_commands};
 
 use crate::{
-    agent::{self, Agent, AgentName, ModelPin},
+    agent::{self, Agent, AgentModel, AgentName, ModelPin},
     command::{self, Command, CommandName, definition_name},
 };
 use serde_json::Value;
@@ -18,13 +18,21 @@ use std::{
 use thiserror::Error;
 use verona_types::FrontMatter;
 
-/// Host information for resolving tool complements, MCP server selections and model aliases.
-/// Populate this with the host's available tools and locally configured model choices.
+/// Host information for resolving tool complements, MCP server selections and model names.
+/// Populate this with every tool that a child session can have and the models
+/// that short names stand for.
 #[derive(Debug, Default)]
 pub struct Sources {
-    /// Available Verona tool names used when importing a deny-list without an allow-list.
+    /// The Verona tools that the host registers. A deny-list without an
+    /// allow-list allows these and [`Self::engine_tools`], except the denied ones.
     pub tools: BTreeSet<String>,
-    /// Claude model aliases that this host can resolve to concrete models.
+    /// The tools that the engine adds itself. Claude Code has names only for
+    /// some of them, such as `Agent` and `Skill`, so a deny-list can also use
+    /// the Verona names of these tools (#1328).
+    pub engine_tools: BTreeSet<String>,
+    /// The models that this host resolves short names to, such as `sonnet`.
+    /// [`agent()`] looks here first. A name that is not here can still be a full
+    /// Claude model ID or `inherit`. Any other name refuses the profile.
     pub models: BTreeMap<String, ModelPin>,
 }
 
@@ -49,16 +57,25 @@ pub enum ClaudeImportError {
     /// A field had the wrong type, an empty required value, or malformed content.
     #[error("invalid Claude definition field {0}")]
     Field(&'static str),
-    /// Loading the file would silently drop a requested runtime restriction or model selection.
-    #[error("cannot import Claude definition with unsupported {0}")]
-    Unsupported(String),
-    /// An unrecognized agent field could be a tool limit. Loading the file
-    /// without it could offer the child more tools than its author intended.
-    #[error("unrecognized field {field} could be a misspelled tools or disallowedTools")]
+    /// Loading the file would silently drop these requested runtime
+    /// restrictions. They are fixed names, never text from the file.
+    #[error("cannot import Claude definition with unsupported {}", .0.join(", "))]
+    Unsupported(Vec<&'static str>),
+    /// The selected model is not one that the host can resolve.
+    #[error("cannot import Claude definition with unsupported model {0}")]
+    Model(String),
+    /// The deny list names a tool that Verona cannot map, or only some uses of
+    /// `Skill` or `ToolSearch`.
+    #[error("cannot import Claude definition with unsupported disallowedTools: {0}")]
+    DeniedTool(String),
+    /// An unrecognized field could be one that limits the command or agent.
+    /// Loading the file without it could drop a restriction that its author
+    /// intended.
+    #[error("unrecognized field {field} could be a misspelled {limit}")]
     Misspelled {
         /// The field as the file spells it.
         field: String,
-        /// The closer limit, for a caller that cannot show `field`.
+        /// The closest limit, for a caller that cannot show `field`.
         limit: &'static str,
     },
 }
@@ -110,22 +127,38 @@ fn list(fields: &mut Header, key: &'static str) -> Result<Option<Vec<String>>, C
         .transpose()
 }
 
+/// Names the fields left in `fields`, which only warn. Refuses a file with one
+/// of the `limits`, or with a field that could be a misspelled one. A limit
+/// that the importer applies belongs in `limits` too. Remove it from `fields`
+/// first.
 fn unsupported(
     fields: &Header,
-    restricted: &[&str],
+    limits: &[&'static str],
 ) -> Result<BTreeSet<String>, ClaudeImportError> {
-    let restrictions = restricted
+    let restrictions = limits
         .iter()
         .filter(|field| fields.contains_key(**field))
         .copied()
         .collect::<Vec<_>>();
-    if restrictions.is_empty() {
-        Ok(fields.keys().cloned().collect())
-    } else {
-        Err(ClaudeImportError::Unsupported(restrictions.join(", ")))
+    if !restrictions.is_empty() {
+        return Err(ClaudeImportError::Unsupported(restrictions));
     }
+    let misspelled = fields
+        .keys()
+        .find_map(|field| Some((field, tools::misspelled_limit(field, limits)?)));
+    if let Some((field, limit)) = misspelled {
+        return Err(ClaudeImportError::Misspelled {
+            field: field.clone(),
+            limit,
+        });
+    }
+    Ok(fields.keys().cloned().collect())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the name's error only states the rule for a name, as Name does"
+)]
 fn command_name(relative: &Path) -> Result<CommandName, ClaudeImportError> {
     let mut parts = Vec::new();
     for component in relative.parent().into_iter().flat_map(Path::components) {
@@ -152,7 +185,8 @@ fn command_name(relative: &Path) -> Result<CommandName, ClaudeImportError> {
 ///
 /// # Errors
 ///
-/// Reports malformed metadata and restrictions unavailable to a Verona command.
+/// Reports malformed metadata, restrictions unavailable to a Verona command,
+/// or an unrecognized field that could be a misspelled one of those.
 pub fn command(
     relative: &Path,
     source: &str,
@@ -201,9 +235,9 @@ pub fn command(
             .lines()
             .any(|line| line.trim_start().starts_with("```!"))
     {
-        return Err(ClaudeImportError::Unsupported(
-            "dynamic shell injection".into(),
-        ));
+        return Err(ClaudeImportError::Unsupported(vec![
+            "dynamic shell injection",
+        ]));
     }
     if body.contains("${CLAUDE_") {
         warnings.insert("Claude runtime variables remain literal".into());
@@ -234,11 +268,13 @@ pub fn command(
 
 /// Reads a Claude subagent profile. The declared name selects the profile.
 /// Explicit allow/deny lists become a frozen, exact Verona tool ceiling.
+/// `model: inherit` becomes [`AgentModel::Parent`].
 ///
 /// # Errors
 ///
 /// Reports missing required fields, unresolvable model names, an unrepresentable restriction,
-/// or an unrecognized field that could be a misspelled `tools` or `disallowedTools`.
+/// or an unrecognized field that could be a misspelled restriction, `tools` or
+/// `disallowedTools`.
 pub fn agent(
     path: &Path,
     source: &str,
@@ -255,6 +291,10 @@ pub fn agent(
     {
         return Err(ClaudeImportError::Field("name"));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the name was checked against a stricter rule above, so this cannot fail"
+    )]
     let name = AgentName::new(name).map_err(|_| ClaudeImportError::Field("name"))?;
     let description =
         string(&mut fields, "description")?.ok_or(ClaudeImportError::Field("description"))?;
@@ -264,6 +304,8 @@ pub fn agent(
     let mut warnings = unsupported(
         &fields,
         &[
+            "tools",
+            "disallowedTools",
             "permissionMode",
             "isolation",
             "hooks",
@@ -272,32 +314,30 @@ pub fn agent(
             "skills",
         ],
     )?;
-    // Only unrecognized field names are in `warnings` so far.
-    if let Some((field, limit)) = warnings
-        .iter()
-        .find_map(|field| Some((field, tools::misspelled_limit(field)?)))
-    {
-        return Err(ClaudeImportError::Misspelled {
-            field: field.clone(),
-            limit,
-        });
-    }
+    // A file without the field leaves the choice to the role's preferences,
+    // and Claude Code treats it as `inherit`.
+    // https://code.claude.com/docs/en/sub-agents#choose-a-model
     let model = match model {
         None => None,
-        Some(key) if sources.models.contains_key(&key) => sources.models.get(&key).cloned(),
-        Some(key) if key.starts_with("claude-") => Some(ModelPin {
-            provider: "anthropic".into(),
-            model: key.into(),
+        Some(key) => Some(match sources.models.get(&key) {
+            Some(pin) => AgentModel::Pin(pin.clone()),
+            None if key == "inherit" => AgentModel::Parent,
+            None if key.starts_with("claude-") => AgentModel::Pin(ModelPin {
+                provider: "anthropic".into(),
+                model: key.into(),
+            }),
+            None => return Err(ClaudeImportError::Model(key)),
         }),
-        Some(key) => return Err(ClaudeImportError::Unsupported(format!("model {key}"))),
     };
     let mut allowed = allow
         .map(|r| tools::names("tools", &r, sources, &mut warnings))
         .transpose()?;
-    if let Some(deny) = deny {
-        let denied = tools::names("disallowedTools", &deny, sources, &mut warnings)?;
+    let denied = deny
+        .map(|r| tools::names("disallowedTools", &r, sources, &mut warnings))
+        .transpose()?;
+    if let Some(denied) = &denied {
         allowed
-            .get_or_insert_with(|| sources.tools.clone())
+            .get_or_insert_with(|| &sources.tools | &sources.engine_tools)
             .retain(|t| !denied.contains(t));
     }
     Ok(Imported {
@@ -310,6 +350,7 @@ pub fn agent(
                 inherit_overrides: true,
                 tools: allowed,
             },
+            denied_tools: denied.unwrap_or_default(),
             prompt: body.to_owned(),
             reference: command::definition_ref(format!("claude/agents/{filename}.md"), source)?,
         },

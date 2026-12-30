@@ -73,6 +73,8 @@
 //! - [`PolicyId`] names a policy and its version, such as
 //!   `pol_review.default@3`. Policies are code or prompt text outside the
 //!   data model, so their ids are chosen names, not generated values.
+//! - [`ProjectId`] names a project (spec 3.7). It is a name such as
+//!   `verona-` and 16 hex digits, and a recorded one can be any text.
 //! - [`ObjectRef`] is the BLAKE3 digest of an immutable content object,
 //!   written `blake3:` followed by 64 lowercase hex digits. It wraps the
 //!   shared [`Blake3Digest`].
@@ -84,7 +86,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
-use verona_types::Blake3Digest;
+use verona_types::{ApprovalId, Blake3Digest};
+
+// The id of a project (spec 2). It is defined in `verona_types` so that
+// `verona-config`, which makes the ids, can reach it, and re-exported here so
+// that spec-facing code names it at this path.
+#[doc(inline)]
+pub use verona_types::ProjectId;
 
 /// Why a string did not parse as an id, policy id, or object reference.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -178,6 +186,10 @@ fn parse_prefixed_uuid(s: &str, prefix_sep: &'static str) -> Result<Uuid, ParseI
     if !is_lower_hex(hex, 32) {
         return Err(malformed("expected 32 lowercase hex digits"));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "32 hex digits are always a UUID, so there is no cause to keep"
+    )]
     Uuid::try_parse(hex).map_err(|_| malformed("not a UUID"))
 }
 
@@ -375,6 +387,65 @@ define_id! {
     /// A durable artifact or defined runtime capability that an outcome
     /// exports (spec 9.5). Added by #353.
     ExportId, "exp";
+}
+
+/// The id of the approval request that asks whether an operation may run: the
+/// operation id's text.
+///
+/// The engine uses it to ask, the sandbox to match an answer to its operation,
+/// and ACP to show an approval and its tool call as one. Only this conversion
+/// and [`OperationId::scope_change_approval`] make an approval id from an
+/// operation.
+///
+/// ```
+/// use verona_model::id::{IdGen, OperationId, SequentialIdGen};
+/// use verona_types::ApprovalId;
+///
+/// let operation: OperationId = SequentialIdGen::new().next_id();
+/// assert_eq!(ApprovalId::from(operation).as_str(), operation.to_string());
+/// ```
+impl From<OperationId> for ApprovalId {
+    fn from(operation: OperationId) -> Self {
+        Self::new(operation.to_string())
+    }
+}
+
+/// What follows the operation id's text in the id that
+/// [`OperationId::scope_change_approval`] makes.
+const SCOPE_CHANGE: &str = "/scope-change";
+
+impl OperationId {
+    /// The id of the approval request about the change that a scope tool's
+    /// call proposes.
+    ///
+    /// The engine can ask about one such call twice: whether the tool may run,
+    /// and then whether to make the change. The second question has this id and
+    /// the first the id that `ApprovalId::from` makes. A late answer to the
+    /// first question then names no open question, so it cannot settle the
+    /// second, which the person may not have seen (#1460).
+    ///
+    /// ```
+    /// use verona_model::id::{IdGen, OperationId, SequentialIdGen};
+    /// use verona_types::ApprovalId;
+    ///
+    /// let operation: OperationId = SequentialIdGen::new().next_id();
+    /// let change = operation.scope_change_approval();
+    /// assert_ne!(change, ApprovalId::from(operation));
+    /// assert_eq!(OperationId::of_approval(&change), Some(operation));
+    /// ```
+    #[must_use]
+    pub fn scope_change_approval(self) -> ApprovalId {
+        ApprovalId::new(format!("{self}{SCOPE_CHANGE}"))
+    }
+
+    /// The operation that an approval request is about, or `None` for an id
+    /// that was not made from an operation.
+    #[must_use]
+    pub fn of_approval(approval: &ApprovalId) -> Option<Self> {
+        let id = approval.as_str();
+        // An approval id can be any string, so other text is no error.
+        id.strip_suffix(SCOPE_CHANGE).unwrap_or(id).parse().ok()
+    }
 }
 
 /// A source of fresh ids.
@@ -580,6 +651,10 @@ impl FromStr for PolicyId {
                 "version must be a decimal number without leading zeros",
             ));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the text is a decimal number here, so the parser's error can only say that it is too large, as the reason does"
+        )]
         let version = version
             .parse()
             .map_err(|_| malformed("version does not fit in 32 bits"))?;
@@ -692,8 +767,10 @@ impl FromStr for ObjectRef {
                 found: s.to_owned(),
             });
         };
-        // The digest's error repeats only the text and the form expected,
-        // both of which `Malformed` carries.
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the digest's error repeats only the text and the form expected, and Malformed has both"
+        )]
         Blake3Digest::from_hex(hex)
             .map(Self)
             .map_err(|_| ParseIdError::Malformed {
@@ -837,6 +914,26 @@ mod tests {
         assert!(
             serde_json::from_str::<AttemptId>(&serde_json::to_string(&scope).unwrap()).is_err()
         );
+    }
+
+    #[test]
+    fn each_question_about_an_operation_has_its_own_id_and_names_the_operation() {
+        let operation: OperationId = SequentialIdGen::new().next_id();
+        let permission = ApprovalId::from(operation);
+        let change = operation.scope_change_approval();
+        assert_ne!(permission, change);
+        for question in [permission, change] {
+            assert_eq!(OperationId::of_approval(&question), Some(operation));
+        }
+        for other in [
+            String::new(),
+            "toolu_01".into(),
+            SCOPE_CHANGE.into(),
+            format!("{operation}{SCOPE_CHANGE}{SCOPE_CHANGE}"),
+            format!("{operation}/other"),
+        ] {
+            assert_eq!(OperationId::of_approval(&other.as_str().into()), None);
+        }
     }
 
     #[test]

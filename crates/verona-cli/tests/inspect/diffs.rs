@@ -21,14 +21,17 @@ use verona_model::{
     scope::{ClosureDisposition, Declaration},
     transition::{Append, ContextTransition, NewEntry, Succeed, append, succeed},
 };
-use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::FsObjectStore};
 use verona_types::MediaType;
 
 use super::{Fixture, NoProtocolGroups, accepted, enter, finish, outcome, scope};
 
 pub(super) fn session(store: &Arc<ProjectStore>) -> Session {
-    let mut session = Session::create(SessionEnv::new(store.clone(), store.objects().clone()))
-        .expect("create fixture session");
+    let mut session = Session::create(SessionEnv::new(
+        Arc::<ProjectStore>::clone(store),
+        Arc::<FsObjectStore>::clone(store.objects()),
+    ))
+    .expect("create fixture session");
     session
         .start_epoch(&RequestPreamble::default())
         .expect("start fixture epoch");
@@ -45,7 +48,7 @@ pub(super) fn commit(session: &mut Session, transition: ContextTransition) {
         .expect("commit context transition");
 }
 
-fn content(s: &Session, id: EntryId) -> NewEntry {
+pub(super) fn content(s: &Session, id: EntryId) -> NewEntry {
     NewEntry::new(
         id,
         EntryBody::Content {
@@ -371,7 +374,7 @@ pub(super) fn input(
     }
 }
 
-fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> String {
+pub(super) fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> String {
     let input = input(s, bytes, source_map);
     let invocation_id = input.invocation_id;
     s.commit(vec![EventDraft::new(

@@ -29,6 +29,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   the canonical path the scheduler approved for one `lsp` call, passed as the
   tool's environment handle. It is built only from a `CheckedPath`, so only
   the permission check can approve a file.
+- **File key**: `FileKey` (`crates/verona-lsp/src/uri.rs`), what a document is
+  known by. It is the path that a `file` URI names, so every spelling of the
+  URI has the same key. Any other URI is its own key.
 - **Symbol tool**: `SymbolTool`, the `lsp` tool (`NAME`). The model names a
   symbol and an optional occurrence, never a position. Locations outside
   the call's read filter are hidden, and no operation applies an edit.

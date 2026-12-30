@@ -62,6 +62,7 @@ async fn a_server_lowers_a_resumed_session_against_its_recorded_catalog() {
         command("serve"),
         &session,
         json!([{"kind":"text","text":"Again."}]),
+        1,
     )
     .await;
     let requests = provider.received_requests().await.unwrap();
@@ -200,6 +201,7 @@ async fn recorded_image(
             {"kind":"text","text":"Describe it."},
             {"kind":"image","media_type":"image/png","data":PNG},
         ]),
+        1,
     )
     .await;
     let requests = provider.received_requests().await.unwrap();
@@ -223,12 +225,14 @@ pub(crate) async fn refresh(mut command: Command, models: &MockServer, feed: Val
 }
 
 /// Has `verona serve` resume `session`, send it `content` and finish the
-/// turn that follows.
+/// turn that follows. The turn ends with the last of `answers` replies that
+/// call no tool. The others are refused.
 pub(super) async fn resume_and_send(
     fixture: &Fixture,
     mut command: Command,
     session: &str,
     content: Value,
+    mut answers: usize,
 ) {
     let after = super::super::session_events(fixture, session)
         .last()
@@ -264,7 +268,12 @@ pub(super) async fn resume_and_send(
     client
         .until(|n| {
             let event = &n["params"]["event"];
-            event["type"] == "invocation_finished" && event["outcome"]["stop"]["kind"] != "tool_use"
+            if event["type"] == "invocation_finished"
+                && event["outcome"]["stop"]["kind"] != "tool_use"
+            {
+                answers -= 1;
+            }
+            answers == 0
         })
         .await;
     drop(client);

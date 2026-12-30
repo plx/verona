@@ -20,6 +20,10 @@ use crate::{
 ///
 /// # Panics
 /// Compilation fails for a target reserved for raw content.
+#[expect(
+    clippy::panic,
+    reason = "the macros call this only from a constant item, where this is a compile error"
+)]
 pub const fn check_target(target: &str) {
     let prefix = CONTENT_TARGET.as_bytes();
     let bytes = target.as_bytes();

@@ -5,6 +5,14 @@ import pathlib
 import sys
 
 
+def spelled(uri):
+    """Write a URI as `--spell=FROM:TO` says, since servers encode different characters (#1433)."""
+    for argument in sys.argv:
+        if argument.startswith("--spell="):
+            uri = uri.replace(*argument.removeprefix("--spell=").split(":"))
+    return uri
+
+
 def receive():
     headers = {}
     for line in sys.stdin.buffer:
@@ -62,10 +70,10 @@ while (msg := receive()) is not None:
         send({"capabilities": {"textDocumentSync": 2, "documentSymbolProvider": True}})
     elif method == "textDocument/didOpen":
         doc = params["textDocument"]
-        uri = doc["uri"]
-        sibling = uri.rsplit("/", 1)[0]
-        other = f"{sibling}/other.sym"
-        blocked = f"{sibling}/denied.sym"
+        uri = spelled(doc["uri"])
+        sibling = doc["uri"].rsplit("/", 1)[0]
+        other = spelled(f"{sibling}/other.sym")
+        blocked = spelled(f"{sibling}/denied.sym")
         item = {**symbol, "uri": uri, "data": "keep-opaque"}
         assert doc["text"].startswith("🚩 def greet")
     elif method == "textDocument/documentSymbol":
@@ -85,6 +93,10 @@ while (msg := receive()) is not None:
             # the diagnostics when it builds the code-action context.
             write(method="textDocument/publishDiagnostics",
                   params={"uri": uri, "version": doc["version"], "diagnostics": published})
+        if "--flat" in sys.argv:
+            send([{"name": "greet", "kind": 12, "location": location(uri, 0, 7)},
+                  {"name": "elsewhere", "kind": 12, "location": location(other, 2)}])
+            continue
         send([] if "--eof" in sys.argv else [{**symbol, "name": "outer", "children": [symbol]}])
     elif method == "workspace/symbol":
         assert params["query"] == "greet"
@@ -106,7 +118,7 @@ while (msg := receive()) is not None:
         else:
             send({"contents": {"kind": "markdown", "value": "A greeting."}})
     elif method == "textDocument/prepareCallHierarchy":
-        target = f"{sibling}/prepared.sym" if "--redirect-caller" in sys.argv else uri
+        target = spelled(f"{sibling}/prepared.sym") if "--redirect-caller" in sys.argv else uri
         send([{**item, "uri": blocked if "--deny-caller" in sys.argv else target}])
     elif method in ("callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"):
         assert params["item"]["data"] == "keep-opaque"

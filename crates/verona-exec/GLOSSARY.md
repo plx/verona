@@ -7,6 +7,13 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
 
 ## Terms
 
+- A **staged helper** uses `StagedHelper` in
+  `crates/verona-exec/src/env/package.rs` to own one private copy of the
+  frozen executable and an empty working directory.
+- For **protocol pipes**, `run_piped` in
+  `crates/verona-exec/src/process/piped.rs` returns a `PipeOutput` only
+  after successful tree cleanup and complete, separate reads within
+  `PipeLimits`. `PipeError::started` distinguishes pre-launch failures.
 - **Backend contract**: the rules every `Environment` implementation meets,
   in the module doc of `crates/verona-exec/src/env.rs`. Tools rely on them.
 - **Environment id and kind**: `EnvironmentId`, a hand-written newtype over
@@ -50,6 +57,9 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
   the `[login_environment]` section). The journal keeps a `LoginSnapshot`,
   whose `Captured` variant holds a [login capture digest](../../GLOSSARY.md#digests).
   The private file name and the journal use the same bare hex.
+  If the capture fails, the snapshot holds a `LoginCause`, the kind of
+  failure, and the host gets the `LoginError` with its sources
+  (`crates/verona-exec/src/login/failure.rs`).
 - **Mounted environment**: `MountedEnvironment`
   (`crates/verona-exec/src/mounted.rs`), on Unix: file operations run on the
   host, and each command runs in a fresh guest with the workspace mounted at

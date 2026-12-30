@@ -2,7 +2,7 @@
 
 use super::lifecycle::{DraftError, ScopeAction, ScopeCall};
 use super::materialize::StoreMaterializer;
-use super::retry::handles;
+use super::retry::named;
 use crate::session::{EventDraft, Session};
 use std::collections::BTreeMap;
 use verona_model::apply::Payload;
@@ -57,6 +57,7 @@ impl ScopeCall<'_> {
         let receiver = match resolution.verdict {
             ResolutionVerdict::UnwindTo { receiver } => Some(receiver),
             ResolutionVerdict::Escalate => None,
+            #[expect(clippy::unreachable, reason = "`resolve_default` never resumes")]
             ResolutionVerdict::Resume { .. } => unreachable!("default resolver never resumes"),
         };
         events.push(EventDraft::new(
@@ -127,14 +128,7 @@ fn receiver(
     raiser: AttemptId,
     handle: Option<&str>,
 ) -> Result<Option<AttemptId>, DraftError> {
-    let requested_receiver = handle
-        .map(|handle| {
-            handles(s)
-                .get(handle)
-                .copied()
-                .ok_or_else(|| DraftError::Refuse(format!("Unknown receiver handle {handle}.")))
-        })
-        .transpose()?;
+    let requested_receiver = handle.map(|handle| named(s, handle)).transpose()?;
     if let Some(receiver) = requested_receiver {
         let stack = s.state().context.stack()?;
         if receiver == raiser || !stack.is_open(receiver) {

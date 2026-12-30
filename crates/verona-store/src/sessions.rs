@@ -27,7 +27,7 @@ use crate::layout::ProjectStore;
 use crate::objects::{ObjectError, ObjectStore};
 use crate::projections::{ProjectionError, Projector};
 
-/// Recorded inputs for a new session (spec 3.1). The project key and
+/// Recorded inputs for a new session (spec 3.1). The project id and
 /// configuration values have already been resolved by the caller.
 #[derive(Debug, Clone)]
 pub struct SessionStart {
@@ -325,6 +325,7 @@ impl ProjectStore {
 mod tests {
     use std::{fs, sync::Arc};
 
+    use serde_json::json;
     use verona_model::{
         apply::AnyEvent,
         control::ConfigLayer,
@@ -362,7 +363,7 @@ mod tests {
                 project_id: "one".into(),
                 basis: ProjectBasis::Declared,
                 source: None,
-                working_directory: Some("/src/one".into()),
+                working_directory: serde_json::from_value(json!("/src/one")).unwrap(),
             },
             config: Vec::new(),
             title: Some("Build".into()),
@@ -545,13 +546,31 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_working_directory_is_listed_as_recorded_and_is_no_path() {
+        let dirs = Projects::new();
+        let store = dirs.open("one");
+        let id = SystemIdGen.next_id();
+        let mut relative = start();
+        relative.project.working_directory = serde_json::from_value(json!("src/one")).unwrap();
+        let state = store.create_session(id, relative).unwrap();
+        assert_eq!(state.session.working_directory(), None);
+
+        store.sync_catalog().unwrap();
+        let listed = store.list_sessions().unwrap();
+        assert_eq!(listed[0].working_dir.as_deref(), Some("src/one"));
+        let conn = open_read_only(&store.session_path(&id), &StoreOptions::default()).unwrap();
+        let head = Projections::new(&conn).unwrap().head(&id).unwrap().unwrap();
+        assert_eq!(head.working_directory.as_deref(), Some("src/one"));
+    }
+
+    #[test]
     fn lifecycle_events_take_their_ids_and_times_from_the_store() {
         let dirs = Projects::new();
         let clock = Arc::new(ManualClock::new(Timestamp::from_millis(1_000)));
         let store = dirs
             .open("one")
             .with_ids(Arc::new(SequentialIdGen::new()))
-            .with_clock(clock.clone());
+            .with_clock(Arc::<ManualClock>::clone(&clock));
         let id = SystemIdGen.next_id();
         let created = store.create_session(id, start()).unwrap();
         clock.set(Timestamp::from_millis(5_000));

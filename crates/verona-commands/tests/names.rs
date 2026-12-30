@@ -21,7 +21,7 @@ const VALID: [&str; 5] = [
     "r\u{e9}sum\u{e9}",
     ".hidden",
 ];
-const INVALID: [&str; 8] = [
+const INVALID: [&str; 11] = [
     "",
     "two words",
     "tab\there",
@@ -30,6 +30,9 @@ const INVALID: [&str; 8] = [
     "a/b",
     "a\\b",
     "/review",
+    "nul\0byte",
+    "escape\u{1b}[2J",
+    "control\u{9b}2J",
 ];
 
 #[test]

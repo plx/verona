@@ -13,7 +13,7 @@ use verona_model::apply::Payload;
 use verona_model::control::{CancellationRequested, CancellationTarget};
 use verona_model::id::{InvocationId, MessageId};
 use verona_model::refs::{ActorRef, EventRef};
-use verona_protocol::command::{CommandId, Control};
+use verona_protocol::command::{ClientCommandId, Control};
 
 use crate::controls::SettingsError;
 use crate::r#loop::AgentLoop;
@@ -52,7 +52,7 @@ enum Action {
 
 #[derive(Debug)]
 struct Command {
-    id: Option<CommandId>,
+    id: Option<ClientCommandId>,
     action: Action,
 }
 
@@ -70,7 +70,7 @@ impl Steering {
     pub async fn send(
         &self,
         item: Item,
-        id: Option<CommandId>,
+        id: Option<ClientCommandId>,
     ) -> Result<MessageId, SteeringError> {
         self.send_input(
             std::sync::Arc::new(crate::inputs::Incoming::plain(item)),
@@ -82,7 +82,7 @@ impl Steering {
     pub(crate) async fn send_input(
         &self,
         input: std::sync::Arc<crate::inputs::Incoming>,
-        id: Option<CommandId>,
+        id: Option<ClientCommandId>,
     ) -> Result<MessageId, SteeringError> {
         self.request(id, |reply| Action::Message(input, reply))
             .await
@@ -94,7 +94,7 @@ impl Steering {
     /// # Errors
     ///
     /// If the run ended or the request could not be committed.
-    pub async fn interrupt(&self, id: Option<CommandId>) -> Result<EventRef, SteeringError> {
+    pub async fn interrupt(&self, id: Option<ClientCommandId>) -> Result<EventRef, SteeringError> {
         self.request(id, Action::Interrupt).await
     }
 
@@ -106,7 +106,7 @@ impl Steering {
     pub async fn set_control(
         &self,
         control: Control,
-        id: Option<CommandId>,
+        id: Option<ClientCommandId>,
     ) -> Result<EventRef, SteeringError> {
         self.request(id, |reply| Action::SetControl(control, reply))
             .await
@@ -117,10 +117,18 @@ impl Steering {
         f: impl FnOnce(&mut Session) -> T + Send + 'static,
     ) -> Result<T, SteeringError> {
         let (tx, rx) = oneshot::channel();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a send fails only once the run has ended, and its error holds the command"
+        )]
         self.0
             .send(Command {
                 id: None,
                 action: Action::Host(WriterTask(Box::new(move |s| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the send fails only when nobody waits for the answer any more"
+                    )]
                     let _ = tx.send(f(s));
                 }))),
             })
@@ -131,10 +139,14 @@ impl Steering {
 
     async fn request<T>(
         &self,
-        id: Option<CommandId>,
+        id: Option<ClientCommandId>,
         action: impl FnOnce(Reply<T>) -> Action,
     ) -> Result<T, SteeringError> {
         let (reply, response) = oneshot::channel();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a send fails only once the run has ended, and its error holds the command"
+        )]
         self.0
             .send(Command {
                 id,
@@ -145,6 +157,10 @@ impl Steering {
         self.acknowledgement(response).await?
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a reply fails only when its sender is gone, which means that the run has ended"
+    )]
     async fn acknowledgement<T>(
         &self,
         mut response: oneshot::Receiver<T>,
@@ -294,9 +310,17 @@ impl RunInput {
         let apply = |session: &mut Session| match command.action {
             Action::Host(task) => (task.0)(session),
             Action::Message(item, reply) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the send fails only when nobody waits for the answer any more"
+                )]
                 let _ = reply.send(session.queue_input(&item).map_err(Into::into));
             }
             Action::SetControl(control, reply) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the send fails only when nobody waits for the answer any more"
+                )]
                 let _ = reply.send(session.set_control(control).map_err(Into::into));
             }
             Action::Interrupt(reply) => {
@@ -311,6 +335,10 @@ impl RunInput {
                     }),
                 )]);
                 self.interrupted |= result.is_ok();
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the send fails only when nobody waits for the answer any more"
+                )]
                 let _ = reply.send(result.map(|rows| rows[0]).map_err(Into::into));
             }
         };

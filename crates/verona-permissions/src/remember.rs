@@ -186,6 +186,10 @@ pub enum RememberError {
     NoDestination(RememberScope),
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-core's persist_approval runs ApprovalFiles::persist in spawn_blocking"
+)]
 fn write_rule(
     path: &Path,
     rule: &Rule,
@@ -290,6 +294,10 @@ fn parse_rules<'a>(
             destination = Some(name);
         }
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the error is the value itself, and the check above found a table"
+    )]
     let effective = match destination {
         None => doc.clone(),
         Some(name) => doc["profiles"][name]

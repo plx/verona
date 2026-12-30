@@ -65,6 +65,7 @@ macro_rules! id {
 }
 
 const IDS: &[Id] = &[
+    id!(verona_types::ProjectId => "project_id"),
     id!(verona_types::ProviderId => "provider", "provider_id"),
     id!(verona_types::ModelId => "model", "model_id"),
     id!(verona_types::RoleId => "role_id"),

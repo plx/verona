@@ -1,4 +1,4 @@
-//! Search the immutable deferred inventory and bind its two host tools (#256).
+//! Search the immutable deferred inventory and bind its two host tools (#256, #1328).
 //!
 //! Searches select within the recorded epoch. They neither contact a source nor
 //! invoke a target. Only the scheduler can commit a load and authorize a call.
@@ -16,12 +16,14 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::BuiltinTool;
 
 use crate::tool_catalog::DeferredTools;
 
-/// Fallback function for providers without an inline tool mechanism.
-pub const DISPATCH: &str = "call_tool";
-const DISPATCH_SOURCE: PreambleSource<'static> = PreambleSource::Builtin("call_tool");
+const DISPATCH_SOURCE: PreambleSource<'static> =
+    PreambleSource::Builtin(BuiltinTool::CallTool.name());
+/// The two host tools. A session needs both to load a deferred tool on any model.
+pub const NAMES: [&str; 2] = [BuiltinTool::ToolSearch.name(), BuiltinTool::CallTool.name()];
 /// Counted in characters, as the input schema's `maxLength` counts them.
 const QUERY_CHARS: usize = 256;
 const MATCHES: usize = 3;
@@ -31,9 +33,9 @@ const DEFINITION_BYTES: usize = 64 * 1024;
 /// same name. An old epoch that predates search keeps its original surface.
 #[must_use]
 pub fn installed(preamble: &Preamble, name: &str) -> bool {
-    let source = match name {
-        ToolLoad::SEARCH => ToolLoad::SEARCH_SOURCE,
-        DISPATCH => DISPATCH_SOURCE,
+    let source = match BuiltinTool::from_name(name) {
+        Some(BuiltinTool::ToolSearch) => ToolLoad::SEARCH_SOURCE,
+        Some(BuiltinTool::CallTool) => DISPATCH_SOURCE,
         _ => return false,
     };
     preamble
@@ -49,7 +51,7 @@ pub fn declare(preamble: &mut Preamble, tools: &ToolRegistry) {
         .system
         .iter()
         .any(|block| block.source.as_preamble() == Some(DeferredTools::INDEX_SOURCE))
-        || [ToolLoad::SEARCH, DISPATCH].iter().any(|name| {
+        || NAMES.iter().any(|name| {
             tools.contains(name) || preamble.tools.iter().any(|d| d.spec.name() == *name)
         })
     {
@@ -62,6 +64,39 @@ pub fn declare(preamble: &mut Preamble, tools: &ToolRegistry) {
             tool.description(),
             tool.input_schema(),
         ));
+    }
+}
+
+/// Append complete discovery cues for eligible, bound modes (#1593).
+/// The host selects the inventory after applying child restrictions.
+/// Keep a complete query when its description would exceed the budget.
+pub fn mode_cues<'a>(preamble: &mut Preamble, modes: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    const CUE_BYTES: usize = 1024;
+    if !installed(preamble, BuiltinTool::ToolSearch.name()) {
+        return;
+    }
+    let Some(index) = preamble
+        .system
+        .iter_mut()
+        .find(|block| block.source.as_preamble() == Some(DeferredTools::INDEX_SOURCE))
+    else {
+        return;
+    };
+    let mut remaining = CUE_BYTES;
+    for (name, description) in modes {
+        let cue = format!("\nSearch for {name}");
+        let Some(space) = remaining.checked_sub(cue.len()) else {
+            continue;
+        };
+        index.text.push_str(&cue);
+        remaining = space;
+        // Prefer a usable exact query over dropping a mode because its
+        // description is long. Never cut a description mid-sentence.
+        if !description.is_empty() && description.len() + 2 <= remaining {
+            index.text.push_str(": ");
+            index.text.push_str(description);
+            remaining -= description.len() + 2;
+        }
     }
 }
 
@@ -81,7 +116,9 @@ pub fn install(
     catalog: &DeferredTools,
     tools: &mut Arc<ToolRegistry>,
 ) -> Result<(), RegistryError> {
-    if installed(preamble, ToolLoad::SEARCH) || installed(preamble, DISPATCH) {
+    if installed(preamble, BuiltinTool::ToolSearch.name())
+        || installed(preamble, BuiltinTool::CallTool.name())
+    {
         for (_, tool) in bindings(catalog.clone()) {
             if installed(preamble, tool.name()) {
                 Arc::make_mut(tools).register(ToolOrigin::Builtin, tool)?;
@@ -156,7 +193,7 @@ impl Search {
 #[async_trait]
 impl Tool for Search {
     fn name(&self) -> &'static str {
-        ToolLoad::SEARCH
+        BuiltinTool::ToolSearch.name()
     }
     fn description(&self) -> &'static str {
         "Find and load up to three deferred tools for this region. Give a qualified name or keywords in the name and description. Wait for the results before calling a loaded tool."
@@ -169,8 +206,9 @@ impl Tool for Search {
     }
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
-        let query: Query = serde_json::from_value(args)
-            .map_err(|_| ToolError::invalid_arguments("expected a search query"))?;
+        let query: Query = serde_json::from_value(args).map_err(|error| {
+            ToolError::invalid_arguments(format!("expected a search query: {error}"))
+        })?;
         let names = self.matches(&query.query)?;
         let text = if names.is_empty() {
             "No matching deferred tools.".into()
@@ -186,7 +224,7 @@ struct Dispatch;
 #[async_trait]
 impl Tool for Dispatch {
     fn name(&self) -> &'static str {
-        DISPATCH
+        BuiltinTool::CallTool.name()
     }
     fn description(&self) -> &'static str {
         "Call one tool loaded by tool_search when given a manual. Use its qualified name and arguments matching the loaded input schema."
@@ -271,6 +309,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn arguments_that_are_no_query_say_what_is_wrong_with_them() {
+        for (args, reason) in [
+            (json!({}), "missing field `query`"),
+            (
+                json!({"query": 7}),
+                "invalid type: integer `7`, expected a string",
+            ),
+        ] {
+            let error = catalog(&[("tool", 1)])
+                .call(&ToolContext::new(test_operation_id(1)), args)
+                .await
+                .unwrap_err();
+            let message = format!("expected a search query: {reason}");
+            assert_eq!(error, ToolError::invalid_arguments(message));
+        }
+    }
+
+    #[tokio::test]
     async fn raw_registry_dispatch_cannot_delegate_and_there_is_no_automatic_binding_on_resume() {
         let mut tools = Arc::new(ToolRegistry::new());
         let mut preamble = Preamble::default();
@@ -286,7 +342,7 @@ mod tests {
         install(&preamble, &DeferredTools::default(), &mut tools).unwrap();
         let result = tools
             .call(
-                DISPATCH,
+                BuiltinTool::CallTool.name(),
                 &ToolContext::new(test_operation_id(1)),
                 json!({"name":"tool_search","arguments":{}}),
             )

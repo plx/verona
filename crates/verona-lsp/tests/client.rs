@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod common;
+mod spelling;
 
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -10,7 +11,8 @@ use std::time::Duration;
 
 use common::Probe;
 use lsp_types::{DocumentSymbolParams, Uri, WorkspaceFolder, request::DocumentSymbolRequest};
-use serde_json::json;
+use serde_json::{Value, json};
+use spelling::{NAME, SPELLINGS};
 use verona_credentials::environment::SecretEnvironment;
 use verona_exec::process::long_lived_command;
 use verona_lsp::client::{Client, ClientError, ClientOptions, CloseReason};
@@ -64,9 +66,7 @@ fn close_reason<T: std::fmt::Debug>(result: Result<T, ClientError>) -> Arc<Close
 /// and every later call must report one reason, which is returned.
 async fn end_connection(client: &mut Client, probe: &str) -> Arc<CloseReason> {
     let uri: Uri = "file:///workspace/open".parse().unwrap();
-    client
-        .open(uri.clone(), "plaintext", "text".into())
-        .unwrap();
+    client.open(&uri, "plaintext", "text".into()).unwrap();
     // Opening the document makes the server send a request. After this round
     // trip the client's reply is queued ahead of the probe, so no write can
     // fail before the server ends the connection.
@@ -83,7 +83,7 @@ async fn end_connection(client: &mut Client, probe: &str) -> Arc<CloseReason> {
         close_reason(client.wait_for_idle(Duration::ZERO).await),
         close_reason(client.wait_for_diagnostics(&uri, Duration::ZERO).await),
         close_reason(client.notify::<lsp_types::notification::Exit>(())),
-        close_reason(client.open(other, "plaintext", String::new())),
+        close_reason(client.open(&other, "plaintext", String::new())),
         close_reason(client.replace(&uri, "next".into())),
         close_reason(client.close(&uri)),
     ] {
@@ -107,13 +107,9 @@ async fn handshake_sync_indexing_and_server_requests() {
     assert_eq!(responses["unknown"]["error"]["code"], -32601);
 
     client
-        .open(uri.clone(), "plaintext", "one\r\ntwo\r🍵".into())
+        .open(&uri, "plaintext", "one\r\ntwo\r🍵".into())
         .unwrap();
-    assert!(
-        client
-            .open(uri.clone(), "plaintext", String::new())
-            .is_err()
-    );
+    assert!(client.open(&uri, "plaintext", String::new()).is_err());
     client.request::<Probe>(json!("snapshot")).await.unwrap();
     let quiet = Duration::from_millis(5);
     assert!(
@@ -161,7 +157,7 @@ async fn incremental_ranges_end_at_the_previous_utf16_eof() {
     let mut client = fixture().await;
     let uri: Uri = "file:///workspace/positions".parse().unwrap();
     let text = "🚩 def greet\r\nbody\rheading\n🍵 target";
-    client.open(uri.clone(), "plaintext", text.into()).unwrap();
+    client.open(&uri, "plaintext", text.into()).unwrap();
     for (next, line, character) in [
         ("end\n", 3, 9),
         ("end\r", 1, 0),
@@ -244,19 +240,120 @@ async fn a_bad_header_is_a_protocol_failure() {
     );
 }
 
+/// Nobody can tell which request it was for.
 #[tokio::test]
-async fn a_notification_that_does_not_decode_keeps_the_decoding_error() {
-    let reason = end_connection(&mut fixture().await, "bad notification").await;
+async fn a_reply_without_a_usable_id_is_a_protocol_failure() {
+    let reason = end_connection(&mut fixture().await, "bad id").await;
+    assert!(
+        matches!(*reason, CloseReason::Protocol("invalid response id")),
+        "{reason:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_that_is_not_json_keeps_the_decoding_error() {
+    let reason = end_connection(&mut fixture().await, "not json").await;
     assert!(matches!(*reason, CloseReason::Decode(_)), "{reason:?}");
     assert!(reason.broke_protocol());
     let chain = ErrorChain::new(&ClientError::Closed(Some(reason))).to_string();
     assert!(
         chain.starts_with(
             "language server disconnected: could not decode a message from the server: \
-             invalid type: string"
+             EOF while parsing"
         ),
         "{chain}"
     );
+}
+
+/// Diagnostics for `uri` at `version` that do not decode, since they must be a
+/// list.
+fn undecodable(uri: &str, version: i32) -> Value {
+    json!({"method":"textDocument/publishDiagnostics",
+        "params":{"uri":uri,"version":version,"diagnostics":"none"}})
+}
+
+/// The connection and every other request go on (#1448).
+#[tokio::test]
+async fn a_message_that_does_not_decode_loses_only_that_message() {
+    let client = fixture().await;
+    for lost in [
+        undecodable("file:///workspace/other", 1),
+        // Encoding does not make a URI of this.
+        json!({"method":"textDocument/publishDiagnostics","params":{"uri":"1:a","diagnostics":[]}}),
+        json!({"method":"$/progress","params":{"token":[],"value":{"kind":"begin"}}}),
+        json!({"method":1}),
+        // The server may wait for this answer, so it gets one.
+        json!({"id":"lost","method":1}),
+    ] {
+        let answer = client.request::<Probe>(lost.clone()).await;
+        assert!(answer.is_ok(), "{lost}: {answer:?}");
+    }
+    let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
+    assert_eq!(snapshot["responses"]["lost"]["error"]["code"], -32600);
+
+    // A reply that is wrong fails its request with the cause.
+    let (held, (failed, empty)) = tokio::join!(client.request::<Probe>(json!([1])), async {
+        let failed = client.request::<Probe>(json!("bad error")).await;
+        let empty = client.request::<Probe>(json!("no payload")).await;
+        client.request::<Probe>(json!([2])).await.unwrap();
+        (failed, empty)
+    });
+    assert_eq!(held.unwrap(), json!([1]));
+    assert!(matches!(failed, Err(ClientError::Json(_))), "{failed:?}");
+    assert!(
+        matches!(
+            empty,
+            Err(ClientError::Protocol("invalid response payload"))
+        ),
+        "{empty:?}"
+    );
+    client.wait_for_idle(Duration::ZERO).await.unwrap();
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_wait_for_diagnostics_that_do_not_decode_fails_with_the_cause() {
+    let mut client = fixture().await;
+    let uri: Uri = "file:///workspace/a%20b".parse().unwrap();
+    client.open(&uri, "plaintext", "first".into()).unwrap();
+    client.request::<Probe>(json!("finish")).await.unwrap();
+    client.replace(&uri, "second".into()).unwrap();
+    let wait = async |client: &Client| client.wait_for_diagnostics(&uri, Duration::ZERO).await;
+
+    // These say nothing of the current text of this document.
+    for other in [
+        undecodable("file:///workspace/other", 2),
+        undecodable(uri.as_str(), 1),
+        json!({"method":"textDocument/publishDiagnostics","params":{"uri":"1:a","diagnostics":[]}}),
+    ] {
+        client.request::<Probe>(other).await.unwrap();
+        assert_eq!(wait(&client).await.unwrap().version, Some(2));
+    }
+
+    let lost = undecodable("file:///workspace/a b", 2);
+    client.request::<Probe>(lost).await.unwrap();
+    let error = wait(&client).await.unwrap_err();
+    assert!(matches!(error, ClientError::Diagnostics(_)), "{error:?}");
+    let chain = ErrorChain::new(&error).to_string();
+    assert!(
+        chain.starts_with(
+            "could not decode the diagnostics that the server published: invalid type: string"
+        ),
+        "{chain}"
+    );
+    assert!(client.diagnostics(&uri).is_none());
+
+    // The next publication takes its place.
+    client.replace(&uri, "third".into()).unwrap();
+    assert_eq!(wait(&client).await.unwrap().version, Some(3));
+
+    // The document is known, even if the version is what does not decode.
+    let lost = json!({"method":"textDocument/publishDiagnostics",
+        "params":{"uri":uri,"version":"3","diagnostics":[]}});
+    client.request::<Probe>(lost).await.unwrap();
+    let error = wait(&client).await.unwrap_err();
+    assert!(matches!(error, ClientError::Diagnostics(_)), "{error:?}");
+    client.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -290,7 +387,7 @@ async fn clangd_reports_diagnostics_and_symbols_after_a_real_edit() {
     let quiet = Duration::from_millis(40);
     client
         .open(
-            uri.clone(),
+            &uri,
             "c",
             "int answer(void) { return absent_name; }\n".into(),
         )
@@ -328,9 +425,7 @@ async fn clangd_reports_diagnostics_and_symbols_after_a_real_edit() {
 async fn immediate_unversioned_diagnostics_survive_document_updates() {
     let mut client = fixture().await;
     let uri: Uri = "file:///workspace/unversioned".parse().unwrap();
-    client
-        .open(uri.clone(), "plaintext", "first".into())
-        .unwrap();
+    client.open(&uri, "plaintext", "first".into()).unwrap();
     client.request::<Probe>(json!("finish")).await.unwrap();
     for n in 0..20 {
         assert_eq!(
@@ -347,26 +442,55 @@ async fn immediate_unversioned_diagnostics_survive_document_updates() {
         .wait_for_diagnostics(&uri, Duration::ZERO)
         .await
         .unwrap();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only what the client says after the disconnection matters"
+    )]
     let _ = client.request::<Probe>(json!("disconnect")).await;
     assert!(client.replace(&uri, "unsent".into()).is_err());
     assert!(client.diagnostics(&uri).is_some());
+}
+
+/// The server may encode more or fewer characters than the client did (#1433,
+/// #1448).
+#[tokio::test]
+async fn a_publication_belongs_to_the_document_in_every_spelling() {
+    let sent: Uri = "file:///workspace/(a)%5Bb%5D%7Cc%20%C3%B8%5E%7B%7D%25"
+        .parse()
+        .unwrap();
+    let other: Uri = "file:///workspace/%28a%29%5bb%5d%7cc%20%c3%b8%5e%7b%7d%25"
+        .parse()
+        .unwrap();
+    for spelling in SPELLINGS {
+        let mut client = launch(spelling).await.unwrap();
+        client.open(&sent, "text", "first".into()).unwrap();
+        let again = client.open(&other, "text", "first".into());
+        assert!(matches!(again, Err(ClientError::Protocol(_))), "{again:?}");
+        client.request::<Probe>(json!("finish")).await.unwrap();
+        // The server then also publishes for the version before this one.
+        client.replace(&sent, "second".into()).unwrap();
+        client.request::<Probe>(json!("snapshot")).await.unwrap();
+        for uri in [&sent, &other] {
+            let published = client.wait_for_diagnostics(uri, Duration::ZERO).await;
+            assert_eq!(published.unwrap().version, Some(2), "{spelling:?}");
+        }
+        client.close(&sent).unwrap();
+        assert!(client.diagnostics(&sent).is_none(), "{spelling:?}");
+        client.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
 async fn reopening_drops_cached_and_late_diagnostics_from_the_old_text() {
     let mut client = fixture().await;
     let uri: Uri = "file:///workspace/reopen".parse().unwrap();
-    client
-        .open(uri.clone(), "plaintext", "first".into())
-        .unwrap();
+    client.open(&uri, "plaintext", "first".into()).unwrap();
     client.request::<Probe>(json!("finish")).await.unwrap();
     client.close(&uri).unwrap();
     client.request::<Probe>(json!("snapshot")).await.unwrap();
     assert_eq!(client.diagnostics(&uri).unwrap().version, Some(1));
 
-    client
-        .open(uri.clone(), "plaintext", "changed".into())
-        .unwrap();
+    client.open(&uri, "plaintext", "changed".into()).unwrap();
     assert!(client.diagnostics(&uri).is_none());
     client.request::<Probe>(json!("snapshot")).await.unwrap();
     assert!(client.diagnostics(&uri).is_none());
@@ -382,10 +506,10 @@ async fn reopening_drops_cached_and_late_diagnostics_from_the_old_text() {
     client.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-#[ignore = "requires clangd on PATH"]
-async fn real_clangd_finds_references_from_a_name_and_a_path() {
-    use std::{fs, path::Path, sync::Arc};
+/// Ask clangd for the references to a function in a new C file at `path`,
+/// below a temporary root, and check the lines.
+async fn clangd_finds_references(path: &std::path::Path) {
+    use std::{fs, path::Path};
     use verona_lsp::{
         registry::Registry,
         symbols::{AuthorizedFile, SymbolTool},
@@ -405,7 +529,8 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let file = root.join("example.c");
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(
         &file,
         "int greet(void) { return 42; }\nint main(void) { return greet(); }\n",
@@ -427,7 +552,7 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
     let result = tool
         .call(
             &context,
-            json!({"operation":"references","symbol":"greet","path":"example.c"}),
+            json!({"operation":"references","symbol":"greet","path":path}),
         )
         .await
         .unwrap();
@@ -446,12 +571,35 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
 
 #[tokio::test]
 #[ignore = "requires clangd on PATH"]
+async fn real_clangd_finds_references_from_a_name_and_a_path() {
+    clangd_finds_references("example.c".as_ref()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires clangd on PATH"]
 async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
+    clangd_reports_the_new_type_error("edit.c".as_ref()).await;
+}
+
+/// A URI may not hold `[`, `]` or `|` (#1433), and clangd also encodes the
+/// parentheses, which Verona leaves.
+#[tokio::test]
+#[ignore = "requires clangd on PATH"]
+async fn real_clangd_answers_for_a_path_with_brackets_a_bar_and_parentheses() {
+    let path = std::path::Path::new(NAME).join(format!("{NAME}.c"));
+    clangd_finds_references(&path).await;
+    clangd_reports_the_new_type_error(&path).await;
+}
+
+/// Edit a C file at `path`, below a temporary root, and check what clangd
+/// reports as new.
+async fn clangd_reports_the_new_type_error(path: &std::path::Path) {
     use std::fs;
     use verona_lsp::{diagnostics::EditDiagnostics, registry::Registry};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let file = root.join("edit.c");
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "int value(void) { return 1; }\n").unwrap();
     let config = verona_config::load::Loader::new()
         .flag("lsp.diagnostics.mode=auto")

@@ -5,7 +5,7 @@
 //! the available capabilities. Hoisting proposes a copy for a new epoch.
 
 use crate::{
-    entry::{CapabilityAction, EntryBody, Retention},
+    entry::{CapabilityAction, ContextEntry, EntryBody, Retention},
     id::{AttemptId, EntryId, ObjectRef},
     refs::EntryRef,
     transition::NewEntry,
@@ -113,6 +113,11 @@ impl Index {
         }
     }
 
+    /// Omit a listing before freezing an epoch's index.
+    pub fn remove(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+
     /// The advertised manual for an exact capability name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Listing> {
@@ -164,8 +169,17 @@ pub fn entry(
 /// on the selected path. Removed branches do not contribute.
 #[must_use]
 pub fn active(path: &Path) -> BTreeSet<ObjectRef> {
+    active_among(path.entries())
+}
+
+/// The manuals that `entries` leave available, in their order. For the entries
+/// that a planned transition keeps, which are not a path yet.
+#[must_use]
+pub fn active_among<'a>(
+    entries: impl IntoIterator<Item = &'a ContextEntry>,
+) -> BTreeSet<ObjectRef> {
     let mut set = BTreeSet::new();
-    for entry in path.entries() {
+    for entry in entries {
         if let EntryBody::Capability {
             action,
             capability_ref,

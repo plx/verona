@@ -219,8 +219,10 @@ fn search(provider: &str) -> [ContentBlock; 2] {
 #[test]
 fn another_providers_search_leaves_its_text_and_calls_and_no_empty_message() {
     let chat = client("https://example.test/v1");
+    // Another provider's label is not sent, and is no omission (#1268).
     let cited = json!({"type":"text","text":"All systems are up.",
-        "citations":[{"target":{"kind":"url","url":"https://example.org/status"}}]});
+        "citations":[{"target":{"kind":"url","url":"https://example.org/status"}}],
+        "native":{"provider":"openai","value":{"phase":"final_answer"}}});
     let mut answer = search("anthropic").to_vec();
     answer.push(serde_json::from_value(cited).unwrap());
     answer.push(ToolCallBlock::new("id", "probe", json!({})).into());
@@ -562,6 +564,25 @@ async fn malformed_chunks_report_the_parse_category_and_position() {
             error,
             ProviderError::malformed_stream(message, None),
             "{data}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_credential_that_cannot_be_a_header_is_refused_with_the_reason_but_not_its_text() {
+    let chat = client("http://127.0.0.1:1/v1");
+    for (key, reason) in [
+        ("private\nkey", "failed to parse header value"),
+        (" ", "blank credential"),
+    ] {
+        let key = Credentials::ApiKey(Secret::new(key));
+        let wire = chat.lower(&request()).expect("a request that lowers");
+        let refused = collect(chat.stream(wire, key, CancellationToken::new())).await;
+        let message =
+            format!("the Chat Completions credential is not a valid header value: {reason}");
+        assert_eq!(
+            refused.unwrap_err(),
+            ProviderError::InvalidRequest(ErrorDetail::new(message))
         );
     }
 }

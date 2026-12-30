@@ -9,6 +9,7 @@ use crate::r#loop::LoopError;
 use crate::scope_tools::{artifacts, materialize::StoreMaterializer, separate_decision};
 use crate::session::{EventDraft, Session};
 use serde_json::{Value, json};
+use verona_config::load::{Config, ConfigError};
 use verona_config::schema::CHECKS;
 use verona_content::block::ToolCallBlock;
 use verona_content::item::{Item, Role};
@@ -29,6 +30,8 @@ use verona_model::transition::{
     Append, ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, TransitionError, append,
     enter, finish,
 };
+use verona_tools::meta::FileAccess;
+use verona_tools::registry::{RegisteredTool, ToolRegistry};
 use verona_tools::result::ToolResult;
 
 /// The trigger kind of the transition that opens a repair scope after a
@@ -40,8 +43,18 @@ pub(crate) const CHECK_FAILED: &str = "check_failed";
 /// its check passes. Like [`CHECK_FAILED`], it is a [`TriggerKind::Other`].
 pub(crate) const CHECK_PASSED: &str = "check_passed";
 
-pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
-    if call.name == "apply_patch"
+pub(crate) fn changed_file(
+    tools: &ToolRegistry,
+    call: &ToolCallBlock,
+    result: &ToolResult,
+) -> bool {
+    let Some(files) = tools
+        .get(call.name.as_str())
+        .and_then(RegisteredTool::builtin_files)
+    else {
+        return false;
+    };
+    if files == FileAccess::Patch
         && let Some(files) = result
             .structured
             .as_ref()
@@ -51,10 +64,7 @@ pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
         return !files.is_empty();
     }
     !result.is_error
-        && matches!(
-            call.name.as_str(),
-            "write" | "edit" | "multi_edit" | "apply_patch"
-        )
+        && files.edits_files()
         && result
             .structured
             .as_ref()
@@ -62,21 +72,35 @@ pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
             != Some(false)
 }
 
-/// Read the optional after-edit command from configuration values.
+/// The command in a value of `checks.after_edit`.
+fn parse(value: &toml::Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.trim().is_empty())
+}
+
+/// Read the optional after-edit command from `execution`, the view that
+/// [`Config::execution_settings`] gives.
 ///
 /// # Errors
 ///
-/// Returns an error if the configured command is not a nonempty string.
-pub fn command(values: &toml::Table) -> Result<Option<&str>, SettingsError> {
+/// Returns an error if the configured command is not a nonempty string. It
+/// names the key and where it is set.
+pub fn configured(execution: &Config) -> Result<Option<&str>, ConfigError> {
+    let key = CHECKS.key(["after_edit"]);
+    let Some(value) = execution.get(&key) else {
+        return Ok(None);
+    };
+    match parse(value) {
+        Some(command) => Ok(Some(command)),
+        None => Err(execution.invalid(key, "expected a nonempty command string")),
+    }
+}
+
+/// Read the optional after-edit command that a session recorded.
+pub(crate) fn command(recorded: &toml::Table) -> Result<Option<&str>, SettingsError> {
     CHECKS
         .key(["after_edit"])
-        .lookup(values)
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or(SettingsError::InvalidCheck)
-        })
+        .lookup(recorded)
+        .map(|value| parse(value).ok_or(SettingsError::InvalidCheck))
         .transpose()
 }
 

@@ -25,7 +25,7 @@ use std::str::FromStr;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use verona_model::{
-    id::{ScopeId, SessionId},
+    id::{ProjectId, ScopeId, SessionId},
     refs::{EventRef, Timestamp},
 };
 use verona_types::error::ForeignError;
@@ -33,7 +33,7 @@ use verona_types::error::ForeignError;
 use crate::{
     journal::{Journal, JournalError, Seq, SqlText, seq_from_sql},
     layout::{LayoutError, ProjectStore},
-    projections::{ProjectionError, Projector, open_read_only},
+    projections::{ProjectionError, Projector, open_if_created},
     schema::StoreOptions,
 };
 
@@ -48,7 +48,7 @@ pub struct ArchiveQuery<'a> {
     /// Words to find as a phrase using SQLite's Unicode tokenizer.
     pub text: &'a str,
     /// Restrict to the session's recorded project assignment.
-    pub project: Option<&'a str>,
+    pub project: Option<&'a ProjectId>,
     /// Restrict to one session database in this project.
     pub session: Option<SessionId>,
     /// Restrict to work attributed to this scope or its descendants.
@@ -228,19 +228,23 @@ impl ProjectStore {
         };
         let projector = Projector::new();
         for id in sessions {
-            let conn = open_read_only(&self.session_path(&id), &StoreOptions::default())?;
+            let Some(conn) = open_if_created(&self.session_path(&id), &StoreOptions::default())?
+            else {
+                continue;
+            };
             let tx = snapshot(&conn, self, &projector, id)?;
-            let project: Option<String> = tx
+            let project = tx
                 .query_row(
                     "SELECT project_id FROM projection_sessions WHERE session_id=?1",
                     [SqlText(id)],
-                    |r| r.get(0),
+                    |r| r.get::<_, Option<String>>(0),
                 )
                 .optional()?
-                .flatten();
+                .flatten()
+                .map(ProjectId::from);
             if query
                 .project
-                .is_some_and(|expected| Some(expected) != project.as_deref())
+                .is_some_and(|expected| Some(expected) != project.as_ref())
             {
                 continue;
             }
@@ -249,8 +253,13 @@ impl ProjectStore {
                 [SqlText(id)],
                 |r| r.get(0),
             )?;
-            result.incomplete_events += usize::try_from(missing)
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the conversion error says only that the number does not fit, which OutOfRange says with what it counts"
+            )]
+            let missing = usize::try_from(missing)
                 .map_err(|_| ProjectionError::OutOfRange("pending archive count"))?;
+            result.incomplete_events += missing;
             result.hits.extend(query_session(&tx, id, query, &phrase)?);
             // Keep memory bounded by the global limit as well as the per-session limit.
             result.hits.sort_by(|a, b| {

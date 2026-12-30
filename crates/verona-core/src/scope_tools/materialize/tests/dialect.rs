@@ -163,7 +163,7 @@ fn every_dialect_survives_the_journal() {
 
 /// An agent that hands off on its first request: the main model accepts far
 /// less input than the context holds, and a compaction model summarizes it.
-fn compacting(s: Session, adapter: Arc<ScriptedProvider>) -> AgentLoop {
+pub(super) fn compacting(s: Session, adapter: Arc<ScriptedProvider>) -> AgentLoop {
     use crate::r#loop::{LoopConfig, LoopSetup};
     use crate::roles::RoleProviders;
     use verona_config::layer::{Layer, LayerData};
@@ -194,7 +194,7 @@ model = "compact"
     )
     .unwrap();
     let setup = LoopSetup {
-        adapter: adapter.clone(),
+        adapter: Arc::<ScriptedProvider>::clone(&adapter),
         credentials: Credentials::None,
         preamble: RequestPreamble::default(),
         tools: Arc::new(verona_tools::registry::ToolRegistry::new()),
@@ -234,7 +234,7 @@ async fn compaction_summarizes_and_hands_off_under_the_invocation_dialect() {
                 .turn(Turn::new().text("Historical checks complete."))
                 .turn(Turn::new().text("Done.")),
         ));
-        let mut agent = compacting(reopened, provider.clone());
+        let mut agent = compacting(reopened, Arc::clone(&provider));
         let run = Box::pin(agent.run()).await.unwrap();
         assert_eq!(run.stop, LoopStop::EndTurn, "{id}");
         let [summary, _resumed] = run.invocations.as_slice() else {

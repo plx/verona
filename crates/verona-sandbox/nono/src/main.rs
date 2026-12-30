@@ -1,8 +1,8 @@
-//! Single-use nono worker for approved local shell calls (#215).
+//! Single-use nono worker for approved local shells and packaged tools (#215, #1591).
 //!
 //! The parent owns the process group, I/O and deadlines. Applying an OS
 //! sandbox is irreversible, so this process installs one policy and execs
-//! exactly one shell. Nothing here starts an agent or reads user settings.
+//! the selected shell or program. Nothing here starts an agent or reads user settings.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform;

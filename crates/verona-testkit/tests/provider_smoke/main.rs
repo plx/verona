@@ -155,6 +155,10 @@ impl Sample {
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a scheduled run has a provider's key and answer, and its log is public, so a failure gives only its kind"
+)]
 async fn replay_one(provider: Provider, case: usize, item: &Interaction) -> Check {
     let mut cassette = Cassette::new();
     cassette.interactions.push(item.clone());

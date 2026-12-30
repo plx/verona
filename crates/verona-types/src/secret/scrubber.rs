@@ -391,6 +391,10 @@ fn checked_spelling(raw: &str, quote: Option<char>) -> Option<Secret> {
 }
 
 /// Escapes quotes, backslashes and control characters as `serde_json` does.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "fmt::Write for String cannot fail"
+)]
 fn json_escape(s: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(s.len());

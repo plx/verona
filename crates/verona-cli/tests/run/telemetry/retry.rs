@@ -1,4 +1,5 @@
-//! Follow the same provider request ID through a retry and a failed resume (#1077).
+//! Follow the same provider request ID through a retry and a failed resume
+//! (#1077), and say why the engine sends no retry (#1438).
 
 use super::*;
 
@@ -30,15 +31,51 @@ fn responses(log: &str) -> Vec<Value> {
         .collect()
 }
 
+/// What the engine's retry schedule decided, in order.
+fn decisions(log: &str) -> Vec<Value> {
+    records(log)
+        .filter(|e| e["target"] == "verona_provider::retry")
+        .map(|mut e| e["fields"].take())
+        .collect()
+}
+
+/// An error reply of the Messages API.
+fn error(status: u16, kind: &str, message: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_json(json!({
+        "type": "error", "error": {"type": kind, "message": message}
+    }))
+}
+
+#[tokio::test]
+async fn a_spent_quota_logs_why_no_retry_follows_and_keeps_the_provider_text_out() {
+    let fixture = Fixture::new();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(error(402, "billing_error", "private-balance"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let output = capture(
+        fixture.command(&server.uri()).arg("private-question"),
+        "quota.jsonl",
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1));
+    let shown = String::from_utf8(output.stderr).unwrap();
+    assert!(shown.contains("private-balance"), "{shown}");
+    let log = checked_log(&fixture, "quota.jsonl");
+    assert!(!log.contains("billing_error"), "{log}");
+    assert_eq!(
+        decisions(&log),
+        [json!({"message": "attempt failed, giving up", "attempt": 1, "reason": "NotRetryable"})]
+    );
+}
+
 #[tokio::test]
 async fn retries_share_a_tag_but_resume_starts_fresh_and_keeps_error_detail_out_of_logs() {
     let fixture = Fixture::new();
     let server = MockServer::start().await;
-    let error = |status, kind, message| {
-        ResponseTemplate::new(status).set_body_json(json!({
-            "type": "error", "error": {"type": kind, "message": message}
-        }))
-    };
     for reply in [
         error(429, "rate_limit_error", "private-backoff").insert_header("retry-after", "0"),
         ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"),
@@ -84,6 +121,12 @@ async fn retries_share_a_tag_but_resume_starts_fresh_and_keeps_error_detail_out_
     let tag = limited["request_id"].as_str().unwrap();
     assert!(tag.starts_with("tag:"));
     assert_eq!(success["request_id"], tag);
+    assert_eq!(
+        decisions(&retry),
+        [json!({
+            "message": "attempt failed, retry allowed", "attempt": 1, "delay": 0, "source": "RetryAfter"
+        })]
+    );
 
     let resumed = capture(
         fixture.subcommand(&url, "sessions").args([
@@ -118,6 +161,10 @@ async fn retries_share_a_tag_but_resume_starts_fresh_and_keeps_error_detail_out_
     };
     assert_eq!(denied["status"], 401);
     assert_eq!(denied["kind"], "auth");
+    assert_eq!(
+        decisions(&failure),
+        [json!({"message": "attempt failed, giving up", "attempt": 1, "reason": "NotRetryable"})]
+    );
     let next = denied["request_id"].as_str().unwrap();
     assert!(next.starts_with("tag:"));
     assert_ne!(next, tag);

@@ -108,7 +108,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_config::{load::Config, schema::PERMISSIONS};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::PERMISSIONS,
+};
+use verona_types::{ApprovalId, BuiltinTool};
 
 use crate::matcher::{Decision, Matcher, Reason, ToolInfo};
 use crate::rule::{
@@ -118,44 +122,6 @@ use crate::rule::{
 /// The longest an [`ApprovalRequest::summary`] of generic arguments gets, in
 /// characters, before it is cut short. Commands and paths are never cut.
 pub const MAX_SUMMARY_CHARS: usize = 200;
-
-/// Identifies one approval request, usually the id of the tool call it is
-/// about.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ApprovalId(String);
-
-impl ApprovalId {
-    /// An id from any string.
-    #[must_use]
-    pub fn new(id: impl Into<String>) -> Self {
-        ApprovalId(id.into())
-    }
-
-    /// The id as a string.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for ApprovalId {
-    fn from(id: String) -> Self {
-        ApprovalId(id)
-    }
-}
-
-impl From<&str> for ApprovalId {
-    fn from(id: &str) -> Self {
-        ApprovalId(id.to_owned())
-    }
-}
-
-impl fmt::Display for ApprovalId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
 
 /// The question a client shows a person about one tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +149,10 @@ impl ApprovalRequest {
     /// The request for a call to `tool` with `args` that `matcher` decided
     /// as `decision`.
     #[must_use]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "fmt::Write for String cannot fail"
+    )]
     pub fn new(
         id: impl Into<ApprovalId>,
         tool: &ToolInfo,
@@ -197,7 +167,10 @@ impl ApprovalRequest {
                 reason = Reason::McpDescriptionChanged;
                 summary.insert_str(0, "MCP description changed. Re-approval required. ");
             }
-            // Escape newlines and control characters in server-controlled text.
+            #[expect(
+                clippy::use_debug,
+                reason = "`Debug` escapes newlines and control characters in the server's text"
+            )]
             let _ = write!(summary, "\n{:?}", description.text);
         }
         ApprovalRequest {
@@ -384,10 +357,11 @@ impl ApprovalConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`ApprovalConfigError::Timeout`] unless [`TIMEOUT_KEY`] is a
-    /// whole number from 1 through [`MAX_TIMEOUT_MS`].
-    pub fn from_config(config: &Config) -> Result<Self, ApprovalConfigError> {
-        let Some(value) = config.get(&PERMISSIONS.key([TIMEOUT_KEY])) else {
+    /// Returns [`ConfigError::Invalid`] with the key and its source unless
+    /// [`TIMEOUT_KEY`] is a whole number from 1 through [`MAX_TIMEOUT_MS`].
+    pub fn from_config(config: &Config) -> Result<Self, ConfigError> {
+        let key = PERMISSIONS.key([TIMEOUT_KEY]);
+        let Some(value) = config.get(&key) else {
             return Ok(Self::default());
         };
         value
@@ -395,20 +369,14 @@ impl ApprovalConfig {
             .and_then(|ms| u64::try_from(ms).ok())
             .filter(|ms| (1..=MAX_TIMEOUT_MS).contains(ms))
             .map(|ms| Self::default().with_timeout(Duration::from_millis(ms)))
-            .ok_or(ApprovalConfigError::Timeout)
+            .ok_or_else(|| {
+                let range = format!("from 1 to {MAX_TIMEOUT_MS}");
+                config.invalid(
+                    key,
+                    format!("expected a whole number of milliseconds {range}"),
+                )
+            })
     }
-}
-
-/// An invalid approval setting in the `[permissions]` section.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ApprovalConfigError {
-    /// [`TIMEOUT_KEY`] is out of range or not a whole number.
-    #[error(
-        "permissions.{} must be a whole number of milliseconds from 1 through {}",
-        TIMEOUT_KEY,
-        MAX_TIMEOUT_MS
-    )]
-    Timeout,
 }
 
 /// Who settled an [`ApprovalOutcome`].
@@ -690,7 +658,7 @@ pub fn suggest_rule(
     }
 
     let mut rule = Rule::allow(ToolSelector::name(&tool.name));
-    if tool.name == crate::domain::WEB_FETCH {
+    if tool.name == BuiltinTool::WebFetch.name() {
         rule = rule.with_arg(ArgPattern::Domain(crate::domain::host(args)?));
     }
     if tool.command_arg.is_some() {
@@ -974,7 +942,7 @@ mod tests {
     async fn a_timeout_denies_the_call() {
         let approver = silent();
         let config = ApprovalConfig::default().with_timeout(Duration::from_millis(20));
-        let flow = ApprovalFlow::interactive(config, approver.clone());
+        let flow = ApprovalFlow::interactive(config, Arc::<Scripted>::clone(&approver));
         let request = request(&RuleSet::new(), &bash(), &json!({ "command": "make" }));
 
         let outcome = flow.ask(&request).await;
@@ -1031,7 +999,7 @@ mod tests {
         clippy::unwrap_in_result,
         reason = "setup failures panic, so they are not mistaken for the error under test"
     )]
-    fn configured(flags: &[&str]) -> Result<ApprovalConfig, ApprovalConfigError> {
+    fn configured(flags: &[&str]) -> Result<ApprovalConfig, ConfigError> {
         let config = verona_config::load::Loader::new()
             .flags(flags.iter().copied())
             .load()
@@ -1041,7 +1009,7 @@ mod tests {
 
     #[test]
     fn the_timeout_setting_is_optional_and_in_milliseconds() {
-        assert_eq!(configured(&[]), Ok(ApprovalConfig::default()));
+        assert_eq!(configured(&[]).unwrap(), ApprovalConfig::default());
         assert_eq!(configured(&[]).unwrap().timeout, None);
         assert_eq!(
             configured(&["permissions.approval_timeout_ms=1500"])
@@ -1058,11 +1026,10 @@ mod tests {
         for invalid in ["0", "-5", "86400001", "1.5", "'30s'"] {
             let error = configured(&[&format!("permissions.approval_timeout_ms={invalid}")])
                 .expect_err(invalid);
-            assert_eq!(error, ApprovalConfigError::Timeout);
             assert_eq!(
                 error.to_string(),
-                "permissions.approval_timeout_ms must be a whole number of milliseconds from 1 \
-                 through 86400000"
+                "command-line overrides (flags layer): key `permissions.approval_timeout_ms`: \
+                 expected a whole number of milliseconds from 1 to 86400000"
             );
         }
     }
@@ -1070,7 +1037,8 @@ mod tests {
     #[tokio::test]
     async fn an_unavailable_approver_falls_back() {
         let approver = Scripted::answering(Err(ApproverUnavailable::new("client disconnected")));
-        let flow = ApprovalFlow::interactive(ApprovalConfig::default(), approver.clone());
+        let flow =
+            ApprovalFlow::interactive(ApprovalConfig::default(), Arc::<Scripted>::clone(&approver));
         assert!(!flow.is_headless());
         let request = request(&RuleSet::new(), &bash(), &json!({ "command": "make" }));
 

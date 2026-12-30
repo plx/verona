@@ -38,7 +38,10 @@ Shared terms and the Types table are in the
 - **Native payload**: `NativePayload`
   (`crates/verona-content/src/block.rs`), provider JSON kept verbatim so the
   same provider gets it back unchanged, as in `Citation.native` and
-  `ReasoningBlock.native`.
+  `ReasoningBlock.native`. `TextBlock.native` holds only the fields of the
+  message around the text that the provider asks for, such as an OpenAI
+  message's `phase`. No omission is recorded when another provider gets the
+  text without them.
 - **Opaque block**: `OpaqueBlock` (`crates/verona-content/src/block.rs`),
   provider content Verona does not model, kept in `raw` exactly as
   received.

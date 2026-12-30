@@ -3,6 +3,8 @@
 //! This test needs a fresh process. Other tests can register callsites or
 //! create a second dispatcher, changing tracing's interest cache.
 
+#![cfg(test)]
+
 use tracing::dispatcher::with_default;
 use verona_model::id::{IdGen, SequentialIdGen};
 use verona_telemetry::{LogConfig, export::Writer};
@@ -14,6 +16,7 @@ fn quiet_session() {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
 fn unobserved_first_use_does_not_disable_a_scoped_writer() {
     let early = verona_log::current();
     let subscriber = LogConfig {

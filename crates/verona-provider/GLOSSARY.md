@@ -30,6 +30,11 @@ are in the [root glossary](../../GLOSSARY.md).
   truncation, omission, dropped cache breakpoint or conversion.
   `Change::other_provider` words the omission of content that only another
   provider can read.
+- **Omitted blocks**: `OmittedBlocks`
+  (`crates/verona-provider/src/adapter.rs`), the item blocks that a lowered
+  body leaves out whole. It is read from the transformations and the source
+  map, never decided again. `verona-core` counts these blocks as zero
+  (`RequestCosts`, `crates/verona-core/src/prepare.rs`).
 - **Provenance**: `Provenance::Original` or `Provenance::Copy` on a
   `RequestItem` (`crates/verona-provider/src/request.rs`). Only an original
   item replays its provider-bound blocks (spec 4.5).
@@ -48,8 +53,8 @@ are in the [root glossary](../../GLOSSARY.md).
   reports it. `Dialect` (`crates/verona-provider/src/output_schema.rs`)
   covers only the structured-output grammar.
 - **Block index**: `BlockIndex` (`crates/verona-types/src/index.rs`), the
-  `index` of `ProviderEvent::BlockStart`, `BlockDelta`, `BlockStop` and
-  `ReasoningMetadata` and of `DecodedResponse.incomplete`
+  `index` of `ProviderEvent::BlockStart`, `BlockDelta`, `BlockStop`,
+  `ReasoningMetadata` and `TextMetadata` and of `DecodedResponse.incomplete`
   (`crates/verona-provider/src/event.rs`), counted from zero in the order
   blocks start. The client protocol carries the same value. A decoder mints
   it with `BlockIndex::checked_next` and fails the stream when none is left.
@@ -67,11 +72,11 @@ are in the [root glossary](../../GLOSSARY.md).
   the [Anthropic adapter](../verona-provider-anthropic/src/client.rs)
   uses a separate `RequestId` view. It tags the issuer and ID together
   for [correlation](../verona-log/GLOSSARY.md#terms) or masks the value.
-- **Retry attempt**: one try under `RetryPolicy::run`
-  (`crates/verona-provider/src/retry.rs`), reported as an `AttemptRecord`; see
+- **Retry attempt**: one send of a request under a `RetrySchedule`
+  (`crates/verona-provider/src/retry.rs`), which the caller drives; see
   [attempt](../../GLOSSARY.md#other-words-with-more-than-one-meaning). Once
-  the `OutputGate` is marked, the run stops retrying unless
-  `RetryPolicy.retry_after_output` is set.
+  output has reached the caller, `RetrySchedule::after_failure` allows no
+  retry unless `RetryPolicy.retry_after_output` is set.
 - **Admission**: `RateLimits::acquire`
   (`crates/verona-provider/src/ratelimit.rs`) queues a request under its
   `RateLimitKey` and grants a `Reservation`. `TokenBudget::for_body`

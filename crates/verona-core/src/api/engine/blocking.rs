@@ -5,8 +5,8 @@
 //! work between awaits. [`off_workers`] drives a writer's turn as one Tokio
 //! task that polls the turn on the blocking pool, one poll at a time, so each
 //! commit still finishes before the writer acts on it. [`run`] runs one
-//! blocking operation there, such as an open, a command to an idle writer or
-//! a batch of a subscription's journal reads.
+//! blocking operation there, such as an open, a command to an idle writer, a
+//! batch of a subscription's journal reads or a tool's read of spilled output.
 //!
 //! A dedicated thread per writer would also keep this work off the workers,
 //! but Tokio could not see that thread working. A paused test clock would
@@ -30,7 +30,7 @@ use verona_types::error::ErrorChain;
 /// Blocking work that the runtime dropped because it is shutting down.
 #[derive(Debug, thiserror::Error)]
 #[error("{what} did not finish")]
-pub(in crate::api) struct Unfinished {
+pub(crate) struct Unfinished {
     what: &'static str,
     pub(in crate::api) source: JoinError,
 }
@@ -48,7 +48,7 @@ impl From<Unfinished> for ErrorInfo {
 ///
 /// When the runtime is shutting down and cannot run `work`. The error says
 /// that `what` did not finish.
-pub(in crate::api) async fn run<T: Send + 'static>(
+pub(crate) async fn run<T: Send + 'static>(
     what: &'static str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Unfinished> {
@@ -145,6 +145,7 @@ mod tests {
     use crate::api::assert_blocking_allowed;
 
     #[tokio::test]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the sender")]
     async fn every_poll_runs_where_blocking_is_allowed() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let sender = tokio::spawn(async move {
@@ -170,6 +171,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the blocked task and aborts the timer"
+    )]
     async fn a_blocking_poll_leaves_the_worker_free() {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let blocked = tokio::spawn(off_workers(async move {
@@ -178,7 +183,7 @@ mod tests {
         }));
         let ticks = Arc::new(AtomicUsize::new(0));
         let timer = tokio::spawn({
-            let ticks = ticks.clone();
+            let ticks = Arc::clone(&ticks);
             async move {
                 loop {
                     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -201,6 +206,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    #[expect(clippy::disallowed_methods, reason = "the test awaits the other timer")]
     async fn a_paused_clock_waits_for_a_poll_in_progress() {
         let start = tokio::time::Instant::now();
         // A timer the clock could jump to while the first poll works.
@@ -220,6 +226,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test awaits the task and reads its panic"
+    )]
     async fn a_panic_in_a_poll_resumes_in_the_caller() {
         let panicked = tokio::spawn(off_workers(async {
             tokio::task::yield_now().await;

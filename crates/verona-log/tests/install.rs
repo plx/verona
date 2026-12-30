@@ -1,5 +1,7 @@
 //! Use this integration test's own process for the one installation race (#1056).
 
+#![cfg(test)]
+
 use std::sync::Barrier;
 use std::thread;
 

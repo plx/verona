@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A UTF-8 text file in the workspace."
+    },
+    "patterns": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1, "maxLength": 1024},
+      "minItems": 1,
+      "maxItems": 32,
+      "description": "Match any literal within one line, with case preserved."
+    },
+    "before": {"type": "integer", "minimum": 0, "description": "Preceding lines per hit. Defaults to zero."},
+    "after": {"type": "integer", "minimum": 0, "description": "Following lines per hit. Defaults to zero."}
+  },
+  "required": ["path", "patterns"],
+  "additionalProperties": false
+}
