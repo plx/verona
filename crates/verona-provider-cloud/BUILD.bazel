@@ -1,7 +1,40 @@
 load("@crates//verona-provider-cloud:data.bzl", "crate_data")
-load("//bazel/rust:defs.bzl", "verona_crate")
+load("//bazel/rust:defs.bzl", "variant", "verona_crate")
 
 verona_crate(
     name = "verona-provider-cloud",
     cargo = crate_data(),
+    # What Cargo builds in the workspace. MODULE.bazel turns the transports on
+    # for every other target.
+    variants = {
+        "no_features": variant(
+            features = [],
+            skip_tests = [
+                "azure",
+                "bedrock",
+            ],
+            without = [
+                "aws-config",
+                "aws-sdk-bedrockruntime",
+                "aws-smithy-types",
+                "azure_core",
+                "azure_identity",
+                "futures",
+                "google-cloud-auth",
+                "http",
+                "serde",
+                "serde_json",
+                "thiserror",
+                "tokio",
+                "tokio-util",
+                "url",
+                "verona-catalog",
+                "verona-provider",
+                "verona-provider-anthropic",
+                "verona-provider-compat",
+                "verona-provider-openai",
+                "verona-types",
+            ],
+        ),
+    },
 )

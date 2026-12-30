@@ -33,12 +33,12 @@ test *targets="//...":
 test-one target filter *flags:
     bazel test //crates/{{ target }} --test_arg={{ filter }} --test_arg=--nocapture --test_output=all {{ flags }}
 
-# Check formatting and Clippy on every target.
+# Check formatting and Clippy, without building the tests.
 [group("build")]
 lint *targets="//...":
     bazel build --config=lint {{ targets }}
 
-# Everything CI checks on a change: build, tests, lints and docs, then hygiene.
+# Build, test, lint and document every target, then check hygiene. CI also runs cargo-checks, msrv, compile-fail, audit, test-docker, test-kvm and coherence-base.
 [group("build")]
 ci:
     bazel test --config=lint //...
@@ -166,12 +166,12 @@ dupes-report:
 # Rewrite the built-in section table in the configuration reference.
 [group("generated")]
 config-reference:
-    VERONA_UPDATE_CONFIG_REFERENCE=1 cargo test --locked -p verona-config --test reference
+    VERONA_UPDATE_CONFIG_REFERENCE=1 bazel run //crates/verona-config:reference_test
 
 # Rewrite the checked-in client bindings from the protocol's Rust types.
 [group("generated")]
 protocol-bindings:
-    VERONA_UPDATE_PROTOCOL_BINDINGS=1 cargo test --locked -p verona-protocol --lib bindings::checked_in_client_bindings_match_the_protocol
+    VERONA_UPDATE_PROTOCOL_BINDINGS=1 bazel run //crates/verona-protocol:unit_tests -- --exact bindings::checked_in_client_bindings_match_the_protocol
 
 # Hooks -------------------------------------------------------------------------------------
 

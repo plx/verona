@@ -102,6 +102,15 @@ image_manifest(
     working_dir = "/workspace",
 )
 
+# What the layer adds. The base's own files are not fetched to build the image.
+image_structure_test(
+    name = "verona_test",
+    size = "small",
+    configs = ["verona.yaml"],
+    image = ":verona",
+    tags = ["manual"],
+)
+
 image_load(
     name = "load_verona",
     image = ":verona",

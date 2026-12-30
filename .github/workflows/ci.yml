@@ -16,8 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Test only what changed since this revision, as a pull request does. HEAD^1 is the previous commit.
-        default: none
+        description: HEAD^1 tests only what the last commit changed, as a pull request does.
+        type: choice
+        options: [none, HEAD^1]
 
 permissions:
   contents: read
@@ -35,8 +36,8 @@ env:
   BASE: ${{ inputs.base || (github.event_name == 'pull_request' && 'HEAD^1' || 'none') }}
 
 jobs:
-  # Builds, tests, lints and documents every target. docs/build.md maps each
-  # former job to its target.
+  # Builds, tests, lints and documents every target. docs/build.md explains
+  # the choices.
   bazel:
     name: Bazel (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -83,6 +84,10 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
           bazel test --config=kvm //crates/verona-tools-fs:microsandbox_test
+      # An optimized build of the whole CLI, which no other target needs.
+      - name: Build and check Verona's container image
+        if: runner.os == 'Linux' && github.event_name == 'schedule'
+        run: bazel test //containers:verona_test
       - name: Compare conventions findings and copies across crates with the base
         if: runner.os == 'Linux' && (github.event_name == 'merge_group' || env.BASE != 'none')
         run: |
@@ -100,7 +105,6 @@ jobs:
           disk-key: ${{ steps.bazel.outputs.disk-key }}
           repository-key: ${{ steps.bazel.outputs.repository-key }}
           repository-hit: ${{ steps.bazel.outputs.repository-hit }}
-          target-hashes: 'true'
 
   # Two more compilers. Each keeps its own cache, which Bazel cannot share with
   # the main build.
@@ -148,8 +152,8 @@ jobs:
         id: inputs
         run: |
           # The files that .github/scripts/cargo-checks.sh depends on.
-          if [[ $BASE == none ]] || git diff --name-only "$BASE" HEAD | grep -qE \
-            '(^|/)Cargo\.(toml|lock)$|^(clippy|rust-toolchain)\.toml$|^crates/verona-(log|log-macros|types|model|content)/|^\.github/(workflows/ci\.yml|scripts/(cargo-checks\.sh|test-logging-lints\.py))$'; then
+          if [[ $BASE == none ]] || ! changed=$(git diff --name-only "$BASE" HEAD) || grep -qE \
+            '(^|/)Cargo\.(toml|lock)$|^(clippy|rust-toolchain)\.toml$|^crates/verona-(log|log-macros|types|model|content)/|^\.github/(workflows/ci\.yml|scripts/(cargo-checks\.sh|test-logging-lints\.py))$' <<< "$changed"; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install Rust from rust-toolchain.toml

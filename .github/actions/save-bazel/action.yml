@@ -16,10 +16,6 @@ inputs:
     description: The output of the bazel action.
     required: true
 
-  target-hashes:
-    description: Whether the run hashed the targets of this commit.
-    default: 'false'
-
 runs:
   using: composite
   steps:
@@ -42,6 +38,10 @@ runs:
         new=$(find ~/.cache/bazel-disk/ac -type f | sort | comm -13 "$RUNNER_TEMP/bazel-restored" - | wc -l)
         echo "$((new)) new actions"
         echo "new=$((new))" >> "$GITHUB_OUTPUT"
+        # A key is written once, so never save hashes that are not there.
+        if [[ -f ~/.cache/bazel-diff/$GITHUB_SHA.json ]]; then
+          echo "hashed=true" >> "$GITHUB_OUTPUT"
+        fi
     # A push that built nothing leaves the quota to the entries it restored.
     - if: steps.entries.outputs.new != '0'
       uses: actions/cache/save@v6
@@ -55,7 +55,7 @@ runs:
         path: ~/.cache/bazel-repository
         key: ${{ inputs.repository-key }}
     # Hashes that bazel-diff made of this commit, for pull requests on it.
-    - if: inputs.target-hashes == 'true'
+    - if: steps.entries.outputs.hashed == 'true'
       uses: actions/cache/save@v6
       continue-on-error: true
       with:

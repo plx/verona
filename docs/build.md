@@ -1,8 +1,9 @@
 # Building with Bazel
 
-Bazel builds, tests, lints and packages everything in this repository: the
-crates, the separate worker and conformance clients, the container images,
-the documentation and the scripts' own tests. Its tools and fixtures are
+Bazel builds, tests, lints and packages this repository: the crates, the
+separate worker and conformance clients, the container images, the
+documentation and the tests of the scripts that CI uses.
+[Cargo's part](#cargos-part) lists what stays outside. Its tools and fixtures are
 pinned in [`MODULE.bazel`](../MODULE.bazel), so a build needs Bazel, a shell,
 Git and Python 3 and nothing else.
 
@@ -19,11 +20,14 @@ it starts.
 ## Cargo's part
 
 `Cargo.toml` and `Cargo.lock` stay the source of truth for dependencies,
-features and lints. Bazel reads them, so `cargo add`, Dependabot and
-rust-analyzer work as before, and no BUILD file repeats a version. After a
-change to either file, the next Bazel command records it in
-`MODULE.bazel.lock`. Commit that file too, since CI fails without it. `just
-deps` does only that.
+features and lints. Bazel reads them, so `cargo add` and rust-analyzer work as
+before, and no BUILD file repeats a version. After a change to either file, the
+next Bazel command records it in `MODULE.bazel.lock`. Commit that file too,
+since CI fails without it. `just deps` does only that.
+
+Dependabot does not know about that file. Check out its pull request, run
+`just deps` and push the result. For a new Rust version, change `MODULE.bazel`
+there first.
 
 Cargo itself still does what Bazel has no equivalent for:
 
@@ -33,8 +37,13 @@ Cargo itself still does what Bazel has no equivalent for:
 | `just audit` | cargo-deny reads lockfiles and today's advisories. |
 | Release archives, installers and the Homebrew formula | cargo-dist makes them ([releases](releases.md)). See [the shipped binary](#the-shipped-binary). |
 | Coverage-guided parser fuzzing | cargo-bolero drives the fuzzer. The same parsers run on random input as ordinary Bazel tests. |
-| `just config-reference`, `just protocol-bindings` and snapshot updates | They rewrite checked-in files, which a sandboxed test cannot. |
-| `verona-log`'s consumer tests | They check what Cargo resolves for a separate crate. |
+| New golden files and `insta` snapshots | `bazel test` cannot write to the checkout. `bazel run` of a test can rewrite a file that exists, as `just protocol-bindings` does, but not add one. |
+| `just cargo-checks` | It checks unused dependencies, paths in `clippy.toml` that no longer resolve, and `verona-log` as a separate crate uses it. |
+
+The user guide and the evaluation guides also build the CLI with `cargo build`,
+which needs only Rust. Three sets of checks use neither: `release/` tests its
+own packaging, `.github/scripts/test-dependency-audit.py` needs cargo-deny and
+the network, and `bench/harbor` needs Harbor and Docker.
 
 ## Where things are
 
@@ -57,6 +66,7 @@ Cargo itself still does what Bazel has no equivalent for:
 | `cargo test -p verona-model --lib` | `bazel test //crates/verona-model:unit_tests` |
 | `cargo test -p verona-model --test invariants` | `bazel test //crates/verona-model:invariants_test` |
 | `cargo test -p verona-model --doc` | `bazel test //crates/verona-model:doc_tests` |
+| `cargo check -p verona-model` | `bazel build --config=clippy //crates/verona-model/...` |
 | `... -- some::test --nocapture` | `... --test_arg=some::test --test_arg=--nocapture --test_output=all` |
 | `cargo run -p verona-cli -- doctor` | `bazel run //crates/verona-cli:verona -- doctor` |
 
@@ -79,7 +89,8 @@ package.
 - A test that resolves or refuses links sets `copy` in its overrides and gets
   real files.
 - Host programs come from `/bin` and `/usr/bin`: a shell, Git, `python3`,
-  `ps` and coreutils. Bazel does not notice when one of them changes.
+  `ps`, coreutils and, for the sandbox tests, `curl`. Bazel does not notice
+  when one of them changes.
 - An `#[ignore]` test that needs a worker or a service gets a `rerun_test`,
   which starts the same binary with that dependency.
 
@@ -121,6 +132,9 @@ it, and `//bazel/tests:logging_profiles_test` checks the logs of three
 unoptimized builds: one with debug assertions and `dev-disclosure`, and one
 without each of them. Only a release tag checks the logs of optimized builds.
 
+The image `//containers:verona` holds that binary. Both have the tag `manual`,
+so `//...` skips them. `just image` builds them, and so does CI once a week.
+
 Release archives still come from cargo-dist. In Bazel's build, third-party
 crates also have the features that only Verona's tests ask for, such as
 `tokio/test-util`, because `rules_rs` has no way to leave `[dev-dependencies]`
@@ -134,18 +148,19 @@ out of its resolution.
 | --- | --- |
 | Bazel, on Linux and macOS | `bazel test --config=lint` on the chosen targets. Linux adds the Docker and micro-VM guests and, for a pull request, the comparisons with its base. macOS leaves targets tagged `any-host`, such as documentation, to Linux. |
 | Older and nightly Rust | `just msrv` and `just compile-fail` |
-| Cargo checks | `just cargo-checks`, when a manifest, `clippy.toml` or `verona-log` changes |
+| Cargo checks | `just cargo-checks`, when a manifest, `clippy.toml`, `verona-log` or a crate that it uses changes |
 | Repository | File hygiene, spelling, workflow lints and the dependency audit |
 
 **Choosing targets.** On a pull request, [bazel-diff](https://github.com/Tinder/bazel-diff)
 hashes the target graph of the change and of its base, and only targets whose
-hash differs are built and tested. A change to `.bazelrc`, to the workflow or
-to `bazel/ci` runs everything, and so does any failure to compare. A push to
+hash differs are built and tested. A change to `.bazelrc`, `MODULE.bazel`, the
+workflow or `bazel/ci` runs everything, and so does any failure to compare. A
+new version in `Cargo.lock` runs only what uses that crate. A push to
 main and a merge group always name every target. To see what a committed change
 selects:
 
 ```sh
-BASE=origin/main bash bazel/ci/select.sh targets.txt
+BASE=origin/main bash bazel/ci/select.sh /tmp/targets.txt
 ```
 
 **Caching.** Each push to main saves Bazel's disk cache in GitHub's cache,

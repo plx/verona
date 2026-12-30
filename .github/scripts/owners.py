@@ -61,7 +61,7 @@ def search(term, full):
         directory = Path("crates", crate)
         notes = " ".join(str(directory / name) for name in
                          ("AGENTS.md", "REVIEW.md", "GLOSSARY.md") if (directory / name).is_file())
-        guidance.append((False, f"{notes}\n  cargo test --locked -p {crate}"))
+        guidance.append((False, f"{notes}\n  bazel test //crates/{crate}/..."))
 
     for title, rows, limit in [("Glossary", glossary, 4), ("Likely definitions", definitions, 6),
                                ("Uses and callers", uses, 10), ("Crate notes and tests", guidance, 6)]:

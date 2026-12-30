@@ -58,8 +58,9 @@ steps {
 }
 
 hooks {
-  // Everything CI checks, before code leaves the machine. Unchanged targets
-  // take no time, and hk may omit deleted paths, so always run it all.
+  // Build, test, lint and document every target before code leaves the
+  // machine. Unchanged targets take no time, and hk may omit deleted paths, so
+  // always run it all.
   ["pre-push"] {
     steps {
       ["bazel"] {

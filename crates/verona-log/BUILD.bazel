@@ -16,7 +16,7 @@ verona_crate(
             # Only so that rustfmt checks it.
             "tests/ui.rs",
         ]},
-        # It compiles consumers with Cargo. See //bazel/tests.
+        # It compiles consumers with Cargo, so `just cargo-checks` runs it.
         "ui": None,
     },
     # The facade with every integration and the disclosure gates (#1075).

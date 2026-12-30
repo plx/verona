@@ -1,0 +1,9 @@
+schemaVersion: "2.0.0"
+metadataTest:
+  user: "1000:1000"
+  workdir: /workspace
+  entrypoint: [/usr/local/bin/verona]
+fileExistenceTests:
+  - {name: binary, path: /usr/local/bin/verona, shouldExist: true, permissions: "-rwxr-xr-x"}
+  - {name: home, path: /home/verona, shouldExist: true, uid: 1000, gid: 1000}
+  - {name: workspace, path: /workspace, shouldExist: true, uid: 1000, gid: 1000}

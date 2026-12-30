@@ -2,8 +2,8 @@
 
 | Environment | Support | CI coverage |
 | --- | --- | --- |
-| macOS | First tier | The `Bazel (macos-latest)` job builds all targets, runs the workspace tests and runs Clippy, rustfmt and rustdoc. |
-| Linux | First tier | The `Bazel (ubuntu-latest)` job does the same and also runs the file and shell tools in Docker and in a micro-VM. Linux also runs the hygiene hooks, the dependency audit, the minimum supported Rust check, the `compile_fail` error code check on a pinned nightly, the checks that only Cargo can do, and on pull requests and merge-queue groups the duplicate-code check. On both systems the tests, Clippy and rustdoc also cover the optional cloud transports with every feature, and the tests and Clippy cover `verona-syntax` with no features and with each grammar alone, and `verona-script` with no features. |
+| macOS | First tier | The `Bazel (macos-latest)` job builds and tests the workspace and runs Clippy and rustfmt. Targets tagged `any-host`, such as the documentation and the conventions checks, run on macOS only in the weekly run. |
+| Linux | First tier | The `Bazel (ubuntu-latest)` job runs every target, including the documentation, and also the file and shell tools in Docker and in a micro-VM. Linux also runs the hygiene hooks, the dependency audit, the minimum supported Rust check, the `compile_fail` error code check on a pinned nightly, the checks that only Cargo can do, and on pull requests and merge-queue groups the duplicate-code check. On both systems the tests and Clippy also cover the optional cloud transports with every feature and with none, `verona-syntax` with no features and with each grammar alone, and `verona-script` with no features. |
 | Windows with WSL | Run the Linux build inside a WSL distribution. Use the distribution's Rust toolchain and shell. | The Linux job exercises the Unix implementation. WSL host integration has no dedicated runner. |
 | Native Windows | Outside the initial support matrix | No job builds or lints Windows-only code, such as `cfg(windows)` and `cfg(not(unix))` items, so review it by hand. The gaps below track the work needed for native support. |
 

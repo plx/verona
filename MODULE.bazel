@@ -1,8 +1,8 @@
 """Verona's Bazel module.
 
 Cargo.toml and Cargo.lock stay the source of truth for Rust dependencies:
-`crate.from_cargo` reads both, so `cargo add` and Dependabot keep working and
-no BUILD file repeats a version. See docs/build.md.
+`crate.from_cargo` reads both, so `cargo add` keeps working and no BUILD file
+repeats a version. See docs/build.md.
 """
 
 module(
@@ -206,8 +206,9 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 
 pull = use_repo_rule("@rules_img//img:pull.bzl", "pull")
 
-# The guest of the Docker and microsandbox tests. To move the pin, run
-# `bazel run @rules_img//img/pull:update -- alpine --keep-tags`.
+# The guest of the Docker and microsandbox tests. To find the tag's new digest,
+# run `bazel run @rules_img//img/pull:update -- --keep-tags alpine`. With
+# `--mode=apply` it also writes it here, which needs buildozer on PATH.
 pull(
     name = "alpine",
     digest = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",

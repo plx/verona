@@ -19,9 +19,10 @@ import time
 
 
 # These choose how Bazel runs, how it lints or what the hashes mean. No target
-# names them.
+# names them. MODULE.bazel registers the toolchains, which bazel-diff can see
+# only from Bazel 9.4 on. A new crate version changes just its lockfile.
 EVERYTHING = re.compile(
-    r"^(\.bazelrc|\.bazelversion|\.bazelignore|clippy\.toml|rustfmt\.toml|bazel/ci/.*"
+    r"^(\.bazelrc|\.bazelversion|\.bazelignore|MODULE\.bazel|clippy\.toml|rustfmt\.toml|bazel/ci/.*"
     r"|\.github/actions/.*|\.github/workflows/ci\.yml)$"
 )
 
@@ -31,6 +32,9 @@ FLAGS = [
     "--fineGrainedHashExternalRepos=@crates,@nono_crates,@acp_sdk_crates",
     "--labelOnlyModuleExtensions=@rules_rs//rs:extensions.bzl%crate",
     "--partialGraph",
+    # A member's manifest sets the features of crates that others share, so
+    # derive nothing from the base when one changes.
+    "--partialGraphRebuildPattern=Cargo.toml",
 ]
 
 
@@ -67,9 +71,10 @@ def hashes(tool, output, base=None):
 def select(options):
     base = git("rev-parse", "--verify", options.base + "^{commit}")
     head = git("rev-parse", "HEAD")
-    if git("status", "--porcelain", "--untracked-files=no"):
-        # The hashes are kept by commit, so they must describe one.
-        print("commit your changes first", file=sys.stderr)
+    if git("status", "--porcelain"):
+        # The hashes are kept by commit, so they must describe one. A new file
+        # can be a new target.
+        print("there are uncommitted or untracked files", file=sys.stderr)
         return None
     changed = git("diff", "--name-only", base, head).splitlines()
     for path in changed:

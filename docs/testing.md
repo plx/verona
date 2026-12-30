@@ -43,8 +43,8 @@ bazel test //crates/verona-core:e2e_test --test_arg=interleavings
 ```
 
 A command in these pages that keeps a report, rewrites a fixture or calls a
-live service starts with `cargo test`. Bazel's sandbox keeps a test from
-writing to your files, and a cached pass would skip the call.
+live service starts with `cargo test` or `bazel run`. `bazel test` keeps a test
+from writing to your files, and a cached pass would skip the call.
 
 ## Run more cases
 

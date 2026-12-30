@@ -156,7 +156,8 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
 
 CI runs that command on Linux and macOS. On a pull request it takes only the
 targets that the change can affect. Merge-queue groups and `main` take all of
-them. The Linux job also tests the file and shell tools in Docker and in a
+them. The macOS job leaves targets tagged `any-host`, such as the
+documentation, to Linux, except in a weekly run. The Linux job also tests the file and shell tools in Docker and in a
 micro-VM. Separate jobs cover the oldest supported Rust, `compile_fail` error
 codes, what only Cargo can show, the hk checks and the dependency audit. The
 `compile_fail` check runs the doctests on a pinned nightly, because only

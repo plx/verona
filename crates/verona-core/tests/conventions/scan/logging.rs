@@ -1,6 +1,7 @@
 //! Logging and export sites before expansion (#1066, #1067, #1075).
 //!
-//! Run `cargo test -p verona-core --test conventions -- --ignored --exact scan::logging::inventory --nocapture`.
+//! Run `bazel test //crates/verona-core:conventions_test --test_arg=--ignored --test_arg=--exact
+//! --test_arg=scan::logging::inventory --test_arg=--nocapture --test_output=all`.
 //! See [the initial inventory](../logging.md) and [the enforcement rule](crate::rules::r9).
 
 mod resolve;
