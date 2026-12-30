@@ -1,0 +1,13 @@
+load("@crates//verona-provider-compat:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-provider-compat",
+    cargo = crate_data(),
+)
+
+filegroup(
+    name = "gemini_fixtures",
+    srcs = glob(["tests/fixtures/gemini/**"]),
+    visibility = ["//crates:__subpackages__"],
+)

@@ -1,0 +1,9 @@
+load("@crates//verona-acp:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-acp",
+    cargo = crate_data(),
+)
+
+exports_files(["tests/fixtures/mcp.py"])

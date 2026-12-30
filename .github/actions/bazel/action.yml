@@ -1,0 +1,72 @@
+name: Set up Bazel
+description: >-
+  Restore Bazel's caches and point it at them. Only a push to main saves, with
+  the save-bazel action, so that no pull request can write what another reads.
+
+inputs:
+  family:
+    description: Jobs that build the same things share a family.
+    required: true
+
+outputs:
+  disk-key:
+    description: The key to save this run's disk cache under.
+    value: ${{ steps.keys.outputs.disk }}
+  repository-key:
+    description: The key of the downloaded archives.
+    value: ${{ steps.keys.outputs.repository }}
+  repository-hit:
+    description: Whether the downloaded archives were already saved under that key.
+    value: ${{ steps.repository.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    # Ubuntu's AppArmor rule keeps Bazel's sandbox from making a namespace.
+    # Without one, Bazel silently falls back to a weaker sandbox.
+    - name: Allow user namespaces
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
+    - name: Name the caches
+      id: keys
+      shell: bash
+      env:
+        PINS: ${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}
+        FAMILY: ${{ inputs.family }}
+      run: |
+        {
+          echo "prefix=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-"
+          echo "disk=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-$PINS-$GITHUB_SHA"
+          echo "pins=bazel-disk-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-$PINS-"
+          echo "repository=bazel-repository-v1-$RUNNER_OS-$RUNNER_ARCH-$FAMILY-$PINS"
+        } >> "$GITHUB_OUTPUT"
+        {
+          echo "common --config=ci"
+          echo "common --disk_cache=$HOME/.cache/bazel-disk"
+          echo "common --repository_cache=$HOME/.cache/bazel-repository"
+          # Extracted copies of those archives. Never saved.
+          echo "common --repo_contents_cache=$HOME/.cache/bazel-repository-contents"
+        } > user.bazelrc
+    - name: Restore the action cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/bazel-disk
+        key: ${{ steps.keys.outputs.disk }}
+        restore-keys: |
+          ${{ steps.keys.outputs.pins }}
+          ${{ steps.keys.outputs.prefix }}
+    - name: Restore the downloaded archives
+      id: repository
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/bazel-repository
+        key: ${{ steps.keys.outputs.repository }}
+        restore-keys: bazel-repository-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.family }}-
+    # A cache hit renews an entry's time, so older ones went unused.
+    - name: Mark the start
+      shell: bash
+      run: mkdir -p ~/.cache/bazel-disk ~/.cache/bazel-repository && touch "$RUNNER_TEMP/bazel-started"

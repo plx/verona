@@ -1,0 +1,120 @@
+load("@crates//:packages.bzl", "PACKAGES")
+load("@crates//verona-core:data.bzl", "crate_data")
+load("//bazel/rust:configured.bzl", "rerun_test")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+# The conventions and layout tests check the whole workspace.
+_WORKSPACE = ["//{}:sources".format(package) for package in PACKAGES] + [
+    "//crates/verona-acp/tests/sdk-client:sources",
+    "//crates/verona-sandbox/nono:sources",
+    "//:workspace_files",
+]
+
+# They ask Cargo for the declared dependencies.
+_CARGO = {"@rules_rust//cargo:current_cargo_toolchain": "CARGO"}
+
+_WORKSPACE_ROOTS = [
+    "AGENTS.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "GLOSSARY.md",
+    "REVIEW.md",
+    "crates",
+]
+
+verona_crate(
+    name = "verona-core",
+    cargo = crate_data(),
+    extra_tests = {
+        "e2e": {
+            "root": "//crates/verona-testkit:tests/e2e/scenarios.rs",
+            "data": ["//crates/verona-testkit:e2e_snapshots"],
+            "srcs": ["//crates/verona-testkit:e2e_srcs"],
+        },
+    },
+    test_compile_data = [
+        "//crates/verona-hooks:tests/fixtures/claude_command.py",
+        "//crates/verona-lsp:tests/server.py",
+        "//crates/verona-lsp:tests/symbols.py",
+        "//crates/verona-prompt:render_fixtures",
+        "//crates/verona-testkit:decision_evaluation_data",
+        "//crates/verona-testkit:tests/scoped-resources/source.txt",
+        "//crates/verona-tools-fs:tests/fixtures/three-pages.pdf",
+    ],
+    test_data = [
+        "//crates/verona-exec:tests/fixtures/packaged.sh",
+        "//crates/verona-hooks:tests/fixtures/claude_command.py",
+        "//crates/verona-lsp:tests/server.py",
+        "//crates/verona-lsp:tests/symbols.py",
+    ],
+    tests = {
+        "conventions": {
+            "copy": _WORKSPACE_ROOTS,
+            "data": _WORKSPACE,
+            "paths": _CARGO,
+            "srcs": ["tests/workspace_layout/metadata.rs"],
+        },
+        "engine_api": {
+            # The package loader refuses files that are links.
+            "copy": ["crates"],
+            "data": [
+                "//crates/verona-testkit:decision_evaluation_data",
+                "//crates/verona-testkit:scoped_resources",
+                "//crates/verona-tools-fs:resources",
+            ],
+            "srcs": [
+                "tests/manuals/omitting.rs",
+                "//crates/verona-testkit:decision_evaluation_srcs",
+            ],
+        },
+        "wire_stdio": {"use_libtest_harness": False},
+        "workspace_layout": {
+            "copy": _WORKSPACE_ROOTS,
+            "data": _WORKSPACE,
+            "paths": _CARGO,
+        },
+    },
+)
+
+# The `#[ignore]` tests that need the isolated sandbox worker (#215).
+rerun_test(
+    name = "packaged_with_worker_test",
+    size = "medium",
+    args = [
+        "scheduler::tests::packaged::",
+        "--include-ignored",
+    ],
+    paths = {"//crates/verona-sandbox/nono:verona-nono": "VERONA_TEST_NONO"},
+    tags = ["no-sandbox"],
+    test = ":unit_tests",
+)
+
+rerun_test(
+    name = "supervised_transform_test",
+    size = "medium",
+    args = [
+        "resources::a_supervised_transform",
+        "--ignored",
+    ],
+    copy = ["crates"],
+    paths = {"//crates/verona-sandbox/nono:verona-nono": "VERONA_TEST_NONO"},
+    tags = ["no-sandbox"],
+    test = ":engine_api_test_binary",
+)
+
+# The `#[ignore]` tests that need the pinned Monty worker (#210).
+rerun_test(
+    name = "scripts_with_worker_test",
+    size = "medium",
+    args = [
+        "scheduler::tests::scripts::",
+        "--ignored",
+    ],
+    paths = {"//bazel/external:monty": "VERONA_TEST_MONTY"},
+    test = ":unit_tests",
+)
+
+exports_files([
+    "tests/conventions/conventions.rules",
+    "tests/conventions/debt.rs",
+])

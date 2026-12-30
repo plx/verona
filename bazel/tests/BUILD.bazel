@@ -1,0 +1,121 @@
+"""Checks that hold between files that Bazel reads and files that Cargo reads."""
+
+load("@crates//:packages.bzl", "PACKAGES")
+load("@rules_python//python:py_test.bzl", "py_test")
+load("//bazel/rust:configured.bzl", "variant_binary")
+load("//bazel/rust:feature_audit.bzl", "feature_audit_test")
+
+_SOURCES = ["//{}:sources".format(package) for package in PACKAGES]
+
+py_test(
+    name = "manifest_test",
+    size = "small",
+    srcs = ["manifest_test.py"],
+    data = [
+        "//:Cargo.toml",
+        "//:MODULE.bazel",
+        "//:rust-toolchain.toml",
+        "//.github/workflows:parser-fuzz.yml",
+        "//bazel/rust:defs.bzl",
+        "//crates/verona-testkit:tests/fuzz-parsers.sh",
+    ],
+)
+
+# Each compile_fail example names the error that it expects (AGENTS.md).
+py_test(
+    name = "compile_fail_codes_test",
+    size = "small",
+    srcs = ["compile_fail_codes_test.py"],
+    data = _SOURCES,
+)
+
+py_test(
+    name = "dupes_markers_test",
+    size = "small",
+    srcs = [
+        "dupes_markers_test.py",
+        "//.github/scripts:dupes.py",
+    ],
+    data = _SOURCES,
+    imports = ["../../.github/scripts"],
+)
+
+# What the shipped binary may contain and disclose (#1075) --------------------
+
+_FORBIDDEN = {
+    "*": [
+        "dev-disclosure",
+        "replay",
+        "test-support",
+    ],
+    # A build dependency asks for it (bazel/patches). In Verona's own code it
+    # would change the bytes of protocol messages and provider requests.
+    "serde_json": ["preserve_order"],
+    "tracing": [
+        "log",
+        "log-always",
+    ],
+}
+
+_REQUIRED = [
+    "verona-log",
+    "verona-log-macros",
+    "verona-telemetry",
+]
+
+feature_audit_test(
+    name = "shipped_features_test",
+    size = "small",
+    binary = "//crates/verona-cli:verona",
+    compilation_mode = "opt",
+    dev_features = False,
+    forbidden = _FORBIDDEN,
+    required = _REQUIRED,
+)
+
+# The audit finds the features that a development build has.
+feature_audit_test(
+    name = "development_features_control_test",
+    size = "small",
+    binary = "//crates/verona-cli:verona",
+    is_control = True,
+    forbidden = _FORBIDDEN,
+    required = _REQUIRED,
+)
+
+[
+    variant_binary(
+        name = "verona_{}_{}".format(mode, "disclosure" if disclosure else "plain"),
+        testonly = True,
+        binary = "//crates/verona-cli:verona",
+        compilation_mode = mode,
+        dev_disclosure = disclosure,
+        dev_features = mode != "opt",
+    )
+    for mode in [
+        "fastbuild",
+        "opt",
+    ]
+    for disclosure in [
+        False,
+        True,
+    ]
+]
+
+py_test(
+    name = "logging_profiles_test",
+    size = "medium",
+    srcs = ["logging_profiles_test.py"],
+    args = [
+        "$(rootpath :verona_fastbuild_disclosure)=discloses",
+        "$(rootpath :verona_fastbuild_plain)=private",
+        "$(rootpath :verona_opt_disclosure)=private",
+        "$(rootpath :verona_opt_plain)=private",
+    ],
+    data = [
+        ":verona_fastbuild_disclosure",
+        ":verona_fastbuild_plain",
+        ":verona_opt_disclosure",
+        ":verona_opt_plain",
+    ],
+)

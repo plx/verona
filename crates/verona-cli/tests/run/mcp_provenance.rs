@@ -33,8 +33,9 @@ async fn fixture(rules: &str, steps: &'static [usize]) -> (Fixture, MockServer) 
         .mount(&model)
         .await;
     let f = Fixture::new();
-    let script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/catalog.py"
+    ));
     let dir = f.root.join(".verona");
     fs::create_dir_all(&dir).expect("project configuration directory");
     fs::write(

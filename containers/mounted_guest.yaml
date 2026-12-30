@@ -1,0 +1,4 @@
+schemaVersion: "2.0.0"
+fileExistenceTests:
+  - {name: shell, path: /bin/sh, shouldExist: true, isExecutableBy: any}
+  - {name: env, path: /usr/bin/env, shouldExist: true, isExecutableBy: any}

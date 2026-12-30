@@ -1,12 +1,12 @@
 """Run the conventions comparison on local Git histories (#1033, #1075)."""
 
-import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 
-SCRIPT = ".github/scripts/conventions-diff.sh"
+TOOL = Path(sys.argv[1]).absolute()
 BASELINE = "crates/verona-core/tests/conventions/conventions.baseline"
 RULES = Path(BASELINE).with_name("conventions.rules")
 
@@ -23,23 +23,17 @@ def commit(root, text):
     return run(root, "git", "rev-parse", "HEAD")
 
 
-def check(root, base, text, success, *messages, local=False):
+def check(root, base, text, success, *messages):
     (root / BASELINE).write_text(text, encoding="utf-8")
-    command = ["just", "conventions-diff"] if local else ["bash", SCRIPT]
-    result = subprocess.run([*command, base], cwd=root, capture_output=True, text=True)
+    result = subprocess.run([TOOL, base], cwd=root, capture_output=True, text=True)
     output = result.stdout + result.stderr
     if (result.returncode == 0) != success or any(m not in output for m in messages):
-        raise AssertionError(f"{command} {base} gave {result.returncode} for {text!r}\n{output}")
-    return result.stdout
+        raise AssertionError(f"{base} gave {result.returncode} for {text!r}\n{output}")
 
 
 def exercise(root):
     run(root, "git", "init", "--quiet")
-    source = Path(__file__).resolve().parents[2]
-    for path in [SCRIPT, SCRIPT.replace(".sh", ".rs"), "justfile", "rust-toolchain.toml",
-                 str(Path(BASELINE).with_name("debt.rs"))]:
-        (root / path).parent.mkdir(exist_ok=True, parents=True)
-        shutil.copyfile(source / path, root / path)
+    (root / BASELINE).parent.mkdir(parents=True)
     old = "R1.id\ta.rs\told\t1\n"
     new = "R1.id\tb.rs\tnew\t1\n"
     legacy = commit(root, old)
@@ -68,10 +62,7 @@ def exercise(root):
     (root / BASELINE).with_name("test.rs").write_text("// unrelated\n", encoding="utf-8")
     commit(root, "")
     commit(root, new)
-    workflow = check(root, base, new, False, "Addition: R1.id", "Reduction: R1.id")
-    local = check(root, base, new, False, "Addition: R1.id", local=True)
-    if workflow != local:
-        raise AssertionError("just and CI reported different findings")
+    check(root, base, new, False, "Addition: R1.id", "Reduction: R1.id")
 
     rename = "# rename\t#123\tmoved method\tR1.id\tb.rs\tnew\ta.rs\told\n"
     check(root, base, new + rename, True, "Addition for review", "Reduction", "#123")

@@ -1,0 +1,8 @@
+load("@crates//verona-tools-patch:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-tools-patch",
+    cargo = crate_data(),
+    doctest = False,
+)

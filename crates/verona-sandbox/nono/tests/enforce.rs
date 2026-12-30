@@ -32,9 +32,14 @@ impl Drop for Fixture {
     }
 }
 
+/// Bazel names the worker relative to the directory that the test starts in.
+fn worker() -> PathBuf {
+    std::path::absolute(env!("CARGO_BIN_EXE_verona-nono")).unwrap()
+}
+
 fn invoke(root: &Path, mode: &str, inode: u64, command: &str) -> Output {
     let meta = fs::metadata(root).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_verona-nono"))
+    Command::new(worker())
         .current_dir(root)
         .env_clear()
         .arg(mode)
@@ -69,7 +74,7 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
     let extra = f.0.join("output");
     fs::create_dir(&extra).unwrap();
     let meta = fs::metadata(&extra).unwrap();
-    let both = Command::new(env!("CARGO_BIN_EXE_verona-nono"))
+    let both = Command::new(worker())
         .current_dir(&root)
         .env_clear()
         .arg("--verona-nono-v3-write")
@@ -133,7 +138,7 @@ fn a_staged_helper_has_an_empty_directory_and_no_workspace_or_shell_grant() {
     let executable = fs::metadata(&program).unwrap();
     let literal = "$(printf wrong); \"quoted\"\nsecond line";
     let run = |file_id: u64| {
-        Command::new(env!("CARGO_BIN_EXE_verona-nono"))
+        Command::new(worker())
             .current_dir(&cwd)
             .env_clear()
             .env("OPENAI_API_KEY", "unavailable")
@@ -184,7 +189,7 @@ fn a_staged_helper_has_an_empty_directory_and_no_workspace_or_shell_grant() {
         .unwrap();
     assert_eq!(control.status.code(), Some(19), "{control:?}");
     let inherited = launcher()
-        .arg(env!("CARGO_BIN_EXE_verona-nono"))
+        .arg(worker())
         .arg("--verona-nono-v3-package")
         .arg(&cwd)
         .arg(directory.dev().to_string())

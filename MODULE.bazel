@@ -1,0 +1,305 @@
+"""Verona's Bazel module.
+
+Cargo.toml and Cargo.lock stay the source of truth for Rust dependencies:
+`crate.from_cargo` reads both, so `cargo add` and Dependabot keep working and
+no BUILD file repeats a version. See docs/build.md.
+"""
+
+module(
+    name = "verona",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.29")
+
+# Rust. rules_rs provisions a patched rules_rust and hermetic toolchains.
+bazel_dep(name = "rules_rs", version = "0.2.7")
+single_version_override(
+    module_name = "rules_rs",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_rs_build_script_features.patch"],
+    version = "0.2.7",
+)
+
+# Hermetic clang, lld, libc and macOS SDK for C dependencies and linking.
+bazel_dep(name = "llvm", version = "0.8.28")
+
+toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+
+# //bazel/tests:manifest_test compares these versions with rust-toolchain.toml,
+# Cargo.toml and the fuzz job.
+toolchains.toolchain(
+    edition = "2024",
+    version = "1.100.1",
+)
+
+# `--config=msrv` checks the oldest supported compiler. Nothing registers it.
+toolchains.toolchain(
+    name = "msrv_rust_toolchains",
+    edition = "2024",
+    version = "1.98.0",
+)
+
+# `--config=nightly` checks the error codes of compile_fail examples.
+toolchains.toolchain(
+    name = "nightly_rust_toolchains",
+    edition = "2024",
+    version = "nightly/2026-12-09",
+)
+use_repo(
+    toolchains,
+    "default_rust_toolchains",
+    "msrv_rust_toolchains",
+    "nightly_rust_toolchains",
+)
+
+rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+
+# Lets bazel/ci/compile_fail.py see which examples ran.
+rules_rust.patch(
+    patches = ["//bazel/patches:rules_rust_nightly_doctest_output.patch"],
+    strip = 1,
+)
+use_repo(rules_rust, "rules_rust")
+
+register_toolchains(
+    "@default_rust_toolchains//...",
+    "@nightly_rust_toolchains//rustc:all",
+    "@llvm//toolchain:all",
+)
+
+PLATFORM_TRIPLES = [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+]
+
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    generate_lint_config = True,
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = PLATFORM_TRIPLES,
+)
+
+# No workspace member turns on the cloud transports, so resolve them here.
+crate.annotation(
+    crate = "verona-provider-cloud",
+    crate_features = [
+        "azure",
+        "bedrock",
+        "vertex",
+    ],
+    repositories = ["crates"],
+)
+
+# The build script keeps its own manifest directory, which must not be an
+# absolute sandbox path.
+crate.annotation(
+    crate = "libsqlite3-sys",
+    repositories = ["crates"],
+    rustc_env = {"CARGO_MANIFEST_DIR": "."},
+)
+
+# Build the C sources that the crate bundles, as Cargo does, rather than the
+# separate aws-lc module.
+crate.annotation(
+    build_script_env = {
+        "AWS_LC_SYS_USE_SYSTEM": "0",
+        "NUM_JOBS": "4",
+    },
+    crate = "aws-lc-sys",
+    gen_build_script = "on",
+    repositories = ["crates"],
+)
+
+# Every CLI test loads a tokenizer's vocabulary, which took four fifths of an
+# unoptimized turn. These crates rarely change, so optimizing them costs one
+# slower build and speeds up hundreds of tests in each run.
+[
+    crate.annotation(
+        crate = name,
+        repositories = ["crates"],
+        rustc_flags = ["-Copt-level=3"],
+    )
+    for name in [
+        "ctok-rs",
+        "tiktoken-rs",
+    ]
+]
+
+# Two separate Cargo workspaces turn on serde_json/preserve_order. A hub each
+# keeps that feature away from Verona's protocol and provider bytes.
+crate.from_cargo(
+    name = "nono_crates",
+    cargo_lock = "//crates/verona-sandbox/nono:Cargo.lock",
+    cargo_toml = "//crates/verona-sandbox/nono:Cargo.toml",
+    generate_lint_config = True,
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = PLATFORM_TRIPLES,
+)
+crate.from_cargo(
+    name = "acp_sdk_crates",
+    cargo_lock = "//crates/verona-acp/tests/sdk-client:Cargo.lock",
+    cargo_toml = "//crates/verona-acp/tests/sdk-client:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = PLATFORM_TRIPLES,
+)
+use_repo(crate, "acp_sdk_crates", "crates", "nono_crates")
+
+# Python ---------------------------------------------------------------------
+
+bazel_dep(name = "rules_python", version = "2.5.2")
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.defaults(python_version = "3.13")
+python.toolchain(python_version = "3.13")
+
+rules_python_config = use_extension("@rules_python//python/extensions:config.bzl", "config")
+rules_python_config.explicit_init_py(default = True)
+
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.parse(
+    hub_name = "verona_pypi",
+    python_version = "3.13",
+    requirements_lock = "//crates/verona-skills:tests/reference/requirements.txt",
+)
+use_repo(pip, "verona_pypi")
+
+# Containers -----------------------------------------------------------------
+
+bazel_dep(name = "rules_img", version = "0.3.28")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+
+pull = use_repo_rule("@rules_img//img:pull.bzl", "pull")
+
+# The guest of the Docker and microsandbox tests. To move the pin, run
+# `bazel run @rules_img//img/pull:update -- alpine --keep-tags`.
+pull(
+    name = "alpine",
+    digest = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+    # The test reads the image from a file, which holds the layers.
+    layer_handling = "eager",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+    registry = "mirror.gcr.io",
+    repository = "library/alpine",
+    tag = "3.20",
+)
+
+# Debian with git, a shell and CA certificates, which Verona needs at run time.
+pull(
+    name = "debian_scm",
+    digest = "sha256:89616a31658cb4824ce7265ae639c9240d91662ac28a88538e644b5ae277e02f",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+    registry = "mirror.gcr.io",
+    repository = "library/buildpack-deps",
+    tag = "trixie-scm",
+)
+
+# Fixtures for conformance tests ---------------------------------------------
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# The Agent Skills reference validator (#208).
+http_archive(
+    name = "skills_ref",
+    build_file = "//bazel/external:skills_ref.BUILD.bazel",
+    sha256 = "b1c1829fc7ae2223d1a14f62d6e079522883ce0cbb2e372d02d18b756ad34149",
+    strip_prefix = "agentskills-83021e2be457a9b6679148719c1f6074f0ad975e/skills-ref",
+    type = "tar.gz",
+    url = "https://codeload.github.com/agentskills/agentskills/tar.gz/83021e2be457a9b6679148719c1f6074f0ad975e",
+)
+
+# The official Monty worker (#210), from the wheels of pydantic-monty-runtime.
+[
+    http_archive(
+        name = "monty_" + name,
+        build_file = "//bazel/external:monty.BUILD.bazel",
+        sha256 = sha256,
+        type = "zip",
+        url = "https://files.pythonhosted.org/packages/{}/pydantic_monty_runtime-1.7.0-py3-none-{}.whl".format(path, tag),
+    )
+    for name, tag, path, sha256 in [
+        ("linux_aarch64", "manylinux_2_28_aarch64", "0c/10/709dd1372bb6a9e38c8e9289aed9b2942e6d2fb52b3a919881cbe810b82b", "061c3fc7a3a66726571b467c76aca4b0994b075332d6ce3915e6f79739df3580"),
+        ("linux_x86_64", "manylinux_2_28_x86_64", "fa/b7/220a5bdc710f76ada52396bcb04f75d92a53f8f1cf0d15bfae38ed67128f", "e7636925b62abb56d411ca49c9be243858e2725c70658d8bd8bd87414901024a"),
+        ("macos_aarch64", "macosx_11_0_arm64", "1b/ef/f5162238aabab7c44b19062bd44de18da8be1a610b6408a260f5fe436bb1", "206a7533bdb1743f6ac1d55dd608dbaca509da7d0c865a9ebc0ea3244d2ca112"),
+        ("macos_x86_64", "macosx_10_12_x86_64", "95/51/a61f65ad1c775d381ca9301809606de83942d0965322b0e9cd827dc508fd", "ebc0d9ece29d99917a2754b48c7ba3ec746011403ab1dc2bd073527c38f8c1fd"),
+    ]
+]
+
+# Keep in step with the release that docs/user-guide.md names.
+http_archive(
+    name = "microsandbox_linux_x86_64",
+    build_file = "//bazel/external:microsandbox.BUILD.bazel",
+    sha256 = "65843c3bfd732aa82b746217b0735f1df1605a0b470a76bc75fe9a019af50f3d",
+    url = "https://github.com/superradcompany/microsandbox/releases/download/v0.9.0-rc.2/microsandbox-linux-x86_64.tar.gz",
+)
+
+# Tools ------------------------------------------------------------------------
+
+# The clone detector (#1040): the prebuilt binary that npm's jscpd starts.
+[
+    http_archive(
+        name = "jscpd_" + name,
+        build_file_content = 'exports_files(["jscpd"], visibility = ["//visibility:public"])',
+        integrity = integrity,
+        strip_prefix = "package/bin",
+        url = "https://registry.npmjs.org/jscpd-{0}/-/jscpd-{0}-5.4.3.tgz".format(package),
+    )
+    for name, package, integrity in [
+        ("linux_aarch64", "linux-arm64-gnu", "sha512-08d2DKt9BELglfZj0ZfhEs7I4gxiAk9Iflgjnsd0z4pB1OjWA4+DGDbfWmGOf6W2sVMDpwkVoa5Q5DWaOMPyoA=="),
+        ("linux_x86_64", "linux-x64-gnu", "sha512-BbL0HypadbjpxNfK/KY4CfpD4sCd2zf9HpFnGwwOjdryjdTG098isft/95BiS/XvZjVT3p6lwLf5ToI97OoqCg=="),
+        ("macos_aarch64", "darwin-arm64", "sha512-2Zu6FrML6exhznj4hryUrnfVRM6dmfH0N7nldeY09cs7fA2TRQD+xzo5wA7SIqzhRDaUo0CBPBNVJz/XFmUEbg=="),
+        ("macos_x86_64", "darwin-x64", "sha512-Y4KykQqxMtVEV3pdjtfYbzONCmLOEgAyX8d2fUbwLW+uH/IZqUVCIwB3LrgCVv4Y+b/7mbOsdrGuIragTGpC/Q=="),
+    ]
+]
+
+# The compiler that checks a client against the generated protocol bindings.
+bazel_dep(name = "rules_nodejs", version = "6.7.7")
+
+http_archive(
+    name = "typescript",
+    build_file_content = """
+filegroup(
+    name = "lib",
+    srcs = glob(["lib/*.js", "lib/*.d.ts"], exclude = ["lib/tsserver*"]),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["lib/tsc.js"], visibility = ["//visibility:public"])
+""",
+    integrity = "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==",
+    strip_prefix = "package",
+    url = "https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz",
+)
+
+# Selecting tests in CI -------------------------------------------------------
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+# bazel-diff's released binaries for the two CI hosts.
+http_file(
+    name = "bazel_diff_linux_x86_64",
+    sha256 = "675284c5b0ce0c1a079d0ed2aaf7f551adafbd8231f803b7634bd55321aa2a9d",
+    url = "https://github.com/Tinder/bazel-diff/releases/download/v88.0.0/bazel-diff-rust-linux-amd64",
+)
+
+http_file(
+    name = "bazel_diff_macos_aarch64",
+    sha256 = "fe44ef260836bfa09ffa12eb69a3112e42a419f82190b14d72d2a89898a44986",
+    url = "https://github.com/Tinder/bazel-diff/releases/download/v88.0.0/bazel-diff-rust-macos-arm64",
+)

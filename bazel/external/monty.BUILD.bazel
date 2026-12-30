@@ -1,0 +1,10 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+
+# A wheel stores no execute permission that http_archive keeps.
+copy_file(
+    name = "monty",
+    src = "pydantic_monty_runtime-1.7.0.data/scripts/monty",
+    out = "bin/monty",
+    is_executable = True,
+    visibility = ["//visibility:public"],
+)

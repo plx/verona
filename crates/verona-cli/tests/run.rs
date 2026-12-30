@@ -130,7 +130,10 @@ impl Fixture {
         self.subcommand(url, "run")
     }
     fn subcommand(&self, url: &str, subcommand: &str) -> Command {
-        let mut command = self.process(url, std::ffi::OsStr::new(env!("CARGO_BIN_EXE_verona")));
+        let mut command = self.process(
+            url,
+            std::ffi::OsStr::new(&verona_testkit::binary_path!("verona")),
+        );
         command.arg(subcommand);
         command
     }
@@ -401,7 +404,7 @@ async fn context_inspection_subtracts_the_claude_frame_before_estimating_the_ent
         String::from_utf8_lossy(&run.stderr)
     );
     let session: Value = serde_json::from_slice(&run.stdout).unwrap();
-    let inspect = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+    let inspect = std::process::Command::new(verona_testkit::binary_path!("verona"))
         .current_dir(&fixture.root)
         .env("VERONA_HOME", fixture.root.join("home"))
         .args([
@@ -479,7 +482,7 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
         };
         std::fs::write(workspace.join("config.toml"), rule).unwrap();
         if trusted {
-            let decision = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+            let decision = std::process::Command::new(verona_testkit::binary_path!("verona"))
                 .env("VERONA_HOME", fixture.root.join("home"))
                 .arg("trust")
                 .arg("-C")
@@ -545,7 +548,7 @@ fn live_anthropic_smoke() {
         return;
     }
     let f = Fixture::new();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+    let out = std::process::Command::new(verona_testkit::binary_path!("verona"))
         .args([
             "run",
             "Reply with the word hello.",
@@ -781,7 +784,7 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
         }
     }
     let inspect = |view| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        std::process::Command::new(verona_testkit::binary_path!("verona"))
             .current_dir(&fixture.root)
             .env("VERONA_HOME", fixture.root.join("home"))
             .args(["inspect", view, "--json"])
@@ -1235,7 +1238,7 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
     let other = f.root.join("other");
     std::fs::create_dir(&other).unwrap();
     let usage = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        std::process::Command::new(verona_testkit::binary_path!("verona"))
             .current_dir(&f.root)
             .env("VERONA_HOME", f.root.join("home"))
             .env_remove("ANTHROPIC_API_KEY")
@@ -1342,7 +1345,7 @@ fn usage_of_all_projects_reads_them_in_the_order_of_their_ids() {
         std::fs::write(file, "damaged").unwrap();
     }
     for project in ["a", "b", "c", "d"] {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        let out = std::process::Command::new(verona_testkit::binary_path!("verona"))
             .current_dir(&f.root)
             .env("VERONA_HOME", f.root.join("home"))
             .args(["usage", "--all"])
@@ -1367,7 +1370,7 @@ fn usage_of_all_projects_refuses_a_directory_name_that_is_not_utf_8() {
     let root = f.root.join("home/data/projects");
     let name = std::ffi::OsStr::from_bytes(b"verona-\xff");
     std::fs::create_dir_all(root.join(name)).unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+    let out = std::process::Command::new(verona_testkit::binary_path!("verona"))
         .current_dir(&f.root)
         .env("VERONA_HOME", f.root.join("home"))
         .args(["usage", "--all", "--json"])
@@ -1396,7 +1399,7 @@ async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
         .mount(&provider)
         .await;
     let offline = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        let out = std::process::Command::new(verona_testkit::binary_path!("verona"))
             .current_dir(&fixture.root)
             .env("VERONA_HOME", fixture.root.join("home"))
             .env_remove("OPENAI_API_KEY")
@@ -1802,7 +1805,7 @@ async fn context_inspection_counts_fragments_with_the_frozen_openai_model() {
         String::from_utf8_lossy(&run.stderr)
     );
     let result: Value = serde_json::from_slice(&run.stdout).unwrap();
-    let inspected = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+    let inspected = std::process::Command::new(verona_testkit::binary_path!("verona"))
         .current_dir(&fixture.root)
         .env("VERONA_HOME", fixture.root.join("home"))
         .args([
@@ -1965,7 +1968,7 @@ async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt()
 fn configure_diagnostic_fixture(fixture: &Fixture, mode: &str, deny_read: bool, patch: bool) {
     let dir = fixture.root.join("home/config");
     std::fs::create_dir_all(&dir).expect("host configuration directory");
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../verona-lsp/tests/server.py");
+    let script = verona_testkit::package_path!("../verona-lsp/tests/server.py");
     std::fs::write(dir.join("config.toml"), format!("[lsp.diagnostics]\nmode='{mode}'\nlimit=1\nquiet_ms=10\n[lsp.servers.fixture]\ncommand='python3'\nargs=['{script}','--edit-diagnostics']\nlanguages={{fixture=['diag']}}\n")).expect("host diagnostic config");
     if patch {
         use std::io::Write;

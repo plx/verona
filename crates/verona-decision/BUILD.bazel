@@ -1,0 +1,12 @@
+load("@crates//verona-decision:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-decision",
+    cargo = crate_data(),
+    dev_only_features = [
+        "replay",
+        "test-support",
+    ],
+    test_compile_data = ["//crates/verona-testkit:decision_evaluation_data"],
+)

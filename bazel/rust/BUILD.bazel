@@ -1,0 +1,30 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["defs.bzl"])
+
+# Set these through the rules in configured.bzl, never on the command line.
+# There, Bazel would also rebuild every third-party crate.
+bool_flag(
+    name = "dev_features",
+    build_setting_default = True,
+    # Procedural macros and build scripts never see it.
+    scope = "target",
+)
+
+config_setting(
+    name = "with_dev_features",
+    flag_values = {":dev_features": "true"},
+)
+
+bool_flag(
+    name = "dev_disclosure",
+    build_setting_default = False,
+    scope = "target",
+)
+
+config_setting(
+    name = "with_dev_disclosure",
+    flag_values = {":dev_disclosure": "true"},
+)

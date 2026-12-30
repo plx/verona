@@ -117,13 +117,13 @@ impl Tool for Record {
 }
 
 #[tokio::test]
-#[ignore = "needs the pinned Monty worker, installed by tests/worker/check.py"]
+#[ignore = "needs the pinned Monty worker, which :scripts_with_worker_test supplies"]
 #[expect(
     clippy::disallowed_methods,
     reason = "VERONA_TEST_MONTY names the pinned worker for this opt-in test"
 )]
 async fn ten_concurrent_requests_in_one_attempt_return_only_the_compact_answer() {
-    let worker = std::env::var_os("VERONA_TEST_MONTY").expect("use worker/check.py");
+    let worker = std::env::var_os("VERONA_TEST_MONTY").expect("run :scripts_with_worker_test");
     let runtime = MontyRuntime::new(worker, SnapshotKey::new(Box::new([17; 32]))).unwrap();
     let calls = (0..10)
         .map(|index| format!("tool_record(index={index})"))

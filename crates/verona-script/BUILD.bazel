@@ -1,0 +1,45 @@
+load("@crates//verona-script:data.bzl", "crate_data")
+load("//bazel/rust:configured.bzl", "rerun_test")
+load("//bazel/rust:defs.bzl", "variant", "verona_crate")
+
+# What only the `monty` feature uses.
+_MONTY = [
+    "monty-pool",
+    "monty-proto",
+    "monty-types",
+    "secrecy",
+    "verona-process",
+]
+
+verona_crate(
+    name = "verona-script",
+    cargo = crate_data(),
+    dev_only_deps = _MONTY,
+    dev_only_features = [
+        "default",
+        "monty",
+    ],
+    doctest = False,
+    variants = {
+        "no_features": variant(
+            features = [],
+            skip_tests = ["monty"],
+            without = _MONTY,
+        ),
+    },
+)
+
+# The `#[ignore]` tests that need the pinned Monty worker (#210).
+[
+    rerun_test(
+        name = name + "_with_worker_test",
+        size = "medium",
+        args = ["--ignored"],
+        paths = {"//bazel/external:monty": "VERONA_TEST_MONTY"},
+        test = test,
+    )
+    for name, test in [
+        ("monty", ":monty_test"),
+        ("stubs", ":unit_tests"),
+    ]
+]

@@ -27,7 +27,7 @@ impl Run {
     }
 
     fn command(&self, mode: &str, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+        let mut command = Command::new(verona_testkit::binary_path!("verona"));
         command
             .current_dir(self.0.path())
             .args([

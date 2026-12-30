@@ -77,9 +77,7 @@ fn stdio(dir: &Path, era: &str) -> Endpoint {
 }
 
 fn stdio_fixture(dir: &Path, file: &str, mode: &str) -> Endpoint {
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(file);
+    let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures")).join(file);
     Endpoint::Stdio {
         program: "python3".into(),
         args: vec![script.into(), OsString::from(mode)],
@@ -108,7 +106,7 @@ async fn wait_file(path: &Path) -> String {
 /// `survived` if it is still running two seconds later.
 #[cfg(unix)]
 fn stdio_with_grandchild(dir: &Path) -> Endpoint {
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
+    let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures/server.py"));
     Endpoint::Stdio {
         program: "/bin/sh".into(),
         // `exec` replaces the shell, so the job becomes a child of the server.

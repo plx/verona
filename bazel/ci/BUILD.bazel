@@ -1,0 +1,12 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+
+# The released binary, so that choosing targets never compiles anything.
+copy_file(
+    name = "bazel-diff",
+    src = select({
+        "@rules_rs//rs/platforms/config:aarch64-apple-darwin": "@bazel_diff_macos_aarch64//file",
+        "@rules_rs//rs/platforms/config:x86_64-unknown-linux-gnu": "@bazel_diff_linux_x86_64//file",
+    }),
+    out = "bin/bazel-diff",
+    is_executable = True,
+)

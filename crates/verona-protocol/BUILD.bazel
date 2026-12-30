@@ -1,0 +1,30 @@
+load("@crates//verona-protocol:data.bzl", "crate_data")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-protocol",
+    cargo = crate_data(),
+    test_compile_data = glob(["bindings/**"]),
+    test_data = glob(["bindings/**"]),
+)
+
+# Type-check a client against the generated bindings (#292). Its
+# `@ts-expect-error` lines show that the check can fail.
+sh_test(
+    name = "typescript_test",
+    size = "small",
+    srcs = ["tests/typescript/check.sh"],
+    args = [
+        "$(NODE_PATH)",
+        "$(rootpath @typescript//:lib/tsc.js)",
+    ],
+    data = [
+        "bindings/protocol.ts",
+        "tests/typescript/client.ts",
+        "@nodejs_toolchains//:resolved_toolchain",
+        "@typescript//:lib",
+        "@typescript//:lib/tsc.js",
+    ],
+    toolchains = ["@nodejs_toolchains//:resolved_toolchain"],
+)

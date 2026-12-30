@@ -1,0 +1,35 @@
+name: Save Bazel's caches
+description: >-
+  Save what this run used. Call it only after a complete run on main: entries
+  that a partial run did not touch would be dropped.
+
+inputs:
+  disk-key:
+    description: The output of the bazel action.
+    required: true
+  repository-key:
+    description: The output of the bazel action.
+    required: true
+  repository-hit:
+    description: The output of the bazel action.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Drop entries that this run did not use
+      shell: bash
+      run: |
+        bazel shutdown
+        du -sh ~/.cache/bazel-disk ~/.cache/bazel-repository
+        find ~/.cache/bazel-disk -type f ! -newer "$RUNNER_TEMP/bazel-started" -delete
+        du -sh ~/.cache/bazel-disk
+    - uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/bazel-disk
+        key: ${{ inputs.disk-key }}
+    - if: inputs.repository-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/bazel-repository
+        key: ${{ inputs.repository-key }}

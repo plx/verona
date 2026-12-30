@@ -54,8 +54,9 @@ async fn configure(f: &Fixture, url: &str, allowed: &[&str]) {
         )
         .expect("format fixture permissions");
     }
-    let script =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
+    let script = PathBuf::from(verona_testkit::package_path!(
+        "../verona-mcp/tests/fixtures/catalog.py"
+    ));
     let dir = f.root.join(".verona");
     std::fs::create_dir_all(&dir).expect("project config directory");
     std::fs::write(

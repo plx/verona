@@ -1,0 +1,12 @@
+load("@crates//verona-config:data.bzl", "crate_data")
+load("//bazel/rust:defs.bzl", "verona_crate")
+
+verona_crate(
+    name = "verona-config",
+    cargo = crate_data(),
+    tests = {
+        "reference": {"data": ["//docs:configuration.md"]},
+        "loader": {"srcs": ["//crates/verona-testkit:layered_config"]},
+        "profiles": {"srcs": ["//crates/verona-testkit:layered_config"]},
+    },
+)

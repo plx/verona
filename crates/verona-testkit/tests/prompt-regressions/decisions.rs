@@ -186,7 +186,7 @@ fn run(mode: &str, corpus: &Path, plan: &Path, log: &Path, confirm: Option<&str>
         matches!(mode, "scripted" | "replay"),
         "offline decision modes only"
     );
-    let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+    let mut command = Command::new(verona_testkit::binary_path!("verona"));
     command
         .env_clear()
         .args(["decision-eval", mode, "--corpus"])
@@ -275,7 +275,7 @@ fn run_challenge(dir: &Path, corpus: &Corpus, plan: &Plan, freeze: &str) -> Resu
     let log = dir.join("observations.jsonl");
     fs::write(&cases, serde_json::to_vec(corpus)?)?;
     fs::write(&settings, serde_json::to_vec_pretty(plan)?)?;
-    let frozen = Command::new(env!("CARGO_BIN_EXE_verona"))
+    let frozen = Command::new(verona_testkit::binary_path!("verona"))
         .env_clear()
         .args(["decision-eval", "freeze", "--corpus"])
         .arg(&cases)

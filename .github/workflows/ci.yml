@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # TEMPORARY: the second branch measures the move to Bazel.
+    branches: [main, claude/gallant-mendel-qrxhnk]
   pull_request:
   # A merge queue tests each pull request on top of the ones queued ahead of
   # it, so two changes that pass alone cannot break main together. GitHub
@@ -18,22 +19,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  RUST_BACKTRACE: 1
+  # Main runs every target and saves what it used. Other runs only read, so a
+  # pull request cannot change what another one restores.
+  SAVE: ${{ github.event_name == 'push' }}
 
 jobs:
-  fmt:
-    name: Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - run: cargo fmt --all -- --check
-
-  clippy:
-    name: Clippy (${{ matrix.os }})
+  # Builds, tests, lints and documents every target. docs/build.md maps each
+  # former job to its target.
+  bazel:
+    name: Bazel (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -43,313 +37,142 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: Lint full, partial and plain binary builds and verify resolved logging bans
-        run: bash .github/scripts/clippy.sh
-
-  logging:
-    name: Logging (${{ matrix.check }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        check: [consumers, dev, release, dist]
-    env:
-      # Limit object size without changing the debug assertion gate.
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v7
         with:
+          # A pull request's merge commit and the base that it merges into.
+          fetch-depth: 2
           persist-credentials: false
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/bazel
+        id: bazel
         with:
-          key: ${{ matrix.check }}
-      - run: cargo fetch --locked
-      - name: Check isolated consumers, scoped sinks and CLI disclosure offline
-        if: matrix.check == 'consumers'
-        run: bash .github/scripts/logging-tests.sh
-      - name: Check resolved settings and the CLI warning in a terminal
-        if: matrix.check != 'consumers'
-        run: python3 -B .github/scripts/test-logging-profiles.py ${{ matrix.check }}
-
-  test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    env:
-      # Keep the build within the runner's disk. After a change to Cargo.lock,
-      # the restored cache holds the old dependencies beside the new ones.
-      # Backtraces still have file names and line numbers.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --workspace --all-targets --locked
-      # Match the host proc macro built as a workspace target above.
-      - run: >-
-          cargo test --workspace --locked
-          --config 'profile.test.package.verona-log-macros.debug="line-tables-only"'
-      - name: Exercise Docker file and shell tools as a non-root caller
-        if: runner.os == 'Linux'
+          family: main
+      - name: Choose the targets that this change affects
+        id: select
+        run: bash bazel/ci/select.sh "$RUNNER_TEMP/targets.txt"
         env:
-          VERONA_TEST_DOCKER_IMAGE: mirror.gcr.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
-          VERONA_TEST_DOCKER_SOCKET: /var/run/docker.sock
-        run: |
-          test "$(id -u)" -ne 0
-          VERONA_TEST_DOCKER="$(command -v docker)"
-          export VERONA_TEST_DOCKER
-          docker pull "$VERONA_TEST_DOCKER_IMAGE"
-          cargo test --locked -p verona-tools-fs --test mounted -- --ignored --exact docker
-      - name: Exercise the ACP launcher with the official SDK client
-        run: python3 crates/verona-acp/tests/sdk-client/check.py
-      - name: Exercise script suspension with the pinned Monty worker
-        run: python3 crates/verona-script/tests/worker/check.py
-      - name: Exercise the OS sandbox through the normal CLI
-        run: bash crates/verona-sandbox/tests/check.sh
-      - name: Install clangd when unavailable on Linux
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'none' }}
+      - name: Build, test, lint and document
+        if: steps.select.outputs.mode != 'none'
+        run: bazel test --config=lint --target_pattern_file="$RUNNER_TEMP/targets.txt"
+      # Both need the host: a Docker daemon and /dev/kvm. A cached pass is
+      # kept until the tools, the tests or the guest image change.
+      - name: Test the file and shell tools in Docker
+        if: runner.os == 'Linux'
+        run: bazel test --config=docker //crates/verona-tools-fs:docker_test
+      - name: Test the file and shell tools in a micro-VM
         if: runner.os == 'Linux'
         run: |
-          if ! command -v clangd >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y clangd
-          fi
-      - name: Exercise the LSP client against clangd
-        run: cargo test --locked -p verona-lsp --test client -- --ignored
-      - name: Exercise optional cloud transports against local fixtures
-        if: runner.os == 'Linux'
-        run: cargo test --locked -p verona-provider-cloud --all-features
-
-  microsandbox:
-    name: Micro-VM file and shell tools
-    runs-on: ubuntu-latest
-    env:
-      # Keep in step with the release named in docs/user-guide.md. The digest
-      # is that release's microsandbox-linux-x86_64.tar.gz.
-      MSB_VERSION: v0.9.0-rc.2
-      MSB_BUNDLE_SHA256: 65843c3bfd732aa82b746217b0735f1df1605a0b470a76bc75fe9a019af50f3d
-      # The Alpine 3.20 digest that the Docker step pins, from Google's Docker
-      # Hub mirror.
-      ALPINE_IMAGE: mirror.gcr.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: Build the mounted-runtime tests
-        run: cargo test --locked -p verona-tools-fs --test mounted --no-run
-      # Hosted Linux runners have KVM, but only root may open /dev/kvm.
-      - name: Let the runner user open /dev/kvm
-        run: |
+          # Hosted Linux runners have KVM, but only root may open /dev/kvm.
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
-          ls -l /dev/kvm
-          test -r /dev/kvm && test -w /dev/kvm
-      # Lay the release out in a private MSB_HOME the way its install.sh does.
-      - name: Install the pinned microsandbox release
+          bazel test --config=kvm //crates/verona-tools-fs:microsandbox_test
+      - name: Compare conventions findings and copies across crates with the base
+        if: runner.os == 'Linux' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         run: |
-          MSB_HOME="$HOME/msb"
-          echo "MSB_HOME=$MSB_HOME" >> "$GITHUB_ENV"
-          bundle="$RUNNER_TEMP/microsandbox.tar.gz"
-          curl -fsSL -o "$bundle" "https://github.com/superradcompany/microsandbox/releases/download/$MSB_VERSION/microsandbox-linux-x86_64.tar.gz"
-          echo "$MSB_BUNDLE_SHA256  $bundle" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/microsandbox"
-          tar -xzf "$bundle" -C "$RUNNER_TEMP/microsandbox"
-          cd "$RUNNER_TEMP/microsandbox"
-          mkdir -m 700 "$MSB_HOME"
-          install -D -m 755 msb "$MSB_HOME/bin/msb"
-          lib="$(echo libkrunfw.so.*.*.*)"
-          abi="${lib#libkrunfw.so.}"
-          abi="${abi%%.*}"
-          install -D -m 644 "$lib" "$MSB_HOME/lib/$lib"
-          ln -s "$lib" "$MSB_HOME/lib/libkrunfw.so.$abi"
-          ln -s "libkrunfw.so.$abi" "$MSB_HOME/lib/libkrunfw.so"
-          "$MSB_HOME/bin/msb" --version
-      # The runner's Docker Hub credentials would make an msb pull an
-      # authenticated one, and msb keeps such an image from the
-      # credential-free create that Verona runs. An imported archive has no
-      # such restriction.
-      - name: Preload the Alpine test image
-        run: |
-          docker pull --quiet "$ALPINE_IMAGE"
-          docker save "$ALPINE_IMAGE" | "$MSB_HOME/bin/msb" load --quiet --tag alpine:3.20
-      - name: Exercise micro-VM file and shell tools
-        run: |
-          VERONA_TEST_MSB="$MSB_HOME/bin/msb"
-          VERONA_TEST_MSB_HOME="$MSB_HOME"
-          export VERONA_TEST_MSB VERONA_TEST_MSB_HOME
-          cargo test --locked -p verona-tools-fs --test mounted -- --ignored --exact microsandbox
-      - name: Show the microsandbox diagnosis
-        if: failure()
-        run: '"$MSB_HOME/bin/msb" doctor || true'
-
-  pull-request:
-    name: Pull request ratchets
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # Both event SHAs must be resolvable, including a queued group's base.
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check issue report fixtures
-        run: python3 .github/scripts/test-review-issue.py
-      - name: Review remaining references to closing issues
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        run: python3 .github/scripts/review-issue.py --event < "$GITHUB_EVENT_PATH" >> "$GITHUB_STEP_SUMMARY"
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just
-      - run: rustfmt --edition 2024 --check .github/scripts/conventions-diff.rs
-      - name: Check the baseline comparison on scratch repositories
-        run: python3 .github/scripts/test-conventions-diff.py
-      - name: Compare conventions findings by key
+          # The merge commit's first parent, or what the merge group is based on.
+          base="${GROUP_BASE:-$(git rev-parse HEAD^1)}"
+          git cat-file -e "$base^{commit}" || git fetch --quiet --depth=1 origin "$base"
+          bazel run //.github/scripts:conventions-diff -- "$base"
+          bazel run //.github/scripts:dupes -- check "$base"
         env:
-          BASE_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
-        run: bash .github/scripts/conventions-diff.sh "$BASE_SHA"
-
-  skill-conformance:
-    name: Agent Skills conformance
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: Check the acceptance corpus against pinned skills-ref
-        run: python3 crates/verona-skills/tests/reference/check.py
-
-  msrv:
-    name: MSRV
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Read rust-version from Cargo.toml
-        id: msrv
-        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+      - name: Save the caches
+        if: env.SAVE == 'true'
+        uses: ./.github/actions/save-bazel
         with:
-          toolchain: ${{ steps.msrv.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
-      # `+toolchain` overrides the pinned version in rust-toolchain.toml.
-      - run: cargo +${{ steps.msrv.outputs.version }} check --workspace --all-targets --locked
+          disk-key: ${{ steps.bazel.outputs.disk-key }}
+          repository-key: ${{ steps.bazel.outputs.repository-key }}
+          repository-hit: ${{ steps.bazel.outputs.repository-hit }}
 
-  docs:
-    name: Docs
+  # Two more compilers. Each keeps its own cache, which Bazel cannot share with
+  # the main build.
+  compilers:
+    name: Older and nightly Rust
     runs-on: ubuntu-latest
-    env:
-      RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/bazel
+        id: bazel
+        with:
+          family: compilers
+      - name: Type-check on the oldest supported Rust
+        run: bazel build --config=msrv //crates/...
+      # Stable rustdoc ignores the error code after `compile_fail`, so an
+      # example that fails for another reason still passes there.
+      - name: Check the error codes of compile_fail examples
+        run: python3 bazel/ci/compile_fail.py
+      - name: Save the caches
+        if: env.SAVE == 'true'
+        uses: ./.github/actions/save-bazel
+        with:
+          disk-key: ${{ steps.bazel.outputs.disk-key }}
+          repository-key: ${{ steps.bazel.outputs.repository-key }}
+          repository-hit: ${{ steps.bazel.outputs.repository-hit }}
+
+  # How Cargo resolves the workspace, which Bazel cannot show.
+  cargo:
+    name: Cargo checks
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: See whether an input of these checks changed
+        id: inputs
+        run: |
+          # The files that .github/scripts/cargo-checks.sh depends on.
+          if [[ $EVENT != pull_request ]] || git diff --name-only HEAD^1 HEAD | grep -qE \
+            '(^|/)Cargo\.(toml|lock)$|^(clippy|rust-toolchain)\.toml$|^crates/verona-log(-macros)?/|^\.github/(workflows/ci\.yml|scripts/(cargo-checks\.sh|test-logging-lints\.py))$'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          EVENT: ${{ github.event_name }}
       - name: Install Rust from rust-toolchain.toml
+        if: steps.inputs.outputs.changed
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # No workspace crate enables the optional cloud transports, so they are
-      # documented on their own with every feature. Both runs would write the
-      # same output directory, so the workspace run leaves that crate out.
-      - run: cargo doc --workspace --exclude verona-provider-cloud --no-deps --locked
-      - name: Document the optional cloud transports
-        run: cargo doc -p verona-provider-cloud --all-features --no-deps --locked
-      - name: Type-check a client against the generated protocol
-        run: npm exec --yes --package=typescript@6.0.3 -- tsc --strict --noEmit crates/verona-protocol/tests/typescript/client.ts
+        if: steps.inputs.outputs.changed
+        with:
+          save-if: ${{ env.SAVE == 'true' }}
+      - if: steps.inputs.outputs.changed
+        run: |
+          cargo fetch --locked
+          bash .github/scripts/cargo-checks.sh
 
-  # Stable rustdoc ignores the error code after `compile_fail`, so a doctest
-  # that fails for another reason still passes there. Nightly rustdoc checks
-  # the code.
-  compile-fail-codes:
-    name: compile_fail error codes
+  # Checks that read the repository and compile nothing.
+  repository:
+    name: Repository
     runs-on: ubuntu-latest
     env:
-      # A doc comment line that opens a compile_fail fence (\x60 is a backtick).
-      FENCE: '^\s*//[/!]\s*\x60{3}[^\x60]*compile_fail'
-    steps:
-      - uses: actions/checkout@v7
-      # This pin and the fuzz job's (.github/workflows/parser-fuzz.yml and
-      # crates/verona-testkit/tests/fuzz-parsers.sh) move together.
-      - run: rustup toolchain install nightly-2026-12-09 --profile minimal
-      - name: Fail on a compile_fail fence that names no error code
-        run: |
-          missing=$(grep -rnP "$FENCE" crates/*/src | grep -vP '\x60{3}[^\x60]*\bE\d{4}\b' || true)
-          if [ -n "$missing" ]; then
-            echo "::error::Name the expected error code in each compile_fail fence, as in compile_fail,E0308"
-            echo "$missing"
-            exit 1
-          fi
-      # --all-features also runs doctests behind a cargo feature, such as
-      # the vertex example in verona-provider-cloud. The step then looks for
-      # each fence's own result line, such as
-      #   test crates/a/src/b.rs - b::C (line 7) - compile fail ... ok
-      # because rustdoc says nothing about an example it leaves out.
-      - name: Run the doctests of each crate that has a compile_fail doctest
-        run: |
-          set -o pipefail
-          log="$RUNNER_TEMP/doctests.log"
-          mapfile -t crates < <(grep -rlP "$FENCE" crates/*/src | cut -d/ -f2 | sort -u)
-          if [ "${#crates[@]}" -eq 0 ]; then
-            echo "::error::Found no compile_fail doctest under crates/*/src"
-            exit 1
-          fi
-          for crate in "${crates[@]}"; do
-            cargo +nightly-2026-12-09 test --locked --doc --all-features -p "$crate" | tee -a "$log"
-          done
-          missing=0
-          while IFS=: read -r file line _; do
-            if ! grep -qE "^test $file - .*\(line $line\) - compile fail \.\.\. ok$" "$log"; then
-              echo "::error file=$file,line=$line::This compile_fail doctest did not run"
-              missing=1
-            fi
-          done < <(grep -rnP "$FENCE" crates/*/src)
-          exit "$missing"
-
-  hk:
-    name: hk checks
-    runs-on: ubuntu-latest
-    env:
-      # Keep in step with the hk version in README.md.
+      # Keep in step with bazel/bootstrap.sh.
       HK_VERSION: "2.16.0"
       ACTIONLINT_VERSION: "1.7.12"
+      CARGO_DENY_VERSION: "0.22.3"
     steps:
       - uses: actions/checkout@v7
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+        with:
+          persist-credentials: false
       - uses: taiki-e/install-action@v2
         with:
-          tool: hk@${{ env.HK_VERSION }},typos
+          tool: hk@${{ env.HK_VERSION }},typos,cargo-deny@${{ env.CARGO_DENY_VERSION }}
       - name: Install actionlint
         run: |
           go install "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      # The test and logging jobs already run these offline suites.
-      - run: hk check --all --skip-step coherence --skip-step logging-tests --skip-step logging-profiles
-
-  audit:
-    name: Dependency audit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust from rust-toolchain.toml
-        run: rustup toolchain install
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.22.3
-      - run: cargo deny --locked check advisories bans licenses
+      # The Bazel jobs run these two.
+      - name: Check files, spelling and workflows
+        run: hk check --all --skip-step rustfmt --skip-step clippy
+      - name: Audit the dependencies of the workspace
+        run: cargo deny --locked check advisories bans licenses
       - name: Audit the isolated ACP conformance client
         run: cargo deny --manifest-path crates/verona-acp/tests/sdk-client/Cargo.toml --config deny.toml --locked check advisories bans licenses
       - name: Audit the isolated nono worker and comparison
@@ -357,19 +180,7 @@ jobs:
         run: cargo deny --config ../../../deny.toml --locked check advisories bans licenses
       - name: Verify policy rejects a disallowed license and a known advisory
         run: python3 .github/scripts/test-dependency-audit.py
-
-  dupes:
-    name: Duplicate code
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # --baseline-from-ref scans the baseline's tree, so fetch it.
-          fetch-depth: 0
-      - name: Exercise duplicate checks on a scratch history
-        run: python3 .github/scripts/test-dupes.py
-      - name: Check suppressions and new copies across crates
-        env:
-          BASE_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
-        run: python3 .github/scripts/dupes.py check "$BASE_SHA"
+      - name: Review remaining references to closing issues
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: python3 .github/scripts/review-issue.py --event < "$GITHUB_EVENT_PATH" >> "$GITHUB_STEP_SUMMARY"

@@ -1296,13 +1296,20 @@ mod tests {
     #[test]
     fn a_relative_path_resolves_from_the_current_directory() {
         let cwd = fs::canonicalize(".").expect("canonicalize");
+        // Cargo starts a test in its package, Bazel above every package.
+        let dir = if cwd.join("src").is_dir() {
+            "src"
+        } else {
+            "crates"
+        };
         assert_eq!(
-            resolve(Path::new("src/../src")).expect("resolves"),
-            (cwd.join("src"), true)
+            resolve(Path::new(&format!("{dir}/../{dir}"))).expect("resolves"),
+            (cwd.join(dir), true)
         );
+        let new = format!("{dir}/missing/new.rs");
         assert_eq!(
-            resolve(Path::new("src/missing/new.rs")).expect("resolves"),
-            (cwd.join("src/missing/new.rs"), false)
+            resolve(Path::new(&new)).expect("resolves"),
+            (cwd.join(&new), false)
         );
     }
 

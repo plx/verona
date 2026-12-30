@@ -1,0 +1,60 @@
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+# `just conventions-diff origin/main` runs it on the checkout.
+rust_binary(
+    name = "conventions-diff",
+    srcs = [
+        "conventions-diff.rs",
+        "//crates/verona-core:tests/conventions/debt.rs",
+    ],
+    compile_data = ["//crates/verona-core:tests/conventions/conventions.rules"],
+    crate_name = "conventions_diff",
+    crate_root = "conventions-diff.rs",
+    edition = "2024",
+)
+
+py_test(
+    name = "conventions_diff_test",
+    size = "small",
+    srcs = ["test-conventions-diff.py"],
+    args = ["$(rootpath :conventions-diff)"],
+    data = [":conventions-diff"],
+    main = "test-conventions-diff.py",
+)
+
+py_test(
+    name = "review_issue_test",
+    size = "small",
+    srcs = ["test-review-issue.py"],
+    data = ["review-issue.py"],
+    main = "test-review-issue.py",
+)
+
+exports_files([
+    "cargo-checks.sh",
+    "dupes.py",
+    "test-logging-lints.py",
+])
+
+# `just dupes origin/main` runs it on the checkout.
+py_binary(
+    name = "dupes",
+    srcs = ["dupes.py"],
+    data = ["//bazel/external:jscpd"],
+    env = {"JSCPD": "$(rootpath //bazel/external:jscpd)"},
+)
+
+py_test(
+    name = "dupes_test",
+    size = "small",
+    srcs = ["test-dupes.py"],
+    data = [
+        "dupes.py",
+        "//:.jscpd.json",
+        "//bazel/external:jscpd",
+    ],
+    env = {"JSCPD": "$(rootpath //bazel/external:jscpd)"},
+    main = "test-dupes.py",
+)

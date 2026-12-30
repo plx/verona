@@ -675,7 +675,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn messages_that_do_not_decode_are_logged_without_their_uris() {
-        const PEER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../verona-lsp/tests/server.py");
+        let peer = verona_testkit::package_path!("../verona-lsp/tests/server.py");
         for (target, expected) in [
             // The client says what it lost, and the edit why it has no report.
             (
@@ -698,7 +698,7 @@ pub(crate) mod tests {
             let root = dir.path().canonicalize().expect("resolve workspace");
             let definitions = serde_json::from_value(json!({"test":{
                 "command":"/bin/sh",
-                "args":["-c", r#"exec python3 "$1" --edit-diagnostics --bad-uris"#, "sh", PEER],
+                "args":["-c", r#"exec python3 "$1" --edit-diagnostics --bad-uris"#, "sh", &peer],
                 "languages":{"fixture":["diag"]},
             }}))
             .expect("server definition");

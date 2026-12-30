@@ -59,3 +59,53 @@ pub fn dir_without_git_lookup(parent: &Path) -> PathBuf {
     std::fs::create_dir_all(&dir).expect("create the directory");
     dir
 }
+
+/// The absolute path of a file in the calling package, such as a fixture that
+/// a child process opens from another working directory.
+///
+/// Cargo compiles tests with an absolute `CARGO_MANIFEST_DIR`. Bazel compiles
+/// them in a sandbox that is gone when they run, so its value is relative to
+/// the directory that the test starts in.
+///
+/// ```
+/// let manifest = verona_testkit::package_path!("Cargo.toml");
+/// assert!(std::path::Path::new(&manifest).is_absolute());
+/// ```
+///
+/// # Panics
+///
+/// If the test's working directory cannot be read or is not UTF-8.
+#[macro_export]
+macro_rules! package_path {
+    ($path:expr) => {
+        $crate::checkout::absolute(concat!(env!("CARGO_MANIFEST_DIR"), "/", $path))
+    };
+}
+
+/// The absolute path of a binary that Cargo or Bazel built for the calling
+/// integration test. See [`package_path!`].
+///
+/// # Panics
+///
+/// If the test's working directory cannot be read or is not UTF-8.
+#[macro_export]
+macro_rules! binary_path {
+    ($name:literal) => {
+        $crate::checkout::absolute(env!(concat!("CARGO_BIN_EXE_", $name)))
+    };
+}
+
+/// Resolves a path that the compiler embedded against the test's directory.
+#[doc(hidden)]
+#[expect(
+    clippy::expect_used,
+    reason = "a test cannot find its files without its working directory"
+)]
+#[must_use]
+pub fn absolute(path: &str) -> String {
+    std::path::absolute(path)
+        .expect("the test's working directory is readable")
+        .into_os_string()
+        .into_string()
+        .expect("the test's working directory is UTF-8")
+}

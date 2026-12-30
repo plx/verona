@@ -14,7 +14,7 @@ use std::{
 };
 
 fn decision(root: &Path, home: &Path, flags: &[&str], answer: &str) -> (bool, String, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_verona"))
+    let mut child = Command::new(verona_testkit::binary_path!("verona"))
         .arg("trust")
         .args(["-C"])
         .arg(root)

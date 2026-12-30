@@ -34,7 +34,7 @@ impl Trial {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
+        let mut cmd = Command::new(verona_testkit::binary_path!("verona"));
         cmd.env_clear()
             .current_dir(self.home.path())
             .arg("decision-import");
