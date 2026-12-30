@@ -48,4 +48,5 @@ if ! has actionlint; then
     fi
 fi
 
+bash bazel/limits.sh
 bazel --version

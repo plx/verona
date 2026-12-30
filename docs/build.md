@@ -50,7 +50,7 @@ the network, and `bench/harbor` needs Harbor and Docker.
 | Path | What it holds |
 | --- | --- |
 | [`MODULE.bazel`](../MODULE.bazel) | Toolchains, the three Cargo lockfiles, and pinned fixtures and tools |
-| [`.bazelrc`](../.bazelrc) | Flags, and the `lint`, `msrv`, `nightly`, `docker` and `kvm` configurations |
+| [`.bazelrc`](../.bazelrc) | Flags, and the `lint`, `msrv`, `nightly`, `docker`, `kvm` and `small-disk` configurations |
 | `crates/*/BUILD.bazel` | One `verona_crate` per crate |
 | [`bazel/rust/defs.bzl`](../bazel/rust/defs.bzl) | `verona_crate`, which finds targets as Cargo does |
 | [`bazel/rust/configured.bzl`](../bazel/rust/configured.bzl) | Rules that build or test the same crates with other features |
@@ -97,6 +97,18 @@ package.
 A pass is kept until an input changes. To run a test again, for example to try
 new Proptest cases, add `--nocache_test_results`, and `--runs_per_test=20` to
 look for flakiness.
+
+## On a small disk
+
+One checkout needs about 16 GB: the build's outputs, mostly test programs, and
+the toolchains and crates that Bazel downloads. `just bootstrap` notices a
+Claude Code cloud container or a disk under 64 GB and writes `limits.bazelrc`,
+which turns on the `small-disk` configuration in `.bazelrc`. Run
+`bash bazel/limits.sh` to do only that. The file is not checked in, and no other
+machine has it.
+
+A second checkout has its own outputs. A disk cache has no size limit unless
+you set one, as `small-disk` does. `bazel clean` frees a checkout's outputs.
 
 ## Features and variants
 

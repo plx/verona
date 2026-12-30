@@ -26,3 +26,4 @@ rustc-ice-*.txt
 # Bazel's convenience links and local settings
 /bazel-*
 /user.bazelrc
+/limits.bazelrc

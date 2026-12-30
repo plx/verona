@@ -50,6 +50,16 @@ test:docker --test_tag_filters=requires-docker
 test:kvm --test_tag_filters=requires-kvm
 test --test_verbose_timeout_warnings
 
+# Small disks ---------------------------------------------------------------
+# bazel/limits.sh turns this on where it is needed, through limits.bazelrc.
+# Symbols are over 40% of a test program, and those are most of the outputs. A
+# panic still names its file and line.
+build:small-disk --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+# Only for someone who sets --disk_cache, which has no limit of its own. Bazel
+# trims it when idle, by default after five minutes.
+common:small-disk --experimental_disk_cache_gc_max_size=8G
+common:small-disk --experimental_disk_cache_gc_idle_delay=15s
+
 # CI ------------------------------------------------------------------------
 # MODULE.bazel.lock pins every module and crate. Bazel updates it on a laptop,
 # where the change is committed, and fails here if it was not.
@@ -61,11 +71,12 @@ common:ci --announce_rc
 # A list of targets can name one that the other CI host builds.
 common:ci --skip_incompatible_explicit_targets
 build:ci --keep_going
-# A hosted runner has little disk, and the caches live in GitHub's quota.
-# Symbols are over 40% of a test binary. A panic still names its file and line.
+# A hosted runner has little disk too, and the caches live in GitHub's quota.
+# The save-bazel action trims the disk cache itself.
 build:ci --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
 # Leave cached results in the cache: a rerun of nothing copies nothing.
 common:ci --remote_download_outputs=minimal
 test:ci --keep_going
 
+try-import %workspace%/limits.bazelrc
 try-import %workspace%/user.bazelrc
