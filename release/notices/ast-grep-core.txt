@@ -1,4 +1,4 @@
-https://github.com/ast-grep/ast-grep/blob/22d84c44939dd93a128d2b29fd860563d86d4d92/LICENSE
+https://github.com/ast-grep/ast-grep/blob/1407b7cde661629a8fe3cf79667b11aedda1214f/LICENSE
 
 MIT License
 
