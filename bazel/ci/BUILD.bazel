@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 # The released binary, so that choosing targets never compiles anything.
 copy_file(
@@ -11,4 +12,12 @@ copy_file(
     is_executable = True,
     # Only select.sh needs it, and the two platforms that CI has.
     tags = ["manual"],
+)
+
+py_test(
+    name = "select_targets_test",
+    size = "small",
+    srcs = ["select_targets_test.py"],
+    data = ["select_targets.py"],
+    tags = ["any-host"],
 )

@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    # TEMPORARY: the second branch measures the move to Bazel.
-    branches: [main, claude/gallant-mendel-qrxhnk]
+    branches: [main]
   pull_request:
   # A merge queue tests each pull request on top of the ones queued ahead of
   # it, so two changes that pass alone cannot break main together. GitHub
