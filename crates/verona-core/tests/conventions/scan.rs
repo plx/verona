@@ -504,10 +504,10 @@ fn cfg_requires_test(meta: &Meta) -> bool {
             };
             if list.path.is_ident("all") {
                 nested.iter().any(cfg_requires_test)
-            } else if list.path.is_ident("any") {
-                !nested.is_empty() && nested.iter().all(cfg_requires_test)
             } else {
-                false
+                list.path.is_ident("any")
+                    && !nested.is_empty()
+                    && nested.iter().all(cfg_requires_test)
             }
         }
         Meta::NameValue(_) => false,

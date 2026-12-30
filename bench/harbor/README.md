@@ -31,7 +31,7 @@ only committed workspace manifests and crates into the local builder.
 mkdir -p target
 binary="$PWD/target/verona-linux"
 git archive HEAD -- Cargo.toml Cargo.lock crates |
-  docker run --rm -i -w /build rust:1.100.1-slim-bookworm sh -ec '
+  docker run --rm -i -w /build rust:1.101.0-slim-bookworm sh -ec '
     tar -xf -
     apt-get update >&2
     apt-get install -y --no-install-recommends g++ cmake make pkg-config libssl-dev >&2
