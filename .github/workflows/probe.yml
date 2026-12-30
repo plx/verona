@@ -1,0 +1,40 @@
+# TEMPORARY: why one test fails on macOS under Bazel. Removed once answered.
+name: Probe
+on:
+  push:
+    branches: [claude/gallant-mendel-qrxhnk]
+    paths: [.github/workflows/probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: [shim, real]
+        jobs: [3, 1]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/bazel
+        with:
+          family: main
+      - name: Time Python
+        run: |
+          command -v python3; python3 --version; ls -l /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 || true
+          for p in /usr/bin/python3 "$(command -v python3)"; do for _ in 1 2 3; do
+            TMPDIR=$(mktemp -d); echo "$p"; /usr/bin/time env -i PATH=/bin:/usr/bin HOME="$HOME" TMPDIR="$TMPDIR" "$p" -c 'import json'; done; done
+      - name: Build the test
+        run: bazel build //crates/verona-core:unit_tests
+      - name: Run it
+        run: |
+          path=/bin:/usr/bin:/usr/local/bin
+          [[ $PYTHON == real ]] && path="$(dirname "$(command -v python3)"):$path"
+          echo "PATH=$path"
+          bazel test //crates/verona-core:unit_tests --runs_per_test="$RUNS" --local_test_jobs="$JOBS" --test_env=PATH="$path" -k
+        env:
+          PYTHON: ${{ matrix.python }}
+          JOBS: ${{ matrix.jobs }}
+          RUNS: ${{ matrix.jobs == 3 && 9 || 5 }}
