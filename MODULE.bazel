@@ -119,9 +119,10 @@ crate.annotation(
     repositories = ["crates"],
 )
 
-# Every CLI test loads a tokenizer's vocabulary, which took four fifths of an
-# unoptimized turn. These crates rarely change, so optimizing them costs one
-# slower build and speeds up hundreds of tests in each run.
+# Every CLI turn in a test loads a tokenizer's vocabulary, the system's
+# certificates and a set of regular expressions. Unoptimized, the vocabulary
+# alone took four fifths of the turn. These crates rarely change, so optimizing
+# them costs one slower build and speeds up hundreds of tests in each run.
 [
     crate.annotation(
         crate = name,
@@ -129,7 +130,13 @@ crate.annotation(
         rustc_flags = ["-Copt-level=3"],
     )
     for name in [
+        "aho-corasick",
+        "base64",
         "ctok-rs",
+        "memchr",
+        "regex-automata",
+        "regex-syntax",
+        "rustls-pki-types",
         "tiktoken-rs",
     ]
 ]
