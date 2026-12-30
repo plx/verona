@@ -191,11 +191,15 @@ python.toolchain(python_version = "3.13")
 rules_python_config = use_extension("@rules_python//python/extensions:config.bzl", "config")
 rules_python_config.explicit_init_py(default = True)
 
+# Writes uv.lock (`just py-lock`).
+uv = use_extension("@rules_python//python/uv:uv.bzl", "uv")
+uv.configure(version = "0.13.5")
+
 pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
 pip.parse(
     hub_name = "verona_pypi",
     python_version = "3.13",
-    requirements_lock = "//crates/verona-skills:tests/reference/requirements.txt",
+    uv_lock = "//:uv.lock",
 )
 use_repo(pip, "verona_pypi")
 

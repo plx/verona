@@ -36,6 +36,20 @@ class Versions(unittest.TestCase):
         msrv = only(r'name = "msrv_rust_toolchains",\n    edition = "2024",\n    version = "(.+)"', self.module)
         self.assertEqual(msrv, self.package["rust-version"] + ".0")
 
+    def test_uv_resolves_for_the_python_that_bazel_pins(self):
+        requires = tomllib.loads(read("pyproject.toml"))["project"]["requires-python"]
+        pins = only(r'(?m)^python\.toolchain\(python_version = "(.+)"\)', self.module)
+        self.assertEqual(requires, f"=={pins}.*")
+
+    def test_uv_lock_records_the_packages_of_pyproject(self):
+        # Bazel reads only uv.lock, so a forgotten `just py-lock` would show nowhere.
+        groups = tomllib.loads(read("pyproject.toml"))["dependency-groups"]
+        project = next(package for package in tomllib.loads(read("uv.lock"))["package"]
+                       if package["source"] == {"virtual": "."})
+        locked = {group: sorted(entry["name"] + entry["specifier"] for entry in entries)
+                  for group, entries in project["metadata"]["requires-dev"].items()}
+        self.assertEqual(locked, {group: sorted(entries) for group, entries in groups.items()}, "run just py-lock")
+
     def test_no_cargo_profile_turns_debug_assertions_on(self):
         # Together with a feature they let the log show private values (#1075).
         # A tag build checks the binary itself.

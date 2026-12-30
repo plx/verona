@@ -1,5 +1,5 @@
 [files]
-extend-exclude = ["target/", "Cargo.lock", "MODULE.bazel.lock"]
+extend-exclude = ["target/", "Cargo.lock", "MODULE.bazel.lock", "uv.lock"]
 
 [default.extend-identifiers]
 # POSIX write-only open flag exposed by rustix.

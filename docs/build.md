@@ -83,6 +83,11 @@ To start any other script with it:
 bazel run --run_in_cwd //bazel/python:interpreter -- <script> <arguments>
 ```
 
+`pyproject.toml` names the third-party packages, and `just py-lock` records their
+exact versions in `uv.lock`. Bazel reads that file, and so does uv, so
+`uv sync --all-groups` makes the same environment for an editor. Commit
+`MODULE.bazel.lock` too if it changes.
+
 In CI and the justfile, a script uses the machine's `python3` only where Bazel
 cannot be counted on, and then only with the standard library. These do:
 

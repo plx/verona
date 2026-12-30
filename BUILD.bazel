@@ -1,3 +1,5 @@
+load("@rules_python//python/uv:lock.bzl", "lock")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
@@ -9,7 +11,9 @@ exports_files([
     "Cargo.lock",
     "Cargo.toml",
     "clippy.toml",
+    "pyproject.toml",
     "rustfmt.toml",
+    "uv.lock",
 ])
 
 # What the workspace layout and conventions tests read beside the crates.
@@ -21,4 +25,11 @@ filegroup(
         "clippy.toml",
         "rust-toolchain.toml",
     ] + glob(["*.md"]),
+)
+
+# `bazel run //:py_lock.run` writes uv.lock.
+lock(
+    name = "py_lock",
+    srcs = ["pyproject.toml"],
+    out = "uv.lock",
 )

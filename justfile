@@ -73,6 +73,12 @@ doc crate="verona-core":
 deps:
     bazel mod deps --lockfile_mode=update >/dev/null
 
+# Record a change to pyproject.toml, such as a new version, in uv.lock.
+[group("dependencies")]
+[positional-arguments]
+py-lock *options:
+    bazel run //:py_lock.run -- "$@"
+
 # Check licenses, advisories and bans in each lockfile. Fetches the advisories.
 [group("dependencies")]
 audit:

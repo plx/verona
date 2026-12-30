@@ -98,8 +98,8 @@ class SelectTargets(unittest.TestCase):
             self.assertIn("--partialGraphRebuildPattern=Cargo.toml", call)
 
     def test_what_no_target_describes_selects_everything(self):
-        for path in [".bazelrc", "MODULE.bazel", "rustfmt.toml", "clippy.toml", "bazel/ci/select.sh",
-                     ".github/workflows/ci.yml"]:
+        for path in [".bazelrc", "MODULE.bazel", "rustfmt.toml", "clippy.toml", "pyproject.toml",
+                     "uv.lock", "bazel/ci/select.sh", ".github/workflows/ci.yml"]:
             with self.subTest(path):
                 self.commit(path)
                 self.assertEqual(self.select(), ("mode=all", ["//..."], []))
