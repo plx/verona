@@ -26,6 +26,22 @@ single_version_override(
 # Hermetic clang, lld, libc and macOS SDK for C dependencies and linking.
 bazel_dep(name = "llvm", version = "0.8.28")
 
+osx = use_extension("@llvm//extensions:osx.bzl", "osx")
+
+# The module's defaults, and CoreServices with what it re-exports, for the
+# file watcher.
+osx.frameworks(names = [
+    "CFNetwork",
+    "CoreFoundation",
+    "CoreServices",
+    "DiskArbitration",
+    "Foundation",
+    "Kernel",
+    "OSLog",
+    "Security",
+    "SystemConfiguration",
+])
+
 toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
 
 # //bazel/tests:manifest_test compares these versions with rust-toolchain.toml,
