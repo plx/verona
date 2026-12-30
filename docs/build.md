@@ -89,8 +89,8 @@ package.
 - A test that resolves or refuses links sets `copy` in its overrides and gets
   real files.
 - Host programs come from `/bin` and `/usr/bin`: a shell, Git, `python3`,
-  `ps`, coreutils and, for the sandbox tests, `curl`. Bazel does not notice
-  when one of them changes.
+  `ps`, coreutils and, for the sandbox tests, `curl`. On macOS, Homebrew's come
+  first. Bazel does not notice when one of them changes.
 - An `#[ignore]` test that needs a worker or a service gets a `rerun_test`,
   which starts the same binary with that dependency.
 

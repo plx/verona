@@ -37,6 +37,9 @@ build:nightly --@rules_rust//rust/toolchain/channel=nightly
 
 # Tests ---------------------------------------------------------------------
 test --test_output=errors
+# macOS's own python3 and git only launch Xcode's. The first launch on a machine
+# takes seconds, longer than some tests wait. Prefer Homebrew's.
+test:macos --test_env=PATH=/opt/homebrew/bin:/usr/local/bin:/bin:/usr/bin
 # A Docker daemon and /dev/kvm are not everywhere. Ask for these tests by config.
 test --test_tag_filters=-requires-docker,-requires-kvm
 # CI leaves targets with the tag any-host to Linux, since their result does not
