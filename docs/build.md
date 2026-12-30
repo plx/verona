@@ -117,8 +117,9 @@ that, and `//bazel/tests:shipped_features_test` fails if it comes back.
 `//containers:verona_binary` is optimized, without development features. Its
 first-party crates match a release, and two tests hold them to it:
 `//bazel/tests:shipped_features_test` reads the features of every crate below
-it, and `//bazel/tests:logging_profiles_test` runs an unoptimized build of the
-same crates, with and without `dev-disclosure`, and checks its log.
+it, and `//bazel/tests:logging_profiles_test` checks the logs of three
+unoptimized builds: one with debug assertions and `dev-disclosure`, and one
+without each of them. Only a release tag checks the logs of optimized builds.
 
 Release archives still come from cargo-dist. In Bazel's build, third-party
 crates also have the features that only Verona's tests ask for, such as
@@ -140,7 +141,8 @@ out of its resolution.
 hashes the target graph of the change and of its base, and only targets whose
 hash differs are built and tested. A change to `.bazelrc`, to the workflow or
 to `bazel/ci` runs everything, and so does any failure to compare. A push to
-main and a merge group always name every target. To see what a change selects:
+main and a merge group always name every target. To see what a committed change
+selects:
 
 ```sh
 BASE=origin/main bash bazel/ci/select.sh targets.txt

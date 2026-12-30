@@ -24,6 +24,7 @@ runs:
   using: composite
   steps:
     - name: Drop entries that this run did not use
+      id: entries
       shell: bash
       env:
         COMPLETE: ${{ inputs.complete }}
@@ -33,8 +34,17 @@ runs:
         if [[ $COMPLETE == true ]]; then
           find ~/.cache/bazel-disk -type f ! -newer "$RUNNER_TEMP/bazel-started" -delete
           du -sh ~/.cache/bazel-disk
+        else
+          # rust_doc_test runs its examples in a build action, which succeeds
+          # and stores the exit code even when an example fails. Run them again.
+          grep -rlaF .exit_code ~/.cache/bazel-disk/ac | xargs rm -f || true
         fi
-    - uses: actions/cache/save@v6
+        new=$(find ~/.cache/bazel-disk/ac -type f | sort | comm -13 "$RUNNER_TEMP/bazel-restored" - | wc -l)
+        echo "$((new)) new actions"
+        echo "new=$((new))" >> "$GITHUB_OUTPUT"
+    # A push that built nothing leaves the quota to the entries it restored.
+    - if: steps.entries.outputs.new != '0'
+      uses: actions/cache/save@v6
       with:
         path: ~/.cache/bazel-disk
         key: ${{ inputs.disk-key }}

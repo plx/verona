@@ -138,16 +138,14 @@ crate.annotation(
 # Every CLI turn in a test loads a tokenizer's vocabulary, the system's
 # certificates and a set of regular expressions. Unoptimized, the vocabulary
 # alone took four fifths of the turn. These crates rarely change, so optimizing
-# them costs one slower build and speeds up hundreds of tests in each run.
+# them costs one slower build and speeds up hundreds of tests in each run. It
+# also turns off their own debug assertions and overflow checks, as a release
+# does. An annotation cannot turn those on for tests alone.
 [
     crate.annotation(
         crate = name,
         repositories = ["crates"],
-        rustc_flags = [
-            "-Copt-level=3",
-            # Which turns this off, and overflow checks with it.
-            "-Cdebug-assertions=on",
-        ],
+        rustc_flags = ["-Copt-level=3"],
     )
     for name in [
         "aho-corasick",

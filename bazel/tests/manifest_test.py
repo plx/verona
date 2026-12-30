@@ -43,6 +43,7 @@ class Versions(unittest.TestCase):
         for name, profile in profiles.items():
             for table in [profile, *profile.get("package", {}).values()]:
                 self.assertNotIn("debug-assertions", table, name)
+        self.assertEqual(profiles["dist"]["inherits"], "release")
 
     def test_one_nightly_serves_doctests_and_fuzzing(self):
         nightly = only(r'version = "nightly/(.+)"', self.module)

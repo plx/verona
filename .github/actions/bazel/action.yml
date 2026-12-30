@@ -55,7 +55,8 @@ runs:
             # rust_doc_test runs its examples in a build action.
             echo "build --modify_execution_info=RustdocTest=+no-cache"
           elif [[ $RUNNER_OS == macOS ]]; then
-            echo "build --config=ci-macos"
+            # Under `test`, so that it follows .bazelrc's own test filter.
+            echo "test --config=ci-macos"
           fi
         } > user.bazelrc
     - name: Restore the action cache
@@ -87,4 +88,7 @@ runs:
     # A cache hit renews an entry's time, so older ones went unused.
     - name: Mark the start
       shell: bash
-      run: mkdir -p ~/.cache/bazel-disk ~/.cache/bazel-repository && touch "$RUNNER_TEMP/bazel-started"
+      run: |
+        mkdir -p ~/.cache/bazel-disk/ac ~/.cache/bazel-repository
+        find ~/.cache/bazel-disk/ac -type f | sort > "$RUNNER_TEMP/bazel-restored"
+        touch "$RUNNER_TEMP/bazel-started"

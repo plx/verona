@@ -14,10 +14,10 @@ if ! has bazel; then
     if has brew; then
         brew install bazelisk
     else
-        case "$(uname -m)" in
-        x86_64) arch=amd64 sum=22e7d3a188699982f661cf4687137ee52d1f24fec1ec893d91a6c4d791a75de8 ;;
-        aarch64) arch=arm64 sum=8ded44b58a0d9425a4178af26cf17693feac3b87bdcfef0a2a0898fcd1afc9f2 ;;
-        *) echo "Install Bazelisk for $(uname -m) by hand: https://github.com/bazelbuild/bazelisk" >&2; exit 1 ;;
+        case "$(uname -s)-$(uname -m)" in
+        Linux-x86_64) arch=amd64 sum=22e7d3a188699982f661cf4687137ee52d1f24fec1ec893d91a6c4d791a75de8 ;;
+        Linux-aarch64) arch=arm64 sum=8ded44b58a0d9425a4178af26cf17693feac3b87bdcfef0a2a0898fcd1afc9f2 ;;
+        *) echo "Install Bazelisk for $(uname -sm) by hand: https://github.com/bazelbuild/bazelisk" >&2; exit 1 ;;
         esac
         mkdir -p "$HOME/.local/bin"
         curl -fsSL --retry 3 -o "$HOME/.local/bin/bazel.new" \
@@ -26,6 +26,7 @@ if ! has bazel; then
         chmod +x "$HOME/.local/bin/bazel.new"
         mv "$HOME/.local/bin/bazel.new" "$HOME/.local/bin/bazel"
         has bazel || echo "Add $HOME/.local/bin to PATH." >&2
+        export PATH="$HOME/.local/bin:$PATH"
     fi
 fi
 

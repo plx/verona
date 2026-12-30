@@ -9,4 +9,6 @@ copy_file(
     }),
     out = "bin/bazel-diff",
     is_executable = True,
+    # Only select.sh needs it, and the two platforms that CI has.
+    tags = ["manual"],
 )

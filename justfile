@@ -48,7 +48,7 @@ ci:
 [group("build")]
 fmt:
     bazel run @buildifier_prebuilt//:buildifier -- -r "$PWD"
-    bazel run @rules_rust//tools/upstream_wrapper:rustfmt -- --edition 2024 --config-path "$PWD/rustfmt.toml" $(git ls-files --cached --others --exclude-standard "$PWD/*.rs" | sed "s|^|$PWD/|")
+    bazel run @rules_rust//tools/upstream_wrapper:rustfmt -- --edition 2024 --config-path "$PWD/rustfmt.toml" $(git ls-files --deduplicate --cached --others --exclude-standard '*.rs' | while read -r file; do [[ ! -f $file ]] || echo "$PWD/$file"; done)
 
 # Apply Clippy's automatic fixes. Bazel has no equivalent, so this uses Cargo.
 [group("build")]
@@ -60,11 +60,11 @@ clippy-fix:
 run *args:
     bazel run --run_in_cwd //crates/verona-cli:verona -- {{ args }}
 
-# Build the documentation of one crate and print where it is.
+# Build the documentation of one library and print where it is. The binary's is //crates/verona-cli:verona_docs.
 [group("build")]
 doc crate="verona-core":
     bazel build //crates/{{ crate }}:docs
-    @echo "$(bazel info bazel-bin)/crates/{{ crate }}/docs.rustdoc/index.html"
+    @echo "$(bazel info bazel-bin)/crates/{{ crate }}/docs.rustdoc/{{ replace(crate, "-", "_") }}/index.html"
 
 # Dependencies ------------------------------------------------------------------
 

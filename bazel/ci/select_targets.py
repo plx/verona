@@ -9,6 +9,7 @@ fills it, and a pull request then hashes only its own tree.
 """
 
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
@@ -37,6 +38,21 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
+@contextmanager
+def checked_out(revision):
+    """Hold another revision in this checkout, which keeps one Bazel server."""
+    branch = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+                            stdout=subprocess.PIPE, text=True, check=False).stdout.strip()
+    back = [branch] if branch else ["--detach", git("rev-parse", "HEAD")]
+    git("checkout", "--quiet", "--detach", revision)
+    try:
+        yield
+    finally:
+        # Never go on to test the wrong revision.
+        if subprocess.run(["git", "checkout", "--quiet", *back], check=False).returncode:
+            sys.exit(f"cannot return to {back[-1]}")
+
+
 def hashes(tool, output, base=None):
     started = time.monotonic()
     command = [tool, "generate-hashes", "-w", os.getcwd(), "-b", "bazel", *FLAGS]
@@ -51,6 +67,10 @@ def hashes(tool, output, base=None):
 def select(options):
     base = git("rev-parse", "--verify", options.base + "^{commit}")
     head = git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        # The hashes are kept by commit, so they must describe one.
+        print("commit your changes first", file=sys.stderr)
+        return None
     changed = git("diff", "--name-only", base, head).splitlines()
     for path in changed:
         if EVERYTHING.match(path):
@@ -60,12 +80,8 @@ def select(options):
     before = options.cache / f"{base}.json"
     after = options.cache / f"{head}.json"
     if not before.exists():
-        # One checkout keeps one Bazel server and output directory.
-        git("checkout", "--quiet", "--detach", base)
-        try:
+        with checked_out(base):
             hashes(tool, before)
-        finally:
-            git("checkout", "--quiet", "--detach", head)
     if not after.exists():
         hashes(tool, after, before)
     impacted = options.cache / "impacted.txt"
@@ -96,8 +112,11 @@ def main():
     options.cache.mkdir(parents=True, exist_ok=True)
     if options.base == "none":
         head = options.cache / (git("rev-parse", "HEAD") + ".json")
-        if not head.exists():
-            hashes(Path(options.bazel_diff).absolute(), head)
+        try:
+            if not head.exists():
+                hashes(Path(options.bazel_diff).absolute(), head)
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"cannot hash this revision: {error}", file=sys.stderr)
         return
     try:
         labels = select(options)
