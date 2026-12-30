@@ -7,8 +7,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns shared test tooling: cassettes and replay, golden snapshots and
   `Fixtures`, the scripted provider, simulation, `write_executable`, the
   check that a client follows no redirect, a SOCKS proxy (`socks`), and
-  `checkout`: `config_root` takes a test's directory for the config root, and
-  `dir_without_git_lookup` makes one where looking for `.git` fails.
+  `checkout`: `config_root` makes a config root, `dir_without_git_lookup` a
+  directory where looking for `.git` fails, and `package_path!` and
+  `binary_path!` absolute paths for a child process.
   A test helper that several crates need lives here, or behind a
   `test-support` feature in a lower crate this one cannot reach, never in
   a copy per crate (#756).

@@ -106,8 +106,8 @@ Source checks cannot follow every expansion or infer every receiver.
 
 `just lint` checks resolved paths. The tests of `verona-log` and
 `verona-telemetry` exercise the observers. `//bazel/tests:logging_profiles_test`
-runs the real CLI in development and optimized builds. Only one of five
-terminal cases may reveal the synthetic path. `just ci` includes all of these.
+runs the real CLI with debug assertions and `dev-disclosure`, and without each.
+Only one of four terminal cases may reveal the synthetic path. `just ci` includes all of these.
 `just cargo-checks` exercises isolated consumers and finds a ban in
 `clippy.toml` that no longer resolves. CI runs it when its inputs change.
 Before pushing, fetch the base, then run `just coherence-base origin/main`

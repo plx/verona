@@ -50,6 +50,11 @@ _PROFILE = select({
     "//conditions:default": [],
 })
 
+def _check_cfg(features):
+    """Lets rustc report a feature or cfg name that nothing declares, as Cargo does."""
+    names = ", ".join(['"{}"'.format(f) for f in sorted(features)])
+    return ["--check-cfg=cfg(docsrs,test)", "--check-cfg=cfg(feature, values({}))".format(names)]
+
 def _is_proc_macro(label):
     return any([label.startswith("@crates//{}-".format(name)) for name in PROC_MACROS])
 
@@ -118,7 +123,6 @@ def verona_crate(
         extra_tests = {},
         bins = {},
         benches = {},
-        doctest = True,
         visibility = ["//visibility:public"]):
     """Declares the library, binaries and tests of one Cargo package.
 
@@ -143,7 +147,6 @@ def verona_crate(
       extra_tests: `[[test]]` tables whose path is outside `tests/`.
       bins: `[[bin]]` name to the overrides of its unit tests.
       benches: `[[bench]]` name to its root. `bazel run -c opt` measures it.
-      doctest: whether the library has documentation examples to run.
       visibility: of the library and the binaries.
     """
     has_lib = bool(native.glob(["src/lib.rs"], allow_empty = True))
@@ -164,9 +167,14 @@ def verona_crate(
     if seeds:
         seeds += native.glob(["src/**/*.rs"])
 
+    known_features = cargo["crate_features"] + dev_only_features + (["dev-disclosure"] if disclosure else [])
+    for spec in variants.values():
+        known_features = known_features + spec.features
+
     crate = struct(
         name = name,
         cargo = cargo,
+        check_cfg = _check_cfg(_unique(known_features)),
         srcs = native.glob(["src/**/*.rs"]) + srcs,
         compile_data = ["Cargo.toml"] + compile_data,
         src_data = src_data,
@@ -196,8 +204,7 @@ def verona_crate(
             tags = ["any-host"],
             visibility = visibility,
         )
-        if doctest:
-            _doc_tests(crate, "", features)
+        _doc_tests(crate, "", features)
     for bin, overrides in bins.items():
         _binary(crate, bin, features, normal + libs, dev + libs, overrides)
     _tests(crate, "", features, dev + libs, [":" + b for b in bins])
@@ -215,7 +222,7 @@ def verona_crate(
             deps = dev + libs,
             edition = cargo["edition"],
             rustc_env = _rustc_env(native.package_name()),
-            rustc_flags = _LINKED + _PROFILE,
+            rustc_flags = crate.check_cfg + _LINKED + _PROFILE,
             **_common(crate, features),
         )
 
@@ -225,7 +232,7 @@ def verona_crate(
         own = [spec.replace.get(d, d) for d in own] + spec.deps
         extra = own + [d for d in cargo["dev_deps"] if d not in own] + test_deps
         _library(crate, "_" + suffix, spec.features, own, extra, proc_macro)
-        if doctest and spec.doctest:
+        if spec.doctest:
             _doc_tests(crate, "_" + suffix, spec.features)
         _tests(crate, "_" + suffix, spec.features, extra + [":{}_{}".format(name, suffix)], [], spec.skip_tests)
 
@@ -269,11 +276,12 @@ def _library(crate, suffix, features, deps, test_deps, proc_macro):
         deps = deps,
         edition = crate.cargo["edition"],
         rustc_env = _rustc_env(native.package_name()),
-        rustc_flags = _PROFILE + (_LINKED if proc_macro else []),
+        rustc_flags = crate.check_cfg + _PROFILE + (_LINKED if proc_macro else []),
         visibility = crate.visibility,
         **_common(crate, features),
     )
     _test(
+        crate,
         name = "unit_tests" + suffix,
         crate = ":" + crate.name + suffix,
         deps = test_deps,
@@ -302,11 +310,12 @@ def _binary(crate, bin, features, deps, test_deps, overrides):
         deps = deps,
         edition = crate.cargo["edition"],
         rustc_env = _rustc_env(native.package_name()),
-        rustc_flags = _LINKED + _PROFILE,
+        rustc_flags = crate.check_cfg + _LINKED + _PROFILE,
         visibility = crate.visibility,
         **_common(crate, features),
     )
     _test(
+        crate,
         name = bin + "_unit_tests",
         crate = ":" + bin,
         deps = test_deps,
@@ -361,6 +370,7 @@ def _tests(crate, suffix, features, deps, bins, skip = []):
             allow_empty = True,
         )
         _test(
+            crate,
             name = test + "_test" + suffix,
             srcs = _unique(srcs),
             crate_name = test.replace("-", "_"),
@@ -379,7 +389,7 @@ def _tests(crate, suffix, features, deps, bins, skip = []):
 def _unique(labels):
     return {label: None for label in labels}.keys()
 
-def _test(name, overrides, data, compile_data, deps, env, tags, **kwargs):
+def _test(crate_info, name, overrides, data, compile_data, deps, env, tags, **kwargs):
     overrides = dict(overrides)
     copy = overrides.pop("copy", [])
     size = overrides.pop("size", "medium")
@@ -402,7 +412,7 @@ def _test(name, overrides, data, compile_data, deps, env, tags, **kwargs):
         compile_data = _unique(compile_data + overrides.pop("compile_data", [])),
         data = _unique(data + overrides.pop("data", [])),
         deps = deps + overrides.pop("deps", []),
-        rustc_flags = _LINKED + _PROFILE,
+        rustc_flags = crate_info.check_cfg + _LINKED + _PROFILE,
         env = {
             # A check must never rewrite its own snapshots.
             "INSTA_UPDATE": "no",

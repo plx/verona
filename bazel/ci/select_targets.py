@@ -17,9 +17,11 @@ import sys
 import time
 
 
-# These choose how Bazel runs or what the hashes mean, and appear in no target.
+# These choose how Bazel runs, how it lints or what the hashes mean. No target
+# names them.
 EVERYTHING = re.compile(
-    r"^(\.bazelrc|\.bazelversion|\.bazelignore|bazel/ci/.*|\.github/actions/.*|\.github/workflows/ci\.yml)$"
+    r"^(\.bazelrc|\.bazelversion|\.bazelignore|clippy\.toml|rustfmt\.toml|bazel/ci/.*"
+    r"|\.github/actions/.*|\.github/workflows/ci\.yml)$"
 )
 
 # Third-party crates count one by one. The hub's extension is used only

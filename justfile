@@ -108,7 +108,7 @@ test-docker:
 test-kvm:
     bazel test --config=kvm //crates/verona-tools-fs:microsandbox_test
 
-# Build Verona's container image and load it into the local Docker daemon.
+# On Linux, build Verona's container image and load it into the local Docker daemon.
 [group("configurations")]
 image:
     bazel run //containers:load_verona

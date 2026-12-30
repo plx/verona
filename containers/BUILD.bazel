@@ -55,6 +55,8 @@ variant_binary(
     compilation_mode = "opt",
     dev_features = False,
     tags = ["manual"],
+    # shipped_features_test audits what is in it.
+    visibility = ["//bazel/tests:__pkg__"],
 )
 
 image_layer(

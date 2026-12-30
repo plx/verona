@@ -36,6 +36,14 @@ class Versions(unittest.TestCase):
         msrv = only(r'name = "msrv_rust_toolchains",\n    edition = "2024",\n    version = "(.+)"', self.module)
         self.assertEqual(msrv, self.package["rust-version"] + ".0")
 
+    def test_no_cargo_profile_turns_debug_assertions_on(self):
+        # Together with a feature they let the log show private values (#1075).
+        # A tag build checks the binary itself.
+        profiles = tomllib.loads(read("Cargo.toml")).get("profile", {})
+        for name, profile in profiles.items():
+            for table in [profile, *profile.get("package", {}).values()]:
+                self.assertNotIn("debug-assertions", table, name)
+
     def test_one_nightly_serves_doctests_and_fuzzing(self):
         nightly = only(r'version = "nightly/(.+)"', self.module)
         for path in [".github/workflows/parser-fuzz.yml", "crates/verona-testkit/tests/fuzz-parsers.sh"]:

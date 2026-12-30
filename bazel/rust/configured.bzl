@@ -15,7 +15,7 @@ the way. A variant then rebuilds only first-party crates.
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
-load("@rules_rust//rust:defs.bzl", "rust_clippy_aspect", "rust_common")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_aspect", "rust_common", "rustfmt_aspect")
 
 _DEV_FEATURES = "//bazel/rust:dev_features"
 _DEV_DISCLOSURE = "//bazel/rust:dev_disclosure"
@@ -172,7 +172,13 @@ def _rerun_test_impl(ctx):
         test = ctx.executable.test.short_path,
     ), is_executable = True)
     inherited = test[RunEnvironmentInfo]
+    lints = test[OutputGroupInfo]
     return [
+        # The lint configurations visit this target and not the test in it.
+        OutputGroupInfo(
+            clippy_checks = getattr(lints, "clippy_checks", depset()),
+            rustfmt_checks = getattr(lints, "rustfmt_checks", depset()),
+        ),
         DefaultInfo(
             executable = out,
             runfiles = runfiles.merge(ctx.runfiles([ctx.executable.test])).merge(test[DefaultInfo].default_runfiles),
@@ -205,7 +211,12 @@ rerun_test = rule(
             doc = "A program or file to the variable that receives its absolute path.",
             allow_files = True,
         ),
-        "test": attr.label(cfg = variant, executable = True, mandatory = True),
+        "test": attr.label(
+            aspects = [rust_clippy_aspect, rustfmt_aspect],
+            cfg = variant,
+            executable = True,
+            mandatory = True,
+        ),
     },
     test = True,
 )

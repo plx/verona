@@ -4,5 +4,4 @@ load("//bazel/rust:defs.bzl", "verona_crate")
 verona_crate(
     name = "verona-tools-web",
     cargo = crate_data(),
-    doctest = False,
 )

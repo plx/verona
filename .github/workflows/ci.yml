@@ -61,7 +61,10 @@ jobs:
       - name: Build, test, lint and document
         id: test
         if: steps.select.outputs.mode != 'none'
-        run: bazel test --config=lint --target_pattern_file="$RUNNER_TEMP/targets.txt"
+        run: |
+          # Exit code 4 means that all is built and no chosen target is a test
+          # for this host.
+          bazel test --config=lint --target_pattern_file="$RUNNER_TEMP/targets.txt" || [[ $? == 4 ]]
       - name: Check the BUILD files
         if: runner.os == 'Linux'
         run: bazel run @buildifier_prebuilt//:buildifier -- --mode=check --lint=warn -r "$PWD"
@@ -97,6 +100,7 @@ jobs:
           disk-key: ${{ steps.bazel.outputs.disk-key }}
           repository-key: ${{ steps.bazel.outputs.repository-key }}
           repository-hit: ${{ steps.bazel.outputs.repository-hit }}
+          target-hashes: 'true'
 
   # Two more compilers. Each keeps its own cache, which Bazel cannot share with
   # the main build.
@@ -145,7 +149,7 @@ jobs:
         run: |
           # The files that .github/scripts/cargo-checks.sh depends on.
           if [[ $EVENT != pull_request ]] || git diff --name-only HEAD^1 HEAD | grep -qE \
-            '(^|/)Cargo\.(toml|lock)$|^(clippy|rust-toolchain)\.toml$|^crates/verona-log(-macros)?/|^\.github/(workflows/ci\.yml|scripts/(cargo-checks\.sh|test-logging-lints\.py))$'; then
+            '(^|/)Cargo\.(toml|lock)$|^(clippy|rust-toolchain)\.toml$|^crates/verona-(log|log-macros|types|model|content)/|^\.github/(workflows/ci\.yml|scripts/(cargo-checks\.sh|test-logging-lints\.py))$'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
         env:

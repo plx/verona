@@ -51,6 +51,7 @@ _FORBIDDEN = {
         "replay",
         "test-support",
     ],
+    "verona-script": ["monty"],
     # A build dependency asks for it (bazel/patches). In Verona's own code it
     # would change the bytes of protocol messages and provider requests.
     "serde_json": ["preserve_order"],
@@ -69,9 +70,7 @@ _REQUIRED = [
 feature_audit_test(
     name = "shipped_features_test",
     size = "small",
-    binary = "//crates/verona-cli:verona",
-    compilation_mode = "opt",
-    dev_features = False,
+    binary = "//containers:verona_binary",
     forbidden = _FORBIDDEN,
     required = _REQUIRED,
     tags = ["any-host"],
@@ -144,5 +143,17 @@ variant_clippy(
             "crates/verona-provider-cloud",
             "crates/verona-testkit",
         ]
+    ],
+)
+
+# The code that only :verona_with_both compiles. verona-log has a variant.
+variant_clippy(
+    name = "disclosure_clippy",
+    dev_disclosure = True,
+    tags = ["any-host"],
+    deps = [
+        "//crates/verona-cli:verona",
+        "//crates/verona-cli:verona_unit_tests",
+        "//crates/verona-telemetry",
     ],
 )

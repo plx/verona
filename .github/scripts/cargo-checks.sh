@@ -6,6 +6,9 @@ set -euo pipefail
 unset "${!VERONA_UPDATE_@}"
 export INSTA_UPDATE=no
 
+# verona-log's tests/ui.rs is in no Bazel target.
+cargo fmt --all -- --check
+
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 # [workspace.lints.cargo] reports unused dependencies here and nowhere else.

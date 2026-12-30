@@ -19,7 +19,6 @@ verona_crate(
         "default",
         "monty",
     ],
-    doctest = False,
     variants = {
         "no_features": variant(
             features = [],

@@ -36,4 +36,9 @@ microsandbox)
     export VERONA_TEST_MSB="$MSB_HOME/bin/msb" VERONA_TEST_MSB_HOME="$MSB_HOME"
     ;;
 esac
+# libtest passes when a filter matches nothing.
+if [[ $("$test" --ignored --exact "$kind" --list --format terse) != *": test"* ]]; then
+    echo "mounted.rs has no test named $kind" >&2
+    exit 1
+fi
 "$test" --ignored --exact "$kind"

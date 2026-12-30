@@ -127,7 +127,11 @@ crate.annotation(
     crate.annotation(
         crate = name,
         repositories = ["crates"],
-        rustc_flags = ["-Copt-level=3"],
+        rustc_flags = [
+            "-Copt-level=3",
+            # Which turns this off, and overflow checks with it.
+            "-Cdebug-assertions=on",
+        ],
     )
     for name in [
         "aho-corasick",

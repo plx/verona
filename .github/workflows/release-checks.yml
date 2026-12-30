@@ -43,8 +43,8 @@ jobs:
           bash release/tools.sh "$RUNNER_TEMP/verona-tools"
           echo "$RUNNER_TEMP/verona-tools" >> "$GITHUB_PATH"
       - run: cargo fetch --locked
-      # PRs and merge groups already exercise these builds in CI. Check
-      # the tagged revision again before packaging any native artifact.
+      # Bazel checks the same properties of its own builds on every PR. Check
+      # Cargo's profiles here, before packaging any native artifact.
       - name: Verify logging on the tagged CLI
         if: github.event_name == 'push'
         env:

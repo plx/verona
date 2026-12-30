@@ -37,8 +37,8 @@ build:nightly --@rules_rust//rust/toolchain/channel=nightly
 test --test_output=errors
 # A Docker daemon and /dev/kvm are not everywhere. Ask for these tests by config.
 test --test_tag_filters=-requires-docker,-requires-kvm
-# Tests and documentation whose result is the same on every host carry the tag
-# any-host. CI runs them on Linux, and macOS leaves them out.
+# CI leaves targets with the tag any-host to Linux, since their result does not
+# depend on the host, or hardly. The weekly run includes them on macOS too.
 test:ci-macos --test_tag_filters=-any-host,-requires-docker,-requires-kvm
 build:ci-macos --build_tag_filters=-any-host
 test:docker --test_tag_filters=requires-docker
@@ -53,6 +53,8 @@ common:ci --color=yes
 common:ci --curses=no
 common:ci --show_timestamps
 common:ci --announce_rc
+# A list of targets can name one that the other CI host builds.
+common:ci --skip_incompatible_explicit_targets
 build:ci --keep_going
 # A hosted runner has little disk, and the caches live in GitHub's quota.
 # Symbols are over 40% of a test binary. A panic still names its file and line.

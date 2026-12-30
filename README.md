@@ -77,13 +77,12 @@ have their own commands above.
 
 `//bazel/tests:logging_profiles_test` checks what the CLI's log discloses. It
 uses a Unix pseudo-terminal, a temporary project and a loopback provider with
-synthetic data. It runs a development and an optimized build, each with and
-without `dev-disclosure`, and reads the JSON warning separately from the
-answer. It sets `VERONA_LOG_PRIVATE=1` when running each binary and repeats
-the development feature run with the variable unset. Only the development
-binary with both the feature and the opt-in may show the synthetic path in
-that terminal. Tag builds repeat the check on Cargo's own profiles before
-packaging. To run one, use `cargo fetch --locked` once, then
+synthetic data. It runs three builds: with debug assertions and the
+`dev-disclosure` feature, and without each of them. It reads the JSON warning
+separately from the answer. It sets `VERONA_LOG_PRIVATE=1` when running each
+binary and repeats the first run with the variable unset. Only the binary with
+both, and the opt-in, may show the synthetic path in that terminal. Tag builds
+check the optimized binaries of Cargo's own profiles before packaging. To run one, use `cargo fetch --locked` once, then
 `python3 -B .github/scripts/test-logging-profiles.py dist` or substitute
 `dev` or `release`. It leaves the ordinary binary in place.
 

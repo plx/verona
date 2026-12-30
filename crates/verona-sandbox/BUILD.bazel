@@ -5,7 +5,6 @@ load("//bazel/rust:defs.bzl", "verona_crate")
 verona_crate(
     name = "verona-sandbox",
     cargo = crate_data(),
-    doctest = False,
     test_compile_data = ["//crates/verona-exec:tests/fixtures/packaged.sh"],
 )
 

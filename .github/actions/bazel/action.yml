@@ -50,11 +50,12 @@ runs:
           echo "common --repository_cache=$HOME/.cache/bazel-repository"
           # Extracted copies of those archives. Never saved.
           echo "common --repo_contents_cache=$HOME/.cache/bazel-repository-contents"
-          if [[ $RUNNER_OS == macOS ]]; then
-            echo "common --config=ci-macos"
-          fi
           if [[ $GITHUB_EVENT_NAME == schedule ]]; then
             echo "test --nocache_test_results"
+            # rust_doc_test runs its examples in a build action.
+            echo "build --modify_execution_info=RustdocTest=+no-cache"
+          elif [[ $RUNNER_OS == macOS ]]; then
+            echo "build --config=ci-macos"
           fi
         } > user.bazelrc
     - name: Restore the action cache
@@ -78,7 +79,7 @@ runs:
       shell: bash
       run: echo "sha=$(git rev-parse --verify --quiet HEAD^1 || true)" >> "$GITHUB_OUTPUT"
     - name: Restore the target hashes of the base
-      if: steps.base.outputs.sha != ''
+      if: github.event_name != 'push' && inputs.family == 'main' && steps.base.outputs.sha != ''
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/bazel-diff
