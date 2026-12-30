@@ -14,11 +14,12 @@ py_test(
     data = [
         "//:Cargo.toml",
         "//:MODULE.bazel",
-        "//:rust-toolchain.toml",
         "//.github/workflows:parser-fuzz.yml",
+        "//:rust-toolchain.toml",
         "//bazel/rust:defs.bzl",
         "//crates/verona-testkit:tests/fuzz-parsers.sh",
     ],
+    tags = ["any-host"],
 )
 
 # Each compile_fail example names the error that it expects (AGENTS.md).
@@ -27,6 +28,7 @@ py_test(
     size = "small",
     srcs = ["compile_fail_codes_test.py"],
     data = _SOURCES,
+    tags = ["any-host"],
 )
 
 py_test(
@@ -38,6 +40,7 @@ py_test(
     ],
     data = _SOURCES,
     imports = ["../../.github/scripts"],
+    tags = ["any-host"],
 )
 
 # What the shipped binary may contain and disclose (#1075) --------------------
@@ -71,6 +74,7 @@ feature_audit_test(
     dev_features = False,
     forbidden = _FORBIDDEN,
     required = _REQUIRED,
+    tags = ["any-host"],
 )
 
 # The audit finds the features that a development build has.
@@ -78,58 +82,59 @@ feature_audit_test(
     name = "development_features_control_test",
     size = "small",
     binary = "//crates/verona-cli:verona",
-    is_control = True,
     forbidden = _FORBIDDEN,
+    is_control = True,
     required = _REQUIRED,
+    tags = ["any-host"],
 )
 
-# Third-party code has no part in the gate, so these skip its optimized build.
+# Disclosure needs both debug assertions and the feature. These two binaries and
+# the ordinary one take each away in turn. The shipped binary has neither.
+# Third-party code has no part in that, so none of them is optimized.
 variant_binary(
-    name = "verona_development",
+    name = "verona_with_both",
     testonly = True,
     binary = "//crates/verona-cli:verona",
     dev_disclosure = True,
+    tags = ["any-host"],
 )
 
-[
-    variant_binary(
-        name = name,
-        testonly = True,
-        binary = "//crates/verona-cli:verona",
-        debug_assertions = False,
-        dev_disclosure = disclosure,
-        dev_features = False,
-    )
-    for name, disclosure in [
-        ("verona_shipped", False),
-        ("verona_shipped_with_disclosure", True),
-    ]
-]
+variant_binary(
+    name = "verona_with_feature",
+    testonly = True,
+    binary = "//crates/verona-cli:verona",
+    debug_assertions = False,
+    dev_disclosure = True,
+    dev_features = False,
+    tags = ["any-host"],
+)
 
 py_test(
     name = "logging_profiles_test",
     size = "medium",
     srcs = ["logging_profiles_test.py"],
     args = [
-        "$(rootpath :verona_development)=discloses",
+        "$(rootpath :verona_with_both)=discloses",
+        "$(rootpath :verona_with_feature)=private",
         "$(rootpath //crates/verona-cli:verona)=private",
-        "$(rootpath :verona_shipped)=private",
-        "$(rootpath :verona_shipped_with_disclosure)=private",
     ],
     data = [
-        ":verona_development",
-        ":verona_shipped",
-        ":verona_shipped_with_disclosure",
+        ":verona_with_both",
+        ":verona_with_feature",
         "//crates/verona-cli:verona",
     ],
+    tags = ["any-host"],
 )
 
 # Code that only a test helper uses is dead without the development features,
-# which every other target has (#1437).
+# which every other target has (#1437). The other flags are those of
+# :verona_with_feature, so that both share one build of the crates.
 variant_clippy(
     name = "shipped_clippy",
     debug_assertions = False,
+    dev_disclosure = True,
     dev_features = False,
+    tags = ["any-host"],
     deps = ["//crates/verona-cli:verona"] + [
         "//" + package
         for package in PACKAGES

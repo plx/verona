@@ -5,7 +5,7 @@ load(":configured.bzl", "VARIANT_ATTRS", "variant")
 
 _EDGES = ["binary", "crate", "deps", "proc_macro_deps"]
 
-_Features = provider(
+_FeaturesInfo = provider(
     doc = "The features of every crate below a target.",
     fields = {"crates": "depset of (label, comma-separated features)"},
 )
@@ -14,18 +14,18 @@ def _collect_impl(target, ctx):
     below = []
     for name in _EDGES:
         for dep in _as_list(getattr(ctx.rule.attr, name, None)):
-            if _Features not in dep:
+            if _FeaturesInfo not in dep:
                 continue
 
             # rules_rust lists every dependency here, configured as a tool,
             # and then uses only the macros.
             if name == "proc_macro_deps" and not _is_proc_macro(dep):
                 continue
-            below.append(dep[_Features].crates)
+            below.append(dep[_FeaturesInfo].crates)
     own = []
     if hasattr(ctx.rule.attr, "crate_features"):
         own.append((str(target.label), ",".join(ctx.rule.attr.crate_features)))
-    return [_Features(crates = depset(own, transitive = below))]
+    return [_FeaturesInfo(crates = depset(own, transitive = below))]
 
 def _is_proc_macro(dep):
     return rust_common.crate_info in dep and dep[rust_common.crate_info].type == "proc-macro"
@@ -43,7 +43,7 @@ _collect = aspect(
 def _feature_audit_test_impl(ctx):
     problems = []
     seen = {}
-    for label, joined in ctx.attr.binary[0][_Features].crates.to_list():
+    for label, joined in ctx.attr.binary[0][_FeaturesInfo].crates.to_list():
         features = joined.split(",")
         package = label.split("//")[-1].partition(":")[0].rpartition("/")[2]
         for crate, forbidden in ctx.attr.forbidden.items():

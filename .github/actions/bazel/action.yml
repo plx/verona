@@ -50,6 +50,9 @@ runs:
           echo "common --repository_cache=$HOME/.cache/bazel-repository"
           # Extracted copies of those archives. Never saved.
           echo "common --repo_contents_cache=$HOME/.cache/bazel-repository-contents"
+          if [[ $RUNNER_OS == macOS ]]; then
+            echo "common --config=ci-macos"
+          fi
           if [[ $GITHUB_EVENT_NAME == schedule ]]; then
             echo "test --nocache_test_results"
           fi

@@ -4,20 +4,20 @@ load("//bazel/rust:defs.bzl", "verona_crate")
 
 verona_crate(
     name = "verona-cli",
-    cargo = crate_data(),
+    srcs = ["//crates/verona-testkit:decision_import_srcs"],
     bins = {"verona": {}},
-    disclosure = True,
+    cargo = crate_data(),
     compile_data = [
         "tests/run/tui/pty.py",
         "//crates/verona-testkit:decision_evaluation_data",
         "//crates/verona-testkit:decision_import_data",
     ],
+    disclosure = True,
     extra_tests = {
         "decision_import": {
             "root": "//crates/verona-testkit:decision-import/cli.rs",
         },
     },
-    srcs = ["//crates/verona-testkit:decision_import_srcs"],
     test_compile_data = [
         "//crates/verona-lsp:tests/server.py",
         "//crates/verona-lsp:tests/symbols.py",
@@ -28,9 +28,9 @@ verona_crate(
         "//crates/verona-tools-fs:tests/fixtures/three-pages.pdf",
     ],
     test_data = [
+        "//crates/verona-acp:tests/fixtures/mcp.py",
         "//crates/verona-lsp:tests/server.py",
         "//crates/verona-lsp:tests/symbols.py",
-        "//crates/verona-acp:tests/fixtures/mcp.py",
         "//crates/verona-mcp:python_fixtures",
         "//crates/verona-testkit:decision_evaluation_data",
         "//crates/verona-testkit:prompt_regressions_data",
@@ -77,5 +77,6 @@ rerun_test(
     size = "medium",
     args = ["telemetry"],
     dev_disclosure = True,
+    tags = ["any-host"],
     test = ":run_test",
 )

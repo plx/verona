@@ -25,6 +25,7 @@ py_library(
         size = "small",
         srcs = ["testing/decision-evaluation/test_{}.py".format(name)],
         main = "testing/decision-evaluation/test_{}.py".format(name),
+        tags = ["any-host"],
         deps = [":decision_evaluation_reports"],
     )
     for name in [

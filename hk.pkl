@@ -17,6 +17,12 @@ local fmt: Step = new {
   fix = "just fmt"
 }
 
+local buildifier: Step = new {
+  glob = List("**/BUILD.bazel", "**/*.bzl", "MODULE.bazel")
+  check = "bazel run @buildifier_prebuilt//:buildifier -- --mode=check --lint=warn -r $PWD"
+  fix = "bazel run @buildifier_prebuilt//:buildifier -- -r $PWD"
+}
+
 local clippy: Step = new {
   glob = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "clippy.toml", "**/BUILD.bazel", "**/*.bzl", "MODULE.bazel")
   check = "bazel build --config=clippy //..."
@@ -40,6 +46,9 @@ steps {
   }
   ["typos"] = Builtins.typos
   ["actionlint"] = Builtins.actionlint
+
+  // CI's Bazel job runs these three.
+  ["buildifier"] = buildifier
 
   // Rust. Formatting runs first; clippy waits for it so it sees formatted code.
   ["rustfmt"] = fmt

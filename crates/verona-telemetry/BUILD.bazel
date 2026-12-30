@@ -14,6 +14,7 @@ verona_crate(
         name = name + "_disclosure_test",
         size = "medium",
         dev_disclosure = True,
+        tags = ["any-host"],
         test = test,
     )
     for name, test in [

@@ -18,6 +18,7 @@ verona_crate(
     # The facade with every integration and the disclosure gates (#1075).
     variants = {
         "all_features": variant(
+            doctest = True,
             features = [
                 "dev-disclosure",
                 "http",
@@ -25,9 +26,8 @@ verona_crate(
                 "test-support",
                 "uuid",
             ],
-            deps = ["@crates//uuid"],
-            doctest = True,
             replace = {"//crates/verona-log-macros": "//crates/verona-log-macros:verona-log-macros_test_support"},
+            deps = ["@crates//uuid"],
         ),
     },
 )

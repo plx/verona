@@ -22,6 +22,7 @@ py_test(
     args = ["$(rootpath :conventions-diff)"],
     data = [":conventions-diff"],
     main = "test-conventions-diff.py",
+    tags = ["any-host"],
 )
 
 py_test(
@@ -30,6 +31,7 @@ py_test(
     srcs = ["test-review-issue.py"],
     data = ["review-issue.py"],
     main = "test-review-issue.py",
+    tags = ["any-host"],
 )
 
 exports_files([
@@ -57,4 +59,5 @@ py_test(
     ],
     env = {"JSCPD": "$(rootpath //bazel/external:jscpd)"},
     main = "test-dupes.py",
+    tags = ["any-host"],
 )

@@ -193,6 +193,7 @@ def verona_crate(
             crate = ":" + name,
             crate_features = features,
             rustdoc_flags = ["-Dwarnings"],
+            tags = ["any-host"],
             visibility = visibility,
         )
         if doctest:
@@ -215,7 +216,7 @@ def verona_crate(
             edition = cargo["edition"],
             rustc_env = _rustc_env(native.package_name()),
             rustc_flags = _LINKED + _PROFILE,
-            **_common(crate, features)
+            **_common(crate, features),
         )
 
     for suffix, spec in variants.items():
@@ -270,7 +271,7 @@ def _library(crate, suffix, features, deps, test_deps, proc_macro):
         rustc_env = _rustc_env(native.package_name()),
         rustc_flags = _PROFILE + (_LINKED if proc_macro else []),
         visibility = crate.visibility,
-        **_common(crate, features)
+        **_common(crate, features),
     )
     _test(
         name = "unit_tests" + suffix,
@@ -278,7 +279,7 @@ def _library(crate, suffix, features, deps, test_deps, proc_macro):
         deps = test_deps,
         compile_data = crate.test_compile_data,
         overrides = crate.unit_test,
-        **(_common(crate, features) | crate.test | {"data": crate.unit_data})
+        **(_common(crate, features) | crate.test | {"data": crate.unit_data}),
     )
 
 def _doc_tests(crate, suffix, features):
@@ -303,7 +304,7 @@ def _binary(crate, bin, features, deps, test_deps, overrides):
         rustc_env = _rustc_env(native.package_name()),
         rustc_flags = _LINKED + _PROFILE,
         visibility = crate.visibility,
-        **_common(crate, features)
+        **_common(crate, features),
     )
     _test(
         name = bin + "_unit_tests",
@@ -311,7 +312,7 @@ def _binary(crate, bin, features, deps, test_deps, overrides):
         deps = test_deps,
         compile_data = crate.test_compile_data,
         overrides = overrides,
-        **(_common(crate, features) | crate.test | {"data": crate.unit_data})
+        **(_common(crate, features) | crate.test | {"data": crate.unit_data}),
     )
     rust_doc(
         name = bin + "_docs",
@@ -323,6 +324,7 @@ def _binary(crate, bin, features, deps, test_deps, overrides):
             "--document-private-items",
             "-Arustdoc::private_intra_doc_links",
         ],
+        tags = ["any-host"],
         visibility = crate.visibility,
     )
 
@@ -371,7 +373,7 @@ def _tests(crate, suffix, features, deps, bins, skip = []):
                 # An absolute directory that every sandbox can write to.
                 "CARGO_TARGET_TMPDIR": "/tmp",
             },
-            **(_common(crate, features) | crate.test | {"data": crate.test["data"] + bins})
+            **(_common(crate, features) | crate.test | {"data": crate.test["data"] + bins}),
         )
 
 def _unique(labels):
@@ -407,5 +409,5 @@ def _test(name, overrides, data, compile_data, deps, env, tags, **kwargs):
             "RUST_BACKTRACE": "1",
         } | env | overrides.pop("env", {}),
         tags = tags + overrides.pop("tags", []),
-        **(kwargs | overrides)
+        **(kwargs | overrides),
     )

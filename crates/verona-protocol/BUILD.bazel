@@ -26,5 +26,6 @@ sh_test(
         "@typescript//:lib",
         "@typescript//:lib/tsc.js",
     ],
+    tags = ["any-host"],
     toolchains = ["@nodejs_toolchains//:resolved_toolchain"],
 )

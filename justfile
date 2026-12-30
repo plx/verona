@@ -44,9 +44,10 @@ ci:
     bazel test --config=lint //...
     hk check --all
 
-# Format the Rust code.
+# Format the Rust code and the BUILD files.
 [group("build")]
 fmt:
+    bazel run @buildifier_prebuilt//:buildifier -- -r "$PWD"
     bazel run @rules_rust//tools/upstream_wrapper:rustfmt -- --edition 2024 --config-path "$PWD/rustfmt.toml" $(git ls-files --cached --others --exclude-standard "$PWD/*.rs" | sed "s|^|$PWD/|")
 
 # Apply Clippy's automatic fixes. Bazel has no equivalent, so this uses Cargo.

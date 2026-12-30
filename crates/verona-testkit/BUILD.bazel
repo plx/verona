@@ -26,14 +26,30 @@ exports_files([
         visibility = ["//crates:__subpackages__"],
     )
     for name, pattern, exclude in [
-        ("decision_evaluation_data", "tests/decision-evaluation/**", ["**/*.rs"]),
+        (
+            "decision_evaluation_data",
+            "tests/decision-evaluation/**",
+            ["**/*.rs"],
+        ),
         ("decision_evaluation_srcs", "tests/decision-evaluation/**/*.rs", []),
         ("decision_import_data", "decision-import/fixtures/**", []),
-        ("decision_import_srcs", "decision-import/*.rs", ["decision-import/cli.rs"]),
+        (
+            "decision_import_srcs",
+            "decision-import/*.rs",
+            ["decision-import/cli.rs"],
+        ),
         ("e2e_snapshots", "tests/e2e/**/*.snap", []),
-        ("e2e_srcs", "tests/e2e/**/*.rs", ["tests/e2e/scenarios.rs"]),
+        (
+            "e2e_srcs",
+            "tests/e2e/**/*.rs",
+            ["tests/e2e/scenarios.rs"],
+        ),
         ("layered_config", "tests/layered-config/**/*.rs", []),
-        ("prompt_regressions_data", "tests/prompt-regressions/**", ["**/*.rs"]),
+        (
+            "prompt_regressions_data",
+            "tests/prompt-regressions/**",
+            ["**/*.rs"],
+        ),
         ("prompt_regressions_srcs", "tests/prompt-regressions/**/*.rs", []),
         ("scoped_resources", "tests/scoped-resources/**", []),
     ]

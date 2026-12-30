@@ -52,6 +52,7 @@ verona_crate(
             "copy": _WORKSPACE_ROOTS,
             "data": _WORKSPACE,
             "paths": _CARGO,
+            "tags": ["any-host"],
             "srcs": ["tests/workspace_layout/metadata.rs"],
         },
         "engine_api": {
@@ -72,6 +73,7 @@ verona_crate(
             "copy": _WORKSPACE_ROOTS,
             "data": _WORKSPACE,
             "paths": _CARGO,
+            "tags": ["any-host"],
         },
     },
 )

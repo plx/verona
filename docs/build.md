@@ -131,7 +131,7 @@ out of its resolution.
 
 | Job | What it does |
 | --- | --- |
-| Bazel, on Linux and macOS | `bazel test --config=lint` on the chosen targets. Linux adds the Docker and micro-VM guests and, for a pull request, the comparisons with its base. |
+| Bazel, on Linux and macOS | `bazel test --config=lint` on the chosen targets. Linux adds the Docker and micro-VM guests and, for a pull request, the comparisons with its base. macOS leaves out targets tagged `any-host`, such as documentation, whose result is the same everywhere. |
 | Older and nightly Rust | `just msrv` and `just compile-fail` |
 | Cargo checks | `just cargo-checks`, when a manifest, `clippy.toml` or `verona-log` changes |
 | Repository | File hygiene, spelling, workflow lints and the dependency audit |
