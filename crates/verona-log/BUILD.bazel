@@ -3,6 +3,10 @@ load("//bazel/rust:defs.bzl", "variant", "verona_crate")
 
 verona_crate(
     name = "verona-log",
+    benches = {
+        "allocations": "benches/logging/allocations.rs",
+        "timing": "benches/logging/timing.rs",
+    },
     cargo = crate_data(),
     compile_data = ["README.md"],
     disclosure = True,

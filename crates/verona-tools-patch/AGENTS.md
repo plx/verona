@@ -44,7 +44,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-tools-patch/tests/scenarios.rs` replays both upstream
   fixtures; the upstream parser and matcher cases sit in `src/`.
-- `cargo test -p verona-tools-patch`
-- `cargo clippy -p verona-tools-patch --all-targets -- -D warnings`
+- `bazel test //crates/verona-tools-patch/...`
+- `bazel build --config=lint //crates/verona-tools-patch/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

@@ -59,7 +59,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `crates/verona-store/tests/schema_evolution.rs` replays the frozen
   fixtures; unit tests sit in `crates/verona-store/src/`.
-- `cargo test -p verona-store`
-- `cargo clippy -p verona-store --all-targets -- -D warnings`
+- `bazel test //crates/verona-store/...`
+- `bazel build --config=lint //crates/verona-store/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

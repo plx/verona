@@ -42,7 +42,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Unit tests in `crates/verona-content/src/block.rs`, among them
   `every_block_round_trips` and `wire_shape_is_stable`.
-- `cargo test -p verona-content`
-- `cargo clippy -p verona-content --all-targets -- -D warnings`
+- `bazel test //crates/verona-content/...`
+- `bazel build --config=lint //crates/verona-content/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

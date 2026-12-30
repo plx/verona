@@ -2,9 +2,6 @@
 
 common --enable_platform_specific_config
 
-# The lockfile pins every module and crate. `just deps` updates it.
-common --lockfile_mode=error
-
 # Never read the caller's PATH or locale: they would split the cache between
 # a laptop, a git hook and CI.
 common --incompatible_strict_action_env
@@ -43,11 +40,19 @@ test:kvm --test_tag_filters=requires-kvm
 test --test_verbose_timeout_warnings
 
 # CI ------------------------------------------------------------------------
+# MODULE.bazel.lock pins every module and crate. Bazel updates it on a laptop,
+# where the change is committed, and fails here if it was not.
+common:ci --lockfile_mode=error
 common:ci --color=yes
 common:ci --curses=no
 common:ci --show_timestamps
 common:ci --announce_rc
 build:ci --keep_going
+# A hosted runner has little disk, and the caches live in GitHub's quota.
+# Symbols are over 40% of a test binary. A panic still names its file and line.
+build:ci --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+# Leave cached results in the cache: a rerun of nothing copies nothing.
+common:ci --remote_download_outputs=minimal
 test:ci --keep_going
 
 try-import %workspace%/user.bazelrc

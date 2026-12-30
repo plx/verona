@@ -41,10 +41,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- No workspace crate enables the features. `just ci` runs clippy and
-  rustdoc on the modules with every feature, but not their tests, which CI
-  runs on Linux. Run them with
-  `cargo test -p verona-provider-cloud --all-features`.
+- No workspace crate enables the features. Bazel builds this crate with
+  those that `MODULE.bazel` lists for it, so add a new feature there.
+- `bazel test //crates/verona-provider-cloud/...`
+- `bazel build --config=lint //crates/verona-provider-cloud/...`
 - Fixture and live runs: [Bedrock](../../docs/testing/bedrock.md),
   [Vertex](../../docs/testing/vertex.md),
   [Azure](../../docs/testing/azure.md).

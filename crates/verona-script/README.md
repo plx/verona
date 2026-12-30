@@ -4,13 +4,13 @@
 
 ## Set up a worker
 
-On macOS or glibc Linux, x86-64 or arm64, create a host-owned environment outside any project. From the Verona repository root, install the same pinned wheel used for conformance.
+On macOS or glibc Linux, x86-64 or arm64, create a host-owned directory outside any project. From the Verona repository root, install the same pinned worker used for conformance. Bazel downloads its wheel and checks the hash in [`MODULE.bazel`](../../MODULE.bazel).
 
 ```sh
-python3 -m venv "$HOME/.local/share/verona-monty"
-"$HOME/.local/share/verona-monty/bin/python" -m pip install \
-  --only-binary=:all: --no-deps --require-hashes \
-  -r crates/verona-script/tests/worker/requirements.txt
+bazel build //bazel/external:monty
+mkdir -p "$HOME/.local/share/verona-monty/bin"
+install -m 755 "$(bazel cquery --output=files //bazel/external:monty)" \
+  "$HOME/.local/share/verona-monty/bin/monty"
 "$HOME/.local/share/verona-monty/bin/monty" --version
 ```
 
@@ -170,10 +170,10 @@ restore. Plain scripts keep their existing behavior when the host omits
 
 ## Verify the backend
 
-`cargo test --locked -p verona-script` runs the offline invariants. CI also runs the following command. It installs a hash-checked wheel into a temporary environment and exercises real worker limits, concurrent calls, a second-process restore and ten authorized
+The following command runs the offline invariants. It also exercises real worker limits, concurrent calls, a second-process restore and ten authorized
 reads in a single agent-loop script. The engine test inspects the reopened
 journal and the next provider request.
 
 ```sh
-python3 crates/verona-script/tests/worker/check.py
+bazel test //crates/verona-script/... //crates/verona-core:scripts_with_worker_test
 ```

@@ -47,10 +47,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `cargo test -p verona-provider-openai`
-- `cargo clippy -p verona-provider-openai --all-targets -- -D warnings`
-- `cargo test -p verona-provider-cloud --all-features` for Azure, which
-  `just ci` skips.
+- `bazel test //crates/verona-provider-openai/...`
+- `bazel build --config=lint //crates/verona-provider-openai/...`
+- `bazel test //crates/verona-provider-cloud/...` for Azure.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
 [README.md](README.md).

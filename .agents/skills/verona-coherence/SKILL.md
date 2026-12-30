@@ -39,7 +39,7 @@ changing a writer.
 ```sh
 just owners BaselineTokens
 git grep -nE 'at_baseline|as_marginal_|retained.*budget' -- crates/verona-{tokens,core}/src
-cargo test --locked -p verona-tokens
+bazel test //crates/verona-tokens/...
 ```
 
 From `crates/verona-types/src/tokens.rs` follow the offline estimate
@@ -56,7 +56,7 @@ lowering. A billed count can exceed that wire range.
 ```sh
 just owners ModelCapabilities
 git grep -nE 'prefill|forced_tool|interleav|default_effort' -- crates/verona-provider-anthropic/src
-cargo test --locked -p verona-provider-anthropic --test model_capabilities
+bazel test //crates/verona-provider-anthropic:model_capabilities_test
 ```
 
 Trace `lower.rs`, `lower/reasoning.rs` and `cache.rs` in that adapter.

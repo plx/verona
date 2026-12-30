@@ -18,8 +18,8 @@ tracks the build, and each task issue names the crate and files it owns.
   when the move is mechanical: the definition moves as it is and its users
   follow. List each such move in the PR. A move that is not mechanical
   needs a follow-up issue.
-- Run `just ci` before pushing. Warnings are errors, and `unsafe` is
-  forbidden.
+- [Bazel](docs/build.md) builds and tests the workspace. Run `just ci`
+  before pushing. Warnings are errors, and `unsafe` is forbidden.
 - Run `just coherence` for conventions and workspace layout. After fetching
   the base, `just coherence-base origin/main` runs `just conventions-diff`
   and `just dupes` against one commit.
@@ -61,8 +61,8 @@ tracks the build, and each task issue names the crate and files it owns.
   cross-crate copies of at least 50 tokens and five lines under `src`.
   Move copied code to one home. For a necessary copy, pair
   `// jscpd:ignore-start <reason, #issue>` with `// jscpd:ignore-end` in
-  one file. Never nest ranges. `just dupes-markers` checks the comments
-  offline. [`just dupes-report`](README.md#duplicate-code) also shows
+  one file. Never nest ranges. `just coherence` checks the comments.
+  [`just dupes-report`](README.md#duplicate-code) also shows
   same-crate and integration-test copies for review.
 - Add dependencies through `[workspace.dependencies]` in the root
   `Cargo.toml`, at the versions the epics name unless there is a reason, and
@@ -202,18 +202,20 @@ the entry when the last matching finding goes away.
 ## Layout
 
 - The workspace uses `members = ["crates/*"]`, so a new crate needs no root
-  manifest edit.
+  manifest edit. It needs a `BUILD.bazel`: copy a small one, such as
+  `crates/verona-content/BUILD.bazel`.
+- Run `just deps` to record a dependency change in `MODULE.bazel.lock`.
 - Every crate sets `lints.workspace = true` and has a crate-level doc comment.
 - Each module file belongs to one issue, named in its doc comment. Write your
   code in the module files your issue owns. They are already declared in
   `lib.rs` (or `main.rs` for `verona-cli`), and the MVP-route crates already
   declare the dependencies their issues name, so most changes need no edit to
   `lib.rs`, a manifest, or `Cargo.lock`.
-- Cargo's `unused_dependencies` lint is `deny`, so a crate declares a
-  dependency only once its code uses it, and one that only tests use goes
-  under `[dev-dependencies]`. The lint misses some unused entries, so
-  R12 of the conventions test also fails on any entry that the crate's code
-  never names. List an entry that has to stay unnamed, such as one that only
+- Cargo's `unused_dependencies` lint, which `just cargo-checks` runs, is
+  `deny`, so a crate declares a dependency only once its code uses it, and
+  one that only tests use goes under `[dev-dependencies]`. The lint misses
+  some unused entries, so R12 of the conventions test also fails on any entry
+  that the crate's code never names. List an entry that has to stay unnamed, such as one that only
   turns on a feature, in the test's `ALLOWED`. `workspace_layout.rs` checks
   that a member uses every `[workspace.dependencies]` entry it does not list
   as an exception.
@@ -273,9 +275,9 @@ cite a path from the repository root and an item name, not a line number.
   written as a rule. Where code breaks one, add "Today", what the code
   does, and the issue that fixes it.
 - `## Types`: the [glossary](GLOSSARY.md) types for the concepts it handles.
-- `## Tests`: where its tests live, `cargo test -p <crate>`,
-  `cargo clippy -p <crate> --all-targets -- -D warnings`, and any `just`
-  recipe it needs.
+- `## Tests`: where its tests live, `bazel test //crates/<crate>/...`,
+  `bazel build --config=lint //crates/<crate>/...`, and any `just` recipe
+  it needs.
 - Last, a line that links its `REVIEW.md`, and its `GLOSSARY.md` and
   `README.md` where they exist.
 

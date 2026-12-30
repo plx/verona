@@ -10,8 +10,9 @@ frozen input hashes and case counts. The second also exercises a scripted
 decision backend and checks that later observations cannot enter its request.
 
 ```sh
-cargo test --locked -p verona-decision --lib eval::tests::seed_is_frozen -- --nocapture
-cargo test --locked -p verona-decision --lib eval::tests
+bazel test //crates/verona-decision:unit_tests --test_arg=eval::tests::seed_is_frozen \
+  --test_arg=--nocapture --test_output=all
+bazel test //crates/verona-decision:unit_tests --test_arg=eval::tests
 ```
 
 ## Run and replay an experiment
@@ -305,12 +306,13 @@ and [engine check](../../crates/verona-core/tests/engine_api/decision_evaluation
 from the workspace root.
 
 ```sh
-cargo test --locked -p verona-core --test engine_api decision_evaluation
+bazel test //crates/verona-core:engine_api_test --test_arg=decision_evaluation
 ```
 
-For authoring, prefix the command with `VERONA_UPDATE_DECISION_PAIRS=1`
-to regenerate the corpus and rendering records. Keep published versions
-immutable. Run the command again without the variable to verify exact bytes.
+For authoring, regenerate the corpus and rendering records with
+`VERONA_UPDATE_DECISION_PAIRS=1 cargo test --locked -p verona-core --test engine_api decision_evaluation`.
+Keep published versions immutable. Run the first command again to verify
+exact bytes.
 
 The engine check exercises `f502` through a registered command and a
 scripted provider. It checks the actual active request and attempt grant,
@@ -416,7 +418,7 @@ To check a library host's Snap observation path without sending data off
 the machine, run the scheduler tests with their local HTTP fixture.
 
 ```sh
-cargo test --locked -p verona-core --lib shadow_capture::snap
+bazel test //crates/verona-core:unit_tests --test_arg=shadow_capture::snap
 ```
 
 The tests compare actual tool effects with the observer disabled, then
@@ -732,7 +734,7 @@ dispatches the proposal, changes controls or creates a grant.
 Run the synthetic truth tables, scripted backend and property tests offline.
 
 ```sh
-cargo test --locked -p verona-decision --lib eval::policy
+bazel test //crates/verona-decision:unit_tests --test_arg=eval::policy
 ```
 
 Use this JSON as a `verona_decision::eval::policy::Policy` for scripted

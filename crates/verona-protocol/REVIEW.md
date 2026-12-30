@@ -21,8 +21,8 @@ bindings that clients outside the workspace build against.
   emission and `schema()`. Register new payloads in `Roots` and validate
   emitted frames against the exported schema. The PR regenerates `bindings/`
   (`just protocol-bindings`) and the snapshots in `src/snapshots/`, and
-  updates `tests/typescript/client.ts`, which only CI's docs job
-  type-checks with `tsc --strict`; `just ci` does not.
+  updates `tests/typescript/client.ts`, which
+  `//crates/verona-protocol:typescript_test` type-checks with `tsc --strict`.
   ([client bindings](../../docs/protocol.md#client-bindings))
 - A `verona-model` type on the wire takes a schema marker from
   `event::model_schema` through `#[schemars(with = "...")]`, and an id also

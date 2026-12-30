@@ -81,7 +81,7 @@ are replaced. No response metadata outside the projection is required.
    root.
 
    ```sh
-   cargo test --locked -p verona-testkit --test provider_smoke
+   bazel test //crates/verona-testkit:provider_smoke_test
    ```
 
 3. Submit the diff for review with the workflow run link. The workflow

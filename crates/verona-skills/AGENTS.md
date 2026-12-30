@@ -48,10 +48,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `crates/verona-skills/tests/` (discovery, resources, snapshot,
   conformance corpus); grant tests sit in
   `crates/verona-skills/src/grants/tests.rs`.
-- `cargo test -p verona-skills`
-- `cargo clippy -p verona-skills --all-targets -- -D warnings`
-- `just skill-conformance` after any parser change. It needs Python 3.11
-  or newer, and CI runs it as its own job, not in `just ci`.
+- `bazel test //crates/verona-skills/...`
+- `bazel build --config=lint //crates/verona-skills/...`
+- After any parser change, check that
+  `//crates/verona-skills:reference_test` passes. It compares the corpus
+  with the pinned upstream validator.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
 [README.md](README.md).

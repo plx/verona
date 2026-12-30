@@ -40,10 +40,11 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- `cargo test -p verona-roles`; `crates/verona-roles/tests/config.rs`
-  loads layered configuration, and the tests in
+- `bazel test //crates/verona-roles/...`;
+  `crates/verona-roles/tests/config.rs` loads layered configuration, and
+  the tests in
   `crates/verona-roles/src/defaults.rs` check the built-ins against the
   bundled catalog.
-- `cargo clippy -p verona-roles --all-targets -- -D warnings`
+- `bazel build --config=lint //crates/verona-roles/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

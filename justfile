@@ -31,7 +31,7 @@ test *targets="//...":
 # Run one test by name: `just test-one verona-core:unit_tests children::`.
 [group("build")]
 test-one target filter *flags:
-    bazel test //crates/{{ target }} --test_arg={{ filter }} --test_output=all {{ flags }}
+    bazel test //crates/{{ target }} --test_arg={{ filter }} --test_arg=--nocapture --test_output=all {{ flags }}
 
 # Check formatting and Clippy on every target.
 [group("build")]
@@ -57,7 +57,7 @@ clippy-fix:
 # Run Verona from the checkout: `just run doctor`.
 [group("build")]
 run *args:
-    bazel run //crates/verona-cli:verona -- {{ args }}
+    bazel run --run_in_cwd //crates/verona-cli:verona -- {{ args }}
 
 # Build the documentation of one crate and print where it is.
 [group("build")]
@@ -67,7 +67,7 @@ doc crate="verona-core":
 
 # Dependencies ------------------------------------------------------------------
 
-# Record a change to Cargo.toml, Cargo.lock or MODULE.bazel in Bazel's lockfile.
+# Record a change to Cargo.toml, Cargo.lock or MODULE.bazel in Bazel's lockfile. Any build does too.
 [group("dependencies")]
 deps:
     bazel mod deps --lockfile_mode=update >/dev/null
@@ -149,16 +149,16 @@ conventions-report:
 conventions-diff base="origin/main":
     bazel run //.github/scripts:conventions-diff -- "$1"
 
-# Check for new cross-crate copies against a fetched commit. Needs npm.
+# Check for new cross-crate copies against a fetched commit.
 [group("coherence")]
 [positional-arguments]
 dupes base="origin/main":
-    @python3 .github/scripts/dupes.py check "$1"
+    bazel run //.github/scripts:dupes -- check "$1"
 
-# Group copies by file pair, including local and test code (advisory). Needs npm.
+# Group copies by file pair, including local and test code (advisory).
 [group("coherence")]
 dupes-report:
-    @python3 .github/scripts/dupes.py report
+    bazel run //.github/scripts:dupes -- report
 
 # Checked-in files that tests compare ---------------------------------------------------
 

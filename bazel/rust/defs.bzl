@@ -11,6 +11,7 @@ that lists dependencies and features:
 | `tests/<name>.rs`            | `:<name>_test`                     |
 | `tests/<name>/main.rs`       | `:<name>_test`                     |
 | examples in doc comments     | `:doc_tests`                       |
+| `examples/<name>.rs`         | `:<name>_example`                  |
 """
 
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
@@ -111,6 +112,7 @@ def verona_crate(
         tests = {},
         extra_tests = {},
         bins = {},
+        benches = {},
         doctest = True,
         visibility = ["//visibility:public"]):
     """Declares the library, binaries and tests of one Cargo package.
@@ -135,6 +137,7 @@ def verona_crate(
       tests: overrides by integration test name. `None` skips the test.
       extra_tests: `[[test]]` tables whose path is outside `tests/`.
       bins: `[[bin]]` name to the overrides of its unit tests.
+      benches: `[[bench]]` name to its root. `bazel run -c opt` measures it.
       doctest: whether the library has documentation examples to run.
       visibility: of the library and the binaries.
     """
@@ -192,6 +195,23 @@ def verona_crate(
     for bin, overrides in bins.items():
         _binary(crate, bin, features, normal + libs, dev + libs, overrides)
     _tests(crate, "", features, dev + libs, [":" + b for b in bins])
+    programs = {
+        f[len("examples/"):-len(".rs")] + "_example": f
+        for f in native.glob(["examples/*.rs"], allow_empty = True)
+    } | {bench + "_bench": root for bench, root in benches.items()}
+    for program, root in programs.items():
+        rust_binary(
+            name = program,
+            testonly = True,
+            srcs = native.glob([root.rpartition("/")[0] + "/*.rs"]),
+            compile_data = crate.compile_data,
+            crate_root = root,
+            deps = dev + libs,
+            edition = cargo["edition"],
+            rustc_env = _rustc_env(native.package_name()),
+            rustc_flags = _LINKED,
+            **_common(crate, features)
+        )
 
     for suffix, spec in variants.items():
         # The hub resolves one set of features, so name the difference here.

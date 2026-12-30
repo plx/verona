@@ -10,9 +10,9 @@ before they ask for review.
 - Each check links to its rule, implementation or tracking issue.
 - "Today" names existing code that breaks the rule. Do not ask a PR to fix
   that code unless its issue owns it, and do not accept a new instance.
-- `just ci` checks formatting, clippy, tests, docs and the dependency rules
-  in `crates/verona-core/tests/workspace_layout.rs`. This list covers what
-  it cannot see.
+- `just ci` checks formatting, clippy, tests, docs, typos, workflows and the
+  dependency rules in `crates/verona-core/tests/workspace_layout.rs`. This
+  list covers what it cannot see.
 
 ## Scope
 
@@ -49,9 +49,6 @@ before they ask for review.
 
 - `just ci` passes, and the PR says so.
   ([AGENTS.md](AGENTS.md#working-agreement))
-- A PR that changes Markdown or a workflow also passes [`just lint`](justfile).
-  Typos, whitespace and actionlint run there and in CI's
-  [`hk` job](.github/workflows/ci.yml), outside `just ci`.
 - A user-visible change, such as a flag, an output, a configuration key, a
   protocol message or a tool's behavior, updates its page in
   [the documentation](docs/README.md). A new page gets a row there.
@@ -269,8 +266,9 @@ before they ask for review.
 - A `compile_fail` doctest names its error code, as in `compile_fail,E0308`,
   and has a compiling twin that differs only in the failing line, as in
   `crates/verona-types/src/newtype.rs`. Stable rustdoc does not check why an
-  example fails, and CI's `compile-fail-codes` job, on a pinned nightly, checks
-  only its error code. ([AGENTS.md](AGENTS.md#working-agreement), #729, #849)
+  example fails, and `just compile-fail`, which CI runs on a pinned nightly,
+  checks only its error code.
+  ([AGENTS.md](AGENTS.md#working-agreement), #729, #849)
 - A test that needs a directory uses `tempfile`, not a new hand-written
   `TempDir`. ([#756](https://github.com/plx/verona/issues/756))
 
@@ -363,7 +361,7 @@ back here. A crate with no specific risks says so in one line.
   remembered-approval writes, atomic Claude import, reserved managed
   layer.
 - [`verona-sandbox`](crates/verona-sandbox/REVIEW.md): no self-confinement,
-  separate `nono` workspace and `check.sh`, worker protocol version,
+  separate `nono` workspace and its tests, worker protocol version,
   fail-closed grants matched by operation id, pinned directories, egress
   proxy, host-only sandbox settings.
 - [`verona-checkpoint`](crates/verona-checkpoint/REVIEW.md): isolated Git,
@@ -388,10 +386,10 @@ back here. A crate with no specific risks says so in one line.
   prompt names, precedence, discovery boundary.
 - [`verona-script`](crates/verona-script/REVIEW.md): host-owned calls,
   limits that only shrink, snapshot format version, snapshot key, stub
-  fingerprint, worker process, CI-only worker check.
+  fingerprint, worker process, worker tests.
 - [`verona-lsp`](crates/verona-lsp/REVIEW.md): host-chosen servers,
   approved file only, UTF-16 positions, whole-or-nothing limits, server
-  restarts, kept error causes, CI-only clangd test.
+  restarts, kept error causes, clangd test.
 - [`verona-syntax`](crates/verona-syntax/REVIEW.md): fail-closed shell parsing,
   no evaluation and no deep recursion, parser fuzzing, refused structural
   rewrites, feature builds.

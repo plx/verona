@@ -54,7 +54,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Unit tests sit in `src/`, with `wiremock` OAuth servers; there is no
   `tests/` directory.
-- `cargo test -p verona-credentials`
-- `cargo clippy -p verona-credentials --all-targets -- -D warnings`
+- `bazel test //crates/verona-credentials/...`
+- `bazel build --config=lint //crates/verona-credentials/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

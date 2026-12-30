@@ -40,9 +40,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Unit tests sit in `src/`; the engine side is tested in
   `crates/verona-core/src/scheduler/tests/handoff.rs`.
-- `cargo test -p verona-tools-session`
-- `cargo clippy -p verona-tools-session --all-targets -- -D warnings`
+- `bazel test //crates/verona-tools-session/...`
+- `bazel build --config=lint //crates/verona-tools-session/...`
 - After a change to `submit_plan` or `Plan`:
-  `cargo test -p verona-core --lib scheduler::tests::handoff`
+  `bazel test //crates/verona-core:unit_tests --test_arg=scheduler::tests::handoff`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

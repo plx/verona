@@ -50,13 +50,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 ## Tests
 
 - Unit tests sit in `src/`.
-- `cargo test -p verona-exec`
-- `cargo clippy -p verona-exec --all-targets -- -D warnings`
-- The mounted backend runs for real only in
-  `cargo test -p verona-tools-fs --test mounted -- --ignored`. CI's
-  Linux test job runs `docker` and its Micro-VM job runs `microsandbox`,
-  each with its `VERONA_TEST_*` variables.
+- `bazel test //crates/verona-exec/...`
+- `bazel build --config=lint //crates/verona-exec/...`
+- The mounted backend runs for real only in `just test-docker` and
+  `just test-kvm`. `just ci` leaves both out. CI runs them on Linux.
 - A change to `ConfinedShell` also passes
-  `bash crates/verona-sandbox/tests/check.sh`.
+  `bazel test //crates/verona-cli:sandbox_with_worker_test` and
+  `bazel test //crates/verona-sandbox/...`.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

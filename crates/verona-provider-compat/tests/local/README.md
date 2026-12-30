@@ -23,6 +23,6 @@ failure cases are synthetic. No model weights or running inference server are
 required.
 
 ```sh
-cargo test --locked -p verona-provider-compat chat::tests::profiles
-cargo test --locked -p verona-cli --test run chat::discovery
+bazel test //crates/verona-provider-compat:unit_tests --test_arg=chat::tests::profiles
+bazel test //crates/verona-cli:run_test --test_arg=chat::discovery
 ```

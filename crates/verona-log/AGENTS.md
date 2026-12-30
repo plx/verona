@@ -53,9 +53,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Test policy in `crates/verona-log/tests/policy.rs`. Keep compiler
   examples beside the interfaces. Test restarts and failed entropy in
   fresh processes in `crates/verona-log/src/context/tests.rs`.
-- `cargo test -p verona-log`
-- `cargo test -p verona-log --all-features`
-- `cargo clippy -p verona-log --all-targets -- -D warnings`
-- Run `just coherence` and `just logging-tests` for isolated consumers.
+- `bazel test //crates/verona-log/...`
+- `bazel build --config=lint //crates/verona-log/...`
+- Run `just coherence` and, for isolated consumers,
+  `cargo test -p verona-log --test ui --all-features`.
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md) and [README.md](README.md).

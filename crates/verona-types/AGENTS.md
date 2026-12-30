@@ -48,8 +48,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Unit tests and doctests live in each module's file in
   `crates/verona-types/src/`.
-- `cargo test -p verona-types`
-- `cargo clippy -p verona-types --all-targets -- -D warnings`
+- `bazel test //crates/verona-types/...`
+- `bazel build --config=lint //crates/verona-types/...`
 - After a macro change, `just protocol-bindings` must leave no diff.
 
 See also [REVIEW.md](REVIEW.md).

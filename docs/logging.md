@@ -30,14 +30,16 @@ Journals, transcripts and cassettes have separate storage rules.
    Pass its setter to the worker and leave an unreported count unset.
 5. Add a [renderer assertion](../crates/verona-log/README.md#test-a-projection)
    for the public result and a synthetic hidden neighbor. Run the owning
-   crate's tests separately so another consumer cannot supply a missing
-   feature. Use `cargo test -p verona-log --doc` to run the examples.
+   crate's tests separately with `cargo test -p <crate>` so another consumer
+   cannot supply a missing feature. Bazel builds a crate with every feature
+   that the workspace asks for. Use `bazel test //crates/verona-log:doc_tests`
+   to run the examples.
 
 ## Try the two checks
 
 In a disposable checkout, copy the working read failure and sensitive
 newtype examples into separate `#[test]` functions in
-`crates/verona-log/tests/guide.rs`. Run `cargo test -p verona-log --test guide`
+`crates/verona-log/tests/guide.rs`. Run `bazel test //crates/verona-log:guide_test`
 and `just coherence`. Change one line at a time. Rerun both commands
 after each change and again after each correction.
 
@@ -97,14 +99,16 @@ private fields. Files, services and shipped binaries stay strict.
 
 ## Check the change
 
-Follow the [local setup](../README.md) to cache dependencies first.
+Follow the [local setup](../README.md) first.
 Run `just coherence` and `just conventions-report` to inspect exact sites.
 Review advisory `~R9.review` entries by tracing the value to its origin.
 Source checks cannot follow every expansion or infer every receiver.
 
-`just clippy` checks resolved paths. `just logging-tests` exercises isolated
-consumers and observers. `just logging-profiles` runs the real CLI in
-development, release and dist builds. Only one of seven terminal cases
-may reveal the synthetic path. All three commands run in `just ci`.
-Before pushing, fetch the base, run `just coherence-base origin/main`
-and `just ci`, then `just lint` for documentation or workflow changes.
+`just lint` checks resolved paths. The tests of `verona-log` and
+`verona-telemetry` exercise the observers. `//bazel/tests:logging_profiles_test`
+runs the real CLI in development and optimized builds. Only one of five
+terminal cases may reveal the synthetic path. `just ci` includes all of these.
+`just cargo-checks` exercises isolated consumers and finds a ban in
+`clippy.toml` that no longer resolves. CI runs it when its inputs change.
+Before pushing, fetch the base, then run `just coherence-base origin/main`
+and `just ci`.

@@ -1,0 +1,123 @@
+# Building with Bazel
+
+Bazel builds, tests, lints and packages everything in this repository: the
+crates, the separate worker and conformance clients, the container images,
+the documentation and the scripts' own tests. Its tools and fixtures are
+pinned in [`MODULE.bazel`](../MODULE.bazel), so a build needs Bazel, a shell,
+Git and Python 3 and nothing else.
+
+```sh
+just bootstrap                               # install Bazelisk, hk and the linters
+bazel test //...                             # everything; unchanged tests are not run again
+bazel test //crates/verona-model/...         # one crate
+bazel test --config=lint //...               # what CI runs: tests, Clippy, rustfmt, docs
+```
+
+Run `just` for the other commands. Each recipe prints the Bazel command that
+it starts.
+
+## Cargo's part
+
+`Cargo.toml` and `Cargo.lock` stay the source of truth for dependencies,
+features and lints. Bazel reads them, so `cargo add`, Dependabot and
+rust-analyzer work as before, and no BUILD file repeats a version. After a
+change to either file, the next Bazel command records it in
+`MODULE.bazel.lock`. Commit that file too, since CI fails without it. `just
+deps` does only that.
+
+Cargo itself still does what Bazel has no equivalent for:
+
+| Task | Why |
+| --- | --- |
+| `just clippy-fix` | Only `cargo clippy` applies suggestions. |
+| `just audit` | cargo-deny reads lockfiles and today's advisories. |
+| Release archives, installers and the Homebrew formula | cargo-dist makes them ([releases](releases.md)). See [the shipped binary](#the-shipped-binary). |
+| Coverage-guided parser fuzzing | cargo-bolero drives the fuzzer. The same parsers run on random input as ordinary Bazel tests. |
+| `just config-reference`, `just protocol-bindings` and snapshot updates | They rewrite checked-in files, which a sandboxed test cannot. |
+| `verona-log`'s consumer tests | They check what Cargo resolves for a separate crate. |
+
+## Where things are
+
+| Path | What it holds |
+| --- | --- |
+| [`MODULE.bazel`](../MODULE.bazel) | Toolchains, the three Cargo lockfiles, and pinned fixtures and tools |
+| [`.bazelrc`](../.bazelrc) | Flags, and the `lint`, `msrv`, `nightly`, `docker` and `kvm` configurations |
+| `crates/*/BUILD.bazel` | One `verona_crate` per crate |
+| [`bazel/rust/defs.bzl`](../bazel/rust/defs.bzl) | `verona_crate`, which finds targets as Cargo does |
+| [`bazel/rust/configured.bzl`](../bazel/rust/configured.bzl) | Rules that build or test the same crates with other features |
+| [`bazel/tests`](../bazel/tests) | Checks across files, such as versions that must agree |
+| [`bazel/ci`](../bazel/ci) | The choice of targets for a pull request |
+| [`containers`](../containers) | Images |
+
+`verona_crate` follows Cargo's target discovery, so a new module, fixture or
+`tests/<name>.rs` needs no BUILD edit:
+
+| Cargo | Bazel |
+| --- | --- |
+| `cargo test -p verona-model --lib` | `bazel test //crates/verona-model:unit_tests` |
+| `cargo test -p verona-model --test invariants` | `bazel test //crates/verona-model:invariants_test` |
+| `cargo test -p verona-model --doc` | `bazel test //crates/verona-model:doc_tests` |
+| `... -- some::test --nocapture` | `... --test_arg=some::test --test_arg=--nocapture --test_output=all` |
+| `cargo run -p verona-cli -- doctor` | `bazel run //crates/verona-cli:verona -- doctor` |
+
+Edit a BUILD file when a test opens a file outside its own `src` and `tests`,
+when a crate gains a feature that only tests turn on, or when a crate is new.
+
+## Writing a test that works in both
+
+A test sees only the files that its target declares, laid out as links. It
+starts in the repository root of that tree, while Cargo starts it in the
+package.
+
+- Name a fixture with `verona_testkit::package_path!("tests/server.py")` and a
+  binary with `verona_testkit::binary_path!("verona")`. Both are absolute, so
+  a child process finds them from any directory. `env!("CARGO_MANIFEST_DIR")`
+  is a relative path under Bazel. It serves only for a file that the test
+  opens itself.
+- Declare a file from another crate in `test_data`, or in
+  `test_compile_data` for an `include_str!`.
+- A test that resolves or refuses links sets `copy` in its overrides and gets
+  real files.
+- Host programs come from `/bin` and `/usr/bin`: a shell, Git, `python3`,
+  `ps` and coreutils. Bazel does not notice when one of them changes.
+- An `#[ignore]` test that needs a worker or a service gets a `rerun_test`,
+  which starts the same binary with that dependency.
+
+A pass is kept until an input changes. To run a test again, for example to try
+new Proptest cases, add `--nocache_test_results`, and `--runs_per_test=20` to
+look for flakiness.
+
+## Features and variants
+
+One Cargo workspace build unifies features, and so does Bazel's: each
+third-party crate is built once with every feature that any member asks for.
+First-party crates have two flags:
+
+- `dev_features` is on by default. It adds what only `[dev-dependencies]` turn
+  on, such as `test-support`.
+- `dev_disclosure` is off by default. It adds the feature of that name.
+
+Set them through the rules in `configured.bzl`, never on the command line. The
+rules reset both flags for third-party crates, so a variant rebuilds only
+first-party code. Bazel cannot do that for a flag on the command line.
+
+`variants` in a BUILD file covers feature sets that no workspace build
+compiles, such as `verona-syntax` with one grammar.
+
+Cargo resolves the dependencies of build scripts apart from the target's.
+`rules_rs` merges the two, so `tree-sitter`'s build script would turn on
+`serde_json/preserve_order` in Verona's own JSON and change the bytes that it
+sends. [A patch](../bazel/patches/rules_rs_build_script_features.patch) stops
+that, and `//bazel/tests:shipped_features_test` fails if it comes back.
+
+### The shipped binary
+
+`//containers:verona_binary` is optimized, without development features. Its
+first-party crates match a release, and two tests hold them to it:
+`//bazel/tests:shipped_features_test` reads the features of every crate below
+it, and `//bazel/tests:logging_profiles_test` runs it and checks its log.
+
+Release archives still come from cargo-dist. In Bazel's build, third-party
+crates also have the features that only Verona's tests ask for, such as
+`tokio/test-util`, because `rules_rs` has no way to leave `[dev-dependencies]`
+out of its resolution.

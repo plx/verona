@@ -58,7 +58,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first.
 - `crates/verona-core/tests/`. `e2e` and `engine_api/decision_evaluation.rs`
   compile `crates/verona-testkit/tests/` sources. `wire_stdio` runs a child
   engine.
-- `cargo test -p verona-core`
-- `cargo clippy -p verona-core --all-targets -- -D warnings`
+- `bazel test //crates/verona-core/...`
+- `bazel build --config=lint //crates/verona-core/...`
 
 See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

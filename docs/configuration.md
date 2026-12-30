@@ -1444,7 +1444,7 @@ refusals, timeouts and malformed answers escalate the batch. No live calls
 are needed to test this backend.
 
 ```sh
-cargo test --locked -p verona-decision --lib jev::
+bazel test //crates/verona-decision:unit_tests --test_arg=jev::
 ```
 
 ## SubQ Snap decisions
@@ -1497,7 +1497,7 @@ omits credentials and replaces request IDs with local identifiers.
 Replay uses only loopback, even when `VERONA_RECORD` is set.
 
 ```sh
-cargo test --locked -p verona-decision --lib subq::tests::replay_snap_contract -- --exact
+bazel test //crates/verona-decision:unit_tests --test_arg=subq::tests::replay_snap_contract
 ```
 
 For a **live** check, first confirm the account terms, available quota and

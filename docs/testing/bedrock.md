@@ -12,8 +12,8 @@ The tests use a loopback server, synthetic credentials and a
 They require no AWS account.
 
 ```sh
-cargo test --locked -p verona-catalog --lib bedrock
-cargo test --locked -p verona-provider-cloud --features bedrock
+bazel test //crates/verona-catalog:unit_tests --test_arg=bedrock
+bazel test //crates/verona-provider-cloud/...
 ```
 
 The fixture wraps each JSON event in a Smithy event stream frame. The tests
