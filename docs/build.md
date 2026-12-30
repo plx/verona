@@ -84,6 +84,9 @@ package.
   a child process finds them from any directory. `env!("CARGO_MANIFEST_DIR")`
   is a relative path under Bazel. It serves only for a file that the test
   opens itself.
+- Start Python with `verona_testkit::checkout::python()` and add
+  `//bazel/python` to the target's `data`. Under Bazel that is the pinned
+  interpreter, and under Cargo the `python3` on `PATH`.
 - Declare a file from another crate in `test_data`, or in
   `test_compile_data` for an `include_str!`.
 - A test that resolves or refuses links sets `copy` in its overrides and gets

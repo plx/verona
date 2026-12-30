@@ -20,7 +20,7 @@ use std::{
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use verona_mcp::{Endpoint, Health, Lifecycle, McpSource};
-use verona_testkit::checkout::config_root;
+use verona_testkit::checkout::{config_root, python};
 use verona_tools::{
     context::{ToolContext, test_operation_id},
     registry::{ToolOrigin, ToolRegistry},
@@ -79,7 +79,7 @@ fn stdio(dir: &Path, era: &str) -> Endpoint {
 fn stdio_fixture(dir: &Path, file: &str, mode: &str) -> Endpoint {
     let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures")).join(file);
     Endpoint::Stdio {
-        program: "python3".into(),
+        program: python().into(),
         args: vec![script.into(), OsString::from(mode)],
         cwd: dir.into(),
         secrets: verona_credentials::environment::SecretEnvironment::default(),
@@ -101,10 +101,8 @@ async fn wait_file(path: &Path) -> String {
     .expect("fixture should have recorded the request before the deadline")
 }
 
-/// A stdio server that starts a background job before it serves. The shell
-/// writes the job's process ID to `grandchild`, and the job creates
-/// `survived` if it is still running when `stopped` appears. A job that slept
-/// for a fixed time would do so before a slow server has even started.
+/// A stdio server that starts a background job before it serves. The job adds
+/// a line to `alive` every 50 milliseconds, for at least 30 seconds.
 #[cfg(unix)]
 fn stdio_with_grandchild(dir: &Path) -> Endpoint {
     let script = PathBuf::from(verona_testkit::package_path!("tests/fixtures/server.py"));
@@ -113,8 +111,9 @@ fn stdio_with_grandchild(dir: &Path) -> Endpoint {
         // `exec` replaces the shell, so the job becomes a child of the server.
         args: vec![
             "-c".into(),
-            r#"(for _ in $(seq 600); do [ -e stopped ] && touch survived && break; sleep 0.05; done) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0" modern"#.into(),
+            r#"(for _ in $(seq 600); do echo >> alive; sleep 0.05; done) </dev/null >/dev/null 2>&1 & exec "$1" "$0" modern"#.into(),
             script.into(),
+            python().into(),
         ],
         cwd: dir.into(),
         secrets: verona_credentials::environment::SecretEnvironment::default(),
@@ -135,15 +134,24 @@ async fn assert_stopping_kills_the_server_tree<F: Future<Output = ()>>(
     )
     .await
     .expect("start the server");
-    let pid = wait_file(&dir.path().join("grandchild")).await;
-    assert!(pid.trim().parse::<u32>().is_ok(), "{pid:?}");
+    let alive = dir.path().join("alive");
+    wait_file(&alive).await;
     stop(source).await;
-    std::fs::write(dir.path().join("stopped"), "").expect("signal the job");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(
-        !dir.path().join("survived").exists(),
-        "the server's background job outlived the source"
-    );
+    // A dropped source stops its server a little later, so wait for the job to
+    // fall silent. No guess of how long that takes is right on every machine.
+    timeout(LIMIT, async {
+        let mut before = 0;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let now = std::fs::metadata(&alive).expect("the job wrote it").len();
+            if now == before {
+                break;
+            }
+            before = now;
+        }
+    })
+    .await
+    .expect("the server's background job outlived the source");
 }
 
 #[cfg(unix)]

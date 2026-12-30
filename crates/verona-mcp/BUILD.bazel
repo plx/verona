@@ -4,6 +4,11 @@ load("//bazel/rust:defs.bzl", "verona_crate")
 verona_crate(
     name = "verona-mcp",
     cargo = crate_data(),
+    tests = {
+        "catalog": {"data": ["//bazel/python"]},
+        "legacy": {"data": ["//bazel/python"]},
+        "source": {"data": ["//bazel/python"]},
+    },
 )
 
 exports_files(["tests/fixtures/http.rs"])

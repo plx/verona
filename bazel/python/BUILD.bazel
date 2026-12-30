@@ -1,0 +1,28 @@
+"""The pinned Python, for tests in other languages that start it themselves."""
+
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@bazel_skylib//rules:select_file.bzl", "select_file")
+
+select_file(
+    name = "bin",
+    srcs = "@rules_python//python:current_py_toolchain",
+    subpath = "bin/python3",
+)
+
+# At bazel/python/python3 in the runfiles, whatever the version and platform.
+# `bazel run --run_in_cwd //bazel/python:interpreter -- <script>` starts it.
+copy_file(
+    name = "interpreter",
+    src = ":bin",
+    out = "python3",
+    allow_symlink = True,
+    is_executable = True,
+)
+
+# `verona_testkit::checkout::python` finds it in a test that lists this.
+filegroup(
+    name = "python",
+    srcs = [":interpreter"],
+    data = ["@rules_python//python:current_py_toolchain"],
+    visibility = ["//visibility:public"],
+)

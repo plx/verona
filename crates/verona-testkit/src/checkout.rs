@@ -109,3 +109,27 @@ pub fn absolute(path: &str) -> String {
         .into_string()
         .expect("the test's working directory is UTF-8")
 }
+
+/// The Python that a test starts, as a program name or an absolute path.
+///
+/// Under Bazel this is the pinned interpreter, and the test's target lists
+/// `//bazel/python` in its data. Under Cargo it is the `python3` on `PATH`.
+/// Pass it on as it is, since a test can clear the environment of the program
+/// that it starts.
+///
+/// # Panics
+///
+/// If the Bazel target does not list `//bazel/python`.
+#[must_use]
+pub fn python() -> String {
+    // Only Bazel compiles a relative directory in. See `package_path!`.
+    if Path::new(env!("CARGO_MANIFEST_DIR")).is_absolute() {
+        return "python3".into();
+    }
+    let python = absolute("bazel/python/python3");
+    assert!(
+        Path::new(&python).exists(),
+        "add //bazel/python to the data of this test's target"
+    );
+    python
+}
